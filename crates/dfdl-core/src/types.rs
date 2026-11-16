@@ -4,6 +4,7 @@
 
 extern crate alloc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -48,9 +49,9 @@ impl AsRef<str> for Namespace {
     }
 }
 
-/// Qualified Name (QName) containing optional namespace, local name, and optional prefix.
+/// Inner representation of a qualified name, shared across clones via [`Arc`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct QName {
+pub struct QNameInner {
     /// Optional namespace URI.
     pub namespace: Option<Namespace>,
     /// Local part of the qualified name.
@@ -59,25 +60,99 @@ pub struct QName {
     pub prefix: Option<String>,
 }
 
+/// Qualified Name (QName) containing optional namespace, local name, and optional prefix.
+/// Backed by an [`Arc<QNameInner>`] for zero-allocation cloning during infoset construction.
+#[derive(Debug, Clone, Eq)]
+pub struct QName {
+    inner: Arc<QNameInner>,
+}
+
+impl PartialEq for QName {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner) || *self.inner == *other.inner
+    }
+}
+
+impl core::hash::Hash for QName {
+    #[inline]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.inner.hash(state);
+    }
+}
+
+impl core::ops::Deref for QName {
+    type Target = QNameInner;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl AsRef<QNameInner> for QName {
+    #[inline]
+    fn as_ref(&self) -> &QNameInner {
+        &self.inner
+    }
+}
+
 impl QName {
+    /// Creates a new qualified name from raw components.
+    #[inline]
+    pub fn new(local_name: impl Into<String>, prefix: Option<String>, namespace: Option<Namespace>) -> Self {
+        Self {
+            inner: Arc::new(QNameInner {
+                namespace,
+                local_name: local_name.into(),
+                prefix,
+            }),
+        }
+    }
+
     /// Creates a QName with local name only and no namespace.
     #[inline]
     pub fn local(local_name: &str) -> Self {
-        Self {
-            namespace: None,
-            local_name: String::from(local_name),
-            prefix: None,
-        }
+        Self::new(local_name, None, None)
     }
 
     /// Creates a QName with explicit namespace, local name, and optional prefix.
     #[inline]
     pub fn with_namespace(namespace: &str, local_name: &str, prefix: Option<&str>) -> Self {
-        Self {
-            namespace: Some(Namespace::new(namespace)),
-            local_name: String::from(local_name),
-            prefix: prefix.map(String::from),
+        Self::new(
+            local_name,
+            prefix.map(String::from),
+            Some(Namespace::new(namespace)),
+        )
+    }
+
+    /// Sets the namespace on this QName, cloning the inner data if shared.
+    #[inline]
+    pub fn set_namespace(&mut self, ns: Option<Namespace>) {
+        if self.inner.namespace != ns {
+            let inner = Arc::make_mut(&mut self.inner);
+            inner.namespace = ns;
         }
+    }
+
+    /// Sets the local name on this QName, cloning the inner data if shared.
+    #[inline]
+    pub fn set_local_name(&mut self, local_name: impl Into<String>) {
+        let inner = Arc::make_mut(&mut self.inner);
+        inner.local_name = local_name.into();
+    }
+
+    /// Sets the prefix on this QName, cloning the inner data if shared.
+    #[inline]
+    pub fn set_prefix(&mut self, prefix: Option<String>) {
+        let inner = Arc::make_mut(&mut self.inner);
+        inner.prefix = prefix;
+    }
+
+    /// Returns a reference to the shared inner QName representation.
+    #[inline]
+    pub fn inner(&self) -> &Arc<QNameInner> {
+        &self.inner
     }
 
     /// Parses a string into a QName, handling optional `prefix:local_name` formatting.
@@ -97,11 +172,7 @@ impl QName {
                 Self::local(s)
             }
         } else if let Some((prefix, local)) = s.split_once(':') {
-            Self {
-                namespace: None,
-                local_name: String::from(local),
-                prefix: Some(String::from(prefix)),
-            }
+            Self::new(local, Some(String::from(prefix)), None)
         } else {
             Self::local(s)
         }
@@ -111,6 +182,9 @@ impl QName {
     /// or matching local name if either QName has no namespace.
     #[must_use]
     pub fn matches(&self, other: &QName) -> bool {
+        if Arc::ptr_eq(&self.inner, &other.inner) {
+            return true;
+        }
         if self.local_name != other.local_name {
             return false;
         }
@@ -952,6 +1026,64 @@ mod tests {
         path.try_push_step(self_step).unwrap();
         assert_eq!(path.steps().len(), 2);
         assert!(path.steps()[1].is_self());
+    }
+
+    /// Verifies QName Arc sharing, pointer fast-path equality, Copy-on-Write mutation, and Hash equivalence.
+    #[test]
+    fn test_qname_arc_sharing_and_cow() {
+        use core::hash::{Hash, Hasher};
+
+        // 1. Arc sharing on clone
+        let q1 = QName::with_namespace("http://example.com/ns", "FieldA", Some("ex"));
+        let q2 = q1.clone();
+        assert!(Arc::ptr_eq(q1.inner(), q2.inner()));
+        assert_eq!(q1, q2);
+        assert!(q1.matches(&q2));
+
+        // 2. Deref access
+        assert_eq!(q1.local_name, "FieldA");
+        assert_eq!(q1.prefix.as_deref(), Some("ex"));
+        assert_eq!(q1.namespace.as_ref().map(|ns| ns.as_str()), Some("http://example.com/ns"));
+
+        // 3. Structural equality with different Arc
+        let q3 = QName::with_namespace("http://example.com/ns", "FieldA", Some("ex"));
+        assert!(!Arc::ptr_eq(q1.inner(), q3.inner()));
+        assert_eq!(q1, q3);
+        assert!(q1.matches(&q3));
+
+        // 4. Hash consistency: q1 == q3 implies hash(q1) == hash(q3)
+        struct TestHasher(u64);
+        impl Hasher for TestHasher {
+            fn finish(&self) -> u64 { self.0 }
+            fn write(&mut self, bytes: &[u8]) {
+                for &b in bytes {
+                    self.0 = self.0.wrapping_mul(31).wrapping_add(b as u64);
+                }
+            }
+        }
+        let mut h1 = TestHasher(0);
+        let mut h3 = TestHasher(0);
+        q1.hash(&mut h1);
+        q3.hash(&mut h3);
+        assert_eq!(h1.finish(), h3.finish());
+
+        // 5. Copy-on-Write on shared instance
+        let mut q_cow = q1.clone();
+        assert!(Arc::ptr_eq(q1.inner(), q_cow.inner()));
+        q_cow.set_namespace(Some(Namespace::new("http://example.com/other")));
+        assert!(!Arc::ptr_eq(q1.inner(), q_cow.inner()));
+        assert_eq!(q1.namespace.as_ref().unwrap().as_str(), "http://example.com/ns");
+        assert_eq!(q_cow.namespace.as_ref().unwrap().as_str(), "http://example.com/other");
+
+        // 6. In-place mutation on unique instance
+        let orig_ptr = Arc::as_ptr(q_cow.inner());
+        q_cow.set_local_name("FieldB");
+        assert_eq!(Arc::as_ptr(q_cow.inner()), orig_ptr);
+        assert_eq!(q_cow.local_name, "FieldB");
+
+        q_cow.set_prefix(Some(String::from("pref2")));
+        assert_eq!(Arc::as_ptr(q_cow.inner()), orig_ptr);
+        assert_eq!(q_cow.prefix.as_deref(), Some("pref2"));
     }
 }
 

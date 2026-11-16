@@ -194,7 +194,7 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
             }
             if name.local_name == "count" {
                 if let Some(ExprAst::Path(path)) = args.first() {
-                    if let Some(doc) = ctx.doc {
+                    if ctx.doc.is_some() || ctx.builder.is_some() {
                         if let Some(last_step) = path.last_step() {
                             let clean_target = last_step.local_name();
                             let norm_parent = path
@@ -203,7 +203,7 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                                 .unwrap_or_else(|| ctx.current_path.clone());
 
                             if let Some(parent_elem) =
-                                doc.find_element_with_context(&norm_parent, ctx.occurs_index)
+                                ctx.find_element_with_context(&norm_parent, ctx.occurs_index)
                             {
                                 let mut match_count = 0usize;
                                 for child in &parent_elem.children {
@@ -291,8 +291,14 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
                         let has_simple_val = ctx
-                            .doc
-                            .and_then(|doc| doc.find_element_with_context(&norm, ctx.occurs_index))
+                            .find_element_with_context(&norm, ctx.occurs_index)
+                            .or_else(|| {
+                                if path.is_self_only() || (norm.steps().len() == 1 && norm.steps()[0].is_self()) {
+                                    ctx.builder.and_then(|b| b.last_child_element())
+                                } else {
+                                    None
+                                }
+                            })
                             .is_some_and(|elem| matches!(&elem.state, ElementState::Value(_)));
                         !has_simple_val
                     } else {
@@ -348,26 +354,31 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                         }
                     }
 
-                    let val_opt = if let Some(doc) = ctx.doc {
-                        doc.find_element_with_policy_checked(
-                            &norm,
-                            ctx.occurs_index,
-                            is_enclosing,
-                            ctx.unqualified_path_step_policy,
-                            ctx.in_scope_namespaces,
-                        )
+                    let val_opt = ctx
+                        .find_element_with_policy_checked(&norm, ctx.occurs_index, is_enclosing)
                         .ok()
                         .flatten()
-                        .or_else(|| doc.find_element_with_context(&norm, ctx.occurs_index))
+                        .or_else(|| ctx.find_element_with_context(&norm, ctx.occurs_index))
+                        .or_else(|| {
+                            if path.is_self_only() || (norm.steps().len() == 1 && norm.steps()[0].is_self()) {
+                                ctx.builder.and_then(|b| b.last_child_element())
+                            } else {
+                                None
+                            }
+                        })
                         .filter(|elem| {
                             matches!(&elem.state, ElementState::Value(_))
                                 || !elem.children.is_empty()
-                        })
-                    } else {
-                        None
-                    };
+                        });
 
                     if let Some(elem) = val_opt {
+                        if let Some((_, bit_len)) = elem.location {
+                            let res_len = match units.to_lowercase().as_str() {
+                                "bits" => bit_len as i64,
+                                _ => (bit_len.checked_div(8).unwrap_or(0)) as i64,
+                            };
+                            return Ok(DfdlValue::Long(res_len));
+                        }
                         if !elem.children.is_empty() {
                             if let Some(sch) = ctx.schema {
                                 if let Ok(bits) =
@@ -422,15 +433,13 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                 } else {
                     ctx.current_path.clone()
                 };
-                if let Some(doc) = ctx.doc {
-                    if let Some(elem) = doc.find_element_with_context(&norm, ctx.occurs_index) {
-                        if matches!(elem.state, ElementState::Nil) {
-                            return Ok(DfdlValue::Boolean(true));
-                        }
+                if let Some(elem) = ctx.find_element_with_context(&norm, ctx.occurs_index) {
+                    if matches!(elem.state, ElementState::Nil) {
+                        return Ok(DfdlValue::Boolean(true));
                     }
                 }
                 if let Some(ExprAst::Path(path)) = args.first() {
-                    if path.is_self_only() && ctx.doc.is_none() {
+                    if path.is_self_only() && ctx.doc.is_none() && ctx.builder.is_none() {
                         return Ok(DfdlValue::Boolean(true));
                     }
                 }

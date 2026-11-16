@@ -691,6 +691,22 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             _ => val_u64,
                         },
                     };
+                    if props.binary_decimal_virtual_point == 0 {
+                        if !props.decimal_signed {
+                            if bits <= 32 {
+                                return Ok(DfdlValue::UnsignedInt(ordered as u32));
+                            } else {
+                                return Ok(DfdlValue::UnsignedLong(ordered));
+                            }
+                        } else {
+                            let sval = sign_extend(ordered, bits);
+                            if bits <= 32 {
+                                return Ok(DfdlValue::Int(sval as i32));
+                            } else {
+                                return Ok(DfdlValue::Long(sval));
+                            }
+                        }
+                    }
                     let val_str = if props.decimal_signed {
                         alloc::format!("{}", sign_extend(ordered, bits))
                     } else {

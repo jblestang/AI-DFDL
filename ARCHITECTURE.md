@@ -22,10 +22,8 @@ graph TD
     end
 
     subgraph "Optional Adapters & Host Tools"
-        dfdl-std
-        dfdl-cli
         dfdl-tests
-        dfdl-fuzz
+        dfdl-dump
     end
 ```
 
@@ -34,10 +32,8 @@ graph TD
 - **`dfdl-core`**: Core domain types, typed diagnostics (`DFDLError`), panic-free utilities, transactional bit/byte I/O streams, DFDL Infoset model, compiled schema IR execution kernel, property resolution rules, and basic expression evaluation.
 - **`dfdl-xml`**: High-performance, streaming, panic-free XML parser operating under `#![no_std]` + `alloc`. Transforms raw byte streams into structured XML events with namespace resolution and precise source locations. Contains zero DFDL or XSD domain logic.
 - **`dfdl-schema`**: XSD and DFDL schema compiler. Consumes XML events from `dfdl-xml`, builds XSD component graphs, resolves property inheritance and scoping, compiles DFDL expression strings, and outputs immutable `CompiledSchema` IR objects for `dfdl-core`.
-- **`dfdl-std`**: Optional host library providing `std::io::Read`/`Write` adapters, filesystem schema resolvers, and standard error conversions.
-- **`dfdl-cli`**: Command-line tool for schema compilation, data parsing, unparsing, and diagnostics formatting.
 - **`dfdl-tests`**: Integration suite, specification test vectors, and conformance test runner.
-- **`dfdl-fuzz`**: Fuzzing targets for XML parsing, schema compilation, expression parsing, and binary decoding.
+- **`dfdl-dump`**: Command-line binary that compiles a DFDL schema file, parses a binary input file, and emits the resulting XML Infoset to standard output.
 
 ## 3. Core Architectural Constraints & Rules
 

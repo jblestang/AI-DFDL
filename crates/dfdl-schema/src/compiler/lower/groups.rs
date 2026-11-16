@@ -70,10 +70,7 @@ impl SchemaCompiler {
 
         if let Some(layer) = effective_props
             .get_property("layerTransform")
-            .or_else(|| effective_props.get_property("dfdlx:layerTransform"))
-            .or_else(|| effective_props.get_property("daf:layerTransform"))
             .or_else(|| effective_props.get_property("layer"))
-            .or_else(|| effective_props.get_property("dfdlx:layer"))
         {
             let clean_layer = layer.trim();
             if clean_layer.is_empty() {

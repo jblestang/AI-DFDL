@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::events::{InfosetEvent, InfosetEventSink, InfosetSource};
 use crate::infoset::state::ElementState;
+use crate::infoset::DfdlValue;
 use crate::limits::ResourceLimits;
 use crate::types::{InfosetPath, QName, StepTarget};
 use crate::util::try_push;
@@ -191,254 +192,369 @@ impl InfosetDocument {
         policy: crate::types::UnqualifiedPathStepPolicy,
         in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
     ) -> DFDLResult<Option<&'a InfosetElement>> {
-        let root = match self.root.as_ref() {
-            Some(r) => r,
-            None => return Ok(None),
+        find_element_in_tree(
+            self.root.as_ref(),
+            None,
+            path,
+            occurs_index,
+            is_self_ref,
+            policy,
+            in_scope_namespaces,
+        )
+    }
+}
+
+/// Traverses an element tree or in-progress builder stack to resolve an [`InfosetPath`].
+///
+/// If `open_stack` is provided, elements currently open on the stack are treated as active
+/// children of their parent stack elements without needing to clone or reconstruct the tree.
+pub(crate) fn find_element_in_tree<'a>(
+    root: Option<&'a InfosetElement>,
+    open_stack: Option<&'a [InfosetElement]>,
+    path: &InfosetPath,
+    occurs_index: usize,
+    is_self_ref: bool,
+    policy: crate::types::UnqualifiedPathStepPolicy,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+) -> DFDLResult<Option<&'a InfosetElement>> {
+    let root = match root {
+        Some(r) => r,
+        None => return Ok(None),
+    };
+    let steps = path.steps();
+    if steps.is_empty() {
+        return Ok(Some(root));
+    }
+
+    let mut stack: Vec<&'a InfosetElement> = Vec::new();
+    let _ = try_push(&mut stack, root);
+
+    let clean_root_name = root
+        .name
+        .local_name
+        .split(':')
+        .next_back()
+        .unwrap_or(&root.name.local_name);
+
+    let mut idx: usize = 0;
+    if path.is_absolute() {
+        if let Some(first_step) = steps.first() {
+            if first_step.local_name() == clean_root_name {
+                idx = 1;
+            }
+        }
+    }
+
+    while idx < steps.len() {
+        let step = match steps.get(idx) {
+            Some(s) => s,
+            None => break,
         };
-        let steps = path.steps();
-        if steps.is_empty() {
-            return Ok(Some(root));
+
+        if step.is_self() {
+            idx = idx.saturating_add(1);
+            continue;
         }
 
-        let mut stack: Vec<&'a InfosetElement> = Vec::new();
-        let _ = try_push(&mut stack, root);
-
-        let clean_root_name = root
-            .name
-            .local_name
-            .split(':')
-            .next_back()
-            .unwrap_or(&root.name.local_name);
-
-        let mut idx: usize = 0;
-        if path.is_absolute() {
-            if let Some(first_step) = steps.first() {
-                if first_step.local_name() == clean_root_name {
-                    idx = 1;
-                }
+        if step.is_parent() {
+            if stack.len() > 1 {
+                let _ = stack.pop();
             }
+            idx = idx.saturating_add(1);
+            continue;
         }
 
-        while idx < steps.len() {
-            let step = match steps.get(idx) {
-                Some(s) => s,
-                None => break,
-            };
+        let curr = match stack.last() {
+            Some(c) => *c,
+            None => break,
+        };
 
-            if step.is_self() {
-                idx = idx.saturating_add(1);
-                continue;
-            }
+        let default_ns = in_scope_namespaces
+            .iter()
+            .find(|(p, _)| p.is_empty())
+            .map(|(_, u)| u.as_str());
 
-            if step.is_parent() {
-                if stack.len() > 1 {
-                    let _ = stack.pop();
+        let mut matches = Vec::new();
+        let clean_step = step.local_name();
+
+        let active_child = if let Some(open) = open_stack {
+            open.iter().position(|e| core::ptr::eq(e, curr)).and_then(|pos| {
+                open.get(pos.saturating_add(1))
+            })
+        } else {
+            None
+        };
+
+        let child_elements = curr
+            .children
+            .iter()
+            .filter_map(|node| match node {
+                InfosetNode::Element(ref elem) => Some(elem),
+            })
+            .chain(active_child);
+
+        for elem in child_elements.clone() {
+            let clean_elem = elem
+                .name
+                .local_name
+                .split(':')
+                .next_back()
+                .unwrap_or(&elem.name.local_name);
+
+            match &step.target {
+                StepTarget::Wildcard => {
+                    let _ = try_push(&mut matches, elem);
                 }
-                idx = idx.saturating_add(1);
-                continue;
-            }
-
-            let curr = match stack.last() {
-                Some(c) => *c,
-                None => break,
-            };
-
-            let default_ns = in_scope_namespaces
-                .iter()
-                .find(|(p, _)| p.is_empty())
-                .map(|(_, u)| u.as_str());
-
-            let mut matches = Vec::new();
-            let clean_step = step.local_name();
-
-            for child in &curr.children {
-                match child {
-                    InfosetNode::Element(ref elem) => {
-                        let clean_elem = elem
-                            .name
-                            .local_name
-                            .split(':')
-                            .next_back()
-                            .unwrap_or(&elem.name.local_name);
-
-                        match &step.target {
-                            StepTarget::Wildcard => {
+                StepTarget::Clark { uri, local, .. } => {
+                    if clean_elem == local.as_str() {
+                        if elem.name.namespace.as_deref() == Some(uri.as_str()) {
+                            let _ = try_push(&mut matches, elem);
+                        } else if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
+                            let has_qualified_match = child_elements.clone().any(|e| {
+                                let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
+                                c_name == local.as_str() && e.name.namespace.as_deref() == Some(uri.as_str())
+                            });
+                            if !has_qualified_match {
                                 let _ = try_push(&mut matches, elem);
                             }
-                            StepTarget::Clark { uri, local, .. } => {
-                                if clean_elem == local.as_str()
-                                    && elem.name.namespace.as_deref() == Some(uri.as_str())
-                                {
+                        }
+                    }
+                }
+                StepTarget::Prefixed { prefix, local, .. } => {
+                    if clean_elem == local.as_str() {
+                        let resolved_uri = in_scope_namespaces
+                            .iter()
+                            .find(|(p, _)| p == prefix)
+                            .map(|(_, u)| u.as_str());
+
+                        if elem.name.namespace.is_some() || elem.name.prefix.is_some() {
+                            if let Some(uri) = resolved_uri {
+                                if elem.name.namespace.as_deref() == Some(uri) {
+                                    let _ = try_push(&mut matches, elem);
+                                }
+                            } else if elem.name.prefix.as_deref() == Some(prefix.as_str()) {
+                                let _ = try_push(&mut matches, elem);
+                            }
+                        } else {
+                            let has_qualified_match = if let Some(uri) = resolved_uri {
+                                child_elements.clone().any(|e| {
+                                    let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
+                                    c_name == local.as_str() && e.name.namespace.as_deref() == Some(uri)
+                                })
+                            } else {
+                                false
+                            };
+                            if !has_qualified_match {
+                                let _ = try_push(&mut matches, elem);
+                            }
+                        }
+                    }
+                }
+                StepTarget::Unprefixed(unpref_name) => {
+                    if clean_elem == unpref_name.as_str() {
+                        match policy {
+                            crate::types::UnqualifiedPathStepPolicy::NoNamespace => {
+                                if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
                                     let _ = try_push(&mut matches, elem);
                                 }
                             }
-                            StepTarget::Prefixed { prefix, local, .. } => {
-                                if clean_elem == local.as_str()
-                                    && (elem.name.namespace.is_some() || elem.name.prefix.is_some())
-                                {
-                                    if let Some((_, uri)) = in_scope_namespaces.iter().find(|(p, _)| p == prefix) {
-                                        if elem.name.namespace.as_deref() == Some(uri.as_str()) {
+                            crate::types::UnqualifiedPathStepPolicy::DefaultNamespace => {
+                                if let Some(def_uri) = default_ns {
+                                    if elem.name.namespace.as_deref() == Some(def_uri) {
+                                        let _ = try_push(&mut matches, elem);
+                                    }
+                                } else if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
+                                    let _ = try_push(&mut matches, elem);
+                                }
+                            }
+                            crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace => {
+                                if let Some(def_uri) = default_ns {
+                                    let has_default_ns_child = child_elements.clone().any(|e| {
+                                        let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
+                                        c_name == unpref_name.as_str() && e.name.namespace.as_deref() == Some(def_uri)
+                                    });
+                                    if has_default_ns_child {
+                                        if elem.name.namespace.as_deref() == Some(def_uri) {
                                             let _ = try_push(&mut matches, elem);
                                         }
-                                    } else if elem.name.prefix.as_deref() == Some(prefix.as_str()) {
+                                    } else {
+                                        let has_no_ns_child = child_elements.clone().any(|e| {
+                                            let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
+                                            c_name == unpref_name.as_str() && e.name.namespace.is_none() && e.name.prefix.is_none()
+                                        });
+                                        if has_no_ns_child {
+                                            if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
+                                                let _ = try_push(&mut matches, elem);
+                                            }
+                                        } else {
+                                            let _ = try_push(&mut matches, elem);
+                                        }
+                                    }
+                                } else {
+                                    let has_no_ns_child = child_elements.clone().any(|e| {
+                                        let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
+                                        c_name == unpref_name.as_str() && e.name.namespace.is_none() && e.name.prefix.is_none()
+                                    });
+                                    if has_no_ns_child {
+                                        if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
+                                            let _ = try_push(&mut matches, elem);
+                                        }
+                                    } else {
                                         let _ = try_push(&mut matches, elem);
                                     }
                                 }
                             }
-                            StepTarget::Unprefixed(unpref_name) => {
-                                if clean_elem == unpref_name.as_str() {
-                                    // Unqualified path step: apply UnqualifiedPathStepPolicy
-                                    match policy {
-                                        crate::types::UnqualifiedPathStepPolicy::NoNamespace => {
-                                            if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                                                let _ = try_push(&mut matches, elem);
-                                            }
-                                        }
-                                        crate::types::UnqualifiedPathStepPolicy::DefaultNamespace => {
-                                            if let Some(def_uri) = default_ns {
-                                                if elem.name.namespace.as_deref() == Some(def_uri) {
-                                                    let _ = try_push(&mut matches, elem);
-                                                }
-                                            } else if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                                                let _ = try_push(&mut matches, elem);
-                                            }
-                                        }
-                                        crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace => {
-                                            if let Some(def_uri) = default_ns {
-                                                let has_default_ns_child = curr.children.iter().any(|c| match c {
-                                                    InfosetNode::Element(e) => {
-                                                        let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
-                                                        c_name == unpref_name.as_str() && e.name.namespace.as_deref() == Some(def_uri)
-                                                    }
-                                                });
-                                                if has_default_ns_child {
-                                                    if elem.name.namespace.as_deref() == Some(def_uri) {
-                                                        let _ = try_push(&mut matches, elem);
-                                                    }
-                                                } else {
-                                                    let has_no_ns_child = curr.children.iter().any(|c| match c {
-                                                        InfosetNode::Element(e) => {
-                                                            let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
-                                                            c_name == unpref_name.as_str() && e.name.namespace.is_none() && e.name.prefix.is_none()
-                                                        }
-                                                    });
-                                                    if has_no_ns_child {
-                                                        if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                                                            let _ = try_push(&mut matches, elem);
-                                                        }
-                                                    } else {
-                                                        let _ = try_push(&mut matches, elem);
-                                                    }
-                                                }
-                                            } else {
-                                                let has_no_ns_child = curr.children.iter().any(|c| match c {
-                                                    InfosetNode::Element(e) => {
-                                                        let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
-                                                        c_name == unpref_name.as_str() && e.name.namespace.is_none() && e.name.prefix.is_none()
-                                                    }
-                                                });
-                                                if has_no_ns_child {
-                                                    if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                                                        let _ = try_push(&mut matches, elem);
-                                                    }
-                                                } else {
-                                                    let _ = try_push(&mut matches, elem);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            StepTarget::SelfNode | StepTarget::ParentNode => {}
                         }
                     }
                 }
+                StepTarget::SelfNode | StepTarget::ParentNode => {}
             }
-            if matches.is_empty() {
-                if stack.len() == 1 && clean_step == clean_root_name {
-                    idx = idx.saturating_add(1);
-                    continue;
-                }
-                return Ok(None);
-            }
-            let is_last_step = idx == steps.len().saturating_sub(1);
-            let mut explicit_index = None;
-            if let Some(idx_usize) = step.index_predicate {
-                if idx_usize == 0 || idx_usize > matches.len() {
-                    let msg = alloc::format!(
-                        "Schema Definition Error: expression evaluation error: Value {} is out of range with length {}",
-                        idx_usize,
-                        matches.len()
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                explicit_index = Some(idx_usize);
-            } else if let Some(ref pred_str) = step.predicate_expr {
-                let trimmed = pred_str.trim();
-                if let Ok(idx_i64) = trimmed.parse::<i64>() {
-                    if idx_i64 <= 0 || (idx_i64 as usize) > matches.len() {
-                        let msg = alloc::format!(
-                            "Schema Definition Error: expression evaluation error: Value {} is out of range with length {}",
-                            idx_i64,
-                            matches.len()
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                    }
-                    explicit_index = Some(idx_i64 as usize);
-                }
-            }
+        }
 
-            let is_self_instance = is_self_ref && is_last_step && occurs_index > 0;
-            if matches.len() > 1 && explicit_index.is_none() && !is_self_instance {
-                let qname_desc = if let Some(first_match) = matches.first() {
-                    if let Some(ref ns) = first_match.name.namespace {
-                        if let Some(ref pfx) = first_match.name.prefix {
-                            alloc::format!("{}:{{{}}}{}", pfx, ns.as_str(), clean_step)
-                        } else if let Some(pfx) = step.prefix() {
-                            alloc::format!("{}:{{{}}}{}", pfx, ns.as_str(), clean_step)
-                        } else {
-                            alloc::format!("{{{}}}{}", ns.as_str(), clean_step)
-                        }
-                    } else {
-                        alloc::string::ToString::to_string(clean_step)
-                    }
-                } else {
-                    alloc::string::ToString::to_string(clean_step)
-                };
+        if matches.is_empty() {
+            if stack.len() == 1 && clean_step == clean_root_name {
+                idx = idx.saturating_add(1);
+                continue;
+            }
+            return Ok(None);
+        }
+        let is_last_step = idx == steps.len().saturating_sub(1);
+        let mut explicit_index = None;
+        if let Some(idx_usize) = step.index_predicate {
+            if idx_usize == 0 || idx_usize > matches.len() {
                 let msg = alloc::format!(
-                    "Schema Definition Error: query-style path expression: Path step '{}' ('{}') ambiguous: matched {} elements but has no index predicate",
-                    qname_desc,
-                    clean_step,
+                    "Schema Definition Error: expression evaluation error: Value {} is out of range with length {}",
+                    idx_usize,
                     matches.len()
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
-
-            let chosen_elem = if let Some(exp_idx) = explicit_index {
-                if exp_idx > 0 && exp_idx <= matches.len() {
-                    matches.get(exp_idx.saturating_sub(1)).copied().unwrap_or(curr)
-                } else {
-                    return Ok(None);
+            explicit_index = Some(idx_usize);
+        } else if let Some(ref pred_str) = step.predicate_expr {
+            let trimmed = pred_str.trim();
+            if let Ok(idx_i64) = trimmed.parse::<i64>() {
+                if idx_i64 <= 0 || (idx_i64 as usize) > matches.len() {
+                    let msg = alloc::format!(
+                        "Schema Definition Error: expression evaluation error: Value {} is out of range with length {}",
+                        idx_i64,
+                        matches.len()
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-            } else if is_last_step {
-                if occurs_index > 0 && occurs_index <= matches.len() {
-                    matches.get(occurs_index.saturating_sub(1)).copied().unwrap_or(curr)
-                } else {
-                    matches.first().copied().unwrap_or(curr)
-                }
-            } else {
-                matches.last().copied().unwrap_or(curr)
-            };
-            let _ = try_push(&mut stack, chosen_elem);
-            idx = idx.saturating_add(1);
+                explicit_index = Some(idx_i64 as usize);
+            }
         }
 
-        Ok(stack.pop())
+        let is_self_instance = is_self_ref && is_last_step && occurs_index > 0;
+        if matches.len() > 1 && explicit_index.is_none() && !is_self_instance {
+            let qname_desc = if let Some(first_match) = matches.first() {
+                if let Some(ref ns) = first_match.name.namespace {
+                    if let Some(ref pfx) = first_match.name.prefix {
+                        alloc::format!("{}:{{{}}}{}", pfx, ns.as_str(), clean_step)
+                    } else if let Some(pfx) = step.prefix() {
+                        alloc::format!("{}:{{{}}}{}", pfx, ns.as_str(), clean_step)
+                    } else {
+                        alloc::format!("{{{}}}{}", ns.as_str(), clean_step)
+                    }
+                } else {
+                    alloc::string::ToString::to_string(clean_step)
+                }
+            } else {
+                alloc::string::ToString::to_string(clean_step)
+            };
+            let msg = alloc::format!(
+                "Schema Definition Error: query-style path expression: Path step '{}' ('{}') ambiguous: matched {} elements but has no index predicate",
+                qname_desc,
+                clean_step,
+                matches.len()
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+
+        let chosen_elem = if let Some(exp_idx) = explicit_index {
+            if exp_idx > 0 && exp_idx <= matches.len() {
+                matches.get(exp_idx.saturating_sub(1)).copied().unwrap_or(curr)
+            } else {
+                return Ok(None);
+            }
+        } else if is_last_step {
+            if occurs_index > 0 && occurs_index <= matches.len() {
+                matches.get(occurs_index.saturating_sub(1)).copied().unwrap_or(curr)
+            } else {
+                matches.first().copied().unwrap_or(curr)
+            }
+        } else {
+            matches.last().copied().unwrap_or(curr)
+        };
+        let _ = try_push(&mut stack, chosen_elem);
+        idx = idx.saturating_add(1);
+    }
+
+    Ok(stack.pop())
+}
+
+impl InfosetDocument {
+
+    /// Checks recursively whether this element or any of its descendants has `is_hidden == true`.
+    #[must_use]
+    pub fn has_hidden_elements(elem: &InfosetElement) -> bool {
+        if elem.is_hidden {
+            return true;
+        }
+        elem.children.iter().any(|child| match child {
+            InfosetNode::Element(ref sub) => Self::has_hidden_elements(sub),
+        })
+    }
+
+    /// Strips all elements marked as hidden in-place, without allocating a new tree when none are hidden,
+    /// or using `retain_mut` to avoid cloning unmodified subtrees.
+    pub fn strip_hidden_in_place(&mut self) {
+        if let Some(ref root) = self.root {
+            if !Self::has_hidden_elements(root) {
+                return;
+            }
+        }
+        if let Some(mut root) = self.root.take() {
+            if root.is_hidden {
+                self.root = None;
+                self.total_nodes = 0;
+            } else {
+                Self::strip_hidden_from_elem_in_place(&mut root);
+                let count = Self::count_nodes_in_elem(&root);
+                self.root = Some(root);
+                self.total_nodes = count;
+            }
+        }
+    }
+
+    fn strip_hidden_from_elem_in_place(elem: &mut InfosetElement) {
+        elem.children.retain_mut(|child| match child {
+            InfosetNode::Element(ref mut sub) => {
+                if sub.is_hidden {
+                    false
+                } else {
+                    Self::strip_hidden_from_elem_in_place(sub);
+                    true
+                }
+            }
+        });
+    }
+
+    /// Consumes `self` and strips all hidden elements in-place (§14.2).
+    #[must_use]
+    pub fn into_stripped_hidden(mut self) -> Self {
+        self.strip_hidden_in_place();
+        self
     }
 
     /// Produces a public [`InfosetDocument`] by stripping all elements marked as hidden (§14.2).
     #[must_use]
     pub fn strip_hidden(&self) -> Self {
+        if let Some(ref root) = self.root {
+            if !Self::has_hidden_elements(root) {
+                return self.clone();
+            }
+        }
         let root = self.root.as_ref().and_then(Self::strip_hidden_from_elem);
         let count = root.as_ref().map_or(0, Self::count_nodes_in_elem);
         Self {
@@ -562,6 +678,63 @@ impl InfosetBuilder {
             }
         }
         None
+    }
+
+    /// Resolves an element in the builder's in-progress Infoset respecting policy and namespaces.
+    ///
+    /// This performs zero allocations and zero copies, directly navigating the builder's
+    /// element stack and parsed children.
+    pub fn find_element_with_policy_checked<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+        policy: crate::types::UnqualifiedPathStepPolicy,
+        in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    ) -> DFDLResult<Option<&'a InfosetElement>> {
+        find_element_in_tree(
+            self.doc.root.as_ref().or_else(|| self.stack.first()),
+            Some(&self.stack),
+            path,
+            occurs_index,
+            is_self_ref,
+            policy,
+            in_scope_namespaces,
+        )
+    }
+
+    /// Resolves an element in the builder's in-progress Infoset.
+    #[inline]
+    #[must_use]
+    pub fn find_element<'a>(&'a self, path: &InfosetPath) -> Option<&'a InfosetElement> {
+        self.find_element_with_policy_checked(
+            path,
+            0,
+            false,
+            crate::types::UnqualifiedPathStepPolicy::default(),
+            &[],
+        )
+        .ok()
+        .flatten()
+    }
+
+    /// Resolves an element with array index context.
+    #[inline]
+    #[must_use]
+    pub fn find_element_with_context<'a>(
+        &'a self,
+        path: &InfosetPath,
+        occurs_index: usize,
+    ) -> Option<&'a InfosetElement> {
+        self.find_element_with_policy_checked(
+            path,
+            occurs_index,
+            false,
+            crate::types::UnqualifiedPathStepPolicy::default(),
+            &[],
+        )
+        .ok()
+        .flatten()
     }
 
     /// Returns active [`InfosetDocument`] representation, incorporating active element stack.
@@ -821,6 +994,84 @@ impl InfosetBuilder {
             root.location = Some((start_bit, bit_length));
         }
     }
+
+    /// Directly appends a simple value element with its bit location, avoiding event wrapping and secondary lookups.
+    #[inline]
+    pub fn push_simple_value_with_location(
+        &mut self,
+        name: crate::types::QName,
+        value: DfdlValue,
+        is_hidden: bool,
+        location: Option<(usize, usize)>,
+    ) -> DFDLResult<()> {
+        let mut elem =
+            InfosetElement::simple(name, ElementState::Value(value)).with_hidden(is_hidden);
+        elem.location = location;
+        if let Some(parent) = self.stack.last_mut() {
+            parent.try_add_child(InfosetNode::Element(elem))
+        } else {
+            self.doc.total_nodes = 1;
+            self.doc.root = Some(elem);
+            Ok(())
+        }
+    }
+
+    /// Looks up a sibling element by local name in the current active parent's children.
+    ///
+    /// If exactly one child matches `target_name`, returns `Some(&InfosetElement)`.
+    /// If zero or multiple children match (e.g. array occurrences), returns `None`
+    /// to fall back to general path navigation.
+    pub fn find_sibling_element<'a>(&'a self, target_name: &str) -> Option<&'a InfosetElement> {
+        let clean_target = target_name.split(':').next_back().unwrap_or(target_name);
+        if let Some(parent) = self.stack.last() {
+            let mut found: Option<&'a InfosetElement> = None;
+            let mut count: usize = 0;
+            for node in &parent.children {
+                let InfosetNode::Element(ref elem) = node;
+                let clean_elem = elem
+                    .name
+                    .local_name
+                    .split(':')
+                    .next_back()
+                    .unwrap_or(&elem.name.local_name);
+                if clean_elem == clean_target {
+                    if found.is_none() {
+                        found = Some(elem);
+                    }
+                    count = count.saturating_add(1);
+                }
+            }
+            if count == 1 {
+                return found;
+            }
+        } else if let Some(ref root) = self.doc.root {
+            let clean_root = root
+                .name
+                .local_name
+                .split(':')
+                .next_back()
+                .unwrap_or(&root.name.local_name);
+            if clean_root == clean_target {
+                return Some(root);
+            }
+        }
+        None
+    }
+
+    /// Returns the most recently parsed child element of the active parent (or root if stack is empty).
+    pub fn last_child_element<'a>(&'a self) -> Option<&'a InfosetElement> {
+        if let Some(parent) = self.stack.last() {
+            for node in parent.children.iter().rev() {
+                let InfosetNode::Element(ref elem) = node;
+                return Some(elem);
+            }
+            None
+        } else if let Some(ref root) = self.doc.root {
+            Some(root)
+        } else {
+            None
+        }
+    }
 }
 
 impl InfosetEventSink for InfosetBuilder {
@@ -1027,6 +1278,16 @@ mod tests {
         let path_dotdot = InfosetPath::parse("/../root/table/_x");
         let found_dotdot = active_doc.find_element(&path_dotdot);
         assert!(found_dotdot.is_some());
+
+        // Zero-copy builder element resolution directly against in-progress stack (no active_doc clone)
+        let found_builder = builder.find_element(&path);
+        assert!(found_builder.is_some());
+        assert_eq!(
+            found_builder.unwrap().state,
+            crate::infoset::state::ElementState::Value(DfdlValue::Int(100))
+        );
+        assert!(builder.find_element(&path_dot).is_some());
+        assert!(builder.find_element(&path_dotdot).is_some());
     }
 
     #[test]
@@ -1461,5 +1722,120 @@ mod tests {
         // 13. PreferDefaultNamespace without default uri fallback when child has namespace (lines 332-334)
         let found_other_no_def = doc_other.find_element_with_policy_checked(&p_item, 0, false, crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace, &[]).unwrap();
         assert!(found_other_no_def.is_some());
+    }
+
+    /// Verifies that prefixed and Clark-notation path steps fall back to matching
+    /// unqualified local elements when no qualified element matches, supporting schemas
+    /// where elementFormDefault is unqualified but XPath expressions use a namespace prefix.
+    #[test]
+    fn test_prefixed_and_clark_fallback_to_unqualified_element() {
+        let mut doc = InfosetDocument::new();
+        let mut root = InfosetElement::complex(QName::local("root"));
+
+        // Unqualified child element (no namespace, no prefix)
+        let unqual_child = InfosetElement::simple(
+            QName::local("field"),
+            ElementState::Value(DfdlValue::Int(100)),
+        );
+        root.try_add_child(InfosetNode::Element(unqual_child)).unwrap();
+        doc.root = Some(root);
+
+        let in_scope_ns = [("ms".into(), "urn:nato:stanag".into())];
+
+        // 1. Prefixed step ms:field resolves to unqualified element when no qualified child exists
+        let p_prefixed = InfosetPath::from_parts(alloc::vec!["root".into(), "ms:field".into()], true);
+        let found_pfx = doc
+            .find_element_with_policy_checked(
+                &p_prefixed,
+                0,
+                false,
+                crate::types::UnqualifiedPathStepPolicy::NoNamespace,
+                &in_scope_ns,
+            )
+            .unwrap();
+        assert!(found_pfx.is_some());
+        assert_eq!(found_pfx.unwrap().name.local_name, "field");
+
+        // 2. Clark notation step {urn:nato:stanag}field resolves to unqualified element
+        let p_clark = InfosetPath::from_parts(
+            alloc::vec!["root".into(), "{urn:nato:stanag}field".into()],
+            true,
+        );
+        let found_clark = doc
+            .find_element_with_policy_checked(
+                &p_clark,
+                0,
+                false,
+                crate::types::UnqualifiedPathStepPolicy::NoNamespace,
+                &in_scope_ns,
+            )
+            .unwrap();
+        assert!(found_clark.is_some());
+        assert_eq!(found_clark.unwrap().name.local_name, "field");
+
+        // 3. When a qualified child exists, the qualified child is matched instead of the unqualified one
+        let mut doc_both = InfosetDocument::new();
+        let mut root_both = InfosetElement::complex(QName::local("root"));
+        let unqual = InfosetElement::simple(
+            QName::local("field"),
+            ElementState::Value(DfdlValue::Int(1)),
+        );
+        let qual = InfosetElement::simple(
+            QName::with_namespace("urn:nato:stanag", "field", Some("ms")),
+            ElementState::Value(DfdlValue::Int(2)),
+        );
+        root_both.try_add_child(InfosetNode::Element(unqual)).unwrap();
+        root_both.try_add_child(InfosetNode::Element(qual)).unwrap();
+        doc_both.root = Some(root_both);
+
+        let found_qual = doc_both
+            .find_element_with_policy_checked(
+                &p_prefixed,
+                0,
+                false,
+                crate::types::UnqualifiedPathStepPolicy::NoNamespace,
+                &in_scope_ns,
+            )
+            .unwrap();
+        assert!(found_qual.is_some());
+        assert_eq!(found_qual.unwrap().name.namespace.as_deref(), Some("urn:nato:stanag"));
+    }
+
+    #[test]
+    fn test_strip_hidden_in_place_and_into_stripped_hidden() {
+        // Document with no hidden elements: has_hidden_elements returns false, into_stripped_hidden is a fast no-op
+        let mut root_clean = InfosetElement::complex(QName::local("Root"));
+        root_clean.try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("Field1"),
+            ElementState::Value(DfdlValue::Int(42)),
+        ))).unwrap();
+        let doc_clean = InfosetDocument::with_root(root_clean);
+        assert!(!InfosetDocument::has_hidden_elements(doc_clean.root.as_ref().unwrap()));
+
+        let stripped_clean = doc_clean.clone().into_stripped_hidden();
+        assert_eq!(stripped_clean.total_nodes, 2);
+        assert_eq!(stripped_clean.root.as_ref().unwrap().children.len(), 1);
+
+        // Document with hidden elements
+        let mut root_hidden = InfosetElement::complex(QName::local("Frame"));
+        root_hidden.try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("PublicField"),
+            ElementState::Value(DfdlValue::Int(10)),
+        ))).unwrap();
+        root_hidden.try_add_child(InfosetNode::Element(
+            InfosetElement::simple(
+                QName::local("HiddenPad"),
+                ElementState::Value(DfdlValue::Int(99)),
+            ).with_hidden(true)
+        )).unwrap();
+        let doc_hidden = InfosetDocument::with_root(root_hidden);
+        assert!(InfosetDocument::has_hidden_elements(doc_hidden.root.as_ref().unwrap()));
+
+        let stripped_doc = doc_hidden.into_stripped_hidden();
+        assert_eq!(stripped_doc.total_nodes, 2); // Frame + PublicField
+        assert_eq!(stripped_doc.root.as_ref().unwrap().children.len(), 1);
+        match &stripped_doc.root.as_ref().unwrap().children[0] {
+            InfosetNode::Element(ref e) => assert_eq!(e.name.local_name, "PublicField"),
+        }
     }
 }

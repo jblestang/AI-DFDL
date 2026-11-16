@@ -156,6 +156,35 @@ impl VariableMap {
         map
     }
 
+    /// Creates a pristine, isolated copy of this variable map with all variables
+    /// reset to their initial defined or undefined state, free of runtime read or set markers.
+    #[must_use]
+    pub fn fresh_copy(&self) -> Self {
+        let mut vars = Vec::with_capacity(self.variables.len());
+        for v in &self.variables {
+            let (init_val, init_state) = if let Some(ref d) = v.default_value {
+                (Some(d.clone()), VariableState::Defined)
+            } else {
+                (None, VariableState::Undefined)
+            };
+            vars.push(DfdlVariable {
+                name: v.name.clone(),
+                var_type: v.var_type,
+                default_value: v.default_value.clone(),
+                current_value: init_val.clone(),
+                direction: v.direction,
+                state: Cell::new(init_state),
+                instance_stack: alloc::vec![(init_val, Cell::new(init_state))],
+                primitive_default: v.primitive_default.clone(),
+            });
+        }
+        Self {
+            variables: vars,
+            escalate_warnings: self.escalate_warnings,
+            undo_log: core::cell::RefCell::new(Vec::new()),
+        }
+    }
+
     /// Returns a lightweight checkpoint representing the current mutation position.
     ///
     /// This is an allocation-free O(1) operation returning the current undo log length.
@@ -303,6 +332,20 @@ impl VariableMap {
             let state = var.state.get();
             match state {
                 VariableState::Read => {
+                    if !is_parsing {
+                        self.undo_log.borrow_mut().push(VariableUndo::SetValue {
+                            var_idx,
+                            prev_val: var.current_value.clone(),
+                            prev_state: state,
+                        });
+                        var.current_value = Some(value.clone());
+                        var.state.set(VariableState::Set);
+                        if let Some((top_val, top_state)) = var.instance_stack.last_mut() {
+                            *top_val = Some(value);
+                            top_state.set(VariableState::Set);
+                        }
+                        return Ok(());
+                    }
                     let msg = format!(
                         "Schema Definition Error: Cannot set variable '{}' after reading the default value (or after it has been read). State was: VariableRead",
                         local
@@ -571,15 +614,15 @@ impl VariableMap {
                     Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
                 }
                 VariableState::Defined | VariableState::ReadDefault | VariableState::Set => {
-                    self.undo_log.borrow_mut().push(VariableUndo::StateChange {
-                        var_idx,
-                        prev_state: state,
-                    });
-                    var.state.set(VariableState::Read);
-                    if let Some((_, top_state)) = var.instance_stack.last() {
-                        top_state.set(VariableState::Read);
-                    }
                     if let Some(val) = var.current_value.as_ref().or(var.default_value.as_ref()) {
+                        self.undo_log.borrow_mut().push(VariableUndo::StateChange {
+                            var_idx,
+                            prev_state: state,
+                        });
+                        var.state.set(VariableState::Read);
+                        if let Some((_, top_state)) = var.instance_stack.last() {
+                            top_state.set(VariableState::Read);
+                        }
                         return Ok(val.clone());
                     }
                     let msg = format!(

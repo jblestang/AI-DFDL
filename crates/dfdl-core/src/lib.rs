@@ -24,8 +24,8 @@ pub use error::{DFDLError, DFDLErrorKind, DFDLResult, ErrorMessage};
 pub use kernel::{ParserEngine, UnparserEngine};
 pub use limits::{ResourceLimits, WorkBudget};
 pub use spec::{ConformanceLevel, FeatureProfile, SpecBaseline, DFDL_1_0_BASELINE};
-pub use types::{BitOffset, ByteOffset, InfosetPath, Namespace, QName, SourceLocation, SymbolId};
+pub use types::{BitOffset, ByteOffset, InfosetPath, Namespace, QName, QNameInner, SourceLocation, SymbolId};
 pub use util::{
-    checked_add_usize, checked_div_usize, checked_mul_usize, get_checked, get_slice_checked,
-    try_extend_from_slice, try_push,
+    checked_add_usize, checked_div_usize, checked_mul_usize, format_i64_stack, format_u64_stack,
+    get_checked, get_slice_checked, try_extend_from_slice, try_push,
 };

@@ -3,14 +3,13 @@ name = "dfdl-example"
 version = "0.1.0"
 edition = "2021"
 authors = ["DFDL Engine Developers"]
-description = "DFDL examples and Eurocontrol ASTERIX parsing, validation, XML dump, and VM decoding"
+description = "DFDL examples and Eurocontrol ASTERIX parsing, validation, and XML dump"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
 dfdl-core = { path = "../dfdl-core", features = ["std"] }
 dfdl-schema = { path = "../dfdl-schema" }
 dfdl-xml = { path = "../dfdl-xml" }
-dfdl-vm = { path = "../dfdl-vm" }
 
 [dev-dependencies]
 dfdl-benchmark = { path = "../dfdl-benchmark" }
@@ -24,12 +23,12 @@ name = "dump_xml"
 path = "examples/dump_xml.rs"
 
 [[example]]
-name = "vm_decode"
-path = "examples/vm_decode.rs"
-
-[[example]]
 name = "stanag5602_simple"
 path = "examples/stanag5602_simple.rs"
+
+[[example]]
+name = "adexp_parse"
+path = "examples/adexp_parse.rs"
 
 [lints]
 workspace = true

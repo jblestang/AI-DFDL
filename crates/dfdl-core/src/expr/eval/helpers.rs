@@ -22,6 +22,21 @@ pub(crate) fn value_to_i64(val: &DfdlValue) -> i64 {
     }
 }
 
+pub(crate) fn value_to_i128(val: &DfdlValue) -> Option<i128> {
+    match val {
+        DfdlValue::Int(n) => Some(*n as i128),
+        DfdlValue::Long(n) => Some(*n as i128),
+        DfdlValue::Short(n) => Some(*n as i128),
+        DfdlValue::Byte(n) => Some(*n as i128),
+        DfdlValue::UnsignedLong(n) => Some(*n as i128),
+        DfdlValue::UnsignedInt(n) => Some(*n as i128),
+        DfdlValue::UnsignedShort(n) => Some(*n as i128),
+        DfdlValue::UnsignedByte(n) => Some(*n as i128),
+        DfdlValue::Decimal(s) => s.trim().parse::<i128>().ok(),
+        _ => None,
+    }
+}
+
 pub(crate) fn validate_bitwise_operand(val: &DfdlValue, fn_name: &str) -> DFDLResult<(u64, bool)> {
     match val {
         DfdlValue::Long(n) => Ok((*n as u64, true)),

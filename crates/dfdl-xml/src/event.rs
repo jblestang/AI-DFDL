@@ -57,11 +57,11 @@ impl<'a> QNameRef<'a> {
             Some(ns) => QName::with_namespace(ns, self.local_name, self.prefix),
             None => {
                 if let Some(pref) = self.prefix {
-                    QName {
-                        namespace: None,
-                        local_name: alloc::string::String::from(self.local_name),
-                        prefix: Some(alloc::string::String::from(pref)),
-                    }
+                    QName::new(
+                        alloc::string::String::from(self.local_name),
+                        Some(alloc::string::String::from(pref)),
+                        None,
+                    )
                 } else {
                     QName::local(self.local_name)
                 }

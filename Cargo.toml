@@ -4,16 +4,12 @@ members = [
     "crates/dfdl-core",
     "crates/dfdl-xml",
     "crates/dfdl-schema",
-    "crates/dfdl-std",
-    "crates/dfdl-cli",
     "crates/dfdl-tests",
-    "crates/dfdl-fuzz",
     "crates/dfdl-benchmark",
-    "crates/dfdl-vm",
     "crates/dfdl-example",
-    "crates/dfdl-wireshark",
-    "crates/dfdl-codegen",
     "crates/dfdl-payload-generator",
+    "crates/dfdl-dump",
+    "crates/dfdl-jit",
 ]
 
 [workspace.lints.rust]

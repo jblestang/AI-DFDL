@@ -346,8 +346,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         elem_name: Option<&str>,
         namespaces: Option<&[(alloc::string::String, alloc::string::String)]>,
     ) -> DFDLResult<String> {
-        let (active_doc, current_path);
-        let (doc_ref, path_ref) = if ast.needs_infoset_doc() {
+        let current_path = if ast.needs_infoset_doc() {
             let mut path = builder.current_path();
             if let Some(name) = elem_name {
                 let clean_name = name.split(':').next_back().unwrap_or(name);
@@ -356,20 +355,18 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     let _ = path.try_push(clean_name);
                 }
             }
-            active_doc = Some(builder.active_doc());
-            current_path = path;
-            (active_doc.as_ref(), &current_path)
+            path
         } else {
-            current_path = crate::types::InfosetPath::root();
-            (None, &current_path)
+            crate::types::InfosetPath::root()
         };
         let mut ctx = crate::expr::ExprContext::with_variable_map(
-            doc_ref,
-            path_ref,
+            None,
+            &current_path,
             &[],
             Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
             self.budget,
         )
+        .with_builder(builder)
         .with_occurs_index(self.current_occurs_index)
         .with_schema(self.schema)
         .with_enclosing_lengths(&self.enclosing_complex_elements);

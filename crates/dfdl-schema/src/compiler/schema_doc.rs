@@ -625,20 +625,20 @@ impl SchemaCompiler {
                                         };
                                         for (fmt_name, fmt_props) in &mut imported_schema.defined_formats {
                                             if is_targetless(&fmt_name.namespace) {
-                                                fmt_name.namespace = tns.clone();
+                                                fmt_name.set_namespace(tns.clone());
                                             }
                                             update_prop_clark(fmt_props);
                                         }
                                         for (es_name, es_props) in &mut imported_schema.defined_escape_schemes {
                                             if is_targetless(&es_name.namespace) {
-                                                es_name.namespace = tns.clone();
+                                                es_name.set_namespace(tns.clone());
                                             }
                                             update_prop_clark(es_props);
                                         }
                                         update_prop_clark(&mut imported_schema.global_format);
                                         for elem in &mut imported_schema.top_level_elements {
                                             if is_targetless(&elem.name.namespace) {
-                                                elem.name.namespace = tns.clone();
+                                                elem.name.set_namespace(tns.clone());
                                             }
                                             update_prop_clark(&mut elem.properties);
                                             match &mut elem.elem_type {
@@ -659,7 +659,7 @@ impl SchemaCompiler {
                                         }
                                         for (gname, seq) in &mut imported_schema.named_groups {
                                             if is_targetless(&gname.namespace) {
-                                                gname.namespace = tns.clone();
+                                                gname.set_namespace(tns.clone());
                                             }
                                             update_prop_clark(&mut seq.properties);
                                             for m in &mut seq.members {
@@ -668,7 +668,7 @@ impl SchemaCompiler {
                                         }
                                         for (ctname, cttype) in &mut imported_schema.named_complex_types {
                                             if is_targetless(&ctname.namespace) {
-                                                ctname.namespace = tns.clone();
+                                                ctname.set_namespace(tns.clone());
                                             }
                                             match cttype {
                                                 crate::xsd_ast::XsdType::InlineSequence(seq) => {
@@ -688,14 +688,14 @@ impl SchemaCompiler {
                                         }
                                         for st in &mut imported_schema.named_simple_types {
                                             if is_targetless(&st.name.namespace) {
-                                                st.name.namespace = tns.clone();
+                                                st.name.set_namespace(tns.clone());
                                             }
                                             update_prop_clark(&mut st.local_props);
                                             update_prop_clark(&mut st.effective_props);
                                         }
                                         for var in &mut imported_schema.defined_variables {
                                             if is_targetless(&var.name.namespace) {
-                                                var.name.namespace = tns.clone();
+                                                var.name.set_namespace(tns.clone());
                                             }
                                         }
                                         imported_schema.target_namespace = schema.target_namespace.clone();

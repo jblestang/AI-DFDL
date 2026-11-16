@@ -821,13 +821,29 @@ impl PropertyStore {
             fraction_digits: self
                 .get_property("fractionDigits")
                 .and_then(|s| s.parse().ok()),
-            rep_values: self
-                .bindings
-                .iter()
-                .filter_map(|b| {
-                    b.key.strip_prefix("repValue:").map(|k| (String::from(k), b.value.clone()))
-                })
-                .collect(),
+            rep_values: {
+                let rep_vals: Vec<(String, String)> = self
+                    .bindings
+                    .iter()
+                    .filter_map(|b| {
+                        b.key.strip_prefix("repValue:").map(|k| (String::from(k), b.value.clone()))
+                    })
+                    .collect();
+                rep_vals
+            },
+            rep_values_numeric: {
+                let mut num_vals: Vec<(i64, String)> = self
+                    .bindings
+                    .iter()
+                    .filter_map(|b| {
+                        b.key.strip_prefix("repValue:").and_then(|k| {
+                            b.value.trim().parse::<i64>().ok().map(|num| (num, String::from(k)))
+                        })
+                    })
+                    .collect();
+                num_vals.sort_by_key(|(n, _)| *n);
+                num_vals
+            },
         };
 
         let length_pattern = self
@@ -942,15 +958,7 @@ impl PropertyStore {
 
         let pup_str = self
             .get_property("parseUnparsePolicy")
-            .or_else(|| self.get_property("dfdlx:parseUnparsePolicy"))
-            .or_else(|| self.get_property("daf:parseUnparsePolicy"))
-            .or_else(|| {
-                parent.and_then(|p| {
-                    p.get_property("parseUnparsePolicy")
-                        .or_else(|| p.get_property("dfdlx:parseUnparsePolicy"))
-                        .or_else(|| p.get_property("daf:parseUnparsePolicy"))
-                })
-            })
+            .or_else(|| parent.and_then(|p| p.get_property("parseUnparsePolicy")))
             .unwrap_or("both");
         let parse_unparse_policy = match pup_str {
             "both" => ParseUnparsePolicy::Both,
@@ -977,10 +985,7 @@ impl PropertyStore {
         }
 
         if let Some(p) = parent {
-            let parent_pup = p
-                .get_property("parseUnparsePolicy")
-                .or_else(|| p.get_property("dfdlx:parseUnparsePolicy"))
-                .or_else(|| p.get_property("daf:parseUnparsePolicy"));
+            let parent_pup = p.get_property("parseUnparsePolicy");
             if let Some(p_policy) = parent_pup {
                 if (p_policy == "both" && (pup_str == "parseOnly" || pup_str == "unparseOnly"))
                     || (p_policy == "parseOnly" && pup_str == "unparseOnly")
@@ -1550,27 +1555,17 @@ impl PropertyStore {
             },
             rep_type: self
                 .get_property("repType")
-                .or_else(|| self.get_property("dfdlx:repType"))
-                .or_else(|| parent.and_then(|p| p.get_property("repType").or_else(|| p.get_property("dfdlx:repType"))))
+                .or_else(|| parent.and_then(|p| p.get_property("repType")))
                 .map(String::from),
             rep_simple_type: None,
             layer: self
                 .get_property("layer")
-                .or_else(|| self.get_property("dfdlx:layer"))
                 .or_else(|| self.get_property("layerTransform"))
-                .or_else(|| self.get_property("dfdlx:layerTransform"))
-                .or_else(|| self.get_property("daf:layerTransform"))
                 .map(String::from),
             in_scope_namespaces: effective_ns.to_vec(),
             string_as_xml: self
                 .get_property("runtimeProperties")
-                .or_else(|| self.get_property("dfdlx:runtimeProperties"))
-                .or_else(|| {
-                    parent.and_then(|p| {
-                        p.get_property("runtimeProperties")
-                            .or_else(|| p.get_property("dfdlx:runtimeProperties"))
-                    })
-                })
+                .or_else(|| parent.and_then(|p| p.get_property("runtimeProperties")))
                 .map(|p| p.contains("stringAsXml=true"))
                 .unwrap_or(false),
             empty_value_delimiter_policy: self

@@ -1147,8 +1147,10 @@ mod tests {
         assert!(res_parse.is_err());
         let err_msg = alloc::format!("{}", res_parse.unwrap_err());
         assert!(
-            err_msg.contains("Length in bits 64 out of range") && err_msg.contains("between 1 and 32"),
-            "Expected runtime bit length bounds error, got: {}",
+            err_msg.contains("Length in bits 64 out of range")
+                && err_msg.contains("between 1 and 32")
+                && err_msg.contains("on element 'Num'"),
+            "Expected runtime bit length bounds error with element name, got: {}",
             err_msg
         );
     }

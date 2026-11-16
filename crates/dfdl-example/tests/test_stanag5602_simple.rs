@@ -1,8 +1,8 @@
-//! Integration tests for NATO STANAG 5602 (SIMPLE) protocol DFDL parsing and VM execution.
+//! Integration tests for NATO STANAG 5602 (SIMPLE) protocol DFDL parsing.
 
 use dfdl_example::{
-    compile_control_schema, compile_link16_schema, compile_simple_schema, compile_simple_vm,
-    decode_simple_with_vm, infoset_to_xml, parse_simple_packet,
+    compile_control_schema, compile_link16_schema, compile_simple_schema, infoset_to_xml,
+    parse_simple_packet,
 };
 
 fn create_sample_packet_full(
@@ -146,7 +146,6 @@ fn test_parse_stanag5602_simple_link16_packet() {
 #[test]
 fn test_parse_stanag5602_simple_control_status_packet() {
     let schema = compile_simple_schema(Some("SimplePacket")).expect("compile schema");
-    let vm_prog = compile_simple_vm(&schema).expect("compile VM");
 
     let status_payload = create_sample_status_payload();
     // packetType = 61 (SIMPLE Control), subnode = 6 (Status)
@@ -172,17 +171,11 @@ fn test_parse_stanag5602_simple_control_status_packet() {
     assert!(xml.contains("<longitude>1.5</longitude>"));
     assert!(xml.contains("<altitudeMeters>1200</altitudeMeters>"));
     assert!(xml.contains("<biteStatus>0</biteStatus>"));
-
-    // Verify VM Parity
-    let vm_doc = decode_simple_with_vm(&vm_prog, &packet).expect("decode via VM");
-    let vm_xml = infoset_to_xml(&vm_doc);
-    assert_eq!(xml, vm_xml, "VM output must match ParserEngine output for control status");
 }
 
 #[test]
 fn test_parse_stanag5602_simple_control_timesync_packet() {
     let schema = compile_simple_schema(Some("SimplePacket")).expect("compile schema");
-    let vm_prog = compile_simple_vm(&schema).expect("compile VM");
 
     let time_sync_payload = create_sample_time_sync_payload();
     // packetType = 61 (SIMPLE Control), subnode = 7 (TimeSync)
@@ -198,31 +191,6 @@ fn test_parse_stanag5602_simple_control_timesync_packet() {
     assert!(xml.contains("<t1TransmitTime>1700000000000000000</t1TransmitTime>"));
     assert!(xml.contains("<roundTripDelayNanos>20000</roundTripDelayNanos>"));
     assert!(xml.contains("<clockOffsetNanos>-1000</clockOffsetNanos>"));
-
-    // Verify VM Parity
-    let vm_doc = decode_simple_with_vm(&vm_prog, &packet).expect("decode via VM");
-    let vm_xml = infoset_to_xml(&vm_doc);
-    assert_eq!(xml, vm_xml, "VM output must match ParserEngine output for time sync");
-}
-
-#[test]
-fn test_stanag5602_simple_vm_execution() {
-    let schema = compile_simple_schema(Some("SimplePacket")).expect("compile schema");
-    let vm_prog = compile_simple_vm(&schema).expect("compile VM");
-
-    // Link 16 J3.2 track message (packetType = 1)
-    let payload = dfdl_benchmark::data::TEST_MSG_01_DAT;
-    let packet = create_sample_packet(101, 1, payload);
-
-    let parser_doc = parse_simple_packet(&schema, &packet).expect("parse via engine");
-    let vm_doc = decode_simple_with_vm(&vm_prog, &packet).expect("decode via VM");
-
-    let parser_xml = infoset_to_xml(&parser_doc);
-    let vm_xml = infoset_to_xml(&vm_doc);
-
-    assert_eq!(parser_xml, vm_xml, "VM output must match ParserEngine output for Link 16 packet");
-    assert!(parser_xml.contains("<packetType>1</packetType>"));
-    assert!(parser_xml.contains("<source>AG123</source>"));
 }
 
 #[test]
@@ -326,25 +294,6 @@ fn test_stanag5602_simple_facet_restrictions() {
         }
     }
     assert_eq!(checked_fields, 8, "All 8 strict facet fields must be present and verified");
-}
-
-#[test]
-fn test_stanag5602_simple_payload_execution() {
-    let schema = compile_simple_schema(Some("SimplePacket")).expect("compile schema");
-    let vm_prog = compile_simple_vm(&schema).expect("compile VM");
-
-    let status_payload = create_sample_status_payload();
-    let packet = create_sample_packet_full(2001, 1, 6, 129, 0, 61, 5, &status_payload);
-
-    let parser_doc = parse_simple_packet(&schema, &packet).expect("parse via engine");
-    let vm_doc = decode_simple_with_vm(&vm_prog, &packet).expect("decode via VM");
-
-    let parser_xml = infoset_to_xml(&parser_doc);
-    let vm_xml = infoset_to_xml(&vm_doc);
-
-    assert_eq!(parser_xml, vm_xml, "VM output must match ParserEngine output");
-    assert!(parser_xml.contains("<terminalState>3</terminalState>"));
-    assert!(parser_xml.contains("<netNumber>127</netNumber>"));
 }
 
 

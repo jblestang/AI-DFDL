@@ -1544,41 +1544,82 @@ mod tests {
 
     #[test]
     fn test_section_r_hardening_and_conformance() {
-        use dfdl_fuzz::{
-            fuzz_bitstream_parse, fuzz_parse_unparse_roundtrip, fuzz_schema_compile, fuzz_xml_parse,
-        };
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
+        use dfdl_schema::SchemaCompiler;
 
         // 1. Stress test raw XML parser against invalid/truncated inputs
-        fuzz_xml_parse(b"");
-        fuzz_xml_parse(
+        for raw in [
+            b"".as_slice(),
             b"<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='A'",
-        );
-        fuzz_xml_parse(b"<\x00\xff\xfe random binary garbage >");
+            b"<\x00\xff\xfe random binary garbage >",
+        ] {
+            if let Ok(xml_str) = core::str::from_utf8(raw) {
+                let mut reader = XmlReader::new(xml_str);
+                while let Ok(Some(_)) = reader.next_event() {}
+            }
+        }
 
         // 2. Stress test schema compiler against invalid schema strings
-        fuzz_schema_compile(b"not xml at all");
-        fuzz_schema_compile(
-            b"<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element/></xs:schema>",
-        );
+        let compiler = SchemaCompiler::new();
+        for bad_schema in [
+            "not xml at all",
+            "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element/></xs:schema>",
+        ] {
+            assert!(compiler.compile_str(bad_schema).is_err());
+        }
 
         // 3. Stress test bitstream parser against corrupted payloads across complex schema
         let schema_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format byteOrder="bigEndian" alignment="1" encoding="ASCII"/>
     <xs:element name="Packet">
         <xs:complexType>
             <xs:sequence dfdl:representation="text" dfdl:separator=",">
-                <xs:element name="Tag" type="xs:int" dfdl:length="2" dfdl:assert="{ 10 &gt; 5 }"/>
-                <xs:element name="Val" type="xs:int" dfdl:length="2"/>
+                <xs:element name="Tag" type="xs:int" dfdl:representation="text" dfdl:lengthKind="explicit" dfdl:length="2" dfdl:assert="{ 10 gt 5 }"/>
+                <xs:element name="Val" type="xs:int" dfdl:representation="text" dfdl:lengthKind="explicit" dfdl:length="2"/>
             </xs:sequence>
         </xs:complexType>
     </xs:element>
 </xs:schema>"#;
+        let schema = compiler.compile_str(schema_xml).unwrap();
 
-        // Truncated, invalid delimiters, binary noise
-        fuzz_bitstream_parse(schema_xml, b"10");
-        fuzz_bitstream_parse(schema_xml, b"10;42");
-        fuzz_bitstream_parse(schema_xml, b"\x00\xff\xfe\x12\x34");
-        fuzz_parse_unparse_roundtrip(schema_xml, b"10,42");
+        // Truncated, invalid delimiters, binary noise must return Err without panicking
+        for malformed in [
+            b"10".as_slice(),
+            b"10;42".as_slice(),
+            b"\x00\xff\xfe\x12\x34".as_slice(),
+        ] {
+            let mut reader = BitReader::new(
+                SliceByteSource::new(malformed),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut budget = WorkBudget::new(500);
+            let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+            assert!(parser.parse_document().is_err());
+        }
+
+        // Valid roundtrip check
+        let mut reader = BitReader::new(
+            SliceByteSource::new(b"10,42"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut budget = WorkBudget::new(500);
+        let doc = ParserEngine::new(&schema, &mut reader, &mut budget)
+            .parse_document()
+            .unwrap()
+            .strip_hidden();
+        let mut writer = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut unparse_budget = WorkBudget::new(500);
+        UnparserEngine::new(&schema, &mut writer, &mut unparse_budget)
+            .unparse_document(&doc)
+            .unwrap();
+        assert_eq!(writer.into_sink().into_vec(), b"10,42");
 
         // 4. Conformance baseline feature profile check
         assert_eq!(

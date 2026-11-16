@@ -370,6 +370,7 @@ impl SchemaBuilder {
             unqualified_path_step_policy: self.unqualified_path_step_policy,
             max_hex_binary_length_in_bytes: self.max_hex_binary_length_in_bytes,
             max_skip_length_in_bytes: self.max_skip_length_in_bytes,
+            disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
         };
         schema.precompute_term_representations();

@@ -1275,6 +1275,8 @@ pub struct SimpleTypeFacets {
     pub fraction_digits: Option<usize>,
     /// DFDL extension repValues mapping: (logical_value, canonical_rep_value).
     pub rep_values: Vec<(String, String)>,
+    /// Pre-compiled numeric repValues mapping sorted by wire integer: (wire_integer, logical_value).
+    pub rep_values_numeric: Vec<(i64, String)>,
 }
 
 impl SimpleTypeFacets {
@@ -1763,6 +1765,9 @@ pub struct CompiledSchema {
     pub max_hex_binary_length_in_bytes: Option<usize>,
     /// `maxSkipLengthInBytes` tunable: maximum allowed byte length for leadingSkip and trailingSkip.
     pub max_skip_length_in_bytes: usize,
+    /// Inverse of the `allowExpressionResultCoercion` tunable. Defaults to `false`, i.e.
+    /// expression result automatic coercion is allowed.
+    pub disallow_expression_result_coercion: bool,
     /// Precomputed cache of whether each term has physical representation in the data stream.
     /// Indexed by NodeId.0 as usize for O(1) zero-allocation lookup.
     pub term_representation: Vec<bool>,
@@ -2274,6 +2279,7 @@ mod tests {
             unqualified_path_step_policy: Default::default(),
             max_hex_binary_length_in_bytes: None,
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
         };
 
@@ -2567,6 +2573,7 @@ mod tests {
             unqualified_path_step_policy: Default::default(),
             max_hex_binary_length_in_bytes: None,
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
         };
 

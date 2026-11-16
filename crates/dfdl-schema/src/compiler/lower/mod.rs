@@ -203,14 +203,42 @@ impl SchemaCompiler {
             0,
         )?;
         builder.set_root(root_id);
-        builder.unqualified_path_step_policy = self.unqualified_path_step_policy;
+
+        let policy_str = schema
+            .global_format
+            .get_property("unqualifiedPathStepPolicy");
+        let policy = if let Some(p) = policy_str {
+            match p {
+                "noNamespace" => dfdl_core::types::UnqualifiedPathStepPolicy::NoNamespace,
+                "defaultNamespace" => dfdl_core::types::UnqualifiedPathStepPolicy::DefaultNamespace,
+                "preferDefaultNamespace" => dfdl_core::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace,
+                _ => self.unqualified_path_step_policy,
+            }
+        } else if self.unqualified_path_step_policy == dfdl_core::types::UnqualifiedPathStepPolicy::NoNamespace
+            && (schema.target_namespace.is_some() || schema.global_format.in_scope_namespaces().iter().any(|(p, _)| p.is_empty()))
+        {
+            // Per Daffodil compatibility: when compiling schemas with a default/target namespace,
+            // default unqualified path step resolution to preferDefaultNamespace so unqualified
+            // XPath expressions (e.g. `{ ../Word_J12.7I/... }`) resolve correctly.
+            dfdl_core::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
+        } else {
+            self.unqualified_path_step_policy
+        };
+
+        builder.unqualified_path_step_policy = policy;
         builder.max_hex_binary_length_in_bytes = self.max_hex_binary_length_in_bytes;
         builder.max_skip_length_in_bytes = self.max_skip_length_in_bytes;
 
         let mut compiled = builder.build()?;
+        let disallow_coercion = self.disallow_expression_result_coercion
+            || schema
+                .global_format
+                .get_property("allowExpressionResultCoercion")
+                .is_some_and(|v| v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"));
+        compiled.disallow_expression_result_coercion = disallow_coercion;
         compiled.disallow_signed_integer_length_1bit = self.disallow_signed_integer_length_1bit;
         compiled.max_occurs_bounds = self.max_occurs_bounds;
-        compiled.unqualified_path_step_policy = self.unqualified_path_step_policy;
+        compiled.unqualified_path_step_policy = policy;
         compiled.max_hex_binary_length_in_bytes = self.max_hex_binary_length_in_bytes;
         compiled.max_skip_length_in_bytes = self.max_skip_length_in_bytes;
         compiled.validate_query_style_paths()?;

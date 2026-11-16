@@ -12,9 +12,6 @@ dfdl-schema = { path = "../dfdl-schema" }
 dfdl-xml = { path = "../dfdl-xml" }
 dfdl-example = { path = "../dfdl-example" }
 
-[dev-dependencies]
-dfdl-vm = { path = "../dfdl-vm" }
-
 [[bin]]
 name = "dfdl-pcap-gen"
 path = "src/main.rs"

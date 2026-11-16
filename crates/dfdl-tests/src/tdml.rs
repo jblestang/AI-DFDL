@@ -1685,7 +1685,7 @@ impl TdmlRunner {
             let inferred_root = tc.root.clone().or_else(|| {
                 tc_infoset_text.as_ref().and_then(|xml| {
                     if let Ok(doc) = Self::parse_infoset_xml(xml) {
-                        doc.root.map(|r| r.name.local_name)
+                        doc.root.map(|r| r.name.local_name.clone())
                     } else {
                         None
                     }

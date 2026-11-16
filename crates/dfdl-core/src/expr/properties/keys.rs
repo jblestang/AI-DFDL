@@ -129,14 +129,25 @@ pub enum PropertyKey {
     Enumeration,
 }
 
+/// Strips optional XML namespace prefixes (e.g. `dfdl:`, `dfdlx:`, `daf:`, `daffodil:`, or any arbitrary `prefix:`)
+/// from a property key string, while preserving internal synthetic keys such as `repValue:xxx`.
+#[inline]
+#[must_use]
+pub fn strip_property_prefix(s: &str) -> &str {
+    if s.starts_with("repValue:") {
+        s
+    } else if let Some(idx) = s.find(':') {
+        s.get(idx + 1..).unwrap_or(s)
+    } else {
+        s
+    }
+}
+
 impl PropertyKey {
-    /// Parses a string into a normative [`PropertyKey`], stripping optional `dfdl:`, `dfdlx:`, or `daf:` prefixes.
+    /// Parses a string into a normative [`PropertyKey`], stripping optional namespace prefixes.
     #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
-        let clean = s
-            .trim_start_matches("dfdl:")
-            .trim_start_matches("dfdlx:")
-            .trim_start_matches("daf:");
+        let clean = strip_property_prefix(s);
         match clean {
             "alignment" => Some(Self::Alignment),
             "alignmentUnits" => Some(Self::AlignmentUnits),
@@ -392,10 +403,7 @@ impl PropertyKeyName {
     /// Creates a property key from a string slice without allocating if it matches a known key.
     #[must_use]
     pub fn parse(s: &str) -> Self {
-        let clean = s
-            .trim_start_matches("dfdl:")
-            .trim_start_matches("dfdlx:")
-            .trim_start_matches("daf:");
+        let clean = strip_property_prefix(s);
         if let Some(known) = PropertyKey::parse(clean) {
             Self::Known(known)
         } else {
@@ -431,10 +439,7 @@ impl AsRef<str> for PropertyKeyName {
 impl PartialEq<str> for PropertyKeyName {
     #[inline]
     fn eq(&self, other: &str) -> bool {
-        let clean = other
-            .trim_start_matches("dfdl:")
-            .trim_start_matches("dfdlx:")
-            .trim_start_matches("daf:");
+        let clean = strip_property_prefix(other);
         self.as_str() == clean
     }
 }

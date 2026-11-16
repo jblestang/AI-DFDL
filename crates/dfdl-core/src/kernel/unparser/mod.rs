@@ -61,7 +61,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         budget: &'a mut WorkBudget,
     ) -> Self {
         Self {
-            active_variable_map: None,
+            active_variable_map: Some(schema.variable_map.fresh_copy()),
             schema,
             writer,
             budget,
@@ -1390,8 +1390,16 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                                     let _ = crate::util::try_push(&mut self.validation_errors, DFDLError::new(DFDLErrorKind::Validation, &msg));
                                 }
                             }
-                            let val_str = alloc::format!("{}", val_ref);
-                            if let Some((_, rep_str)) = props.facets.rep_values.iter().find(|(k, _)| k == &val_str) {
+                            let val_str = match val_ref {
+                                DfdlValue::String(s) => s.as_str(),
+                                _ => "",
+                            };
+                            let found_rep = if !val_str.is_empty() {
+                                props.facets.rep_values.iter().find(|(k, _)| k.as_str() == val_str)
+                            } else {
+                                None
+                            };
+                            if let Some((_, rep_str)) = found_rep {
                                 let rep_st = props.rep_simple_type.unwrap_or(crate::infoset::DfdlSimpleType::UnsignedInt);
                                 let rep_val = crate::kernel::parser::element::coerce_and_validate_ivc_value(
                                     &DfdlValue::String(rep_str.clone()),
@@ -1401,8 +1409,20 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                                 .unwrap_or_else(|_| DfdlValue::String(rep_str.clone()));
                                 self.unparse_simple_value(&rep_val, props)?;
                             } else {
-                                let msg = alloc::format!("Unparse Error: Value '{}' not found in enumeration", val_str);
-                                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                                let val_formatted = alloc::format!("{}", val_ref);
+                                if let Some((_, rep_str)) = props.facets.rep_values.iter().find(|(k, _)| k == &val_formatted) {
+                                    let rep_st = props.rep_simple_type.unwrap_or(crate::infoset::DfdlSimpleType::UnsignedInt);
+                                    let rep_val = crate::kernel::parser::element::coerce_and_validate_ivc_value(
+                                        &DfdlValue::String(rep_str.clone()),
+                                        &rep_st,
+                                        props,
+                                    )
+                                    .unwrap_or_else(|_| DfdlValue::String(rep_str.clone()));
+                                    self.unparse_simple_value(&rep_val, props)?;
+                                } else {
+                                    let msg = alloc::format!("Unparse Error: Value '{}' not found in enumeration", val_formatted);
+                                    return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                                }
                             }
                         } else {
                             if self.validation_mode != crate::kernel::ValidationMode::Off

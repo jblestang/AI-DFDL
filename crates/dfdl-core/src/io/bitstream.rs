@@ -137,10 +137,44 @@ impl<S: ByteSource> BitReader<S> {
             }
         }
 
+        // Sub-byte fast-path: if the requested bits fit entirely within current bit_buf
+        if num_bits <= self.bits_in_buf {
+            let mask = bit_mask_u8(num_bits);
+            let val = match self.bit_order {
+                BitOrder::MostSignificantBitFirst => {
+                    let shift = self.bits_in_buf.saturating_sub(num_bits);
+                    self.bits_in_buf = shift;
+                    (self.bit_buf >> shift) & mask
+                }
+                BitOrder::LeastSignificantBitFirst => {
+                    let shift = 8usize.saturating_sub(self.bits_in_buf);
+                    self.bits_in_buf = self.bits_in_buf.saturating_sub(num_bits);
+                    (self.bit_buf >> shift) & mask
+                }
+            };
+            return Ok(val as u64);
+        }
+
         // Byte-aligned fast-path: bypass bit-by-bit shifting loop for whole primitive widths (8, 16, 32, 64)
         if self.bits_in_buf == 0 {
             if num_bits == 8 {
                 return self.source.read_byte().map(|b| b as u64);
+            }
+            if num_bits < 8 {
+                self.bit_buf = self.source.read_byte()?;
+                let mask = bit_mask_u8(num_bits);
+                let val = match self.bit_order {
+                    BitOrder::MostSignificantBitFirst => {
+                        let shift = 8usize.saturating_sub(num_bits);
+                        self.bits_in_buf = shift;
+                        (self.bit_buf >> shift) & mask
+                    }
+                    BitOrder::LeastSignificantBitFirst => {
+                        self.bits_in_buf = 8usize.saturating_sub(num_bits);
+                        self.bit_buf & mask
+                    }
+                };
+                return Ok(val as u64);
             }
             match self.bit_order {
                 BitOrder::MostSignificantBitFirst => match num_bits {
@@ -329,6 +363,23 @@ impl<S: ByteSource> BitReader<S> {
             bits.saturating_add(7).checked_div(8).unwrap_or(0)
         } else {
             self.source.remaining_bytes().saturating_add(usize::from(self.bits_in_buf > 0))
+        }
+    }
+
+    /// Returns the exact number of remaining bits available in the reader.
+    #[inline]
+    #[must_use]
+    pub fn remaining_bits(&self) -> usize {
+        let total = self
+            .source
+            .remaining_bytes()
+            .saturating_mul(8)
+            .saturating_add(self.bits_in_buf);
+        if let Some(limit) = self.bit_limit {
+            let cur = self.position().0;
+            limit.saturating_sub(cur).min(total)
+        } else {
+            total
         }
     }
 
@@ -723,6 +774,23 @@ mod tests {
         // Lookahead beyond stream end returns Parse error (insufficient bits)
         let err_la_insufficient = reader.lookahead_bits(0, 128 + 64);
         assert!(err_la_insufficient.is_err());
+    }
+
+    #[test]
+    fn test_bitstream_remaining_bits() {
+        let data = [0b1010_0000, 0b0000_0000]; // 2 bytes = 16 bits
+        let src = SliceByteSource::new(&data);
+        let mut reader =
+            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+
+        assert_eq!(reader.remaining_bits(), 16);
+        let _ = reader.read_bits(4).unwrap();
+        assert_eq!(reader.remaining_bits(), 12);
+        let _ = reader.read_bits(5).unwrap();
+        assert_eq!(reader.remaining_bits(), 7);
+        let _ = reader.read_bits(7).unwrap();
+        assert_eq!(reader.remaining_bits(), 0);
+        assert!(reader.is_eof());
 
         // Writer operations
         let sink = VecByteSink::new();
@@ -763,6 +831,31 @@ mod tests {
         // 3 bits (101) + 8 bits (10101010) + 8 bits (01010101) + 5 bits (11100) = 24 bits (3 bytes)
         // 101_10101 010_01010 101_11100 = 0xB5, 0x4A, 0xBC
         assert_eq!(unaligned_writer.into_sink().into_vec().as_slice(), &[0xB5, 0x4A, 0xBC]);
+    }
+
+    #[test]
+    fn test_sub_byte_inlined_fastpath_msbf_and_lsbf() {
+        // MSBF: byte = 0b1101_0010 (0xD2)
+        // Read 2 bits: 0b11 (3), bits_in_buf becomes 6
+        // Read 5 bits: 0b01001 (9), bits_in_buf becomes 1
+        // Read 1 bit : 0b0 (0), bits_in_buf becomes 0
+        let data_msbf = [0b1101_0010u8];
+        let mut r_msbf = BitReader::new(SliceByteSource::new(&data_msbf), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        assert_eq!(r_msbf.read_bits(2).unwrap(), 0b11);
+        assert_eq!(r_msbf.read_bits(5).unwrap(), 0b01001);
+        assert_eq!(r_msbf.read_bits(1).unwrap(), 0b0);
+        assert!(r_msbf.is_eof());
+
+        // LSBF: byte = 0b1101_0010 (0xD2)
+        // Read 2 bits: 0b10 (2)
+        // Read 3 bits: 0b100 (4)
+        // Read 3 bits: 0b110 (6)
+        let data_lsbf = [0b1101_0010u8];
+        let mut r_lsbf = BitReader::new(SliceByteSource::new(&data_lsbf), BitOrder::LeastSignificantBitFirst, ByteOrder::LittleEndian);
+        assert_eq!(r_lsbf.read_bits(2).unwrap(), 0b10);
+        assert_eq!(r_lsbf.read_bits(3).unwrap(), 0b100);
+        assert_eq!(r_lsbf.read_bits(3).unwrap(), 0b110);
+        assert!(r_lsbf.is_eof());
     }
 }
 

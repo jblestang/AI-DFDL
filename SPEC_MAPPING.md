@@ -153,5 +153,5 @@ graph LR
 ### Section R — Conformance, Interoperability, Security, and Hardening
 - **Normative Reference**: DFDL §22, Appendix F
 - **Dependencies**: Sections A through Q
-- **Module Mapping**: `dfdl-tests::conformance`, `dfdl-fuzz`
+- **Module Mapping**: `dfdl-tests::conformance`
 - **Target Verification**: End-to-end fuzzing, TDML integration, security audits

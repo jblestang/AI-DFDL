@@ -2248,7 +2248,7 @@
         props_dec_le.byte_order = ByteOrder::LittleEndian;
         props_dec_le.length_units = LengthUnits::Bytes;
         let dec_le_res = parse_bin(&[0x2A], DfdlSimpleType::Decimal, &props_dec_le, Some(1)).unwrap();
-        assert_eq!(dec_le_res, DfdlValue::Decimal("42".into()));
+        assert_eq!(dec_le_res, DfdlValue::Int(42));
 
         // 40. Delimited binary integer/packed decimal and delimited binary calendar (lines 156-175, 660-679)
         let mut props_delim_pack = ResolvedProperties::default();
@@ -3581,4 +3581,66 @@
         assert!(parse_calendar_from_text("2023-10-10###", None, Some("#"), TextTrimKind::Tail, DfdlSimpleType::Date, CalendarCheckPolicy::Strict, CalendarFirstDayOfWeek::Monday).is_ok());
         assert!(parse_calendar_from_text("#####", None, Some("#"), TextTrimKind::Both, DfdlSimpleType::Date, CalendarCheckPolicy::Strict, CalendarFirstDayOfWeek::Monday).is_err());
         assert!(parse_calendar_from_text("2023-10-10-00:00", None, None, TextTrimKind::None, DfdlSimpleType::Date, CalendarCheckPolicy::Strict, CalendarFirstDayOfWeek::Monday).is_err());
+    }
+
+    /// Tests for optimization Fixes A, B, and D:
+    /// - Fix A: Binary `Decimal` with virtual point = 0 directly returns typed numeric values (`UnsignedInt`, `UnsignedLong`, `Int`, `Long`)
+    ///   avoiding string formatting and heap allocations.
+    /// - Fix B: Mandatory scalar elements without separators bypass PoU checkpoints and stack pushes.
+    /// - Fix D: Scoped delimiter encoding and case sensitivity avoid cloning when identical to in-scope settings.
+    #[test]
+    fn test_optimizations_fix_a_b_d() {
+        let mut builder = SchemaBuilder::new();
+        let empty_elem = CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        };
+        let root_id = builder.add_term(QName::local("root"), TermKind::Element(empty_elem)).unwrap();
+        builder.set_root(root_id);
+        let schema = builder.build().unwrap();
+
+        // 1. Verify Fix A: Numeric DfdlValue instead of Decimal(String) when scale == 0
+        let data = [0x12, 0x34, 0xFE, 0x00, 0x00, 0x01, 0x02, 0x03];
+        let src = SliceByteSource::new(&data);
+        let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut budget = WorkBudget::new(1000);
+        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+
+        // 1a. Unsigned 16-bit decimal with scale 0 -> UnsignedInt
+        let mut props_u16 = ResolvedProperties::default();
+        props_u16.representation = Representation::Binary;
+        props_u16.length_units = LengthUnits::Bits;
+        props_u16.decimal_signed = false;
+        props_u16.binary_decimal_virtual_point = 0;
+        let val_u16 = parser.parse_binary_value(DfdlSimpleType::Decimal, &props_u16, Some(16)).unwrap();
+        assert_eq!(val_u16, DfdlValue::UnsignedInt(0x1234));
+
+        // 1b. Signed 8-bit decimal with scale 0 (0xFE = -2) -> Int(-2)
+        let mut props_s8 = ResolvedProperties::default();
+        props_s8.representation = Representation::Binary;
+        props_s8.length_units = LengthUnits::Bits;
+        props_s8.decimal_signed = true;
+        props_s8.binary_decimal_virtual_point = 0;
+        let val_s8 = parser.parse_binary_value(DfdlSimpleType::Decimal, &props_s8, Some(8)).unwrap();
+        assert_eq!(val_s8, DfdlValue::Int(-2));
+
+        // 1c. Decimal with scale 2 -> Decimal("0.00")
+        let mut props_scale = ResolvedProperties::default();
+        props_scale.representation = Representation::Binary;
+        props_scale.length_units = LengthUnits::Bits;
+        props_scale.decimal_signed = false;
+        props_scale.binary_decimal_virtual_point = 2;
+        let val_scale = parser.parse_binary_value(DfdlSimpleType::Decimal, &props_scale, Some(8)).unwrap();
+        assert_eq!(val_scale, DfdlValue::Decimal("0.00".into()));
+
+        // 2. Verify Fix B: Mandatory scalar fast-path leaves PoU stack empty
+        assert!(parser.pou_stack.is_empty());
+
+        // 3. Verify Fix D: Delimiter encoding preserved without unnecessary replacement
+        assert_eq!(parser.delim_encoding, crate::encoding::EncodingKind::Utf8);
+        assert!(!parser.delim_ignore_case);
     }

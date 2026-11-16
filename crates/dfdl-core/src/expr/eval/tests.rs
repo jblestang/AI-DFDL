@@ -403,6 +403,7 @@ use alloc::boxed::Box;
             unqualified_path_step_policy: Default::default(),
             max_hex_binary_length_in_bytes: None,
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
         };
 
@@ -2498,11 +2499,7 @@ use alloc::boxed::Box;
         let ctx = ExprContext::new(None, &path, &[], &mut budget);
 
         // Valid replace with fn prefix
-        let qn_fn = QName {
-            prefix: Some(String::from("fn")),
-            local_name: String::from("replace"),
-            namespace: None,
-        };
+        let qn_fn = QName::new("replace", Some(String::from("fn")), None);
         let res_rep = eval_fn_call(
             &qn_fn,
             &[
@@ -2516,11 +2513,7 @@ use alloc::boxed::Box;
         assert_eq!(res_rep, DfdlValue::String(String::from("bonono")));
 
         // Valid replace with dfdl prefix
-        let qn_dfdl = QName {
-            prefix: Some(String::from("dfdl")),
-            local_name: String::from("replace"),
-            namespace: None,
-        };
+        let qn_dfdl = QName::new("replace", Some(String::from("dfdl")), None);
         assert!(eval_fn_call(
             &qn_dfdl,
             &[
@@ -2533,11 +2526,7 @@ use alloc::boxed::Box;
         .is_ok());
 
         // Invalid prefix error
-        let qn_invalid = QName {
-            prefix: Some(String::from("custom")),
-            local_name: String::from("replace"),
-            namespace: None,
-        };
+        let qn_invalid = QName::new("replace", Some(String::from("custom")), None);
         let err_pfx =
             eval_fn_call(&qn_invalid, &[DfdlValue::String(String::from("abc"))], &ctx).unwrap_err();
         assert_eq!(err_pfx.kind, DFDLErrorKind::SchemaDefinition);
@@ -2917,11 +2906,7 @@ use alloc::boxed::Box;
         );
 
         // fn:trace is prohibited by specification
-        let qn_fn_trace = QName {
-            prefix: Some(String::from("fn")),
-            local_name: String::from("trace"),
-            namespace: None,
-        };
+        let qn_fn_trace = QName::new("trace", Some(String::from("fn")), None);
         let err_trace = eval_fn_call(&qn_fn_trace, &[DfdlValue::Int(123)], &ctx).unwrap_err();
         assert_eq!(err_trace.kind, DFDLErrorKind::SchemaDefinition);
 
@@ -3036,23 +3021,23 @@ use alloc::boxed::Box;
         // Relative '..' past root error
         let rel_past_root =
             InfosetPath::from_parts(alloc::vec![String::from(".."), String::from("..")], false);
-        let err_past_root = normalize_infoset_path(&rel_past_root, &ctx, &doc).unwrap_err();
+        let err_past_root = normalize_infoset_path(&rel_past_root, &ctx, Some(&doc)).unwrap_err();
         assert_eq!(err_past_root.kind, DFDLErrorKind::SchemaDefinition);
 
         // self::mismatch error: .(expected) when current is different
         let rel_self_mismatch =
             InfosetPath::from_parts(alloc::vec![String::from(".(wrong)")], false);
-        let err_self_mismatch = normalize_infoset_path(&rel_self_mismatch, &ctx, &doc).unwrap_err();
+        let err_self_mismatch = normalize_infoset_path(&rel_self_mismatch, &ctx, Some(&doc)).unwrap_err();
         assert_eq!(err_self_mismatch.kind, DFDLErrorKind::SchemaDefinition);
 
         // Indexing on dot: .[1] error
         let rel_idx_dot = InfosetPath::from_parts(alloc::vec![String::from(".[1]")], false);
-        let err_idx_dot = normalize_infoset_path(&rel_idx_dot, &ctx, &doc).unwrap_err();
+        let err_idx_dot = normalize_infoset_path(&rel_idx_dot, &ctx, Some(&doc)).unwrap_err();
         assert_eq!(err_idx_dot.kind, DFDLErrorKind::SchemaDefinition);
 
         // Indexing on dotdot: ..[1] error
         let rel_idx_dotdot = InfosetPath::from_parts(alloc::vec![String::from("..[1]")], false);
-        let err_idx_dotdot = normalize_infoset_path(&rel_idx_dotdot, &ctx, &doc).unwrap_err();
+        let err_idx_dotdot = normalize_infoset_path(&rel_idx_dotdot, &ctx, Some(&doc)).unwrap_err();
         assert_eq!(err_idx_dotdot.kind, DFDLErrorKind::SchemaDefinition);
     }
 
@@ -5453,5 +5438,69 @@ use alloc::boxed::Box;
         assert_eq!(
             calc_elem_value_length(&make_elem(DfdlValue::Boolean(true)), None, &path, None),
             1
+        );
+    }
+
+    /// Unit test validating XPath 2.0 §10.4 equality comparison between heterogeneous numeric types.
+    ///
+    /// Specifically tests:
+    /// 1. `xs:decimal` (string-backed) vs `xs:int` / `xs:long` numeric equality.
+    /// 2. Chained logical expressions with `eq` on decimal values matching discriminator patterns.
+    /// 3. Float/double equivalence with integer/decimal values.
+    /// 4. Negative cases where numeric values differ.
+    #[test]
+    fn test_eval_equality_cross_type_coercion() {
+        // Decimal vs Int / Long equality
+        assert_eq!(
+            eval_binary(BinaryOp::Eq, DfdlValue::Decimal("0".into()), DfdlValue::Int(0)).unwrap(),
+            DfdlValue::Boolean(true)
+        );
+        assert_eq!(
+            eval_binary(BinaryOp::Eq, DfdlValue::Decimal("12".into()), DfdlValue::Long(12)).unwrap(),
+            DfdlValue::Boolean(true)
+        );
+        assert_eq!(
+            eval_binary(BinaryOp::Eq, DfdlValue::Decimal("7".into()), DfdlValue::Int(7)).unwrap(),
+            DfdlValue::Boolean(true)
+        );
+
+        // Inequality checks
+        assert_eq!(
+            eval_binary(BinaryOp::Eq, DfdlValue::Decimal("12".into()), DfdlValue::Int(2)).unwrap(),
+            DfdlValue::Boolean(false)
+        );
+        assert_eq!(
+            eval_binary(BinaryOp::Ne, DfdlValue::Decimal("12".into()), DfdlValue::Int(2)).unwrap(),
+            DfdlValue::Boolean(true)
+        );
+
+        // Float / Double vs Decimal / Long
+        assert_eq!(
+            eval_binary(BinaryOp::Eq, DfdlValue::Double(12.0), DfdlValue::Decimal("12".into())).unwrap(),
+            DfdlValue::Boolean(true)
+        );
+        assert_eq!(
+            eval_binary(BinaryOp::Eq, DfdlValue::Float(7.0), DfdlValue::Long(7)).unwrap(),
+            DfdlValue::Boolean(true)
+        );
+
+        // HexBinary equality
+        assert_eq!(
+            eval_binary(
+                BinaryOp::Eq,
+                DfdlValue::HexBinary(alloc::vec![0x01, 0x02]),
+                DfdlValue::HexBinary(alloc::vec![0x01, 0x02])
+            )
+            .unwrap(),
+            DfdlValue::Boolean(true)
+        );
+        assert_eq!(
+            eval_binary(
+                BinaryOp::Eq,
+                DfdlValue::HexBinary(alloc::vec![0x01, 0x02]),
+                DfdlValue::HexBinary(alloc::vec![0x01, 0x03])
+            )
+            .unwrap(),
+            DfdlValue::Boolean(false)
         );
     }

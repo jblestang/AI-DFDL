@@ -18,6 +18,39 @@ pub use parser::parse_expr;
 pub use properties::{PropertyBinding, PropertyKey, PropertyKeyName, PropertyScope, PropertyStore};
 pub use variables::{DfdlVariable, VariableMap};
 
+/// Returns whether `text` represents a DFDL expression (DFDL 1.0 §23.1).
+///
+/// Under the DFDL specification, a property value is an expression if and only if
+/// it is enclosed in curly braces `{...}` and does not begin with an escaped brace `{{`.
+#[inline]
+#[must_use]
+pub fn is_expression(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{")
+}
+
+/// Evaluates a DFDL property string that may be either an expression or a literal string (DFDL §23.1).
+///
+/// If `text` is enclosed in `{...}` (and not escaped `{{...}}`), it is parsed and evaluated
+/// against the given expression context. If evaluation succeeds, the formatted string value
+/// is returned; if parsing or evaluation fails, the original string is returned.
+///
+/// If `text` is a literal string, it is unescaped (e.g. `{{` replaced with `{`) and returned.
+pub fn eval_property_or_literal(text: &str, ctx: &mut ExprContext) -> alloc::string::String {
+    let trimmed = text.trim();
+    if is_expression(trimmed) {
+        parse_expr(trimmed)
+            .ok()
+            .and_then(|ast| eval_expr(&ast, ctx).ok())
+            .map(|val| alloc::format!("{val}"))
+            .unwrap_or_else(|| text.into())
+    } else if trimmed.starts_with("{{") {
+        trimmed.replacen("{{", "{", 1)
+    } else {
+        text.into()
+    }
+}
+
 /// Validates that all prefixes used in QNames, function calls, variables, and path steps
 /// within a DFDL expression are bound in the in-scope XML namespaces (DFDL §23.1).
 pub fn validate_expression_namespaces(
@@ -29,16 +62,11 @@ pub fn validate_expression_namespaces(
     }
 
     let trimmed = raw_expr.trim();
-    let inner_expr = if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-        trimmed[1..trimmed.len().saturating_sub(1)].trim()
-    } else {
-        trimmed
-    };
-    if inner_expr.is_empty() {
+    if !is_expression(trimmed) {
         return Ok(());
     }
 
-    if let Ok(ast) = parse_expr(inner_expr) {
+    if let Ok(ast) = parse_expr(trimmed) {
         validate_ast_namespaces(&ast, raw_expr, in_scope_namespaces)?;
     }
     Ok(())
@@ -311,6 +339,28 @@ mod tests {
 
         let res = eval_expr(&ast, &mut ctx);
         assert_eq!(res.unwrap(), DfdlValue::Boolean(true));
+    }
+
+    #[test]
+    fn test_pest_path_with_dots_in_qname() {
+        // Valid XML NCNames can contain dots, e.g. STANAG 5516 / Link 16 Word_J2.0I.
+        let expr_str = "{ ../ms:Word_J2.0I/ms:OriginatorEnvironment_275-001 eq 0 }";
+        let ast = parse_expr(expr_str).expect("parse expression with dot in QName local name");
+        match ast {
+            ExprAst::Binary { op, ref left, ref right } => {
+                assert_eq!(op, BinaryOp::Eq);
+                if let ExprAst::Path(ref p) = **left {
+                    assert_eq!(
+                        &p.segments()[..],
+                        &["..", "ms:Word_J2.0I", "ms:OriginatorEnvironment_275-001"]
+                    );
+                } else {
+                    panic!("Expected Path on left side of comparison, got {:?}", left);
+                }
+                assert_eq!(**right, ExprAst::Literal(DfdlValue::Long(0)));
+            }
+            _ => panic!("Expected Binary AST node"),
+        }
     }
 
     #[test]
@@ -917,5 +967,54 @@ mod tests {
         let err_var = validate_expression_namespaces("{ $undeclared:myVar }", &namespaces).unwrap_err();
         assert_eq!(err_var.kind, DFDLErrorKind::SchemaDefinition);
         assert!(err_var.to_string().contains("undeclared"));
+    }
+
+    #[test]
+    fn test_parse_discriminator_chained_and_ast() {
+        let expr = "{ ms:WordFormat_1550-001 eq 0 and ms:LabelJSeries_270-004 eq 12 and ms:SublabelJSeries_271-005 eq 7 }";
+        let ast = parse_expr(expr).expect("failed to parse discriminator");
+        // Verify AST structure is:
+        // Binary { op: And, left: Binary { op: And, left: Eq, right: Eq }, right: Eq }
+        match ast {
+            ExprAst::Binary { op: BinaryOp::And, left, right } => {
+                match *right {
+                    ExprAst::Binary { op: BinaryOp::Eq, .. } => {}
+                    other => panic!("Expected right to be Eq, got {:?}", other),
+                }
+                match *left {
+                    ExprAst::Binary { op: BinaryOp::And, left: ll, right: lr } => {
+                        assert!(matches!(*ll, ExprAst::Binary { op: BinaryOp::Eq, .. }));
+                        assert!(matches!(*lr, ExprAst::Binary { op: BinaryOp::Eq, .. }));
+                    }
+                    other => panic!("Expected left to be And, got {:?}", other),
+                }
+            }
+            other => panic!("Expected outer And, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_is_expression_and_eval_property_or_literal() {
+        assert!(is_expression("{ 1 + 2 }"));
+        assert!(is_expression("{'hello'}"));
+        assert!(!is_expression("hello"));
+        assert!(!is_expression("{{escaped}}"));
+        assert!(!is_expression("{ unclosed"));
+        assert!(!is_expression("unopened }"));
+
+        let path = crate::types::InfosetPath::root();
+        let mut budget = WorkBudget::new(100);
+        let mut ctx = ExprContext::new(None, &path, &[], &mut budget);
+
+        // Literal string
+        assert_eq!(eval_property_or_literal("Literal message", &mut ctx), "Literal message");
+        // Escaped brace
+        assert_eq!(eval_property_or_literal("{{escaped}}", &mut ctx), "{escaped}}");
+        // Evaluated expression
+        assert_eq!(eval_property_or_literal("{ 10 + 20 }", &mut ctx), "30");
+        // Expression evaluation error fallback
+        assert_eq!(eval_property_or_literal("{ 1 div 0 }", &mut ctx), "{ 1 div 0 }");
+        // Expression syntax error fallback
+        assert_eq!(eval_property_or_literal("{ invalid +++ syntax }", &mut ctx), "{ invalid +++ syntax }");
     }
 }

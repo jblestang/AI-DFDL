@@ -5,7 +5,7 @@ extern crate alloc;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::ast::{BinaryOp, UnaryOp};
 use crate::infoset::value::DfdlValue;
-use super::helpers::{value_to_f64, value_to_i64};
+use super::helpers::{value_to_f64, value_to_i64, value_to_i128};
 
 pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
     match op {
@@ -151,8 +151,8 @@ pub(crate) fn eval_binary(op: BinaryOp, left: DfdlValue, right: DfdlValue) -> DF
         BinaryOp::Div => eval_div(left, right),
         BinaryOp::IDiv => eval_idiv(left, right),
         BinaryOp::Mod => eval_mod(left, right),
-        BinaryOp::Eq => Ok(DfdlValue::Boolean(left == right)),
-        BinaryOp::Ne => Ok(DfdlValue::Boolean(left != right)),
+        BinaryOp::Eq => eval_eq(&left, &right).map(DfdlValue::Boolean),
+        BinaryOp::Ne => eval_eq(&left, &right).map(|b| DfdlValue::Boolean(!b)),
         BinaryOp::Lt => eval_cmp("lt", left, right, |ord| ord.is_lt()),
         BinaryOp::Le => eval_cmp("le", left, right, |ord| ord.is_le()),
         BinaryOp::Gt => eval_cmp("gt", left, right, |ord| ord.is_gt()),
@@ -596,12 +596,10 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
             Some(ord) => Ok(DfdlValue::Boolean(pred(ord))),
             None => Ok(DfdlValue::Boolean(false)),
         },
-        (DfdlValue::Float(_), _)
-        | (_, DfdlValue::Float(_))
-        | (DfdlValue::Double(_), _)
-        | (_, DfdlValue::Double(_))
-        | (DfdlValue::Decimal(_), _)
-        | (_, DfdlValue::Decimal(_)) => {
+        _ if left.simple_type().is_numeric() && right.simple_type().is_numeric() => {
+            if let (Some(a), Some(b)) = (value_to_i128(&left), value_to_i128(&right)) {
+                return Ok(DfdlValue::Boolean(pred(a.cmp(&b))));
+            }
             let a = value_to_f64(&left);
             let b = value_to_f64(&right);
             match a.partial_cmp(&b) {
@@ -614,5 +612,73 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
             let b = value_to_i64(&right);
             Ok(DfdlValue::Boolean(pred(a.cmp(&b))))
         }
+    }
+}
+
+#[inline]
+fn hex_matches_str(bytes: &[u8], s: &str) -> bool {
+    let clean = s.trim();
+    if clean.len() != bytes.len().saturating_mul(2) {
+        return false;
+    }
+    for (i, b) in bytes.iter().enumerate() {
+        let start = i.saturating_mul(2);
+        if let Some(sub) = clean.get(start..start.saturating_add(2)) {
+            if let Ok(parsed) = u8::from_str_radix(sub, 16) {
+                if parsed != *b {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// Evaluates value equality (`eq`) between two DFDL values according to XPath 2.0 §10.4.
+///
+/// Supports cross-type numeric comparison across `Decimal`, integer types, and floating-point types.
+pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
+    if matches!(left, DfdlValue::HexBinary(_)) || matches!(right, DfdlValue::HexBinary(_)) {
+        if let (DfdlValue::HexBinary(a), DfdlValue::HexBinary(b)) = (left, right) {
+            return Ok(a == b);
+        }
+        if let (DfdlValue::HexBinary(a), DfdlValue::String(s))
+        | (DfdlValue::String(s), DfdlValue::HexBinary(a)) = (left, right)
+        {
+            return Ok(hex_matches_str(a, s));
+        }
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Cannot compare hexBinary with non-hexBinary value",
+        ));
+    }
+
+    match (left, right) {
+        (DfdlValue::Boolean(a), DfdlValue::Boolean(b)) => Ok(a == b),
+        (DfdlValue::Boolean(_), _) | (_, DfdlValue::Boolean(_)) => Err(DFDLError::new_static(
+            DFDLErrorKind::TypeError,
+            "Cannot compare boolean with non-boolean value",
+        )),
+        (DfdlValue::String(a), DfdlValue::String(b)) => Ok(a == b),
+        (DfdlValue::Date(a), DfdlValue::Date(b)) => Ok(a == b),
+        (DfdlValue::Time(a), DfdlValue::Time(b)) => Ok(a == b),
+        (DfdlValue::DateTime(a), DfdlValue::DateTime(b)) => Ok(a == b),
+        _ if left.simple_type().is_numeric() && right.simple_type().is_numeric() => {
+            if let (Some(a), Some(b)) = (value_to_i128(left), value_to_i128(right)) {
+                return Ok(a == b);
+            }
+            let a = value_to_f64(left);
+            let b = value_to_f64(right);
+            if a.is_nan() || b.is_nan() {
+                Ok(false)
+            } else {
+                Ok(a == b)
+            }
+        }
+        _ => Ok(left == right),
     }
 }

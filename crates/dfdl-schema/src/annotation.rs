@@ -40,7 +40,7 @@ pub fn extract_dfdl_attributes_for_element(
         {
             store.set_property(key, &attr.value)?;
         } else if let Some(elem_name) = xsd_elem_name {
-            if prefix.is_empty() && !is_known_xsd_attribute(local) {
+            if prefix.is_empty() && !is_allowed_xsd_attribute(elem_name, local) {
                 let msg = alloc::format!(
                     "Schema Definition Error: Attribute '{}' is not allowed to appear in element '{}'",
                     local, elem_name
@@ -55,6 +55,18 @@ pub fn extract_dfdl_attributes_for_element(
         }
     }
     Ok(())
+}
+
+/// Checks whether an unprefixed XSD attribute is permitted on `elem_name`.
+///
+/// Per W3C XML Schema 1.0 Part 1 §3.15.2, `version`, `blockDefault`, and `finalDefault`
+/// are valid unprefixed attributes on `<xs:schema>`, whereas component-level elements
+/// (`xs:element`, `xs:sequence`, `xs:choice`, `xs:group`) only allow standard XSD
+/// component attributes.
+fn is_allowed_xsd_attribute(elem_name: &str, attr_name: &str) -> bool {
+    is_known_xsd_attribute(attr_name)
+        || (elem_name == "xs:schema"
+            && matches!(attr_name, "version" | "blockDefault" | "finalDefault"))
 }
 
 fn is_known_xsd_attribute(name: &str) -> bool {
@@ -162,6 +174,30 @@ mod tests {
         let mut store_bad = PropertyStore::new();
         let err = extract_dfdl_attributes_for_element(&bad_attrs, &mut store_bad, Some("element"));
         assert!(matches!(err, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
+
+        // W3C XSD 1.0 §3.15.2: 'version', 'blockDefault', and 'finalDefault' are valid on xs:schema
+        // without leaking into DFDL PropertyStore, and rejected on xs:element.
+        let schema_attrs = alloc::vec![
+            make_attr(None, "version", "1.0"),
+            make_attr(None, "blockDefault", "#all"),
+            make_attr(None, "finalDefault", "restriction"),
+        ];
+        let mut store_schema = PropertyStore::new();
+        assert!(extract_dfdl_attributes_for_element(
+            &schema_attrs,
+            &mut store_schema,
+            Some("xs:schema"),
+        )
+        .is_ok());
+        assert!(store_schema.get_property("version").is_none());
+
+        let mut store_elem = PropertyStore::new();
+        let elem_ver_err = extract_dfdl_attributes_for_element(
+            &[make_attr(None, "version", "1.0")],
+            &mut store_elem,
+            Some("xs:element"),
+        );
+        assert!(matches!(elem_ver_err, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
     }
 
     /// Verifies parse_property_element error handling and valid property setting.

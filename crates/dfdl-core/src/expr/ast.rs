@@ -137,6 +137,52 @@ impl ExprAst {
             }
         }
     }
+
+    /// Returns `true` if this expression only references local siblings or self, requiring no multi-step navigation, parent steps, or array indexing.
+    #[must_use]
+    pub fn is_pure_local_or_self(&self) -> bool {
+        match self {
+            Self::Literal(_) | Self::Variable(_) => true,
+            Self::Path(path) => {
+                !path.is_absolute()
+                    && path.steps().len() == 1
+                    && path.steps()[0].index_predicate.is_none()
+                    && path.steps()[0].predicate_expr.is_none()
+                    && !path.steps()[0].is_parent()
+            }
+            Self::IfThenElse {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                cond.is_pure_local_or_self()
+                    && then_expr.is_pure_local_or_self()
+                    && else_expr.is_pure_local_or_self()
+            }
+            Self::Unary { expr, .. } => expr.is_pure_local_or_self(),
+            Self::Binary { left, right, .. } => {
+                left.is_pure_local_or_self() && right.is_pure_local_or_self()
+            }
+            Self::FnCall { name, args } => {
+                if name.local_name == "checkConstraints"
+                    || name.local_name == "count"
+                    || name.local_name == "exists"
+                    || name.local_name == "empty"
+                    || name.local_name == "valueLength"
+                    || name.local_name == "contentLength"
+                {
+                    return false;
+                }
+                args.iter().all(|arg| arg.is_pure_local_or_self())
+            }
+        }
+    }
+
+    /// Returns `true` if evaluating this expression AST requires constructing the full current path.
+    #[must_use]
+    pub fn needs_full_current_path(&self) -> bool {
+        self.needs_infoset_doc() && !self.is_pure_local_or_self()
+    }
 }
 
 #[cfg(test)]
@@ -185,5 +231,40 @@ mod tests {
             args: alloc::vec![],
         };
         assert!(cc.needs_infoset_doc());
+    }
+
+    #[test]
+    fn test_is_pure_local_or_self() {
+        let self_node = ExprAst::Path(InfosetPath::parse("."));
+        assert!(self_node.is_pure_local_or_self());
+        assert!(!self_node.needs_full_current_path());
+
+        let sibling = ExprAst::Path(InfosetPath::parse("fieldA"));
+        assert!(sibling.is_pure_local_or_self());
+        assert!(!sibling.needs_full_current_path());
+
+        let prefixed_sibling = ExprAst::Path(InfosetPath::parse("ms:WordFormat"));
+        assert!(prefixed_sibling.is_pure_local_or_self());
+        assert!(!prefixed_sibling.needs_full_current_path());
+
+        let multi_step = ExprAst::Path(InfosetPath::parse("header/len"));
+        assert!(!multi_step.is_pure_local_or_self());
+        assert!(multi_step.needs_full_current_path());
+
+        let parent_step = ExprAst::Path(InfosetPath::parse("../len"));
+        assert!(!parent_step.is_pure_local_or_self());
+        assert!(parent_step.needs_full_current_path());
+
+        let indexed_step = ExprAst::Path(InfosetPath::parse("item[1]"));
+        assert!(!indexed_step.is_pure_local_or_self());
+        assert!(indexed_step.needs_full_current_path());
+
+        let comp = ExprAst::Binary {
+            op: BinaryOp::Eq,
+            left: Box::new(prefixed_sibling),
+            right: Box::new(ExprAst::Literal(DfdlValue::Int(0))),
+        };
+        assert!(comp.is_pure_local_or_self());
+        assert!(!comp.needs_full_current_path());
     }
 }

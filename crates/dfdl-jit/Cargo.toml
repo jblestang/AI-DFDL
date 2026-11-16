@@ -1,0 +1,23 @@
+[package]
+name = "dfdl-jit"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "JIT compiler for high-throughput DFDL binary decoding powered by Cranelift"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dfdl-core = { path = "../dfdl-core", features = ["std"] }
+dfdl-schema = { path = "../dfdl-schema" }
+cranelift = "0.137.0"
+cranelift-jit = "0.137.0"
+cranelift-module = "0.137.0"
+cranelift-frontend = "0.137.0"
+cranelift-native = "0.137.0"
+
+[dev-dependencies]
+dfdl-benchmark = { path = "../dfdl-benchmark" }
+
+[lints]
+workspace = true
+

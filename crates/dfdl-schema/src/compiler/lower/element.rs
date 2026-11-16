@@ -394,11 +394,7 @@ impl SchemaCompiler {
         effective_elem_props.validate_property_entities()?;
         Self::validate_term_assertions(&effective_elem_props)?;
 
-        if let Some(policy) = effective_elem_props
-            .get_property("parseUnparsePolicy")
-            .or_else(|| effective_elem_props.get_property("dfdlx:parseUnparsePolicy"))
-            .or_else(|| effective_elem_props.get_property("daf:parseUnparsePolicy"))
-        {
+        if let Some(policy) = effective_elem_props.get_property("parseUnparsePolicy") {
             if policy != "both" && policy != "parseOnly" && policy != "unparseOnly" {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
@@ -412,10 +408,7 @@ impl SchemaCompiler {
 
         if let Some(layer) = effective_elem_props
             .get_property("layerTransform")
-            .or_else(|| effective_elem_props.get_property("dfdlx:layerTransform"))
-            .or_else(|| effective_elem_props.get_property("daf:layerTransform"))
             .or_else(|| effective_elem_props.get_property("layer"))
-            .or_else(|| effective_elem_props.get_property("dfdlx:layer"))
         {
             let clean_layer = layer.trim();
             if clean_layer.is_empty() {
@@ -728,11 +721,13 @@ impl SchemaCompiler {
                                 };
                                 if max_bits > 0 && (bits < min_bits || bits > max_bits) {
                                     let msg = alloc::format!(
-                                        "Schema Definition Error: Length in bits {} out of range. Expected between {} and {} for {:?}",
+                                        "Schema Definition Error: Length in bits {} out of range. Expected between {} and {} for {:?} (prefixLengthType '{}' on element '{}')",
                                         bits,
                                         min_bits,
                                         max_bits,
-                                        st
+                                        st,
+                                        plt,
+                                        elem.name.local_name
                                     );
                                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                                 }
@@ -1322,10 +1317,7 @@ impl SchemaCompiler {
             }
         }
 
-        if let Some(obj_kind) = effective_elem_props
-            .get_property("objectKind")
-            .or_else(|| effective_elem_props.get_property("dfdlx:objectKind"))
-        {
+        if let Some(obj_kind) = effective_elem_props.get_property("objectKind") {
             if obj_kind == "chars" {
                 let msg = alloc::format!(
                     "Schema Definition Error: objectKind='chars' is not supported on element '{}'",
@@ -1417,10 +1409,16 @@ impl SchemaCompiler {
                 trimmed
             };
             if let CompiledType::Simple(st) = compiled_type {
+                let disallow_coercion = self.disallow_expression_result_coercion
+                    || effective_elem_props
+                        .get_property("allowExpressionResultCoercion")
+                        .or_else(|| schema.global_format.get_property("allowExpressionResultCoercion"))
+                        .is_some_and(|v| v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"));
+
                 if (inner.starts_with('\'') && inner.ends_with('\''))
                     || (inner.starts_with('"') && inner.ends_with('"'))
                 {
-                    if st == DfdlSimpleType::Boolean {
+                    if disallow_coercion && st == DfdlSimpleType::Boolean {
                         let msg = alloc::format!(
                             "Schema Definition Error: Expression result type String must be manually cast to Boolean on element '{}'",
                             elem.name.local_name
@@ -1428,7 +1426,7 @@ impl SchemaCompiler {
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
                 } else if inner.parse::<i64>().is_ok() {
-                    if st == DfdlSimpleType::String {
+                    if disallow_coercion && st == DfdlSimpleType::String {
                         let msg = alloc::format!(
                             "Schema Definition Error: Expression result type Int must be manually cast to String on element '{}'",
                             elem.name.local_name
@@ -1453,7 +1451,10 @@ impl SchemaCompiler {
                         );
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
-                } else if inner.starts_with("xs:double(") && st == DfdlSimpleType::Float {
+                } else if inner.starts_with("xs:double(")
+                    && st == DfdlSimpleType::Float
+                    && disallow_coercion
+                {
                     let msg = alloc::format!(
                         "Schema Definition Error: Expression result type Double must be manually cast to Float on element '{}'",
                         elem.name.local_name
@@ -1661,8 +1662,11 @@ impl SchemaCompiler {
         }
 
         // Standard built-in simple type restrictions (§5.1, §5.2)
-        let clean_type_name_buf = elem.type_name.as_deref().map(|s| QName::parse(s).local_name);
-        let clean_type_name = clean_type_name_buf.as_deref().unwrap_or("");
+        let clean_type_name = elem
+            .type_name
+            .as_deref()
+            .map(|s| s.split_once(':').map_or(s, |(_, local)| local))
+            .unwrap_or("");
         if let CompiledType::Simple(ref _st) = compiled_type {
             match clean_type_name {
                 "integer" => {
@@ -1678,6 +1682,9 @@ impl SchemaCompiler {
                         resolved_props.facets.min_inclusive =
                             Some(alloc::string::ToString::to_string("0"));
                     }
+                    if effective_elem_props.get_property("decimalSigned").is_none() {
+                        resolved_props.decimal_signed = false;
+                    }
                 }
                 "positiveInteger" => {
                     if resolved_props.facets.fraction_digits.is_none() {
@@ -1686,6 +1693,9 @@ impl SchemaCompiler {
                     if resolved_props.facets.min_exclusive.is_none() {
                         resolved_props.facets.min_exclusive =
                             Some(alloc::string::ToString::to_string("0"));
+                    }
+                    if effective_elem_props.get_property("decimalSigned").is_none() {
+                        resolved_props.decimal_signed = false;
                     }
                 }
                 "nonPositiveInteger" => {
@@ -1871,17 +1881,22 @@ impl SchemaCompiler {
                                 explicit_len.saturating_mul(8)
                             }
                         };
+                        let declared_type = target_global
+                            .and_then(|g| g.type_name.as_deref())
+                            .or(elem.type_name.as_deref());
                         if *st == dfdl_core::infoset::DfdlSimpleType::Float && bits != 32 {
                             let msg = alloc::format!(
-                                "Schema Definition Error: binary xs:float must be 32 bits. Length in bits was {}",
-                                bits
+                                "Schema Definition Error: binary xs:float must be 32 bits. Length in bits was {} on element '{}'",
+                                bits,
+                                elem.name.local_name
                             );
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
                         if *st == dfdl_core::infoset::DfdlSimpleType::Double && bits != 64 {
                             let msg = alloc::format!(
-                                "Schema Definition Error: binary xs:double must be 64 bits. Length in bits was {}",
-                                bits
+                                "Schema Definition Error: binary xs:double must be 64 bits. Length in bits was {} on element '{}'",
+                                bits,
+                                elem.name.local_name
                             );
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
@@ -1900,13 +1915,25 @@ impl SchemaCompiler {
                                 _ => (0, 0),
                             };
                             if max_bits > 0 && (bits < min_bits || bits > max_bits) {
-                                let msg = alloc::format!(
-                                    "Schema Definition Error: Length in bits {} out of range. Expected between {} and {} for {:?}",
-                                    bits,
-                                    min_bits,
-                                    max_bits,
-                                    st
-                                );
+                                let msg = match declared_type {
+                                    Some(tn) => alloc::format!(
+                                        "Schema Definition Error: Length in bits {} out of range. Expected between {} and {} for {:?} on element '{}' (type '{}')",
+                                        bits,
+                                        min_bits,
+                                        max_bits,
+                                        st,
+                                        elem.name.local_name,
+                                        tn
+                                    ),
+                                    None => alloc::format!(
+                                        "Schema Definition Error: Length in bits {} out of range. Expected between {} and {} for {:?} on element '{}'",
+                                        bits,
+                                        min_bits,
+                                        max_bits,
+                                        st,
+                                        elem.name.local_name
+                                    ),
+                                };
                                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                             }
                         }

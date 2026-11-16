@@ -69,7 +69,7 @@ if ! command -v cargo-llvm-cov &>/dev/null; then
 fi
 
 # Exclusion des harnesses de test pour mesurer exclusivement le moteur de production
-EXCLUDES=("--exclude-from-report" "dfdl-tests" "--exclude-from-report" "dfdl-fuzz")
+EXCLUDES=("--exclude-from-report" "dfdl-tests")
 
 echo "=============================================================================="
 echo "AI-DFDL — Calcul de Couverture de Code"

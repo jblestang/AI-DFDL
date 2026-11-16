@@ -3,7 +3,6 @@
 //! Validates:
 //! - Full PCAP capture extraction and 100% schema validation across 120 blocks.
 //! - XML Infoset generation and syntactic correctness.
-//! - Wire-speed VM compilation, bytecode execution, and ParserEngine DOM parity.
 //! - Synthetic test frames for Category 001 (Monoradar Data) and Category 002 (Service Messages).
 //! - Malformed / truncated packet error rejection.
 
@@ -17,8 +16,7 @@
 
 use dfdl_example::pcap;
 use dfdl_example::{
-    compile_asterix_schema, compile_asterix_vm, decode_with_vm, infoset_to_xml,
-    parse_asterix_record, SAMPLE_CAT_034_048_PCAP,
+    compile_asterix_schema, infoset_to_xml, parse_asterix_record, SAMPLE_CAT_034_048_PCAP,
 };
 
 /// Validates that all 120 ASTERIX blocks in the authentic CroatiaControl PCAP sample
@@ -102,36 +100,7 @@ fn test_xml_infoset_dump() {
     assert!(xml.ends_with("</Cat034Record>\n"));
 }
 
-/// Tests `dfdl-vm` compilation and execution on all 34 Cat 034 blocks with ParserEngine parity.
-#[test]
-fn test_dfdl_vm_cat034_execution_and_parity() {
-    let schema_cat34 = compile_asterix_schema(Some("Cat034Record")).unwrap();
-    let vm_program = compile_asterix_vm(&schema_cat34).unwrap();
-
-    let (header, _) = pcap::parse_pcap_header(SAMPLE_CAT_034_048_PCAP).unwrap();
-    let packets = pcap::parse_pcap_packets(SAMPLE_CAT_034_048_PCAP, &header).unwrap();
-
-    let mut cat34_tested = 0usize;
-    for pkt in &packets {
-        let udp = pcap::extract_udp_payload(pkt.data).unwrap();
-        let blocks = pcap::extract_asterix_blocks(udp).unwrap();
-        for block in blocks {
-            if block.category == 34 {
-                let vm_doc = decode_with_vm(&vm_program, block.raw_data).unwrap();
-                let engine_doc = parse_asterix_record(&schema_cat34, block.raw_data).unwrap();
-
-                assert_eq!(
-                    vm_doc.total_nodes, engine_doc.total_nodes,
-                    "Node count mismatch on Cat 034 block"
-                );
-                cat34_tested += 1;
-            }
-        }
-    }
-    assert_eq!(cat34_tested, 34, "All 34 Cat 034 blocks decoded with VM");
-}
-
-/// Tests parsing and VM decoding of synthetic Category 001 (Monoradar Data) records.
+/// Tests parsing of synthetic Category 001 (Monoradar Data) records.
 #[test]
 fn test_cat001_synthetic_record() {
     // Construct synthetic Cat 001 record matching Cat001RecordType:
@@ -203,12 +172,7 @@ fn test_cat001_synthetic_record() {
     let poly_doc = parse_asterix_record(&schema_poly, &raw).unwrap();
     assert_eq!(poly_doc.root.as_ref().unwrap().name.local_name, "AsterixRecord");
 
-    // 3. Compile to VM bytecode and execute
-    let vm_prog = compile_asterix_vm(&schema_cat1).unwrap();
-    let vm_doc = decode_with_vm(&vm_prog, &raw).unwrap();
-    assert_eq!(vm_doc.total_nodes, doc.total_nodes);
-
-    // 4. Verify XML generation contains both Cat 001 plot/track records
+    // 3. Verify XML generation contains both Cat 001 plot/track records
     let xml = infoset_to_xml(&doc);
     assert!(xml.contains("<Cat001Record>"));
     assert!(xml.contains("<category>1</category>"));

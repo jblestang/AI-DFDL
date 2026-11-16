@@ -16,6 +16,8 @@ pub const MAX_EVAL_DEPTH: usize = 64;
 pub struct ExprContext<'a> {
     /// Optional reference to active Infoset document.
     pub doc: Option<&'a InfosetDocument>,
+    /// Optional reference to active Infoset builder for zero-copy parsing lookups.
+    pub builder: Option<&'a crate::infoset::InfosetBuilder>,
     /// Current path context in document.
     pub current_path: &'a InfosetPath,
     /// Variable bindings available in scope (`(variable_name, value)`).
@@ -54,6 +56,7 @@ impl<'a> ExprContext<'a> {
     ) -> Self {
         Self {
             doc,
+            builder: None,
             current_path,
             variables,
             variable_map: None,
@@ -80,6 +83,7 @@ impl<'a> ExprContext<'a> {
     ) -> Self {
         Self {
             doc,
+            builder: None,
             current_path,
             variables,
             variable_map,
@@ -168,19 +172,81 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Resolves an element in the active document respecting policy and namespaces.
+    /// Attaches an active [`InfosetBuilder`] for zero-copy element lookup during parsing.
+    #[must_use]
+    pub fn with_builder(mut self, builder: &'a crate::infoset::InfosetBuilder) -> Self {
+        self.builder = Some(builder);
+        self
+    }
+
+    /// Resolves an element in the active document or builder respecting policy and namespaces.
     #[inline]
     #[must_use]
     pub fn find_element(&self, path: &InfosetPath) -> Option<&'a InfosetElement> {
-        let doc = self.doc?;
-        doc.find_element_with_policy_checked(
-            path,
-            self.occurs_index,
-            false,
-            self.unqualified_path_step_policy,
-            self.in_scope_namespaces,
-        )
-        .ok()
-        .flatten()
+        if let Some(doc) = self.doc {
+            doc.find_element_with_policy_checked(
+                path,
+                self.occurs_index,
+                false,
+                self.unqualified_path_step_policy,
+                self.in_scope_namespaces,
+            )
+            .ok()
+            .flatten()
+        } else if let Some(builder) = self.builder {
+            builder.find_element_with_policy_checked(
+                path,
+                self.occurs_index,
+                false,
+                self.unqualified_path_step_policy,
+                self.in_scope_namespaces,
+            )
+            .ok()
+            .flatten()
+        } else {
+            None
+        }
+    }
+
+    /// Resolves an element in the active document or builder respecting policy and namespaces.
+    #[inline]
+    pub fn find_element_with_policy_checked(
+        &self,
+        path: &InfosetPath,
+        occurs_index: usize,
+        is_self_ref: bool,
+    ) -> DFDLResult<Option<&'a InfosetElement>> {
+        if let Some(doc) = self.doc {
+            doc.find_element_with_policy_checked(
+                path,
+                occurs_index,
+                is_self_ref,
+                self.unqualified_path_step_policy,
+                self.in_scope_namespaces,
+            )
+        } else if let Some(builder) = self.builder {
+            builder.find_element_with_policy_checked(
+                path,
+                occurs_index,
+                is_self_ref,
+                self.unqualified_path_step_policy,
+                self.in_scope_namespaces,
+            )
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Resolves an element with array index context.
+    #[inline]
+    #[must_use]
+    pub fn find_element_with_context(
+        &self,
+        path: &InfosetPath,
+        occurs_index: usize,
+    ) -> Option<&'a InfosetElement> {
+        self.find_element_with_policy_checked(path, occurs_index, false)
+            .ok()
+            .flatten()
     }
 }

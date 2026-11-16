@@ -1,0 +1,3026 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  EUROCONTROL Specification for ATS Data Exchange Presentation (ADEXP)
+  Document Identifier: EUROCONTROL-SPEC-107 (Edition 3.4 / Edition 4.0)
+
+  ADEXP defines the syntax rules, grammar, and normative dictionary for
+  computer-to-computer message exchange across European Air Traffic Management (ATM).
+-->
+<xs:schema
+    xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+    xmlns:adexp="urn:eurocontrol:atm:adexp">
+
+  <xs:annotation>
+    <xs:appinfo source="http://www.ogf.org/dfdl/">
+      <dfdl:format
+          representation="text"
+          encoding="UTF-8"
+          byteOrder="bigEndian"
+          binaryNumberRep="binary"
+          lengthUnits="bytes"
+          alignment="1"
+          alignmentUnits="bytes"
+          lengthKind="delimited"
+          leadingSkip="0"
+          trailingSkip="0"
+          initiator=""
+          terminator=""
+          separator=""
+          textTrimKind="both"
+          textPadKind="padChar"
+          textStringPadCharacter="%SP;"
+          occursCountKind="parsed"
+          ignoreCase="no"
+          floating="no"
+          textBidi="no"
+      />
+    </xs:appinfo>
+  </xs:annotation>
+
+  <!-- Strict Normative ADEXP Keyword Dictionary (EUROCONTROL-SPEC-107) -->
+  <xs:simpleType name="AdexpTagType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="AABD"/>
+      <xs:enumeration value="AABT"/>
+      <xs:enumeration value="AATOT"/>
+      <xs:enumeration value="ACDI"/>
+      <xs:enumeration value="ACNF"/>
+      <xs:enumeration value="AD"/>
+      <xs:enumeration value="ADA"/>
+      <xs:enumeration value="ADARR"/>
+      <xs:enumeration value="ADARRZ"/>
+      <xs:enumeration value="ADD"/>
+      <xs:enumeration value="ADDRINFO"/>
+      <xs:enumeration value="ADEP"/>
+      <xs:enumeration value="ADEPK"/>
+      <xs:enumeration value="ADEPOLD"/>
+      <xs:enumeration value="ADES"/>
+      <xs:enumeration value="ADESK"/>
+      <xs:enumeration value="ADESOLD"/>
+      <xs:enumeration value="ADEXPTXT"/>
+      <xs:enumeration value="ADID"/>
+      <xs:enumeration value="ADNAME"/>
+      <xs:enumeration value="ADR"/>
+      <xs:enumeration value="ADSADDRESS"/>
+      <xs:enumeration value="ADSQVLTSP"/>
+      <xs:enumeration value="AF"/>
+      <xs:enumeration value="AFCT"/>
+      <xs:enumeration value="AFILDATA"/>
+      <xs:enumeration value="AGAPPQUALIFIER"/>
+      <xs:enumeration value="AGAPPVERSION"/>
+      <xs:enumeration value="AHEAD"/>
+      <xs:enumeration value="AIBT"/>
+      <xs:enumeration value="AIN"/>
+      <xs:enumeration value="AIRROUTE"/>
+      <xs:enumeration value="AIRSPACE"/>
+      <xs:enumeration value="AIRSPDES"/>
+      <xs:enumeration value="AIRTEMP"/>
+      <xs:enumeration value="AITTT"/>
+      <xs:enumeration value="ALDT"/>
+      <xs:enumeration value="ALTNZ"/>
+      <xs:enumeration value="ALTRNT1"/>
+      <xs:enumeration value="ALTRNT2"/>
+      <xs:enumeration value="AMANTIME"/>
+      <xs:enumeration value="AOARCID"/>
+      <xs:enumeration value="AOBD"/>
+      <xs:enumeration value="AOBT"/>
+      <xs:enumeration value="AOOPR"/>
+      <xs:enumeration value="AOPRIO"/>
+      <xs:enumeration value="APPLIPT"/>
+      <xs:enumeration value="APPNAME"/>
+      <xs:enumeration value="APPTOT"/>
+      <xs:enumeration value="APPTYP"/>
+      <xs:enumeration value="APPVERSION"/>
+      <xs:enumeration value="ARCADDR"/>
+      <xs:enumeration value="ARCID"/>
+      <xs:enumeration value="ARCIDAO"/>
+      <xs:enumeration value="ARCIDATC"/>
+      <xs:enumeration value="ARCIDK"/>
+      <xs:enumeration value="ARCTYP"/>
+      <xs:enumeration value="ARCTYPB738"/>
+      <xs:enumeration value="ARDI"/>
+      <xs:enumeration value="ARDT"/>
+      <xs:enumeration value="AREASTS"/>
+      <xs:enumeration value="ARRPROC"/>
+      <xs:enumeration value="ARRRWY"/>
+      <xs:enumeration value="ARRSEQNUMBER"/>
+      <xs:enumeration value="ASAT"/>
+      <xs:enumeration value="ASP"/>
+      <xs:enumeration value="ASPEED"/>
+      <xs:enumeration value="ASRT"/>
+      <xs:enumeration value="ATA"/>
+      <xs:enumeration value="ATD"/>
+      <xs:enumeration value="ATFMDELAY"/>
+      <xs:enumeration value="ATIQV"/>
+      <xs:enumeration value="ATIS"/>
+      <xs:enumeration value="ATNLOGON"/>
+      <xs:enumeration value="ATNLOGONB2"/>
+      <xs:enumeration value="ATOT"/>
+      <xs:enumeration value="ATSRT"/>
+      <xs:enumeration value="ATSRTUM603"/>
+      <xs:enumeration value="ATTOT"/>
+      <xs:enumeration value="AUTFL1"/>
+      <xs:enumeration value="AUTFL2"/>
+      <xs:enumeration value="AUTOMSG"/>
+      <xs:enumeration value="AVAIL"/>
+      <xs:enumeration value="AWR"/>
+      <xs:enumeration value="BEGIN"/>
+      <xs:enumeration value="BEGINRTEPTS"/>
+      <xs:enumeration value="BKCHG"/>
+      <xs:enumeration value="BKROW"/>
+      <xs:enumeration value="BKT"/>
+      <xs:enumeration value="BKTCHG"/>
+      <xs:enumeration value="BRNG"/>
+      <xs:enumeration value="CDA"/>
+      <xs:enumeration value="CDMSTATUS"/>
+      <xs:enumeration value="CEQPT"/>
+      <xs:enumeration value="CFL"/>
+      <xs:enumeration value="CFLCHG"/>
+      <xs:enumeration value="CHGRUL"/>
+      <xs:enumeration value="CMLTSP"/>
+      <xs:enumeration value="COBD"/>
+      <xs:enumeration value="COBT"/>
+      <xs:enumeration value="CODE"/>
+      <xs:enumeration value="CODE1"/>
+      <xs:enumeration value="CODE2"/>
+      <xs:enumeration value="CODEP"/>
+      <xs:enumeration value="CODETR"/>
+      <xs:enumeration value="COM"/>
+      <xs:enumeration value="COMMENT"/>
+      <xs:enumeration value="CONDID"/>
+      <xs:enumeration value="CONDITION"/>
+      <xs:enumeration value="CONFID"/>
+      <xs:enumeration value="COORDATA"/>
+      <xs:enumeration value="COORPT"/>
+      <xs:enumeration value="COP"/>
+      <xs:enumeration value="CPCQVLTSP"/>
+      <xs:enumeration value="CPDLCADDRESS"/>
+      <xs:enumeration value="CRFL1"/>
+      <xs:enumeration value="CRFL2"/>
+      <xs:enumeration value="CRMACH"/>
+      <xs:enumeration value="CRSCLIMB"/>
+      <xs:enumeration value="CRSPD"/>
+      <xs:enumeration value="CRSPEED"/>
+      <xs:enumeration value="CSTAT"/>
+      <xs:enumeration value="CTA"/>
+      <xs:enumeration value="CTDEST"/>
+      <xs:enumeration value="CTO"/>
+      <xs:enumeration value="CTOD"/>
+      <xs:enumeration value="CTOT"/>
+      <xs:enumeration value="CTRIPE"/>
+      <xs:enumeration value="CTROW"/>
+      <xs:enumeration value="CTSRC"/>
+      <xs:enumeration value="CTXTCT"/>
+      <xs:enumeration value="CTXTFDPS"/>
+      <xs:enumeration value="CTXTPOS"/>
+      <xs:enumeration value="CURFL"/>
+      <xs:enumeration value="CURPOS"/>
+      <xs:enumeration value="CURPOST"/>
+      <xs:enumeration value="CURPTT"/>
+      <xs:enumeration value="CURPTX"/>
+      <xs:enumeration value="DAT"/>
+      <xs:enumeration value="DAYS"/>
+      <xs:enumeration value="DAYSK"/>
+      <xs:enumeration value="DAYSOLD"/>
+      <xs:enumeration value="DCATCID"/>
+      <xs:enumeration value="DCBTXT"/>
+      <xs:enumeration value="DCBTXTFTX"/>
+      <xs:enumeration value="DCCAR"/>
+      <xs:enumeration value="DCDT"/>
+      <xs:enumeration value="DCID"/>
+      <xs:enumeration value="DCMTYP"/>
+      <xs:enumeration value="DCREF"/>
+      <xs:enumeration value="DCRMK"/>
+      <xs:enumeration value="DCS1TXT"/>
+      <xs:enumeration value="DCS2TXT"/>
+      <xs:enumeration value="DCT"/>
+      <xs:enumeration value="DEACT"/>
+      <xs:enumeration value="DEICE"/>
+      <xs:enumeration value="DELAY"/>
+      <xs:enumeration value="DELCODE"/>
+      <xs:enumeration value="DELTA1"/>
+      <xs:enumeration value="DELTA2"/>
+      <xs:enumeration value="DELTSP1"/>
+      <xs:enumeration value="DELTSP2"/>
+      <xs:enumeration value="DEPAPTYPE"/>
+      <xs:enumeration value="DEPPROC"/>
+      <xs:enumeration value="DEPREG"/>
+      <xs:enumeration value="DEPRWY"/>
+      <xs:enumeration value="DEPSTATUS"/>
+      <xs:enumeration value="DEPZ"/>
+      <xs:enumeration value="DESC"/>
+      <xs:enumeration value="DESTID"/>
+      <xs:enumeration value="DESTZ"/>
+      <xs:enumeration value="DISTNC"/>
+      <xs:enumeration value="DLE"/>
+      <xs:enumeration value="DOUBID"/>
+      <xs:enumeration value="DPISTATUS"/>
+      <xs:enumeration value="ECURPTT"/>
+      <xs:enumeration value="EDA"/>
+      <xs:enumeration value="EDTO"/>
+      <xs:enumeration value="EETFIR"/>
+      <xs:enumeration value="EETLAT"/>
+      <xs:enumeration value="EETLONG"/>
+      <xs:enumeration value="EETPT"/>
+      <xs:enumeration value="EFL"/>
+      <xs:enumeration value="ELASTPTT"/>
+      <xs:enumeration value="ELDT"/>
+      <xs:enumeration value="END"/>
+      <xs:enumeration value="ENDHLDT"/>
+      <xs:enumeration value="ENDREG"/>
+      <xs:enumeration value="ENDTIME"/>
+      <xs:enumeration value="ENTRNB"/>
+      <xs:enumeration value="ENTRYDATA"/>
+      <xs:enumeration value="ENTRYT"/>
+      <xs:enumeration value="ENXTPTT"/>
+      <xs:enumeration value="EOBD"/>
+      <xs:enumeration value="EOBDK"/>
+      <xs:enumeration value="EOBDOLD"/>
+      <xs:enumeration value="EOBDT"/>
+      <xs:enumeration value="EOBT"/>
+      <xs:enumeration value="EOBTK"/>
+      <xs:enumeration value="EOBTOLD"/>
+      <xs:enumeration value="EOID"/>
+      <xs:enumeration value="EOPOS"/>
+      <xs:enumeration value="EOSRC"/>
+      <xs:enumeration value="EQPT"/>
+      <xs:enumeration value="ERRFIELD"/>
+      <xs:enumeration value="ERROR"/>
+      <xs:enumeration value="ESPFL"/>
+      <xs:enumeration value="ESTDATA"/>
+      <xs:enumeration value="ETA"/>
+      <xs:enumeration value="ETI"/>
+      <xs:enumeration value="ETIME"/>
+      <xs:enumeration value="ETO"/>
+      <xs:enumeration value="ETOD"/>
+      <xs:enumeration value="ETOT"/>
+      <xs:enumeration value="ETRFL"/>
+      <xs:enumeration value="ETYPE"/>
+      <xs:enumeration value="EUR"/>
+      <xs:enumeration value="EVENT"/>
+      <xs:enumeration value="EVENTCLASS"/>
+      <xs:enumeration value="EXCCOND"/>
+      <xs:enumeration value="EXTADDR"/>
+      <xs:enumeration value="FAC"/>
+      <xs:enumeration value="FACLDZOZQZX"/>
+      <xs:enumeration value="FACLGGGYKYX"/>
+      <xs:enumeration value="FACLIPPZEZA"/>
+      <xs:enumeration value="FACLSASFPLS"/>
+      <xs:enumeration value="FACLYZZCGXX"/>
+      <xs:enumeration value="FACLYZZEEXX"/>
+      <xs:enumeration value="FANSLOGON"/>
+      <xs:enumeration value="FIELDID"/>
+      <xs:enumeration value="FILRTE"/>
+      <xs:enumeration value="FILTIM"/>
+      <xs:enumeration value="FILTIME"/>
+      <xs:enumeration value="FIR"/>
+      <xs:enumeration value="FIRSTPID"/>
+      <xs:enumeration value="FIXTIME"/>
+      <xs:enumeration value="FL"/>
+      <xs:enumeration value="FLB"/>
+      <xs:enumeration value="FLBAND"/>
+      <xs:enumeration value="FLBK"/>
+      <xs:enumeration value="FLBLOCK"/>
+      <xs:enumeration value="FLF000"/>
+      <xs:enumeration value="FLF279"/>
+      <xs:enumeration value="FLIMP"/>
+      <xs:enumeration value="FLMAX"/>
+      <xs:enumeration value="FLMIN"/>
+      <xs:enumeration value="FLOW"/>
+      <xs:enumeration value="FLOWRATE"/>
+      <xs:enumeration value="FLOWROLE"/>
+      <xs:enumeration value="FLTRUL"/>
+      <xs:enumeration value="FLTSRC"/>
+      <xs:enumeration value="FLTSTATE"/>
+      <xs:enumeration value="FLTTYP"/>
+      <xs:enumeration value="FLTTYPS"/>
+      <xs:enumeration value="FLXID"/>
+      <xs:enumeration value="FLXNAME"/>
+      <xs:enumeration value="FLXNUM"/>
+      <xs:enumeration value="FMP"/>
+      <xs:enumeration value="FPBASEID"/>
+      <xs:enumeration value="FPCTST"/>
+      <xs:enumeration value="FPIDENT"/>
+      <xs:enumeration value="FPLCAT"/>
+      <xs:enumeration value="FPLLGR"/>
+      <xs:enumeration value="FPLNB"/>
+      <xs:enumeration value="FPLSTAT"/>
+      <xs:enumeration value="FPRMK"/>
+      <xs:enumeration value="FPSRC"/>
+      <xs:enumeration value="FPSUM"/>
+      <xs:enumeration value="FREETXT"/>
+      <xs:enumeration value="FREQ"/>
+      <xs:enumeration value="FRMARCID"/>
+      <xs:enumeration value="FRMARCTYP"/>
+      <xs:enumeration value="FROM"/>
+      <xs:enumeration value="FROMPOS"/>
+      <xs:enumeration value="FSTDAY"/>
+      <xs:enumeration value="FURTHRTE"/>
+      <xs:enumeration value="GEO"/>
+      <xs:enumeration value="GEOID"/>
+      <xs:enumeration value="GMEPT"/>
+      <xs:enumeration value="GMSPT"/>
+      <xs:enumeration value="GROUNDSPEED"/>
+      <xs:enumeration value="GRSPD"/>
+      <xs:enumeration value="HLDBKRW"/>
+      <xs:enumeration value="HOV"/>
+      <xs:enumeration value="HOVTM"/>
+      <xs:enumeration value="ICEZ"/>
+      <xs:enumeration value="ICING"/>
+      <xs:enumeration value="IFP"/>
+      <xs:enumeration value="IFPDSUM"/>
+      <xs:enumeration value="IFPLID"/>
+      <xs:enumeration value="IFPSDISCREPANCY"/>
+      <xs:enumeration value="IFPSMOD"/>
+      <xs:enumeration value="IFPURESP"/>
+      <xs:enumeration value="ILSCAT"/>
+      <xs:enumeration value="INDSTIP"/>
+      <xs:enumeration value="INITID"/>
+      <xs:enumeration value="INTERID"/>
+      <xs:enumeration value="IOBD"/>
+      <xs:enumeration value="IOBT"/>
+      <xs:enumeration value="IRULES"/>
+      <xs:enumeration value="KEYWORD"/>
+      <xs:enumeration value="LALG"/>
+      <xs:enumeration value="LANG"/>
+      <xs:enumeration value="LASTNUM"/>
+      <xs:enumeration value="LASTRADT"/>
+      <xs:enumeration value="LATTD"/>
+      <xs:enumeration value="LIGHTS"/>
+      <xs:enumeration value="LONGTD"/>
+      <xs:enumeration value="LSTDAY"/>
+      <xs:enumeration value="MACH"/>
+      <xs:enumeration value="MAINT"/>
+      <xs:enumeration value="MESVALPERIOD"/>
+      <xs:enumeration value="MFX"/>
+      <xs:enumeration value="MINLINEUP"/>
+      <xs:enumeration value="MODEC"/>
+      <xs:enumeration value="MODELTYP"/>
+      <xs:enumeration value="MODIFNB"/>
+      <xs:enumeration value="MSGBODY"/>
+      <xs:enumeration value="MSGCT"/>
+      <xs:enumeration value="MSGREF"/>
+      <xs:enumeration value="MSGTXT"/>
+      <xs:enumeration value="MSGTYP"/>
+      <xs:enumeration value="NAT"/>
+      <xs:enumeration value="NAV"/>
+      <xs:enumeration value="NBARC"/>
+      <xs:enumeration value="NBRFPD"/>
+      <xs:enumeration value="NETWORKTYPE"/>
+      <xs:enumeration value="NEWCTOT"/>
+      <xs:enumeration value="NEWENDTIME"/>
+      <xs:enumeration value="NEWEOBD"/>
+      <xs:enumeration value="NEWEOBT"/>
+      <xs:enumeration value="NEWPTOT"/>
+      <xs:enumeration value="NEWRTE"/>
+      <xs:enumeration value="NEWSTARTTIME"/>
+      <xs:enumeration value="NEXTSSRCODE"/>
+      <xs:enumeration value="NFC"/>
+      <xs:enumeration value="NUM"/>
+      <xs:enumeration value="NUMBER"/>
+      <xs:enumeration value="NXTFIR"/>
+      <xs:enumeration value="NXTPOS"/>
+      <xs:enumeration value="NXTPOST"/>
+      <xs:enumeration value="OBTLIMIT"/>
+      <xs:enumeration value="OCLFL"/>
+      <xs:enumeration value="OLDMSG"/>
+      <xs:enumeration value="OPR"/>
+      <xs:enumeration value="OPRFL"/>
+      <xs:enumeration value="OPRMKCT"/>
+      <xs:enumeration value="ORGMSG"/>
+      <xs:enumeration value="ORGN"/>
+      <xs:enumeration value="ORGNID"/>
+      <xs:enumeration value="ORGRTE"/>
+      <xs:enumeration value="ORIENTED"/>
+      <xs:enumeration value="ORIGIN"/>
+      <xs:enumeration value="ORIGINDT"/>
+      <xs:enumeration value="PART"/>
+      <xs:enumeration value="PASSIVE"/>
+      <xs:enumeration value="PBG"/>
+      <xs:enumeration value="PBN"/>
+      <xs:enumeration value="PBR"/>
+      <xs:enumeration value="PENRATE"/>
+      <xs:enumeration value="PER"/>
+      <xs:enumeration value="PFL"/>
+      <xs:enumeration value="PFLCHG"/>
+      <xs:enumeration value="PFLT"/>
+      <xs:enumeration value="PISTCOORD"/>
+      <xs:enumeration value="PISTID"/>
+      <xs:enumeration value="PKA"/>
+      <xs:enumeration value="PKARR"/>
+      <xs:enumeration value="PKATT"/>
+      <xs:enumeration value="PKC"/>
+      <xs:enumeration value="PKDEP"/>
+      <xs:enumeration value="PLANNEDPOSITION"/>
+      <xs:enumeration value="PLNID"/>
+      <xs:enumeration value="PLNOLD"/>
+      <xs:enumeration value="PNTSECTOR"/>
+      <xs:enumeration value="POINTID"/>
+      <xs:enumeration value="POSID"/>
+      <xs:enumeration value="POSITION"/>
+      <xs:enumeration value="POSST"/>
+      <xs:enumeration value="POSTPROCTXT"/>
+      <xs:enumeration value="PREDICTED"/>
+      <xs:enumeration value="PREPROCTXT"/>
+      <xs:enumeration value="PREVARCID"/>
+      <xs:enumeration value="PREVSSRCODE"/>
+      <xs:enumeration value="PRF1"/>
+      <xs:enumeration value="PRF2"/>
+      <xs:enumeration value="PRF3"/>
+      <xs:enumeration value="PRF4"/>
+      <xs:enumeration value="PROCEDURE"/>
+      <xs:enumeration value="PROPFL"/>
+      <xs:enumeration value="PRWYAVAIL"/>
+      <xs:enumeration value="PRWYID"/>
+      <xs:enumeration value="PT"/>
+      <xs:enumeration value="PTC"/>
+      <xs:enumeration value="PTCRSCLIMB"/>
+      <xs:enumeration value="PTDLE"/>
+      <xs:enumeration value="PTFLTRUL"/>
+      <xs:enumeration value="PTICD"/>
+      <xs:enumeration value="PTID"/>
+      <xs:enumeration value="PTIDRESIA"/>
+      <xs:enumeration value="PTMACH"/>
+      <xs:enumeration value="PTMILRUL"/>
+      <xs:enumeration value="PTNB"/>
+      <xs:enumeration value="PTOT"/>
+      <xs:enumeration value="PTPRO"/>
+      <xs:enumeration value="PTPTID"/>
+      <xs:enumeration value="PTRFL"/>
+      <xs:enumeration value="PTRTE"/>
+      <xs:enumeration value="PTRULCHG"/>
+      <xs:enumeration value="PTSPEED"/>
+      <xs:enumeration value="PTSTAY"/>
+      <xs:enumeration value="QFU"/>
+      <xs:enumeration value="QFUL"/>
+      <xs:enumeration value="QRORGN"/>
+      <xs:enumeration value="QUEBEC"/>
+      <xs:enumeration value="RADIOID"/>
+      <xs:enumeration value="RALT"/>
+      <xs:enumeration value="RATE"/>
+      <xs:enumeration value="RATELIMIT"/>
+      <xs:enumeration value="RATEPERIOD"/>
+      <xs:enumeration value="RCNF"/>
+      <xs:enumeration value="RDYSTATE"/>
+      <xs:enumeration value="REASON"/>
+      <xs:enumeration value="RECVR"/>
+      <xs:enumeration value="REF"/>
+      <xs:enumeration value="REF1ID"/>
+      <xs:enumeration value="REFATSRTE"/>
+      <xs:enumeration value="REFDATA"/>
+      <xs:enumeration value="REFID"/>
+      <xs:enumeration value="REFLOC"/>
+      <xs:enumeration value="REG"/>
+      <xs:enumeration value="REGCAUSE"/>
+      <xs:enumeration value="REGDABHM"/>
+      <xs:enumeration value="REGDESC"/>
+      <xs:enumeration value="REGID"/>
+      <xs:enumeration value="REGLOC"/>
+      <xs:enumeration value="REGNUM"/>
+      <xs:enumeration value="REGREASON"/>
+      <xs:enumeration value="REGUL"/>
+      <xs:enumeration value="REGULATION"/>
+      <xs:enumeration value="REGULID1"/>
+      <xs:enumeration value="REGULID2"/>
+      <xs:enumeration value="REGULT"/>
+      <xs:enumeration value="REJCTOT"/>
+      <xs:enumeration value="RELDIST"/>
+      <xs:enumeration value="RELEASE"/>
+      <xs:enumeration value="REMAINTIME"/>
+      <xs:enumeration value="REMARK"/>
+      <xs:enumeration value="RENAME"/>
+      <xs:enumeration value="RENID"/>
+      <xs:enumeration value="REQID"/>
+      <xs:enumeration value="REQTYP"/>
+      <xs:enumeration value="RESPBY"/>
+      <xs:enumeration value="RESPUNIT"/>
+      <xs:enumeration value="RFL"/>
+      <xs:enumeration value="RFLCHG"/>
+      <xs:enumeration value="RFP"/>
+      <xs:enumeration value="RFPDSUM"/>
+      <xs:enumeration value="RHP"/>
+      <xs:enumeration value="RIPSRC"/>
+      <xs:enumeration value="RMK"/>
+      <xs:enumeration value="RMKTXT"/>
+      <xs:enumeration value="ROUTE"/>
+      <xs:enumeration value="RRTEFROM"/>
+      <xs:enumeration value="RRTEREF"/>
+      <xs:enumeration value="RRTETO"/>
+      <xs:enumeration value="RSTID"/>
+      <xs:enumeration value="RVR"/>
+      <xs:enumeration value="RVRLIMIT"/>
+      <xs:enumeration value="RVRPERIOD"/>
+      <xs:enumeration value="RWYARR"/>
+      <xs:enumeration value="RWYAVAIL"/>
+      <xs:enumeration value="RWYDEP"/>
+      <xs:enumeration value="RWYID"/>
+      <xs:enumeration value="RWYINFO"/>
+      <xs:enumeration value="SAT"/>
+      <xs:enumeration value="SEC"/>
+      <xs:enumeration value="SECCAR"/>
+      <xs:enumeration value="SECCARCT"/>
+      <xs:enumeration value="SECCT"/>
+      <xs:enumeration value="SECDEST"/>
+      <xs:enumeration value="SECID"/>
+      <xs:enumeration value="SECSRC"/>
+      <xs:enumeration value="SECTOR"/>
+      <xs:enumeration value="SEL"/>
+      <xs:enumeration value="SENDER"/>
+      <xs:enumeration value="SENDT"/>
+      <xs:enumeration value="SEPFIX"/>
+      <xs:enumeration value="SEPNAME"/>
+      <xs:enumeration value="SEPTYPE"/>
+      <xs:enumeration value="SEPVALUE"/>
+      <xs:enumeration value="SEQNUM"/>
+      <xs:enumeration value="SEQPT"/>
+      <xs:enumeration value="SEQUENCEDATA"/>
+      <xs:enumeration value="SEVERITY"/>
+      <xs:enumeration value="SFLCHG"/>
+      <xs:enumeration value="SID"/>
+      <xs:enumeration value="SOBD"/>
+      <xs:enumeration value="SOBT"/>
+      <xs:enumeration value="SPDCHG"/>
+      <xs:enumeration value="SPEED"/>
+      <xs:enumeration value="SPEEDLIMIT"/>
+      <xs:enumeration value="SPFL"/>
+      <xs:enumeration value="SPLA"/>
+      <xs:enumeration value="SPLC"/>
+      <xs:enumeration value="SPLDCAP"/>
+      <xs:enumeration value="SPLDCOL"/>
+      <xs:enumeration value="SPLDCOV"/>
+      <xs:enumeration value="SPLDNB"/>
+      <xs:enumeration value="SPLE"/>
+      <xs:enumeration value="SPLJ"/>
+      <xs:enumeration value="SPLN"/>
+      <xs:enumeration value="SPLP"/>
+      <xs:enumeration value="SPLR"/>
+      <xs:enumeration value="SPLS"/>
+      <xs:enumeration value="SRC"/>
+      <xs:enumeration value="SSRCODE"/>
+      <xs:enumeration value="SSRCODES"/>
+      <xs:enumeration value="SSS"/>
+      <xs:enumeration value="STAMP"/>
+      <xs:enumeration value="STAR"/>
+      <xs:enumeration value="STARTREG"/>
+      <xs:enumeration value="STARTTIME"/>
+      <xs:enumeration value="STATID"/>
+      <xs:enumeration value="STATREASON"/>
+      <xs:enumeration value="STATTOBT"/>
+      <xs:enumeration value="STATTSAT"/>
+      <xs:enumeration value="STAY"/>
+      <xs:enumeration value="STAYIDENT"/>
+      <xs:enumeration value="STAYINFO"/>
+      <xs:enumeration value="STO"/>
+      <xs:enumeration value="STREASON"/>
+      <xs:enumeration value="STRID"/>
+      <xs:enumeration value="STS"/>
+      <xs:enumeration value="SUR"/>
+      <xs:enumeration value="SUREQPT"/>
+      <xs:enumeration value="TALT"/>
+      <xs:enumeration value="TAXITIME"/>
+      <xs:enumeration value="TCDI"/>
+      <xs:enumeration value="TEMP"/>
+      <xs:enumeration value="TERMINAL"/>
+      <xs:enumeration value="TFCVOL"/>
+      <xs:enumeration value="TFL"/>
+      <xs:enumeration value="TFLCHG"/>
+      <xs:enumeration value="TFVID"/>
+      <xs:enumeration value="TIME"/>
+      <xs:enumeration value="TIMESTAMP"/>
+      <xs:enumeration value="TITLE"/>
+      <xs:enumeration value="TO"/>
+      <xs:enumeration value="TOAT"/>
+      <xs:enumeration value="TOBT"/>
+      <xs:enumeration value="TOFC"/>
+      <xs:enumeration value="TOM"/>
+      <xs:enumeration value="TOPOS"/>
+      <xs:enumeration value="TRACK"/>
+      <xs:enumeration value="TRACKANGLE"/>
+      <xs:enumeration value="TRAJ"/>
+      <xs:enumeration value="TRFL"/>
+      <xs:enumeration value="TSAT"/>
+      <xs:enumeration value="TTG"/>
+      <xs:enumeration value="TTL"/>
+      <xs:enumeration value="TTLEET"/>
+      <xs:enumeration value="TTO"/>
+      <xs:enumeration value="TTOT"/>
+      <xs:enumeration value="TURB"/>
+      <xs:enumeration value="TWYARR"/>
+      <xs:enumeration value="TXC"/>
+      <xs:enumeration value="TXT"/>
+      <xs:enumeration value="TXTIME"/>
+      <xs:enumeration value="TYPZ"/>
+      <xs:enumeration value="UDPT"/>
+      <xs:enumeration value="UNIT"/>
+      <xs:enumeration value="UNITID"/>
+      <xs:enumeration value="UNTIL"/>
+      <xs:enumeration value="VALFROM"/>
+      <xs:enumeration value="VALFROMK"/>
+      <xs:enumeration value="VALFROMOLD"/>
+      <xs:enumeration value="VALIDEND"/>
+      <xs:enumeration value="VALIDITYDATE"/>
+      <xs:enumeration value="VALIDST"/>
+      <xs:enumeration value="VALPERIOD"/>
+      <xs:enumeration value="VALUNTIL"/>
+      <xs:enumeration value="VALUNTILK"/>
+      <xs:enumeration value="VALUNTILOLD"/>
+      <xs:enumeration value="VEC"/>
+      <xs:enumeration value="VIA1"/>
+      <xs:enumeration value="VIA2"/>
+      <xs:enumeration value="VIA3"/>
+      <xs:enumeration value="VIA4"/>
+      <xs:enumeration value="VIEW"/>
+      <xs:enumeration value="VISI"/>
+      <xs:enumeration value="VXPIST"/>
+      <xs:enumeration value="VYPIST"/>
+      <xs:enumeration value="WDDIR"/>
+      <xs:enumeration value="WDSPD"/>
+      <xs:enumeration value="WINDDIR"/>
+      <xs:enumeration value="WINDSPEED"/>
+      <xs:enumeration value="WKTRC"/>
+      <xs:enumeration value="XFL"/>
+      <xs:enumeration value="XFLCHG"/>
+      <xs:enumeration value="XFPLTXT"/>
+      <xs:enumeration value="XPIST"/>
+      <xs:enumeration value="XTI"/>
+      <xs:enumeration value="YPIST"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Domain-Specific SimpleTypes with Strict Value Validation -->
+
+  <xs:simpleType name="AdexpTitleType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,6}"/>
+      <xs:enumeration value="ABI"/>
+      <xs:enumeration value="ACH"/>
+      <xs:enumeration value="ACK"/>
+      <xs:enumeration value="ACM"/>
+      <xs:enumeration value="ACP"/>
+      <xs:enumeration value="ACT"/>
+      <xs:enumeration value="AFP"/>
+      <xs:enumeration value="ANM"/>
+      <xs:enumeration value="APM"/>
+      <xs:enumeration value="APR"/>
+      <xs:enumeration value="ARR"/>
+      <xs:enumeration value="AUM"/>
+      <xs:enumeration value="CAM"/>
+      <xs:enumeration value="CHG"/>
+      <xs:enumeration value="CNL"/>
+      <xs:enumeration value="COD"/>
+      <xs:enumeration value="COF"/>
+      <xs:enumeration value="COR"/>
+      <xs:enumeration value="CRAM"/>
+      <xs:enumeration value="DEP"/>
+      <xs:enumeration value="DES"/>
+      <xs:enumeration value="DLA"/>
+      <xs:enumeration value="ERR"/>
+      <xs:enumeration value="EST"/>
+      <xs:enumeration value="FCM"/>
+      <xs:enumeration value="FLG"/>
+      <xs:enumeration value="FLS"/>
+      <xs:enumeration value="FPL"/>
+      <xs:enumeration value="FSA"/>
+      <xs:enumeration value="HOP"/>
+      <xs:enumeration value="IAFP"/>
+      <xs:enumeration value="IARR"/>
+      <xs:enumeration value="ICHG"/>
+      <xs:enumeration value="ICNL"/>
+      <xs:enumeration value="IDEP"/>
+      <xs:enumeration value="IDLA"/>
+      <xs:enumeration value="IFPL"/>
+      <xs:enumeration value="INF"/>
+      <xs:enumeration value="IRPL"/>
+      <xs:enumeration value="IRQP"/>
+      <xs:enumeration value="LAM"/>
+      <xs:enumeration value="MAC"/>
+      <xs:enumeration value="MAN"/>
+      <xs:enumeration value="MAS"/>
+      <xs:enumeration value="MES"/>
+      <xs:enumeration value="MOD"/>
+      <xs:enumeration value="OCA"/>
+      <xs:enumeration value="OCF"/>
+      <xs:enumeration value="PAC"/>
+      <xs:enumeration value="PAN"/>
+      <xs:enumeration value="PLN"/>
+      <xs:enumeration value="PLS"/>
+      <xs:enumeration value="PNT"/>
+      <xs:enumeration value="PPL"/>
+      <xs:enumeration value="RAC"/>
+      <xs:enumeration value="RAL"/>
+      <xs:enumeration value="RAN"/>
+      <xs:enumeration value="RAP"/>
+      <xs:enumeration value="RCF"/>
+      <xs:enumeration value="RCHG"/>
+      <xs:enumeration value="RCNL"/>
+      <xs:enumeration value="RDM"/>
+      <xs:enumeration value="RDP"/>
+      <xs:enumeration value="REA"/>
+      <xs:enumeration value="REJ"/>
+      <xs:enumeration value="REV"/>
+      <xs:enumeration value="RFI"/>
+      <xs:enumeration value="RJA"/>
+      <xs:enumeration value="RJC"/>
+      <xs:enumeration value="RJD"/>
+      <xs:enumeration value="RJF"/>
+      <xs:enumeration value="RJJ"/>
+      <xs:enumeration value="RJL"/>
+      <xs:enumeration value="RJM"/>
+      <xs:enumeration value="RJP"/>
+      <xs:enumeration value="RJR"/>
+      <xs:enumeration value="RJS"/>
+      <xs:enumeration value="RJT"/>
+      <xs:enumeration value="RJU"/>
+      <xs:enumeration value="ROF"/>
+      <xs:enumeration value="RPL"/>
+      <xs:enumeration value="RQP"/>
+      <xs:enumeration value="RRN"/>
+      <xs:enumeration value="RRP"/>
+      <xs:enumeration value="RRV"/>
+      <xs:enumeration value="SAM"/>
+      <xs:enumeration value="SIP"/>
+      <xs:enumeration value="SLC"/>
+      <xs:enumeration value="SMM"/>
+      <xs:enumeration value="SPA"/>
+      <xs:enumeration value="SRJ"/>
+      <xs:enumeration value="SRM"/>
+      <xs:enumeration value="SRR"/>
+      <xs:enumeration value="STP"/>
+      <xs:enumeration value="SWM"/>
+      <xs:enumeration value="TDM"/>
+      <xs:enumeration value="TIM"/>
+      <xs:enumeration value="TIN"/>
+      <xs:enumeration value="UAC"/>
+      <xs:enumeration value="UDI"/>
+      <xs:enumeration value="URT"/>
+      <xs:enumeration value="XCM"/>
+      <xs:enumeration value="XIN"/>
+      <xs:enumeration value="XRQ"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="AdexpIcaoAirportType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{4}|ZZZZ"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="AdexpArcidType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,7}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="AdexpArctypType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,4}|ZZZZ"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+    <!-- Date YYMMDD (6 numerical digits, month 01-12, day 01-31) -->
+  <xs:simpleType name="AdexpDateType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Time of Day HHMM (4 numerical digits: hours 00-23, minutes 00-59) -->
+  <xs:simpleType name="AdexpTimeType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="([01][0-9]|2[0-3])[0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Duration HHMM (hours 00-99, minutes 00-59) -->
+  <xs:simpleType name="AdexpDurationType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{2}[0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Time with seconds HHMMSS (hours 00-23, minutes 00-59, seconds 00-59) -->
+  <xs:simpleType name="AdexpTimeSecType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Filing Time DDHHMM (day 01-31, hours 00-23, minutes 00-59) -->
+  <xs:simpleType name="AdexpFilingTimeType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="(0[1-9]|[12][0-9]|3[01])([01][0-9]|2[0-3])[0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Estimated Time Over (HHMM or YYMMDDHHMMSS) -->
+  <xs:simpleType name="AdexpEtoType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="([01][0-9]|2[0-3])[0-5][0-9]|[0-9]{6}([01][0-9]|2[0-3])[0-5][0-9][0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Speed: K4digits, N4digits, or M3digits (ICAO Doc 4444 Item 15) -->
+  <xs:simpleType name="AdexpSpeedType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="K[0-9]{4}|N[0-9]{4}|M[0-9]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Flight Level: F3digits, A3digits, S4digits, M4digits, or VFR (ICAO Doc 4444 Item 15) -->
+  <xs:simpleType name="AdexpFlightLevelType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="F[0-9]{3}|A[0-9]{3}|S[0-9]{4}|M[0-9]{4}|VFR"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Wake Turbulence Category: H, M, L, J (ICAO Doc 4444 Item 9) -->
+  <xs:simpleType name="AdexpWakeTurbulenceType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[HMLJ]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Flight Rules: I, V, Y, Z (ICAO Doc 4444 Item 8) -->
+  <xs:simpleType name="AdexpFlightRulesType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[IVYZ]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Type of Flight: S, N, G, M, X (ICAO Doc 4444 Item 8) -->
+  <xs:simpleType name="AdexpFlightTypeType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[SNGMX]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- SSR Mode A Transponder Code: 4 octal digits (0-7), optionally prefixed by A -->
+  <xs:simpleType name="AdexpSsrCodeType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="A[0-7]{4}|[0-7]{4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Latitude: DDMM(SS)N/S (00-90 degrees, 00-59 minutes, optional 00-59 seconds) -->
+  <xs:simpleType name="AdexpLatitudeType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="([0-8][0-9]|90)[0-5][0-9]([0-5][0-9])?[NS]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Longitude: DDDMM(SS)E/W (000-180 degrees, 00-59 minutes, optional 00-59 seconds) -->
+  <xs:simpleType name="AdexpLongitudeType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="(0[0-9]{2}|1[0-7][0-9]|180)[0-5][0-9]([0-5][0-9])?[EW]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Air Traffic Facility/Unit (1 to 8 alphanumeric) -->
+  <xs:simpleType name="AdexpFacilityType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{1,8}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Initial Flight Plan ID (2 uppercase letters + 8 digits) -->
+  <xs:simpleType name="AdexpIfplidType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{2}[0-9]{8}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Aircraft Registration (2 to 8 alphanumeric or hyphen) -->
+  <xs:simpleType name="AdexpAircraftRegType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9\-]{2,8}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- SELCAL Code (4 letters A-S) -->
+  <xs:simpleType name="AdexpSelcalType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-HJ-MP-S]{4}|[A-Z]{4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- List Marker (2 to 12 alphanumeric) -->
+  <xs:simpleType name="AdexpListMarkerType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,12}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Numeric Counter / Item Number (1 to 4 digits) -->
+  <xs:simpleType name="AdexpNumType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{1,4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Message Sequence Number (1 to 4 digits) -->
+  <xs:simpleType name="AdexpSeqNumType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{1,4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Surveillance Equipment Single Item (1 alphanumeric) -->
+  <xs:simpleType name="AdexpSeqPtType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- CFMU Regulation Cause Code: 2 letters + 2 digits (e.g. WA 84, CE 81) -->
+  <xs:simpleType name="AdexpRegCauseType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{2}\s+[0-9]{2}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- CFMU Regulation Identifier: 4-letter ICAO location + alphanumeric suffix -->
+  <xs:simpleType name="AdexpRegulType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{4}[A-Z0-9]{1,6}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- PBN Navigation Capability (2 to 16 alphanumeric) -->
+  <xs:simpleType name="AdexpPbnType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,16}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- COM/NAV Equipment Item 10a (1 to 30 alphanumeric or N) -->
+  <xs:simpleType name="AdexpCeqptType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{1,30}|N"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Significant Point / Waypoint ID: 2 to 11 alphanumeric, optionally prefixed by * -->
+  <xs:simpleType name="AdexpPtIdType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[\*A-Z0-9]{2,11}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Geographic Point Identifier (2 to 11 alphanumeric) -->
+  <xs:simpleType name="AdexpGeoIdType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,11}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Stay Identifier (2 to 11 alphanumeric) -->
+  <xs:simpleType name="AdexpStayIdentType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,11}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Standard Instrument Departure (2 to 11 alphanumeric) -->
+  <xs:simpleType name="AdexpSidType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,11}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Standard Terminal Arrival Route (2 to 11 alphanumeric) -->
+  <xs:simpleType name="AdexpStarType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,11}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Plan Source -->
+  <xs:simpleType name="AdexpSrcType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="FPL|RPL|AFIL|MAN"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- ICAO 3-letter Operator Designator (Doc 8585) -->
+  <xs:simpleType name="AdexpOprType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- ICAO 24-bit Aircraft Address: 6 hexadecimal characters -->
+  <xs:simpleType name="AdexpArcAddrType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9A-Fa-f]{6}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Validity Period: two 12-to-14 digit timestamps separated by whitespace -->
+  <xs:simpleType name="AdexpValPeriodType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{12,14}\s+[0-9]{12,14}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Rate of Climb/Descent: C or D followed by 2 to 4 digits -->
+  <xs:simpleType name="AdexpRateType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[CD][0-9]{2,4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Runway Visual Range (3 digits) -->
+  <xs:simpleType name="AdexpRvrType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Air Traffic Sector Designator (1 to 8 alphanumeric) -->
+  <xs:simpleType name="AdexpSectorType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{1,8}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Telecommunication Network Type -->
+  <xs:simpleType name="AdexpNetworkTypeType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="AFTN|SITA|CIDIN|INTERNET"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Initial Flight Plan Processing Status (2 to 12 alphanumeric) -->
+  <xs:simpleType name="AdexpIfpType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{2,12}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Estimated Elapsed Time to FIR Boundary: 4-letter FIR + 4-digit time -->
+  <xs:simpleType name="AdexpEetFirType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{4}\s+[0-9]{4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- ATS Route Segment: Route ID + Point + Point (e.g. UL975 LIFFY WAL) -->
+  <xs:simpleType name="AdexpRouteSegmentType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9]{1,7}\s+[\*A-Z0-9]{2,11}\s+[\*A-Z0-9]{2,11}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Direct Route Segment: Point + Point (e.g. PEVAL PETAK) -->
+  <xs:simpleType name="AdexpDirectRouteType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[\*A-Z0-9]{2,11}\s+[\*A-Z0-9]{2,11}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Filed Flight Plan Route String -->
+  <xs:simpleType name="AdexpRouteType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9\s\/]{3,250}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Air Route Reference (in CRAM) -->
+  <xs:simpleType name="AdexpRefAtsRteType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z0-9\s]{3,40}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Empty / Composite Marker tags (allow empty value when introducing subfields) -->
+  <xs:simpleType name="AdexpMarkerType">
+    <xs:restriction base="xs:string"/>
+  </xs:simpleType>
+
+  <!--
+    =============================================================================
+    Structured ADEXP Complex Types (§5.2.3 & Annexes A, E, F)
+    =============================================================================
+    Structured fields contain ordered, typed subfields prefixed by hyphen ('-').
+  -->
+  <xs:complexType name="AdexpPointType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix"
+                 dfdl:separatorSuppressionPolicy="anyEmpty">
+      <xs:element name="PTID" type="AdexpPtIdType" dfdl:initiator="PTID%WSP+; PTID%SP;"/>
+      <xs:element name="TO" type="AdexpEtoType" dfdl:initiator="TO%WSP+; TO%SP;" minOccurs="0"/>
+      <xs:element name="FL" type="AdexpFlightLevelType" dfdl:initiator="FL%WSP+; FL%SP;" minOccurs="0"/>
+      <xs:element name="ETO" type="AdexpEtoType" dfdl:initiator="ETO%WSP+; ETO%SP;" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!--
+    Strict Route Points Block (RTEPTS):
+    Directly enforces in DFDL that BEGIN RTEPTS contains only PT elements
+    and terminates strictly with END RTEPTS.
+  -->
+  <xs:complexType name="AdexpRtePtsType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix"
+                 dfdl:terminator="%WSP*;-%WSP*;END%WSP+;RTEPTS -%WSP*;END%WSP+;RTEPTS -END%WSP+;RTEPTS -%WSP*;END%SP;RTEPTS -END%SP;RTEPTS -END%WSP*;RTEPTS -END RTEPTS">
+      <xs:element name="PT" type="AdexpPointType" minOccurs="1" maxOccurs="unbounded"
+                  dfdl:initiator="PT%WSP+; PT%SP; PT"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!--
+    ADEXP BEGIN List Dispatcher:
+    Speculatively dispatches RTEPTS to the dedicated AdexpRtePtsType block parser,
+    or falls back to standard list marker with an assert guaranteeing that invalid
+    RTEPTS blocks are strictly rejected by the DFDL schema rather than ignored.
+  -->
+  <xs:complexType name="AdexpBeginType">
+    <xs:choice>
+      <xs:element name="RTEPTS" type="AdexpRtePtsType" dfdl:initiator="RTEPTS%WSP+; RTEPTS%SP; RTEPTS"/>
+      <xs:element name="marker" type="AdexpListMarkerType">
+        <xs:annotation>
+          <xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:assert test="{ . ne 'RTEPTS' }"
+                         message="Strict ADEXP validation failure: invalid or malformed RTEPTS block structure"/>
+          </xs:appinfo>
+        </xs:annotation>
+      </xs:element>
+    </xs:choice>
+  </xs:complexType>
+
+  <!--
+    Compound Reference Data Type (REFDATA / MSGREF):
+    EUROCONTROL-SPEC-107 Annex A.3 defines REFDATA and MSGREF as compound primary
+    fields comprising SENDER, RECVR, and SEQNUM secondary subfields.
+    Example: -REFDATA -SENDER -FAC EBSZZXZQ -RECVR -FAC EBBUZXZQ -SEQNUM 012
+  -->
+  <xs:complexType name="AdexpRefEndpointType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="FAC" type="xs:string" dfdl:initiator="FAC%WSP+; FAC%SP;"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpRefDataType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="SENDER" type="AdexpRefEndpointType" dfdl:initiator="SENDER%WSP+; SENDER%SP; SENDER"/>
+      <xs:element name="RECVR" type="AdexpRefEndpointType" dfdl:initiator="RECVR%WSP+; RECVR%SP; RECVR"/>
+      <xs:element name="SEQNUM" type="AdexpNumType" dfdl:initiator="SEQNUM%WSP+; SEQNUM%SP;"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpOriginType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="NETWORKTYPE" type="xs:string" dfdl:initiator="NETWORKTYPE%WSP+; NETWORKTYPE%SP;"/>
+      <xs:element name="FAC" type="xs:string" dfdl:initiator="FAC%WSP+; FAC%SP;"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpGeoType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="GEOID" type="AdexpPtIdType" dfdl:initiator="GEOID%WSP+; GEOID%SP;"/>
+      <xs:element name="LATTD" type="AdexpLatitudeType" dfdl:initiator="LATTD%WSP+; LATTD%SP;"/>
+      <xs:element name="LONGTD" type="AdexpLongitudeType" dfdl:initiator="LONGTD%WSP+; LONGTD%SP;"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpCflType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix"
+                 dfdl:separatorSuppressionPolicy="anyEmpty">
+      <xs:element name="FL" type="AdexpFlightLevelType" dfdl:initiator="FL%WSP+; FL%SP;"/>
+      <xs:element name="ASPEED" type="AdexpSpeedType" dfdl:initiator="ASPEED%WSP+; ASPEED%SP;" minOccurs="0"/>
+      <xs:element name="RATE" type="AdexpRateType" dfdl:initiator="RATE%WSP+; RATE%SP;" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpCoorDataType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="PTID" type="AdexpPtIdType" dfdl:initiator="PTID%WSP+; PTID%SP;"/>
+      <xs:element name="TO" type="AdexpEtoType" dfdl:initiator="TO%WSP+; TO%SP;"/>
+      <xs:element name="TFL" type="AdexpFlightLevelType" dfdl:initiator="TFL%WSP+; TFL%SP;"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpEstDataType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix"
+                 dfdl:separatorSuppressionPolicy="anyEmpty">
+      <xs:element name="PTID" type="AdexpPtIdType" dfdl:initiator="PTID%WSP+; PTID%SP;"/>
+      <xs:element name="ETO" type="AdexpEtoType" dfdl:initiator="ETO%WSP+; ETO%SP;"/>
+      <xs:element name="FL" type="AdexpFlightLevelType" dfdl:initiator="FL%WSP+; FL%SP;" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpPartType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="NUM" type="xs:string" dfdl:initiator="NUM%WSP+; NUM%SP;"/>
+      <xs:element name="LASTNUM" type="xs:string" dfdl:initiator="LASTNUM%WSP+; LASTNUM%SP;"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpAirRouteType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="NUM" type="xs:string" dfdl:initiator="NUM%WSP+; NUM%SP;"/>
+      <xs:element name="REFATSRTE" type="AdexpRefAtsRteType" dfdl:initiator="REFATSRTE%WSP+; REFATSRTE%SP;"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpFlBlockType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix"
+                 dfdl:separatorSuppressionPolicy="anyEmpty">
+      <xs:element name="FL" type="AdexpFlightLevelType" dfdl:initiator="FL%WSP+; FL%SP;" minOccurs="1" maxOccurs="2"/>
+      <xs:element name="VALPERIOD" type="AdexpValPeriodType" dfdl:initiator="VALPERIOD%WSP+; VALPERIOD%SP;"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpPositionType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix"
+                 dfdl:separatorSuppressionPolicy="anyEmpty">
+      <xs:choice>
+        <xs:element name="ADID" type="AdexpIcaoAirportType" dfdl:initiator="ADID%WSP+; ADID%SP;"/>
+        <xs:element name="PTID" type="AdexpPtIdType" dfdl:initiator="PTID%WSP+; PTID%SP;"/>
+      </xs:choice>
+      <xs:element name="TO" type="AdexpEtoType" dfdl:initiator="TO%WSP+; TO%SP;"/>
+      <xs:element name="FL" type="AdexpFlightLevelType" dfdl:initiator="FL%WSP+; FL%SP;" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="AdexpStayType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="STAYIDENT" type="xs:string" dfdl:initiator="STAYIDENT%WSP+; STAYIDENT%SP;"/>
+      <xs:element name="TIME" type="AdexpDurationType" dfdl:initiator="TIME%WSP+; TIME%SP;"/>
+      <xs:element name="PTID" type="AdexpPtIdType" dfdl:initiator="PTID%WSP+; PTID%SP;" minOccurs="1" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- Top-Level Root Elements for DFDL Parsing -->
+  <xs:element name="AdexpMessage" type="AdexpMessageType"/>
+  <xs:element name="AdexpStream" type="AdexpStreamType"/>
+  <xs:element name="AdexpField" type="AdexpFieldType"/>
+
+  <xs:complexType name="AdexpStreamType">
+    <xs:sequence>
+      <xs:element name="message" type="AdexpMessageType" minOccurs="1" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!--
+    Standard ADEXP Message Structure:
+    Delineated by prefix hyphens ('-') with optional leading whitespace/linebreaks.
+    Contains 1 or more fields (the first being -TITLE according to §5.2.2.1).
+  -->
+  <xs:complexType name="AdexpMessageType">
+    <xs:sequence dfdl:separator="%WSP*;-%WSP*; -" dfdl:separatorPosition="prefix">
+      <xs:element name="field" type="AdexpFieldType" minOccurs="1" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!--
+    Individual ADEXP Field:
+    Contains a strictly validated tag keyword and dispatches to a DEDICATED
+    typed DFDL element parser for that specific tag and value.
+  -->
+  <xs:complexType name="AdexpFieldType">
+    <xs:sequence>
+      <xs:element name="tag" type="AdexpTagType" minOccurs="1" maxOccurs="1" dfdl:terminator="%WSP+; %SP;">
+        <xs:annotation>
+          <xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                         message="Strict ADEXP validation error: unrecognized or unauthorized field tag"/>
+          </xs:appinfo>
+        </xs:annotation>
+      </xs:element>
+      <xs:choice dfdl:choiceDispatchKey="{ xs:string(tag) }">
+        <xs:element name="AABD" type="xs:string" dfdl:choiceBranchKey="AABD"/>
+        <xs:element name="AABT" type="AdexpTimeType" dfdl:choiceBranchKey="AABT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag AABT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AATOT" type="xs:string" dfdl:choiceBranchKey="AATOT"/>
+        <xs:element name="ACDI" type="xs:string" dfdl:choiceBranchKey="ACDI"/>
+        <xs:element name="ACNF" type="xs:string" dfdl:choiceBranchKey="ACNF"/>
+        <xs:element name="AD" type="xs:string" dfdl:choiceBranchKey="AD"/>
+        <xs:element name="ADA" type="xs:string" dfdl:choiceBranchKey="ADA"/>
+        <xs:element name="ADARR" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ADARR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ADARR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ADARRZ" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ADARRZ">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ADARRZ"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ADD" type="xs:string" dfdl:choiceBranchKey="ADD"/>
+        <xs:element name="ADDRINFO" type="xs:string" dfdl:choiceBranchKey="ADDRINFO"/>
+        <xs:element name="ADEP" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ADEP">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ADEP"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ADEPK" type="xs:string" dfdl:choiceBranchKey="ADEPK"/>
+        <xs:element name="ADEPOLD" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ADEPOLD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ADEPOLD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ADES" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ADES">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ADES"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ADESK" type="xs:string" dfdl:choiceBranchKey="ADESK"/>
+        <xs:element name="ADESOLD" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ADESOLD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ADESOLD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ADEXPTXT" type="xs:string" dfdl:choiceBranchKey="ADEXPTXT"/>
+        <xs:element name="ADID" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ADID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: ADID is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ADNAME" type="xs:string" dfdl:choiceBranchKey="ADNAME"/>
+        <xs:element name="ADR" type="xs:string" dfdl:choiceBranchKey="ADR"/>
+        <xs:element name="ADSADDRESS" type="xs:string" dfdl:choiceBranchKey="ADSADDRESS"/>
+        <xs:element name="ADSQVLTSP" type="xs:string" dfdl:choiceBranchKey="ADSQVLTSP"/>
+        <xs:element name="AF" type="xs:string" dfdl:choiceBranchKey="AF"/>
+        <xs:element name="AFCT" type="xs:string" dfdl:choiceBranchKey="AFCT"/>
+        <xs:element name="AFILDATA" type="AdexpMarkerType" dfdl:choiceBranchKey="AFILDATA"/>
+        <xs:element name="AGAPPQUALIFIER" type="xs:string" dfdl:choiceBranchKey="AGAPPQUALIFIER"/>
+        <xs:element name="AGAPPVERSION" type="xs:string" dfdl:choiceBranchKey="AGAPPVERSION"/>
+        <xs:element name="AHEAD" type="xs:string" dfdl:choiceBranchKey="AHEAD"/>
+        <xs:element name="AIBT" type="AdexpTimeType" dfdl:choiceBranchKey="AIBT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag AIBT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AIN" type="xs:string" dfdl:choiceBranchKey="AIN"/>
+        <xs:element name="AIRROUTE" type="AdexpAirRouteType" dfdl:choiceBranchKey="AIRROUTE"/>
+        <xs:element name="AIRSPACE" type="xs:string" dfdl:choiceBranchKey="AIRSPACE"/>
+        <xs:element name="AIRSPDES" type="xs:string" dfdl:choiceBranchKey="AIRSPDES"/>
+        <xs:element name="AIRTEMP" type="xs:string" dfdl:choiceBranchKey="AIRTEMP"/>
+        <xs:element name="AITTT" type="xs:string" dfdl:choiceBranchKey="AITTT"/>
+        <xs:element name="ALDT" type="AdexpTimeType" dfdl:choiceBranchKey="ALDT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ALDT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ALTNZ" type="xs:string" dfdl:choiceBranchKey="ALTNZ"/>
+        <xs:element name="ALTRNT1" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ALTRNT1">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ALTRNT1"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ALTRNT2" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="ALTRNT2">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ALTRNT2"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AMANTIME" type="xs:string" dfdl:choiceBranchKey="AMANTIME"/>
+        <xs:element name="AOARCID" type="AdexpArcidType" dfdl:choiceBranchKey="AOARCID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag AOARCID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AOBD" type="AdexpDateType" dfdl:choiceBranchKey="AOBD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag AOBD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AOBT" type="AdexpTimeType" dfdl:choiceBranchKey="AOBT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag AOBT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AOOPR" type="AdexpOprType" dfdl:choiceBranchKey="AOOPR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag AOOPR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AOPRIO" type="xs:string" dfdl:choiceBranchKey="AOPRIO"/>
+        <xs:element name="APPLIPT" type="xs:string" dfdl:choiceBranchKey="APPLIPT"/>
+        <xs:element name="APPNAME" type="xs:string" dfdl:choiceBranchKey="APPNAME"/>
+        <xs:element name="APPTOT" type="xs:string" dfdl:choiceBranchKey="APPTOT"/>
+        <xs:element name="APPTYP" type="xs:string" dfdl:choiceBranchKey="APPTYP"/>
+        <xs:element name="APPVERSION" type="xs:string" dfdl:choiceBranchKey="APPVERSION"/>
+        <xs:element name="ARCADDR" type="AdexpArcAddrType" dfdl:choiceBranchKey="ARCADDR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ARCADDR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ARCID" type="AdexpArcidType" dfdl:choiceBranchKey="ARCID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ARCID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ARCIDAO" type="AdexpArcidType" dfdl:choiceBranchKey="ARCIDAO">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ARCIDAO"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ARCIDATC" type="AdexpArcidType" dfdl:choiceBranchKey="ARCIDATC">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ARCIDATC"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ARCIDK" type="AdexpArcidType" dfdl:choiceBranchKey="ARCIDK">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ARCIDK"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ARCTYP" type="AdexpArctypType" dfdl:choiceBranchKey="ARCTYP">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ARCTYP"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ARCTYPB738" type="xs:string" dfdl:choiceBranchKey="ARCTYPB738"/>
+        <xs:element name="ARDI" type="xs:string" dfdl:choiceBranchKey="ARDI"/>
+        <xs:element name="ARDT" type="xs:string" dfdl:choiceBranchKey="ARDT"/>
+        <xs:element name="AREASTS" type="xs:string" dfdl:choiceBranchKey="AREASTS"/>
+        <xs:element name="ARRPROC" type="xs:string" dfdl:choiceBranchKey="ARRPROC"/>
+        <xs:element name="ARRRWY" type="xs:string" dfdl:choiceBranchKey="ARRRWY"/>
+        <xs:element name="ARRSEQNUMBER" type="xs:string" dfdl:choiceBranchKey="ARRSEQNUMBER"/>
+        <xs:element name="ASAT" type="xs:string" dfdl:choiceBranchKey="ASAT"/>
+        <xs:element name="ASP" type="xs:string" dfdl:choiceBranchKey="ASP"/>
+        <xs:element name="ASPEED" type="AdexpSpeedType" dfdl:choiceBranchKey="ASPEED">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: ASPEED is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ASRT" type="xs:string" dfdl:choiceBranchKey="ASRT"/>
+        <xs:element name="ATA" type="AdexpTimeSecType" dfdl:choiceBranchKey="ATA">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ATA"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ATD" type="AdexpTimeSecType" dfdl:choiceBranchKey="ATD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ATD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ATFMDELAY" type="xs:string" dfdl:choiceBranchKey="ATFMDELAY"/>
+        <xs:element name="ATIQV" type="xs:string" dfdl:choiceBranchKey="ATIQV"/>
+        <xs:element name="ATIS" type="xs:string" dfdl:choiceBranchKey="ATIS"/>
+        <xs:element name="ATNLOGON" type="xs:string" dfdl:choiceBranchKey="ATNLOGON"/>
+        <xs:element name="ATNLOGONB2" type="xs:string" dfdl:choiceBranchKey="ATNLOGONB2"/>
+        <xs:element name="ATOT" type="AdexpTimeType" dfdl:choiceBranchKey="ATOT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ATOT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ATSRT" type="AdexpRouteSegmentType" dfdl:choiceBranchKey="ATSRT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ATSRT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ATSRTUM603" type="xs:string" dfdl:choiceBranchKey="ATSRTUM603"/>
+        <xs:element name="ATTOT" type="AdexpTimeType" dfdl:choiceBranchKey="ATTOT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ATTOT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AUTFL1" type="AdexpFlightLevelType" dfdl:choiceBranchKey="AUTFL1">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag AUTFL1"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AUTFL2" type="AdexpFlightLevelType" dfdl:choiceBranchKey="AUTFL2">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag AUTFL2"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="AUTOMSG" type="xs:string" dfdl:choiceBranchKey="AUTOMSG"/>
+        <xs:element name="AVAIL" type="xs:string" dfdl:choiceBranchKey="AVAIL"/>
+        <xs:element name="AWR" type="xs:string" dfdl:choiceBranchKey="AWR"/>
+        <xs:element name="BEGIN" type="AdexpBeginType" dfdl:choiceBranchKey="BEGIN"/>
+        <xs:element name="BEGINRTEPTS" type="xs:string" dfdl:choiceBranchKey="BEGINRTEPTS"/>
+        <xs:element name="BKCHG" type="xs:string" dfdl:choiceBranchKey="BKCHG"/>
+        <xs:element name="BKROW" type="xs:string" dfdl:choiceBranchKey="BKROW"/>
+        <xs:element name="BKT" type="xs:string" dfdl:choiceBranchKey="BKT"/>
+        <xs:element name="BKTCHG" type="xs:string" dfdl:choiceBranchKey="BKTCHG"/>
+        <xs:element name="BRNG" type="xs:string" dfdl:choiceBranchKey="BRNG"/>
+        <xs:element name="CDA" type="xs:string" dfdl:choiceBranchKey="CDA"/>
+        <xs:element name="CDMSTATUS" type="xs:string" dfdl:choiceBranchKey="CDMSTATUS"/>
+        <xs:element name="CEQPT" type="AdexpCeqptType" dfdl:choiceBranchKey="CEQPT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag CEQPT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="CFL" type="AdexpCflType" dfdl:choiceBranchKey="CFL"/>
+        <xs:element name="CFLCHG" type="xs:string" dfdl:choiceBranchKey="CFLCHG"/>
+        <xs:element name="CHGRUL" type="xs:string" dfdl:choiceBranchKey="CHGRUL"/>
+        <xs:element name="CMLTSP" type="xs:string" dfdl:choiceBranchKey="CMLTSP"/>
+        <xs:element name="COBD" type="AdexpDateType" dfdl:choiceBranchKey="COBD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag COBD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="COBT" type="AdexpTimeType" dfdl:choiceBranchKey="COBT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag COBT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="CODE" type="xs:string" dfdl:choiceBranchKey="CODE"/>
+        <xs:element name="CODE1" type="xs:string" dfdl:choiceBranchKey="CODE1"/>
+        <xs:element name="CODE2" type="xs:string" dfdl:choiceBranchKey="CODE2"/>
+        <xs:element name="CODEP" type="xs:string" dfdl:choiceBranchKey="CODEP"/>
+        <xs:element name="CODETR" type="xs:string" dfdl:choiceBranchKey="CODETR"/>
+        <xs:element name="COM" type="xs:string" dfdl:choiceBranchKey="COM"/>
+        <xs:element name="COMMENT" type="xs:string" dfdl:choiceBranchKey="COMMENT"/>
+        <xs:element name="CONDID" type="xs:string" dfdl:choiceBranchKey="CONDID"/>
+        <xs:element name="CONDITION" type="xs:string" dfdl:choiceBranchKey="CONDITION"/>
+        <xs:element name="CONFID" type="xs:string" dfdl:choiceBranchKey="CONFID"/>
+        <xs:element name="COORDATA" type="AdexpCoorDataType" dfdl:choiceBranchKey="COORDATA"/>
+        <xs:element name="COORPT" type="xs:string" dfdl:choiceBranchKey="COORPT"/>
+        <xs:element name="COP" type="xs:string" dfdl:choiceBranchKey="COP"/>
+        <xs:element name="CPCQVLTSP" type="xs:string" dfdl:choiceBranchKey="CPCQVLTSP"/>
+        <xs:element name="CPDLCADDRESS" type="xs:string" dfdl:choiceBranchKey="CPDLCADDRESS"/>
+        <xs:element name="CRFL1" type="AdexpFlightLevelType" dfdl:choiceBranchKey="CRFL1">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag CRFL1"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="CRFL2" type="AdexpFlightLevelType" dfdl:choiceBranchKey="CRFL2">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag CRFL2"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="CRMACH" type="xs:string" dfdl:choiceBranchKey="CRMACH"/>
+        <xs:element name="CRSCLIMB" type="xs:string" dfdl:choiceBranchKey="CRSCLIMB"/>
+        <xs:element name="CRSPD" type="AdexpSpeedType" dfdl:choiceBranchKey="CRSPD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag CRSPD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="CRSPEED" type="AdexpSpeedType" dfdl:choiceBranchKey="CRSPEED">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag CRSPEED"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="CSTAT" type="xs:string" dfdl:choiceBranchKey="CSTAT"/>
+        <xs:element name="CTA" type="xs:string" dfdl:choiceBranchKey="CTA"/>
+        <xs:element name="CTDEST" type="xs:string" dfdl:choiceBranchKey="CTDEST"/>
+        <xs:element name="CTO" type="xs:string" dfdl:choiceBranchKey="CTO"/>
+        <xs:element name="CTOD" type="xs:string" dfdl:choiceBranchKey="CTOD"/>
+        <xs:element name="CTOT" type="AdexpTimeType" dfdl:choiceBranchKey="CTOT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag CTOT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="CTRIPE" type="xs:string" dfdl:choiceBranchKey="CTRIPE"/>
+        <xs:element name="CTROW" type="xs:string" dfdl:choiceBranchKey="CTROW"/>
+        <xs:element name="CTSRC" type="xs:string" dfdl:choiceBranchKey="CTSRC"/>
+        <xs:element name="CTXTCT" type="xs:string" dfdl:choiceBranchKey="CTXTCT"/>
+        <xs:element name="CTXTFDPS" type="xs:string" dfdl:choiceBranchKey="CTXTFDPS"/>
+        <xs:element name="CTXTPOS" type="xs:string" dfdl:choiceBranchKey="CTXTPOS"/>
+        <xs:element name="CURFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="CURFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag CURFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="CURPOS" type="xs:string" dfdl:choiceBranchKey="CURPOS"/>
+        <xs:element name="CURPOST" type="xs:string" dfdl:choiceBranchKey="CURPOST"/>
+        <xs:element name="CURPTT" type="xs:string" dfdl:choiceBranchKey="CURPTT"/>
+        <xs:element name="CURPTX" type="xs:string" dfdl:choiceBranchKey="CURPTX"/>
+        <xs:element name="DAT" type="xs:string" dfdl:choiceBranchKey="DAT"/>
+        <xs:element name="DAYS" type="xs:string" dfdl:choiceBranchKey="DAYS"/>
+        <xs:element name="DAYSK" type="xs:string" dfdl:choiceBranchKey="DAYSK"/>
+        <xs:element name="DAYSOLD" type="xs:string" dfdl:choiceBranchKey="DAYSOLD"/>
+        <xs:element name="DCATCID" type="xs:string" dfdl:choiceBranchKey="DCATCID"/>
+        <xs:element name="DCBTXT" type="xs:string" dfdl:choiceBranchKey="DCBTXT"/>
+        <xs:element name="DCBTXTFTX" type="xs:string" dfdl:choiceBranchKey="DCBTXTFTX"/>
+        <xs:element name="DCCAR" type="xs:string" dfdl:choiceBranchKey="DCCAR"/>
+        <xs:element name="DCDT" type="xs:string" dfdl:choiceBranchKey="DCDT"/>
+        <xs:element name="DCID" type="xs:string" dfdl:choiceBranchKey="DCID"/>
+        <xs:element name="DCMTYP" type="xs:string" dfdl:choiceBranchKey="DCMTYP"/>
+        <xs:element name="DCREF" type="xs:string" dfdl:choiceBranchKey="DCREF"/>
+        <xs:element name="DCRMK" type="xs:string" dfdl:choiceBranchKey="DCRMK"/>
+        <xs:element name="DCS1TXT" type="xs:string" dfdl:choiceBranchKey="DCS1TXT"/>
+        <xs:element name="DCS2TXT" type="xs:string" dfdl:choiceBranchKey="DCS2TXT"/>
+        <xs:element name="DCT" type="AdexpDirectRouteType" dfdl:choiceBranchKey="DCT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag DCT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="DEACT" type="xs:string" dfdl:choiceBranchKey="DEACT"/>
+        <xs:element name="DEICE" type="xs:string" dfdl:choiceBranchKey="DEICE"/>
+        <xs:element name="DELAY" type="xs:string" dfdl:choiceBranchKey="DELAY"/>
+        <xs:element name="DELCODE" type="xs:string" dfdl:choiceBranchKey="DELCODE"/>
+        <xs:element name="DELTA1" type="xs:string" dfdl:choiceBranchKey="DELTA1"/>
+        <xs:element name="DELTA2" type="xs:string" dfdl:choiceBranchKey="DELTA2"/>
+        <xs:element name="DELTSP1" type="xs:string" dfdl:choiceBranchKey="DELTSP1"/>
+        <xs:element name="DELTSP2" type="xs:string" dfdl:choiceBranchKey="DELTSP2"/>
+        <xs:element name="DEPAPTYPE" type="xs:string" dfdl:choiceBranchKey="DEPAPTYPE"/>
+        <xs:element name="DEPPROC" type="xs:string" dfdl:choiceBranchKey="DEPPROC"/>
+        <xs:element name="DEPREG" type="AdexpAircraftRegType" dfdl:choiceBranchKey="DEPREG">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag DEPREG"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="DEPRWY" type="xs:string" dfdl:choiceBranchKey="DEPRWY"/>
+        <xs:element name="DEPSTATUS" type="xs:string" dfdl:choiceBranchKey="DEPSTATUS"/>
+        <xs:element name="DEPZ" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="DEPZ">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag DEPZ"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="DESC" type="xs:string" dfdl:choiceBranchKey="DESC"/>
+        <xs:element name="DESTID" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="DESTID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag DESTID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="DESTZ" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="DESTZ">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag DESTZ"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="DISTNC" type="xs:string" dfdl:choiceBranchKey="DISTNC"/>
+        <xs:element name="DLE" type="xs:string" dfdl:choiceBranchKey="DLE"/>
+        <xs:element name="DOUBID" type="xs:string" dfdl:choiceBranchKey="DOUBID"/>
+        <xs:element name="DPISTATUS" type="xs:string" dfdl:choiceBranchKey="DPISTATUS"/>
+        <xs:element name="ECURPTT" type="xs:string" dfdl:choiceBranchKey="ECURPTT"/>
+        <xs:element name="EDA" type="xs:string" dfdl:choiceBranchKey="EDA"/>
+        <xs:element name="EDTO" type="AdexpTimeType" dfdl:choiceBranchKey="EDTO">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EDTO"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EETFIR" type="AdexpEetFirType" dfdl:choiceBranchKey="EETFIR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EETFIR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EETLAT" type="AdexpLatitudeType" dfdl:choiceBranchKey="EETLAT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EETLAT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EETLONG" type="AdexpLongitudeType" dfdl:choiceBranchKey="EETLONG">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EETLONG"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EETPT" type="xs:string" dfdl:choiceBranchKey="EETPT"/>
+        <xs:element name="EFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="EFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ELASTPTT" type="xs:string" dfdl:choiceBranchKey="ELASTPTT"/>
+        <xs:element name="ELDT" type="xs:string" dfdl:choiceBranchKey="ELDT"/>
+        <xs:element name="END" type="AdexpListMarkerType" dfdl:choiceBranchKey="END">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) and . ne 'RTEPTS' }"
+                           message="Strict ADEXP validation failure: unexpected standalone END RTEPTS"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ENDHLDT" type="xs:string" dfdl:choiceBranchKey="ENDHLDT"/>
+        <xs:element name="ENDREG" type="AdexpAircraftRegType" dfdl:choiceBranchKey="ENDREG">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ENDREG"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ENDTIME" type="xs:string" dfdl:choiceBranchKey="ENDTIME"/>
+        <xs:element name="ENTRNB" type="AdexpNumType" dfdl:choiceBranchKey="ENTRNB">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ENTRNB"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ENTRYDATA" type="AdexpMarkerType" dfdl:choiceBranchKey="ENTRYDATA"/>
+        <xs:element name="ENTRYT" type="xs:string" dfdl:choiceBranchKey="ENTRYT"/>
+        <xs:element name="ENXTPTT" type="xs:string" dfdl:choiceBranchKey="ENXTPTT"/>
+        <xs:element name="EOBD" type="AdexpDateType" dfdl:choiceBranchKey="EOBD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EOBD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EOBDK" type="xs:string" dfdl:choiceBranchKey="EOBDK"/>
+        <xs:element name="EOBDOLD" type="AdexpDateType" dfdl:choiceBranchKey="EOBDOLD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EOBDOLD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EOBDT" type="AdexpDateType" dfdl:choiceBranchKey="EOBDT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EOBDT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EOBT" type="AdexpTimeType" dfdl:choiceBranchKey="EOBT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EOBT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EOBTK" type="xs:string" dfdl:choiceBranchKey="EOBTK"/>
+        <xs:element name="EOBTOLD" type="AdexpTimeType" dfdl:choiceBranchKey="EOBTOLD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EOBTOLD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EOID" type="AdexpTimeType" dfdl:choiceBranchKey="EOID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag EOID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="EOPOS" type="xs:string" dfdl:choiceBranchKey="EOPOS"/>
+        <xs:element name="EOSRC" type="xs:string" dfdl:choiceBranchKey="EOSRC"/>
+        <xs:element name="EQPT" type="xs:string" dfdl:choiceBranchKey="EQPT"/>
+        <xs:element name="ERRFIELD" type="xs:string" dfdl:choiceBranchKey="ERRFIELD"/>
+        <xs:element name="ERROR" type="xs:string" dfdl:choiceBranchKey="ERROR"/>
+        <xs:element name="ESPFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="ESPFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ESPFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ESTDATA" type="AdexpEstDataType" dfdl:choiceBranchKey="ESTDATA"/>
+        <xs:element name="ETA" type="AdexpTimeType" dfdl:choiceBranchKey="ETA">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ETA"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ETI" type="xs:string" dfdl:choiceBranchKey="ETI"/>
+        <xs:element name="ETIME" type="xs:string" dfdl:choiceBranchKey="ETIME"/>
+        <xs:element name="ETO" type="AdexpEtoType" dfdl:choiceBranchKey="ETO">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: ETO is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ETOD" type="xs:string" dfdl:choiceBranchKey="ETOD"/>
+        <xs:element name="ETOT" type="AdexpTimeType" dfdl:choiceBranchKey="ETOT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ETOT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ETRFL" type="xs:string" dfdl:choiceBranchKey="ETRFL"/>
+        <xs:element name="ETYPE" type="xs:string" dfdl:choiceBranchKey="ETYPE"/>
+        <xs:element name="EUR" type="xs:string" dfdl:choiceBranchKey="EUR"/>
+        <xs:element name="EVENT" type="xs:string" dfdl:choiceBranchKey="EVENT"/>
+        <xs:element name="EVENTCLASS" type="xs:string" dfdl:choiceBranchKey="EVENTCLASS"/>
+        <xs:element name="EXCCOND" type="xs:string" dfdl:choiceBranchKey="EXCCOND"/>
+        <xs:element name="EXTADDR" type="xs:string" dfdl:choiceBranchKey="EXTADDR"/>
+        <xs:element name="FAC" type="AdexpFacilityType" dfdl:choiceBranchKey="FAC">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FAC"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FACLDZOZQZX" type="xs:string" dfdl:choiceBranchKey="FACLDZOZQZX"/>
+        <xs:element name="FACLGGGYKYX" type="xs:string" dfdl:choiceBranchKey="FACLGGGYKYX"/>
+        <xs:element name="FACLIPPZEZA" type="xs:string" dfdl:choiceBranchKey="FACLIPPZEZA"/>
+        <xs:element name="FACLSASFPLS" type="xs:string" dfdl:choiceBranchKey="FACLSASFPLS"/>
+        <xs:element name="FACLYZZCGXX" type="xs:string" dfdl:choiceBranchKey="FACLYZZCGXX"/>
+        <xs:element name="FACLYZZEEXX" type="xs:string" dfdl:choiceBranchKey="FACLYZZEEXX"/>
+        <xs:element name="FANSLOGON" type="xs:string" dfdl:choiceBranchKey="FANSLOGON"/>
+        <xs:element name="FIELDID" type="xs:string" dfdl:choiceBranchKey="FIELDID"/>
+        <xs:element name="FILRTE" type="xs:string" dfdl:choiceBranchKey="FILRTE"/>
+        <xs:element name="FILTIM" type="AdexpFilingTimeType" dfdl:choiceBranchKey="FILTIM">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FILTIM"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FILTIME" type="AdexpFilingTimeType" dfdl:choiceBranchKey="FILTIME">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FILTIME"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FIR" type="AdexpFacilityType" dfdl:choiceBranchKey="FIR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FIR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FIRSTPID" type="xs:string" dfdl:choiceBranchKey="FIRSTPID"/>
+        <xs:element name="FIXTIME" type="AdexpTimeType" dfdl:choiceBranchKey="FIXTIME">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FIXTIME"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="FL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: FL is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FLB" type="xs:string" dfdl:choiceBranchKey="FLB"/>
+        <xs:element name="FLBAND" type="xs:string" dfdl:choiceBranchKey="FLBAND"/>
+        <xs:element name="FLBK" type="xs:string" dfdl:choiceBranchKey="FLBK"/>
+        <xs:element name="FLBLOCK" type="AdexpFlBlockType" dfdl:choiceBranchKey="FLBLOCK"/>
+        <xs:element name="FLF000" type="xs:string" dfdl:choiceBranchKey="FLF000"/>
+        <xs:element name="FLF279" type="xs:string" dfdl:choiceBranchKey="FLF279"/>
+        <xs:element name="FLIMP" type="xs:string" dfdl:choiceBranchKey="FLIMP"/>
+        <xs:element name="FLMAX" type="xs:string" dfdl:choiceBranchKey="FLMAX"/>
+        <xs:element name="FLMIN" type="xs:string" dfdl:choiceBranchKey="FLMIN"/>
+        <xs:element name="FLOW" type="xs:string" dfdl:choiceBranchKey="FLOW"/>
+        <xs:element name="FLOWRATE" type="xs:string" dfdl:choiceBranchKey="FLOWRATE"/>
+        <xs:element name="FLOWROLE" type="xs:string" dfdl:choiceBranchKey="FLOWROLE"/>
+        <xs:element name="FLTRUL" type="AdexpFlightRulesType" dfdl:choiceBranchKey="FLTRUL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FLTRUL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FLTSRC" type="xs:string" dfdl:choiceBranchKey="FLTSRC"/>
+        <xs:element name="FLTSTATE" type="xs:string" dfdl:choiceBranchKey="FLTSTATE"/>
+        <xs:element name="FLTTYP" type="AdexpFlightTypeType" dfdl:choiceBranchKey="FLTTYP">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FLTTYP"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FLTTYPS" type="AdexpFlightTypeType" dfdl:choiceBranchKey="FLTTYPS">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FLTTYPS"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FLXID" type="xs:string" dfdl:choiceBranchKey="FLXID"/>
+        <xs:element name="FLXNAME" type="xs:string" dfdl:choiceBranchKey="FLXNAME"/>
+        <xs:element name="FLXNUM" type="AdexpNumType" dfdl:choiceBranchKey="FLXNUM">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FLXNUM"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FMP" type="xs:string" dfdl:choiceBranchKey="FMP"/>
+        <xs:element name="FPBASEID" type="xs:string" dfdl:choiceBranchKey="FPBASEID"/>
+        <xs:element name="FPCTST" type="xs:string" dfdl:choiceBranchKey="FPCTST"/>
+        <xs:element name="FPIDENT" type="xs:string" dfdl:choiceBranchKey="FPIDENT"/>
+        <xs:element name="FPLCAT" type="xs:string" dfdl:choiceBranchKey="FPLCAT"/>
+        <xs:element name="FPLLGR" type="xs:string" dfdl:choiceBranchKey="FPLLGR"/>
+        <xs:element name="FPLNB" type="AdexpNumType" dfdl:choiceBranchKey="FPLNB">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FPLNB"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FPLSTAT" type="xs:string" dfdl:choiceBranchKey="FPLSTAT"/>
+        <xs:element name="FPRMK" type="xs:string" dfdl:choiceBranchKey="FPRMK"/>
+        <xs:element name="FPSRC" type="xs:string" dfdl:choiceBranchKey="FPSRC"/>
+        <xs:element name="FPSUM" type="xs:string" dfdl:choiceBranchKey="FPSUM"/>
+        <xs:element name="FREETXT" type="xs:string" dfdl:choiceBranchKey="FREETXT"/>
+        <xs:element name="FREQ" type="xs:string" dfdl:choiceBranchKey="FREQ"/>
+        <xs:element name="FRMARCID" type="AdexpArcidType" dfdl:choiceBranchKey="FRMARCID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FRMARCID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FRMARCTYP" type="AdexpArctypType" dfdl:choiceBranchKey="FRMARCTYP">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FRMARCTYP"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FROM" type="xs:string" dfdl:choiceBranchKey="FROM"/>
+        <xs:element name="FROMPOS" type="xs:string" dfdl:choiceBranchKey="FROMPOS"/>
+        <xs:element name="FSTDAY" type="AdexpDateType" dfdl:choiceBranchKey="FSTDAY">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FSTDAY"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="FURTHRTE" type="AdexpRouteType" dfdl:choiceBranchKey="FURTHRTE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag FURTHRTE"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="GEO" type="AdexpGeoType" dfdl:choiceBranchKey="GEO"/>
+        <xs:element name="GEOID" type="AdexpGeoIdType" dfdl:choiceBranchKey="GEOID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: GEOID is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="GMEPT" type="xs:string" dfdl:choiceBranchKey="GMEPT"/>
+        <xs:element name="GMSPT" type="xs:string" dfdl:choiceBranchKey="GMSPT"/>
+        <xs:element name="GROUNDSPEED" type="AdexpSpeedType" dfdl:choiceBranchKey="GROUNDSPEED">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag GROUNDSPEED"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="GRSPD" type="AdexpSpeedType" dfdl:choiceBranchKey="GRSPD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag GRSPD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="HLDBKRW" type="xs:string" dfdl:choiceBranchKey="HLDBKRW"/>
+        <xs:element name="HOV" type="xs:string" dfdl:choiceBranchKey="HOV"/>
+        <xs:element name="HOVTM" type="xs:string" dfdl:choiceBranchKey="HOVTM"/>
+        <xs:element name="ICEZ" type="xs:string" dfdl:choiceBranchKey="ICEZ"/>
+        <xs:element name="ICING" type="xs:string" dfdl:choiceBranchKey="ICING"/>
+        <xs:element name="IFP" type="AdexpIfpType" dfdl:choiceBranchKey="IFP">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag IFP"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="IFPDSUM" type="xs:string" dfdl:choiceBranchKey="IFPDSUM"/>
+        <xs:element name="IFPLID" type="AdexpIfplidType" dfdl:choiceBranchKey="IFPLID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag IFPLID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="IFPSDISCREPANCY" type="xs:string" dfdl:choiceBranchKey="IFPSDISCREPANCY"/>
+        <xs:element name="IFPSMOD" type="xs:string" dfdl:choiceBranchKey="IFPSMOD"/>
+        <xs:element name="IFPURESP" type="xs:string" dfdl:choiceBranchKey="IFPURESP"/>
+        <xs:element name="ILSCAT" type="xs:string" dfdl:choiceBranchKey="ILSCAT"/>
+        <xs:element name="INDSTIP" type="xs:string" dfdl:choiceBranchKey="INDSTIP"/>
+        <xs:element name="INITID" type="xs:string" dfdl:choiceBranchKey="INITID"/>
+        <xs:element name="INTERID" type="xs:string" dfdl:choiceBranchKey="INTERID"/>
+        <xs:element name="IOBD" type="AdexpDateType" dfdl:choiceBranchKey="IOBD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag IOBD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="IOBT" type="AdexpTimeType" dfdl:choiceBranchKey="IOBT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag IOBT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="IRULES" type="AdexpFlightRulesType" dfdl:choiceBranchKey="IRULES">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag IRULES"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="KEYWORD" type="xs:string" dfdl:choiceBranchKey="KEYWORD"/>
+        <xs:element name="LALG" type="xs:string" dfdl:choiceBranchKey="LALG"/>
+        <xs:element name="LANG" type="xs:string" dfdl:choiceBranchKey="LANG"/>
+        <xs:element name="LASTNUM" type="AdexpNumType" dfdl:choiceBranchKey="LASTNUM">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: LASTNUM is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="LASTRADT" type="xs:string" dfdl:choiceBranchKey="LASTRADT"/>
+        <xs:element name="LATTD" type="AdexpLatitudeType" dfdl:choiceBranchKey="LATTD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: LATTD is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="LIGHTS" type="xs:string" dfdl:choiceBranchKey="LIGHTS"/>
+        <xs:element name="LONGTD" type="AdexpLongitudeType" dfdl:choiceBranchKey="LONGTD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: LONGTD is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="LSTDAY" type="AdexpDateType" dfdl:choiceBranchKey="LSTDAY">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag LSTDAY"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="MACH" type="xs:string" dfdl:choiceBranchKey="MACH"/>
+        <xs:element name="MAINT" type="xs:string" dfdl:choiceBranchKey="MAINT"/>
+        <xs:element name="MESVALPERIOD" type="AdexpValPeriodType" dfdl:choiceBranchKey="MESVALPERIOD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag MESVALPERIOD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="MFX" type="xs:string" dfdl:choiceBranchKey="MFX"/>
+        <xs:element name="MINLINEUP" type="xs:string" dfdl:choiceBranchKey="MINLINEUP"/>
+        <xs:element name="MODEC" type="AdexpSsrCodeType" dfdl:choiceBranchKey="MODEC">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag MODEC"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="MODELTYP" type="AdexpArctypType" dfdl:choiceBranchKey="MODELTYP">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag MODELTYP"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="MODIFNB" type="AdexpNumType" dfdl:choiceBranchKey="MODIFNB">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag MODIFNB"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="MSGBODY" type="xs:string" dfdl:choiceBranchKey="MSGBODY"/>
+        <xs:element name="MSGCT" type="xs:string" dfdl:choiceBranchKey="MSGCT"/>
+        <xs:element name="MSGREF" type="AdexpRefDataType" dfdl:choiceBranchKey="MSGREF"/>
+        <xs:element name="MSGTXT" type="xs:string" dfdl:choiceBranchKey="MSGTXT"/>
+        <xs:element name="MSGTYP" type="xs:string" dfdl:choiceBranchKey="MSGTYP"/>
+        <xs:element name="NAT" type="xs:string" dfdl:choiceBranchKey="NAT"/>
+        <xs:element name="NAV" type="xs:string" dfdl:choiceBranchKey="NAV"/>
+        <xs:element name="NBARC" type="xs:string" dfdl:choiceBranchKey="NBARC"/>
+        <xs:element name="NBRFPD" type="xs:string" dfdl:choiceBranchKey="NBRFPD"/>
+        <xs:element name="NETWORKTYPE" type="AdexpNetworkTypeType" dfdl:choiceBranchKey="NETWORKTYPE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: NETWORKTYPE is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="NEWCTOT" type="AdexpTimeType" dfdl:choiceBranchKey="NEWCTOT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag NEWCTOT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="NEWENDTIME" type="xs:string" dfdl:choiceBranchKey="NEWENDTIME"/>
+        <xs:element name="NEWEOBD" type="AdexpDateType" dfdl:choiceBranchKey="NEWEOBD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag NEWEOBD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="NEWEOBT" type="AdexpTimeType" dfdl:choiceBranchKey="NEWEOBT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag NEWEOBT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="NEWPTOT" type="xs:string" dfdl:choiceBranchKey="NEWPTOT"/>
+        <xs:element name="NEWRTE" type="xs:string" dfdl:choiceBranchKey="NEWRTE"/>
+        <xs:element name="NEWSTARTTIME" type="xs:string" dfdl:choiceBranchKey="NEWSTARTTIME"/>
+        <xs:element name="NEXTSSRCODE" type="AdexpSsrCodeType" dfdl:choiceBranchKey="NEXTSSRCODE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag NEXTSSRCODE"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="NFC" type="xs:string" dfdl:choiceBranchKey="NFC"/>
+        <xs:element name="NUM" type="AdexpNumType" dfdl:choiceBranchKey="NUM">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: NUM is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="NUMBER" type="xs:string" dfdl:choiceBranchKey="NUMBER"/>
+        <xs:element name="NXTFIR" type="AdexpFacilityType" dfdl:choiceBranchKey="NXTFIR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag NXTFIR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="NXTPOS" type="xs:string" dfdl:choiceBranchKey="NXTPOS"/>
+        <xs:element name="NXTPOST" type="xs:string" dfdl:choiceBranchKey="NXTPOST"/>
+        <xs:element name="OBTLIMIT" type="xs:string" dfdl:choiceBranchKey="OBTLIMIT"/>
+        <xs:element name="OCLFL" type="xs:string" dfdl:choiceBranchKey="OCLFL"/>
+        <xs:element name="OLDMSG" type="xs:string" dfdl:choiceBranchKey="OLDMSG"/>
+        <xs:element name="OPR" type="AdexpOprType" dfdl:choiceBranchKey="OPR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag OPR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="OPRFL" type="xs:string" dfdl:choiceBranchKey="OPRFL"/>
+        <xs:element name="OPRMKCT" type="xs:string" dfdl:choiceBranchKey="OPRMKCT"/>
+        <xs:element name="ORGMSG" type="xs:string" dfdl:choiceBranchKey="ORGMSG"/>
+        <xs:element name="ORGN" type="xs:string" dfdl:choiceBranchKey="ORGN"/>
+        <xs:element name="ORGNID" type="AdexpFacilityType" dfdl:choiceBranchKey="ORGNID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ORGNID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="ORGRTE" type="xs:string" dfdl:choiceBranchKey="ORGRTE"/>
+        <xs:element name="ORIENTED" type="xs:string" dfdl:choiceBranchKey="ORIENTED"/>
+        <xs:element name="ORIGIN" type="AdexpOriginType" dfdl:choiceBranchKey="ORIGIN"/>
+        <xs:element name="ORIGINDT" type="xs:string" dfdl:choiceBranchKey="ORIGINDT"/>
+        <xs:element name="PART" type="AdexpPartType" dfdl:choiceBranchKey="PART"/>
+        <xs:element name="PASSIVE" type="xs:string" dfdl:choiceBranchKey="PASSIVE"/>
+        <xs:element name="PBG" type="xs:string" dfdl:choiceBranchKey="PBG"/>
+        <xs:element name="PBN" type="AdexpPbnType" dfdl:choiceBranchKey="PBN">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PBN"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PBR" type="xs:string" dfdl:choiceBranchKey="PBR"/>
+        <xs:element name="PENRATE" type="xs:string" dfdl:choiceBranchKey="PENRATE"/>
+        <xs:element name="PER" type="xs:string" dfdl:choiceBranchKey="PER"/>
+        <xs:element name="PFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="PFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PFLCHG" type="xs:string" dfdl:choiceBranchKey="PFLCHG"/>
+        <xs:element name="PFLT" type="xs:string" dfdl:choiceBranchKey="PFLT"/>
+        <xs:element name="PISTCOORD" type="xs:string" dfdl:choiceBranchKey="PISTCOORD"/>
+        <xs:element name="PISTID" type="xs:string" dfdl:choiceBranchKey="PISTID"/>
+        <xs:element name="PKA" type="xs:string" dfdl:choiceBranchKey="PKA"/>
+        <xs:element name="PKARR" type="xs:string" dfdl:choiceBranchKey="PKARR"/>
+        <xs:element name="PKATT" type="xs:string" dfdl:choiceBranchKey="PKATT"/>
+        <xs:element name="PKC" type="xs:string" dfdl:choiceBranchKey="PKC"/>
+        <xs:element name="PKDEP" type="xs:string" dfdl:choiceBranchKey="PKDEP"/>
+        <xs:element name="PLANNEDPOSITION" type="xs:string" dfdl:choiceBranchKey="PLANNEDPOSITION"/>
+        <xs:element name="PLNID" type="xs:string" dfdl:choiceBranchKey="PLNID"/>
+        <xs:element name="PLNOLD" type="xs:string" dfdl:choiceBranchKey="PLNOLD"/>
+        <xs:element name="PNTSECTOR" type="xs:string" dfdl:choiceBranchKey="PNTSECTOR"/>
+        <xs:element name="POINTID" type="xs:string" dfdl:choiceBranchKey="POINTID"/>
+        <xs:element name="POSID" type="xs:string" dfdl:choiceBranchKey="POSID"/>
+        <xs:element name="POSITION" type="AdexpPositionType" dfdl:choiceBranchKey="POSITION"/>
+        <xs:element name="POSST" type="xs:string" dfdl:choiceBranchKey="POSST"/>
+        <xs:element name="POSTPROCTXT" type="xs:string" dfdl:choiceBranchKey="POSTPROCTXT"/>
+        <xs:element name="PREDICTED" type="xs:string" dfdl:choiceBranchKey="PREDICTED"/>
+        <xs:element name="PREPROCTXT" type="xs:string" dfdl:choiceBranchKey="PREPROCTXT"/>
+        <xs:element name="PREVARCID" type="AdexpArcidType" dfdl:choiceBranchKey="PREVARCID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PREVARCID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PREVSSRCODE" type="AdexpSsrCodeType" dfdl:choiceBranchKey="PREVSSRCODE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PREVSSRCODE"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PRF1" type="xs:string" dfdl:choiceBranchKey="PRF1"/>
+        <xs:element name="PRF2" type="xs:string" dfdl:choiceBranchKey="PRF2"/>
+        <xs:element name="PRF3" type="xs:string" dfdl:choiceBranchKey="PRF3"/>
+        <xs:element name="PRF4" type="xs:string" dfdl:choiceBranchKey="PRF4"/>
+        <xs:element name="PROCEDURE" type="xs:string" dfdl:choiceBranchKey="PROCEDURE"/>
+        <xs:element name="PROPFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="PROPFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PROPFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PRWYAVAIL" type="xs:string" dfdl:choiceBranchKey="PRWYAVAIL"/>
+        <xs:element name="PRWYID" type="xs:string" dfdl:choiceBranchKey="PRWYID"/>
+        <xs:element name="PT" type="AdexpPointType" dfdl:choiceBranchKey="PT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: PT field is only permitted inside BEGIN RTEPTS ... END RTEPTS"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PTC" type="xs:string" dfdl:choiceBranchKey="PTC"/>
+        <xs:element name="PTCRSCLIMB" type="xs:string" dfdl:choiceBranchKey="PTCRSCLIMB"/>
+        <xs:element name="PTDLE" type="xs:string" dfdl:choiceBranchKey="PTDLE"/>
+        <xs:element name="PTFLTRUL" type="AdexpFlightRulesType" dfdl:choiceBranchKey="PTFLTRUL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PTFLTRUL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PTICD" type="xs:string" dfdl:choiceBranchKey="PTICD"/>
+        <xs:element name="PTID" type="AdexpPtIdType" dfdl:choiceBranchKey="PTID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: PTID is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PTIDRESIA" type="xs:string" dfdl:choiceBranchKey="PTIDRESIA"/>
+        <xs:element name="PTMACH" type="xs:string" dfdl:choiceBranchKey="PTMACH"/>
+        <xs:element name="PTMILRUL" type="xs:string" dfdl:choiceBranchKey="PTMILRUL"/>
+        <xs:element name="PTNB" type="xs:string" dfdl:choiceBranchKey="PTNB"/>
+        <xs:element name="PTOT" type="AdexpTimeType" dfdl:choiceBranchKey="PTOT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PTOT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PTPRO" type="xs:string" dfdl:choiceBranchKey="PTPRO"/>
+        <xs:element name="PTPTID" type="AdexpPtIdType" dfdl:choiceBranchKey="PTPTID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PTPTID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PTRFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="PTRFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PTRFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PTRTE" type="xs:string" dfdl:choiceBranchKey="PTRTE"/>
+        <xs:element name="PTRULCHG" type="xs:string" dfdl:choiceBranchKey="PTRULCHG"/>
+        <xs:element name="PTSPEED" type="AdexpSpeedType" dfdl:choiceBranchKey="PTSPEED">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag PTSPEED"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="PTSTAY" type="xs:string" dfdl:choiceBranchKey="PTSTAY"/>
+        <xs:element name="QFU" type="xs:string" dfdl:choiceBranchKey="QFU"/>
+        <xs:element name="QFUL" type="xs:string" dfdl:choiceBranchKey="QFUL"/>
+        <xs:element name="QRORGN" type="xs:string" dfdl:choiceBranchKey="QRORGN"/>
+        <xs:element name="QUEBEC" type="xs:string" dfdl:choiceBranchKey="QUEBEC"/>
+        <xs:element name="RADIOID" type="xs:string" dfdl:choiceBranchKey="RADIOID"/>
+        <xs:element name="RALT" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="RALT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag RALT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="RATE" type="AdexpRateType" dfdl:choiceBranchKey="RATE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: RATE is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="RATELIMIT" type="xs:string" dfdl:choiceBranchKey="RATELIMIT"/>
+        <xs:element name="RATEPERIOD" type="xs:string" dfdl:choiceBranchKey="RATEPERIOD"/>
+        <xs:element name="RCNF" type="xs:string" dfdl:choiceBranchKey="RCNF"/>
+        <xs:element name="RDYSTATE" type="xs:string" dfdl:choiceBranchKey="RDYSTATE"/>
+        <xs:element name="REASON" type="xs:string" dfdl:choiceBranchKey="REASON"/>
+        <xs:element name="RECVR" type="xs:string" dfdl:choiceBranchKey="RECVR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: RECVR is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="REF" type="xs:string" dfdl:choiceBranchKey="REF"/>
+        <xs:element name="REF1ID" type="xs:string" dfdl:choiceBranchKey="REF1ID"/>
+        <xs:element name="REFATSRTE" type="AdexpRefAtsRteType" dfdl:choiceBranchKey="REFATSRTE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: REFATSRTE is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="REFDATA" type="AdexpRefDataType" dfdl:choiceBranchKey="REFDATA"/>
+        <xs:element name="REFID" type="xs:string" dfdl:choiceBranchKey="REFID"/>
+        <xs:element name="REFLOC" type="xs:string" dfdl:choiceBranchKey="REFLOC"/>
+        <xs:element name="REG" type="AdexpAircraftRegType" dfdl:choiceBranchKey="REG">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag REG"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="REGCAUSE" type="AdexpRegCauseType" dfdl:choiceBranchKey="REGCAUSE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag REGCAUSE"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="REGDABHM" type="xs:string" dfdl:choiceBranchKey="REGDABHM"/>
+        <xs:element name="REGDESC" type="xs:string" dfdl:choiceBranchKey="REGDESC"/>
+        <xs:element name="REGID" type="xs:string" dfdl:choiceBranchKey="REGID"/>
+        <xs:element name="REGLOC" type="xs:string" dfdl:choiceBranchKey="REGLOC"/>
+        <xs:element name="REGNUM" type="xs:string" dfdl:choiceBranchKey="REGNUM"/>
+        <xs:element name="REGREASON" type="xs:string" dfdl:choiceBranchKey="REGREASON"/>
+        <xs:element name="REGUL" type="AdexpRegulType" dfdl:choiceBranchKey="REGUL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag REGUL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="REGULATION" type="xs:string" dfdl:choiceBranchKey="REGULATION"/>
+        <xs:element name="REGULID1" type="AdexpRegulType" dfdl:choiceBranchKey="REGULID1">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag REGULID1"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="REGULID2" type="AdexpRegulType" dfdl:choiceBranchKey="REGULID2">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag REGULID2"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="REGULT" type="xs:string" dfdl:choiceBranchKey="REGULT"/>
+        <xs:element name="REJCTOT" type="AdexpTimeType" dfdl:choiceBranchKey="REJCTOT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag REJCTOT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="RELDIST" type="xs:string" dfdl:choiceBranchKey="RELDIST"/>
+        <xs:element name="RELEASE" type="xs:string" dfdl:choiceBranchKey="RELEASE"/>
+        <xs:element name="REMAINTIME" type="xs:string" dfdl:choiceBranchKey="REMAINTIME"/>
+        <xs:element name="REMARK" type="xs:string" dfdl:choiceBranchKey="REMARK"/>
+        <xs:element name="RENAME" type="xs:string" dfdl:choiceBranchKey="RENAME"/>
+        <xs:element name="RENID" type="xs:string" dfdl:choiceBranchKey="RENID"/>
+        <xs:element name="REQID" type="xs:string" dfdl:choiceBranchKey="REQID"/>
+        <xs:element name="REQTYP" type="xs:string" dfdl:choiceBranchKey="REQTYP"/>
+        <xs:element name="RESPBY" type="xs:string" dfdl:choiceBranchKey="RESPBY"/>
+        <xs:element name="RESPUNIT" type="xs:string" dfdl:choiceBranchKey="RESPUNIT"/>
+        <xs:element name="RFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="RFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag RFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="RFLCHG" type="xs:string" dfdl:choiceBranchKey="RFLCHG"/>
+        <xs:element name="RFP" type="xs:string" dfdl:choiceBranchKey="RFP"/>
+        <xs:element name="RFPDSUM" type="xs:string" dfdl:choiceBranchKey="RFPDSUM"/>
+        <xs:element name="RHP" type="xs:string" dfdl:choiceBranchKey="RHP"/>
+        <xs:element name="RIPSRC" type="xs:string" dfdl:choiceBranchKey="RIPSRC"/>
+        <xs:element name="RMK" type="xs:string" dfdl:choiceBranchKey="RMK"/>
+        <xs:element name="RMKTXT" type="xs:string" dfdl:choiceBranchKey="RMKTXT"/>
+        <xs:element name="ROUTE" type="AdexpRouteType" dfdl:choiceBranchKey="ROUTE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag ROUTE"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="RRTEFROM" type="xs:string" dfdl:choiceBranchKey="RRTEFROM"/>
+        <xs:element name="RRTEREF" type="xs:string" dfdl:choiceBranchKey="RRTEREF"/>
+        <xs:element name="RRTETO" type="xs:string" dfdl:choiceBranchKey="RRTETO"/>
+        <xs:element name="RSTID" type="xs:string" dfdl:choiceBranchKey="RSTID"/>
+        <xs:element name="RVR" type="AdexpRvrType" dfdl:choiceBranchKey="RVR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag RVR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="RVRLIMIT" type="xs:string" dfdl:choiceBranchKey="RVRLIMIT"/>
+        <xs:element name="RVRPERIOD" type="xs:string" dfdl:choiceBranchKey="RVRPERIOD"/>
+        <xs:element name="RWYARR" type="xs:string" dfdl:choiceBranchKey="RWYARR"/>
+        <xs:element name="RWYAVAIL" type="xs:string" dfdl:choiceBranchKey="RWYAVAIL"/>
+        <xs:element name="RWYDEP" type="xs:string" dfdl:choiceBranchKey="RWYDEP"/>
+        <xs:element name="RWYID" type="xs:string" dfdl:choiceBranchKey="RWYID"/>
+        <xs:element name="RWYINFO" type="xs:string" dfdl:choiceBranchKey="RWYINFO"/>
+        <xs:element name="SAT" type="xs:string" dfdl:choiceBranchKey="SAT"/>
+        <xs:element name="SEC" type="xs:string" dfdl:choiceBranchKey="SEC"/>
+        <xs:element name="SECCAR" type="xs:string" dfdl:choiceBranchKey="SECCAR"/>
+        <xs:element name="SECCARCT" type="xs:string" dfdl:choiceBranchKey="SECCARCT"/>
+        <xs:element name="SECCT" type="xs:string" dfdl:choiceBranchKey="SECCT"/>
+        <xs:element name="SECDEST" type="xs:string" dfdl:choiceBranchKey="SECDEST"/>
+        <xs:element name="SECID" type="xs:string" dfdl:choiceBranchKey="SECID"/>
+        <xs:element name="SECSRC" type="xs:string" dfdl:choiceBranchKey="SECSRC"/>
+        <xs:element name="SECTOR" type="AdexpSectorType" dfdl:choiceBranchKey="SECTOR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SECTOR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SEL" type="AdexpSelcalType" dfdl:choiceBranchKey="SEL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SEL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SENDER" type="xs:string" dfdl:choiceBranchKey="SENDER">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: SENDER is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SENDT" type="xs:string" dfdl:choiceBranchKey="SENDT"/>
+        <xs:element name="SEPFIX" type="xs:string" dfdl:choiceBranchKey="SEPFIX"/>
+        <xs:element name="SEPNAME" type="xs:string" dfdl:choiceBranchKey="SEPNAME"/>
+        <xs:element name="SEPTYPE" type="xs:string" dfdl:choiceBranchKey="SEPTYPE"/>
+        <xs:element name="SEPVALUE" type="xs:string" dfdl:choiceBranchKey="SEPVALUE"/>
+        <xs:element name="SEQNUM" type="AdexpNumType" dfdl:choiceBranchKey="SEQNUM">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: SEQNUM is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SEQPT" type="AdexpSeqPtType" dfdl:choiceBranchKey="SEQPT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SEQPT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SEQUENCEDATA" type="AdexpMarkerType" dfdl:choiceBranchKey="SEQUENCEDATA"/>
+        <xs:element name="SEVERITY" type="xs:string" dfdl:choiceBranchKey="SEVERITY"/>
+        <xs:element name="SFLCHG" type="xs:string" dfdl:choiceBranchKey="SFLCHG"/>
+        <xs:element name="SID" type="AdexpSidType" dfdl:choiceBranchKey="SID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SOBD" type="AdexpDateType" dfdl:choiceBranchKey="SOBD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SOBD"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SOBT" type="AdexpTimeType" dfdl:choiceBranchKey="SOBT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SOBT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SPDCHG" type="xs:string" dfdl:choiceBranchKey="SPDCHG"/>
+        <xs:element name="SPEED" type="AdexpSpeedType" dfdl:choiceBranchKey="SPEED">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SPEED"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SPEEDLIMIT" type="xs:string" dfdl:choiceBranchKey="SPEEDLIMIT"/>
+        <xs:element name="SPFL" type="xs:string" dfdl:choiceBranchKey="SPFL"/>
+        <xs:element name="SPLA" type="xs:string" dfdl:choiceBranchKey="SPLA"/>
+        <xs:element name="SPLC" type="xs:string" dfdl:choiceBranchKey="SPLC"/>
+        <xs:element name="SPLDCAP" type="xs:string" dfdl:choiceBranchKey="SPLDCAP"/>
+        <xs:element name="SPLDCOL" type="xs:string" dfdl:choiceBranchKey="SPLDCOL"/>
+        <xs:element name="SPLDCOV" type="xs:string" dfdl:choiceBranchKey="SPLDCOV"/>
+        <xs:element name="SPLDNB" type="AdexpNumType" dfdl:choiceBranchKey="SPLDNB">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SPLDNB"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SPLE" type="xs:string" dfdl:choiceBranchKey="SPLE"/>
+        <xs:element name="SPLJ" type="xs:string" dfdl:choiceBranchKey="SPLJ"/>
+        <xs:element name="SPLN" type="xs:string" dfdl:choiceBranchKey="SPLN"/>
+        <xs:element name="SPLP" type="xs:string" dfdl:choiceBranchKey="SPLP"/>
+        <xs:element name="SPLR" type="xs:string" dfdl:choiceBranchKey="SPLR"/>
+        <xs:element name="SPLS" type="xs:string" dfdl:choiceBranchKey="SPLS"/>
+        <xs:element name="SRC" type="AdexpSrcType" dfdl:choiceBranchKey="SRC">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SRC"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SSRCODE" type="AdexpSsrCodeType" dfdl:choiceBranchKey="SSRCODE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag SSRCODE"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="SSRCODES" type="xs:string" dfdl:choiceBranchKey="SSRCODES"/>
+        <xs:element name="SSS" type="xs:string" dfdl:choiceBranchKey="SSS"/>
+        <xs:element name="STAMP" type="xs:string" dfdl:choiceBranchKey="STAMP"/>
+        <xs:element name="STAR" type="AdexpStarType" dfdl:choiceBranchKey="STAR">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag STAR"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="STARTREG" type="AdexpAircraftRegType" dfdl:choiceBranchKey="STARTREG">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag STARTREG"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="STARTTIME" type="xs:string" dfdl:choiceBranchKey="STARTTIME"/>
+        <xs:element name="STATID" type="xs:string" dfdl:choiceBranchKey="STATID"/>
+        <xs:element name="STATREASON" type="xs:string" dfdl:choiceBranchKey="STATREASON"/>
+        <xs:element name="STATTOBT" type="xs:string" dfdl:choiceBranchKey="STATTOBT"/>
+        <xs:element name="STATTSAT" type="xs:string" dfdl:choiceBranchKey="STATTSAT"/>
+        <xs:element name="STAY" type="AdexpStayType" dfdl:choiceBranchKey="STAY"/>
+        <xs:element name="STAYIDENT" type="AdexpStayIdentType" dfdl:choiceBranchKey="STAYIDENT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: STAYIDENT is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="STAYINFO" type="xs:string" dfdl:choiceBranchKey="STAYINFO"/>
+        <xs:element name="STO" type="xs:string" dfdl:choiceBranchKey="STO"/>
+        <xs:element name="STREASON" type="xs:string" dfdl:choiceBranchKey="STREASON"/>
+        <xs:element name="STRID" type="xs:string" dfdl:choiceBranchKey="STRID"/>
+        <xs:element name="STS" type="xs:string" dfdl:choiceBranchKey="STS"/>
+        <xs:element name="SUR" type="xs:string" dfdl:choiceBranchKey="SUR"/>
+        <xs:element name="SUREQPT" type="xs:string" dfdl:choiceBranchKey="SUREQPT"/>
+        <xs:element name="TALT" type="AdexpIcaoAirportType" dfdl:choiceBranchKey="TALT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TALT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TAXITIME" type="AdexpDurationType" dfdl:choiceBranchKey="TAXITIME">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TAXITIME"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TCDI" type="xs:string" dfdl:choiceBranchKey="TCDI"/>
+        <xs:element name="TEMP" type="xs:string" dfdl:choiceBranchKey="TEMP"/>
+        <xs:element name="TERMINAL" type="xs:string" dfdl:choiceBranchKey="TERMINAL"/>
+        <xs:element name="TFCVOL" type="xs:string" dfdl:choiceBranchKey="TFCVOL"/>
+        <xs:element name="TFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="TFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: TFL is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TFLCHG" type="xs:string" dfdl:choiceBranchKey="TFLCHG"/>
+        <xs:element name="TFVID" type="xs:string" dfdl:choiceBranchKey="TFVID"/>
+        <xs:element name="TIME" type="AdexpDurationType" dfdl:choiceBranchKey="TIME">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TIME"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TIMESTAMP" type="AdexpTimeSecType" dfdl:choiceBranchKey="TIMESTAMP">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TIMESTAMP"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TITLE" type="AdexpTitleType" dfdl:choiceBranchKey="TITLE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TITLE"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TO" type="AdexpEtoType" dfdl:choiceBranchKey="TO">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: TO is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TOAT" type="xs:string" dfdl:choiceBranchKey="TOAT"/>
+        <xs:element name="TOBT" type="xs:string" dfdl:choiceBranchKey="TOBT"/>
+        <xs:element name="TOFC" type="xs:string" dfdl:choiceBranchKey="TOFC"/>
+        <xs:element name="TOM" type="xs:string" dfdl:choiceBranchKey="TOM"/>
+        <xs:element name="TOPOS" type="xs:string" dfdl:choiceBranchKey="TOPOS"/>
+        <xs:element name="TRACK" type="xs:string" dfdl:choiceBranchKey="TRACK"/>
+        <xs:element name="TRACKANGLE" type="xs:string" dfdl:choiceBranchKey="TRACKANGLE"/>
+        <xs:element name="TRAJ" type="xs:string" dfdl:choiceBranchKey="TRAJ"/>
+        <xs:element name="TRFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="TRFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TRFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TSAT" type="AdexpTimeType" dfdl:choiceBranchKey="TSAT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TSAT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TTG" type="xs:string" dfdl:choiceBranchKey="TTG"/>
+        <xs:element name="TTL" type="xs:string" dfdl:choiceBranchKey="TTL"/>
+        <xs:element name="TTLEET" type="AdexpDurationType" dfdl:choiceBranchKey="TTLEET">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TTLEET"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TTO" type="xs:string" dfdl:choiceBranchKey="TTO"/>
+        <xs:element name="TTOT" type="AdexpTimeType" dfdl:choiceBranchKey="TTOT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag TTOT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="TURB" type="xs:string" dfdl:choiceBranchKey="TURB"/>
+        <xs:element name="TWYARR" type="xs:string" dfdl:choiceBranchKey="TWYARR"/>
+        <xs:element name="TXC" type="xs:string" dfdl:choiceBranchKey="TXC"/>
+        <xs:element name="TXT" type="xs:string" dfdl:choiceBranchKey="TXT"/>
+        <xs:element name="TXTIME" type="xs:string" dfdl:choiceBranchKey="TXTIME"/>
+        <xs:element name="TYPZ" type="xs:string" dfdl:choiceBranchKey="TYPZ"/>
+        <xs:element name="UDPT" type="xs:string" dfdl:choiceBranchKey="UDPT"/>
+        <xs:element name="UNIT" type="AdexpFacilityType" dfdl:choiceBranchKey="UNIT">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag UNIT"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="UNITID" type="AdexpFacilityType" dfdl:choiceBranchKey="UNITID">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag UNITID"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="UNTIL" type="xs:string" dfdl:choiceBranchKey="UNTIL"/>
+        <xs:element name="VALFROM" type="xs:string" dfdl:choiceBranchKey="VALFROM"/>
+        <xs:element name="VALFROMK" type="xs:string" dfdl:choiceBranchKey="VALFROMK"/>
+        <xs:element name="VALFROMOLD" type="xs:string" dfdl:choiceBranchKey="VALFROMOLD"/>
+        <xs:element name="VALIDEND" type="AdexpDateType" dfdl:choiceBranchKey="VALIDEND">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag VALIDEND"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="VALIDITYDATE" type="AdexpDateType" dfdl:choiceBranchKey="VALIDITYDATE">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag VALIDITYDATE"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="VALIDST" type="AdexpDateType" dfdl:choiceBranchKey="VALIDST">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag VALIDST"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="VALPERIOD" type="AdexpValPeriodType" dfdl:choiceBranchKey="VALPERIOD">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ false }"
+                           message="Strict ADEXP validation failure: VALPERIOD is an Annex A.4 secondary subfield and cannot appear as a primary field"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="VALUNTIL" type="xs:string" dfdl:choiceBranchKey="VALUNTIL"/>
+        <xs:element name="VALUNTILK" type="xs:string" dfdl:choiceBranchKey="VALUNTILK"/>
+        <xs:element name="VALUNTILOLD" type="xs:string" dfdl:choiceBranchKey="VALUNTILOLD"/>
+        <xs:element name="VEC" type="xs:string" dfdl:choiceBranchKey="VEC"/>
+        <xs:element name="VIA1" type="xs:string" dfdl:choiceBranchKey="VIA1"/>
+        <xs:element name="VIA2" type="xs:string" dfdl:choiceBranchKey="VIA2"/>
+        <xs:element name="VIA3" type="xs:string" dfdl:choiceBranchKey="VIA3"/>
+        <xs:element name="VIA4" type="xs:string" dfdl:choiceBranchKey="VIA4"/>
+        <xs:element name="VIEW" type="xs:string" dfdl:choiceBranchKey="VIEW"/>
+        <xs:element name="VISI" type="xs:string" dfdl:choiceBranchKey="VISI"/>
+        <xs:element name="VXPIST" type="xs:string" dfdl:choiceBranchKey="VXPIST"/>
+        <xs:element name="VYPIST" type="xs:string" dfdl:choiceBranchKey="VYPIST"/>
+        <xs:element name="WDDIR" type="xs:string" dfdl:choiceBranchKey="WDDIR"/>
+        <xs:element name="WDSPD" type="xs:string" dfdl:choiceBranchKey="WDSPD"/>
+        <xs:element name="WINDDIR" type="xs:string" dfdl:choiceBranchKey="WINDDIR"/>
+        <xs:element name="WINDSPEED" type="xs:string" dfdl:choiceBranchKey="WINDSPEED"/>
+        <xs:element name="WKTRC" type="AdexpWakeTurbulenceType" dfdl:choiceBranchKey="WKTRC">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag WKTRC"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="XFL" type="AdexpFlightLevelType" dfdl:choiceBranchKey="XFL">
+          <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:assert test="{ dfdl:checkConstraints(.) }"
+                           message="Strict ADEXP validation failure: invalid value for tag XFL"/>
+            </xs:appinfo>
+          </xs:annotation>
+        </xs:element>
+        <xs:element name="XFLCHG" type="xs:string" dfdl:choiceBranchKey="XFLCHG"/>
+        <xs:element name="XFPLTXT" type="xs:string" dfdl:choiceBranchKey="XFPLTXT"/>
+        <xs:element name="XPIST" type="xs:string" dfdl:choiceBranchKey="XPIST"/>
+        <xs:element name="XTI" type="xs:string" dfdl:choiceBranchKey="XTI"/>
+        <xs:element name="YPIST" type="xs:string" dfdl:choiceBranchKey="YPIST"/>
+      </xs:choice>
+    </xs:sequence>
+  </xs:complexType>
+
+</xs:schema>

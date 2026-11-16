@@ -481,11 +481,72 @@ pub fn order_integer_bytes(val: u64, bits: usize, byte_order: crate::io::ByteOrd
     result
 }
 
+/// Formats an unsigned 64-bit integer into a stack buffer without heap allocation.
+#[inline]
+pub fn format_u64_stack(mut val: u64, buf: &mut [u8; 40]) -> &str {
+    if val == 0 {
+        return "0";
+    }
+    let mut idx = buf.len();
+    while val > 0 {
+        idx = idx.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(idx) {
+            *slot = b'0'.saturating_add((val.checked_rem(10).unwrap_or(0)) as u8);
+        }
+        val = val.checked_div(10).unwrap_or(0);
+    }
+    core::str::from_utf8(buf.get(idx..).unwrap_or(&[])).unwrap_or("")
+}
+
+/// Formats a signed 64-bit integer into a stack buffer without heap allocation.
+#[inline]
+pub fn format_i64_stack(val: i64, buf: &mut [u8; 40]) -> &str {
+    if val >= 0 {
+        format_u64_stack(val as u64, buf)
+    } else {
+        let uval = val.unsigned_abs();
+        if uval == 0 {
+            return "0";
+        }
+        let mut idx = buf.len();
+        let mut rem = uval;
+        while rem > 0 {
+            idx = idx.saturating_sub(1);
+            if let Some(slot) = buf.get_mut(idx) {
+                *slot = b'0'.saturating_add((rem.checked_rem(10).unwrap_or(0)) as u8);
+            }
+            rem = rem.checked_div(10).unwrap_or(0);
+        }
+        idx = idx.saturating_sub(1);
+        if let Some(slot) = buf.get_mut(idx) {
+            *slot = b'-';
+        }
+        core::str::from_utf8(buf.get(idx..).unwrap_or(&[])).unwrap_or("")
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn test_format_stack_integers() {
+        let mut buf = [0u8; 40];
+        assert_eq!(format_u64_stack(0, &mut buf), "0");
+        assert_eq!(format_u64_stack(7, &mut buf), "7");
+        assert_eq!(format_u64_stack(42, &mut buf), "42");
+        assert_eq!(format_u64_stack(1234567890, &mut buf), "1234567890");
+        assert_eq!(format_u64_stack(u64::MAX, &mut buf), "18446744073709551615");
+
+        assert_eq!(format_i64_stack(0, &mut buf), "0");
+        assert_eq!(format_i64_stack(123, &mut buf), "123");
+        assert_eq!(format_i64_stack(-1, &mut buf), "-1");
+        assert_eq!(format_i64_stack(-42, &mut buf), "-42");
+        assert_eq!(format_i64_stack(i64::MIN, &mut buf), "-9223372036854775808");
+        assert_eq!(format_i64_stack(i64::MAX, &mut buf), "9223372036854775807");
+    }
 
     #[test]
     fn test_checked_indexing_and_slicing() {

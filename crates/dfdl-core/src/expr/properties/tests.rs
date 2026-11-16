@@ -252,6 +252,52 @@ use super::store::*;
     }
 
     #[test]
+    fn test_property_store_namespace_transparent_get_and_set() {
+        let mut store = PropertyStore::new();
+        // Setting with prefix daf: is queryable without prefix, with daf:, with dfdl:, or with daffodil:
+        store
+            .set_property("daf:allowExpressionResultCoercion", "false")
+            .unwrap();
+        assert_eq!(
+            store.get_property("allowExpressionResultCoercion"),
+            Some("false")
+        );
+        assert_eq!(
+            store.get_property("daf:allowExpressionResultCoercion"),
+            Some("false")
+        );
+        assert_eq!(
+            store.get_property("dfdl:allowExpressionResultCoercion"),
+            Some("false")
+        );
+        assert_eq!(
+            store.get_property("daffodil:allowExpressionResultCoercion"),
+            Some("false")
+        );
+
+        // Setting without prefix is queryable with any prefix
+        store
+            .set_property("unqualifiedPathStepPolicy", "preferDefaultNamespace")
+            .unwrap();
+        assert_eq!(
+            store.get_property("unqualifiedPathStepPolicy"),
+            Some("preferDefaultNamespace")
+        );
+        assert_eq!(
+            store.get_property("daf:unqualifiedPathStepPolicy"),
+            Some("preferDefaultNamespace")
+        );
+        assert_eq!(
+            store.get_property("dfdl:unqualifiedPathStepPolicy"),
+            Some("preferDefaultNamespace")
+        );
+        assert_eq!(
+            store.get_property("custom:unqualifiedPathStepPolicy"),
+            Some("preferDefaultNamespace")
+        );
+    }
+
+    #[test]
     fn test_property_store_update_namespaces_and_inheritance() {
         let mut store = PropertyStore::new();
         store.add_namespaces(&[

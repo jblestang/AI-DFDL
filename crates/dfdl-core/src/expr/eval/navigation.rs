@@ -337,7 +337,7 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
 pub(crate) fn normalize_infoset_path(
     path: &InfosetPath,
     ctx: &ExprContext,
-    doc: &InfosetDocument,
+    doc: Option<&InfosetDocument>,
 ) -> DFDLResult<InfosetPath> {
     let mut norm = if path.is_absolute() {
         InfosetPath::root()
@@ -390,7 +390,10 @@ pub(crate) fn normalize_infoset_path(
 
                 if clean_curr_head != clean_expected {
                     let mut found_sibling = false;
-                    if let Some(parent_elem) = doc.find_element(&norm) {
+                    let parent_elem_opt = doc
+                        .and_then(|d| d.find_element(&norm))
+                        .or_else(|| ctx.find_element(&norm));
+                    if let Some(parent_elem) = parent_elem_opt {
                         for child in &parent_elem.children {
                             let crate::infoset::tree::InfosetNode::Element(ref el) = child;
                             if el.name.local_name.as_str() == clean_expected {
@@ -480,8 +483,14 @@ pub(crate) fn normalize_infoset_path(
                         &mut pred_budget,
                     )
                     .with_occurs_index(ctx.occurs_index);
+                    if let Some(builder) = ctx.builder {
+                        sub_ctx = sub_ctx.with_builder(builder);
+                    }
                     if let Some(schema) = ctx.schema {
                         sub_ctx = sub_ctx.with_schema(schema);
+                    }
+                    if !ctx.in_scope_namespaces.is_empty() {
+                        sub_ctx = sub_ctx.with_namespaces(ctx.in_scope_namespaces);
                     }
                     if let Ok(val) = eval_expr(&ast, &mut sub_ctx) {
                         match val {
@@ -517,11 +526,10 @@ pub(crate) fn normalize_infoset_path(
 }
 
 pub(crate) fn path_node_exists(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<bool> {
-    let doc = match ctx.doc {
-        Some(d) => d,
-        None => return Ok(false),
-    };
-    let norm = match normalize_infoset_path(path, ctx, doc) {
+    if ctx.doc.is_none() && ctx.builder.is_none() {
+        return Ok(false);
+    }
+    let norm = match normalize_infoset_path(path, ctx, ctx.doc) {
         Ok(n) => n,
         Err(e) if e.kind == DFDLErrorKind::SchemaDefinition => return Err(e),
         Err(_) => return Ok(false),
@@ -529,13 +537,7 @@ pub(crate) fn path_node_exists(path: &InfosetPath, ctx: &ExprContext) -> DFDLRes
     let is_self_ref = norm == *ctx.current_path
         || (norm.last_step().is_some() && norm.last_step() == ctx.current_path.last_step());
 
-    match doc.find_element_with_policy_checked(
-        &norm,
-        ctx.occurs_index,
-        is_self_ref,
-        ctx.unqualified_path_step_policy,
-        ctx.in_scope_namespaces,
-    ) {
+    match ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref) {
         Ok(Some(elem)) => Ok(!matches!(elem.state, ElementState::Absent)),
         Ok(None) => Ok(false),
         Err(e) if e.kind == DFDLErrorKind::SchemaDefinition => Err(e),
@@ -545,18 +547,44 @@ pub(crate) fn path_node_exists(path: &InfosetPath, ctx: &ExprContext) -> DFDLRes
 
 /// Resolves an [`InfosetPath`] expression against the current [`ExprContext`].
 pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlValue> {
-    let doc = match ctx.doc {
-        Some(d) => d,
-        None => {
-            let msg = format!(
-                "No Infoset document provided for path resolution: '{}'",
-                path
-            );
-            return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
-        }
-    };
+    if ctx.doc.is_none() && ctx.builder.is_none() {
+        let msg = format!(
+            "No Infoset document provided for path resolution: '{}'",
+            path
+        );
+        return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
+    }
 
-    let norm = normalize_infoset_path(path, ctx, doc)?;
+    // Fast path: direct sibling or self resolution in active InfosetBuilder
+    if ctx.ovc_values.is_none() && !path.is_absolute() && path.steps().len() == 1 {
+        let step = &path.steps()[0];
+        if step.index_predicate.is_none() && step.predicate_expr.is_none() && !step.is_parent() {
+            if let Some(builder) = ctx.builder {
+                let elem_opt = if step.is_self() {
+                    if let Some(last) = builder.last_child_element() {
+                        let clean_last = last.name.local_name.split(':').next_back().unwrap_or(&last.name.local_name);
+                        let curr_name = ctx.current_path.last_step().map(|s| s.local_name()).unwrap_or("");
+                        if !curr_name.is_empty() && clean_last != curr_name {
+                            None
+                        } else {
+                            Some(last)
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    builder.find_sibling_element(step.local_name())
+                };
+                if let Some(elem) = elem_opt {
+                    if let ElementState::Value(ref val) = elem.state {
+                        return Ok(val.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let norm = normalize_infoset_path(path, ctx, ctx.doc)?;
 
     if let Some(ovc_map) = ctx.ovc_values {
         let norm_str = alloc::format!("{}", norm);
@@ -572,12 +600,10 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
     let is_self_ref = norm == *ctx.current_path
         || (norm.last_step().is_some() && norm.last_step() == ctx.current_path.last_step());
 
-    let target_elem = match doc.find_element_with_policy_checked(
+    let target_elem = match ctx.find_element_with_policy_checked(
         &norm,
         ctx.occurs_index,
         is_self_ref,
-        ctx.unqualified_path_step_policy,
-        ctx.in_scope_namespaces,
     )? {
         Some(elem) => elem,
         None => {

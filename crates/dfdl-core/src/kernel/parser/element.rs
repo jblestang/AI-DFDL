@@ -705,8 +705,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             }
                         }
                     }
-                    let (active_doc, current_path);
-                    let (doc_ref, path_ref) = if ast.needs_infoset_doc() {
+                    let current_path = if ast.needs_full_current_path() {
                         let mut path = builder.current_path();
                         let clean_name = elem
                             .name
@@ -720,20 +719,18 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if last_seg != Some(clean_name) {
                             let _ = path.try_push(clean_name);
                         }
-                        active_doc = Some(builder.active_doc());
-                        current_path = path;
-                        (active_doc.as_ref(), &current_path)
+                        path
                     } else {
-                        current_path = crate::types::InfosetPath::root();
-                        (None, &current_path)
+                        crate::types::InfosetPath::root()
                     };
                     let mut ctx = crate::expr::ExprContext::with_variable_map(
-                        doc_ref,
-                        path_ref,
+                        None,
+                        &current_path,
                         &[],
                         Some(this.active_variable_map.as_ref().unwrap_or(&this.schema.variable_map)),
                         this.budget,
                     )
+                    .with_builder(builder)
                     .with_occurs_index(this.current_occurs_index)
                     .with_schema(this.schema)
                     .with_namespaces(&term.properties.in_scope_namespaces)
@@ -834,6 +831,8 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         return Err(e);
                     }
                 }
+
+                
             }
             self.current_occurs_index = 1;
             return Ok(0);
@@ -856,6 +855,19 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             OccursCountKind::Expression | OccursCountKind::Fixed => max_occurs,
             _ => elem.min_occurs,
         };
+        // Fast-path: Optional simple represented elements at EOF immediately return 0 occurrences
+        // without establishing Points of Uncertainty, checkpointing, or counting children.
+        if min_occurs == 0 && self.reader.is_eof() {
+            let is_simple_repr = matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_))
+                && term.properties.input_value_calc.is_none();
+            if is_simple_repr
+                && (sep_opt.is_none()
+                    || sep_policy != crate::schema::ir::SeparatorSuppressionPolicy::Never)
+            {
+                return Ok(0);
+            }
+        }
+
         let mut count = 0;
         let mut slots_processed: usize = 0;
         let initial_occurrences = if elem.max_occurs == Some(1) {
@@ -864,10 +876,109 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             builder.count_child_occurrences(&elem.name.local_name)
         };
 
+        // Fast-path: Mandatory scalar element without separators elides all occurrence PoU
+        // checkpointing, stack allocations, and rollback bookkeeping.
+        if elem.min_occurs == 1
+            && elem.max_occurs == Some(1)
+            && max_occurs == 1
+            && sep_opt.is_none()
+        {
+            self.current_occurs_index = 1;
+
+            // Left framing per DFDL §12 grammar: LeadingAlignment = LeadingSkip AlignmentFill.
+            if term.properties.leading_skip > 0 {
+                let skip_bits = match term.properties.alignment_units {
+                    crate::schema::ir::AlignmentUnits::Bytes => {
+                        term.properties.leading_skip.saturating_mul(8)
+                    }
+                    crate::schema::ir::AlignmentUnits::Bits => term.properties.leading_skip,
+                };
+                if skip_bits > 0 {
+                    let _ = self.reader.read_bits(skip_bits)?;
+                }
+            }
+
+            let align_bits = match term.properties.alignment_units {
+                crate::schema::ir::AlignmentUnits::Bytes => {
+                    term.properties.alignment.saturating_mul(8)
+                }
+                crate::schema::ir::AlignmentUnits::Bits => term.properties.alignment,
+            };
+            if term.properties.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
+                && align_bits > 1
+            {
+                let current_pos = self.reader.position().0;
+                let rem = current_pos.checked_rem(align_bits).unwrap_or(0);
+                if rem > 0 {
+                    let skip = align_bits.saturating_sub(rem);
+                    let _ = self.reader.read_bits(skip)?;
+                }
+            }
+
+            // Enforce bitOrder change only on byte boundary (§11.2)
+            if term.properties.bit_order != self.reader.bit_order() {
+                let current_pos = self.reader.position().0;
+                let rem = current_pos % 8;
+                if rem != 0 {
+                    let bit_in_byte_1based = rem.saturating_add(1);
+                    let msg = alloc::format!(
+                        "Schema Definition Error: Can only change bitOrder on a byte boundary. Bit position {} is not on a byte boundary",
+                        bit_in_byte_1based
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+                self.reader.set_bit_order(term.properties.bit_order);
+            }
+
+            if term.properties.empty_element_parse_policy
+                == crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
+            {
+                let pre_elem_cp = self.reader.checkpoint();
+                self.parse_single_element_occurrence(
+                    term,
+                    elem,
+                    builder,
+                    false,
+                    parent_initiated_content,
+                )?;
+                if self.reader.checkpoint() == pre_elem_cp {
+                    let msg = alloc::format!(
+                        "Parse Error: Empty element not allowed in this position for required element '{}'",
+                        elem.name.local_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                }
+            } else {
+                self.parse_single_element_occurrence(
+                    term,
+                    elem,
+                    builder,
+                    false,
+                    parent_initiated_content,
+                )?;
+            }
+
+            // Right framing: trailingSkip
+            if term.properties.trailing_skip > 0 {
+                let skip_bits = match term.properties.alignment_units {
+                    crate::schema::ir::AlignmentUnits::Bytes => {
+                        term.properties.trailing_skip.saturating_mul(8)
+                    }
+                    crate::schema::ir::AlignmentUnits::Bits => term.properties.trailing_skip,
+                };
+                if skip_bits > 0 {
+                    let _ = self.reader.read_bits(skip_bits)?;
+                }
+            }
+
+            return Ok(1);
+        }
+
         while count < max_occurs && slots_processed < max_occurs {
             let is_simple_repr = matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_))
                 && term.properties.input_value_calc.is_none();
-            if (count > 0 || is_simple_repr) && count >= min_occurs && self.reader.is_eof() {
+            let has_repr = self.schema.term_has_representation(term.id);
+            if (count > 0 || is_simple_repr || has_repr) && count >= min_occurs && self.reader.is_eof() {
                 if sep_policy == crate::schema::ir::SeparatorSuppressionPolicy::Never
                     && slots_processed < max_occurs
                 {
@@ -1667,10 +1778,27 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         is_occurrence_pou: bool,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        let saved_delim_enc =
-            core::mem::replace(&mut self.delim_encoding, term.properties.encoding.clone());
-        let saved_delim_case =
-            core::mem::replace(&mut self.delim_ignore_case, term.properties.ignore_case);
+        let needs_delim_setup = term.properties.representation == Representation::Text
+            || term.properties.initiator.is_some()
+            || term.properties.terminator.is_some()
+            || !self.in_scope_delimiters.is_empty()
+            || !self.in_scope_terminators.is_empty();
+
+        let (saved_delim_enc, saved_delim_case) = if needs_delim_setup {
+            let enc = if self.delim_encoding != term.properties.encoding {
+                Some(core::mem::replace(&mut self.delim_encoding, term.properties.encoding.clone()))
+            } else {
+                None
+            };
+            let case = if self.delim_ignore_case != term.properties.ignore_case {
+                Some(core::mem::replace(&mut self.delim_ignore_case, term.properties.ignore_case))
+            } else {
+                None
+            };
+            (enc, case)
+        } else {
+            (None, None)
+        };
         let res = self.parse_single_element_occurrence_inner(
             term,
             elem,
@@ -1678,8 +1806,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             is_occurrence_pou,
             parent_initiated_content,
         );
-        self.delim_encoding = saved_delim_enc;
-        self.delim_ignore_case = saved_delim_case;
+        if let Some(enc) = saved_delim_enc {
+            self.delim_encoding = enc;
+        }
+        if let Some(case) = saved_delim_case {
+            self.delim_ignore_case = case;
+        }
         res
     }
 
@@ -1694,7 +1826,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         self.budget.consume(1)?;
         let is_hidden = term.properties.is_hidden;
 
-        self.evaluate_pattern_asserts(term, Some(&elem.name.local_name), builder)?;
+        if !term.properties.asserts.is_empty() {
+            self.evaluate_pattern_asserts(term, Some(&elem.name.local_name), builder)?;
+        }
 
         if term.properties.discriminator.is_some()
             && term.properties.discriminator_test_kind == crate::schema::ir::TestKind::Pattern
@@ -1706,18 +1840,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             match ivc_prop {
                 crate::schema::ir::DfdlProp::Constant(c) => {
                     let trimmed = c.trim();
-                    let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-                        trimmed[1..trimmed.len().saturating_sub(1)].trim()
-                    } else {
-                        trimmed
-                    };
-                    let ast = crate::expr::parse_expr(inner).map_err(|e| {
+                    let ast = crate::expr::parse_expr(trimmed).map_err(|e| {
                         if e.kind == DFDLErrorKind::SchemaDefinition {
                             e
                         } else {
                             DFDLError::new(
                                 DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", inner, e),
+                                &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
                             )
                         }
                     })?;
@@ -1729,18 +1858,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             }
         } else if let Some(ref ivc_expr) = term.properties.input_value_calc {
             let trimmed = ivc_expr.trim();
-            let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-                trimmed[1..trimmed.len().saturating_sub(1)].trim()
-            } else {
-                trimmed
-            };
-            let ast = crate::expr::parse_expr(inner).map_err(|e| {
+            let ast = crate::expr::parse_expr(trimmed).map_err(|e| {
                 if e.kind == DFDLErrorKind::SchemaDefinition {
                     e
                 } else {
                     DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
-                        &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", inner, e),
+                        &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
                     )
                 }
             })?;
@@ -1750,16 +1874,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         };
 
         if let Some(ast) = ivc_ast_opt {
-            let (active_doc, current_path);
-            let (doc_ref, path_ref) = if ast.needs_infoset_doc() {
+            let current_path = if ast.needs_full_current_path() {
                 let mut path = builder.current_path();
                 let _ = path.try_push(&elem.name.local_name);
-                active_doc = Some(builder.active_doc());
-                current_path = path;
-                (active_doc.as_ref(), &current_path)
+                path
             } else {
-                current_path = crate::types::InfosetPath::root();
-                (None, &current_path)
+                crate::types::InfosetPath::root()
             };
             let (variable_map, schema, budget, reader) = (
                 self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map),
@@ -1772,12 +1892,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 reader_cell.borrow_mut().lookahead_bits(offset, num_bits)
             };
             let mut ctx = crate::expr::ExprContext::with_variable_map(
-                doc_ref,
-                path_ref,
+                None,
+                &current_path,
                 &[],
                 Some(variable_map),
                 budget,
             )
+            .with_builder(builder)
             .with_occurs_index(self.current_occurs_index)
             .with_schema(schema)
             .with_namespaces(&term.properties.in_scope_namespaces)
@@ -1815,8 +1936,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 },
                 is_hidden,
             )?;
-            self.execute_set_variables(term, builder, Some(&elem.name.local_name))?;
-            self.evaluate_asserts(term, Some(&elem.name.local_name), builder)?;
+            if !term.properties.set_variables_compiled.is_empty() {
+                self.execute_set_variables(term, builder, Some(&elem.name.local_name))?;
+            }
+            if !term.properties.asserts.is_empty() {
+                self.evaluate_asserts(term, Some(&elem.name.local_name), builder)?;
+            }
             if term.properties.discriminator.is_some()
                 && term.properties.discriminator_test_kind != crate::schema::ir::TestKind::Pattern
             {
@@ -2142,7 +2267,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         is_hidden,
                     )?;
                     builder.end_element(&elem.name)?;
-                    self.evaluate_asserts(term, Some(&elem.name.local_name), builder)?;
+                    if !term.properties.asserts.is_empty() {
+                        self.evaluate_asserts(term, Some(&elem.name.local_name), builder)?;
+                    }
                     if term.properties.discriminator.is_some()
                         && term.properties.discriminator_test_kind
                             != crate::schema::ir::TestKind::Pattern
@@ -2219,7 +2346,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     self.push_in_scope_terminator(t.clone(), term.properties.ignore_case, term.properties.encoding.clone());
                     self.push_in_scope_delimiter(t.clone(), term.properties.ignore_case, term.properties.encoding.clone());
                 }
-                let elem_pname = elem.name.prefixed_name_cow();
+                let elem_local_name = elem.name.local_name.as_str();
                 let simple_val_res = if (term.properties.rep_type.is_some()
                     || term.properties.rep_simple_type.is_some())
                     && !term.properties.facets.rep_values.is_empty()
@@ -2227,30 +2354,126 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     let rep_st = term.properties.rep_simple_type.unwrap_or(*st);
                     let wire_res = self.parse_simple_value(
                         rep_st,
-                        Some(elem_pname.as_ref()),
+                        Some(elem_local_name),
                         &term.properties,
                         builder,
                     )?;
-                    let wire_str = alloc::format!("{}", wire_res);
-                    if let Some((enum_str, _)) = term
-                        .properties
-                        .facets
-                        .rep_values
-                        .iter()
-                        .find(|(_, r)| r == &wire_str)
-                    {
-                        Ok(DfdlValue::String(enum_str.clone()))
+                    let wire_i64 = match &wire_res {
+                        DfdlValue::UnsignedInt(u) => Some(*u as i64),
+                        DfdlValue::UnsignedShort(u) => Some(*u as i64),
+                        DfdlValue::UnsignedByte(u) => Some(*u as i64),
+                        DfdlValue::UnsignedLong(u) if *u <= i64::MAX as u64 => Some(*u as i64),
+                        DfdlValue::Int(i) => Some(*i as i64),
+                        DfdlValue::Short(s) => Some(*s as i64),
+                        DfdlValue::Byte(b) => Some(*b as i64),
+                        DfdlValue::Long(l) => Some(*l),
+                        _ => None,
+                    };
+                    if let Some(num) = wire_i64 {
+                        if !term.properties.facets.rep_values_numeric.is_empty() {
+                            if let Ok(idx) = term
+                                .properties
+                                .facets
+                                .rep_values_numeric
+                                .binary_search_by_key(&num, |(n, _)| *n)
+                            {
+                                Ok(DfdlValue::String(
+                                    term.properties.facets.rep_values_numeric[idx].1.clone(),
+                                ))
+                            } else {
+                                let mut stack_buf = [0u8; 40];
+                                let wire_str = crate::util::format_i64_stack(num, &mut stack_buf);
+                                if let Some((enum_str, _)) = term
+                                    .properties
+                                    .facets
+                                    .rep_values
+                                    .iter()
+                                    .find(|(_, r)| r.as_str() == wire_str)
+                                {
+                                    Ok(DfdlValue::String(enum_str.clone()))
+                                } else {
+                                    let msg = alloc::format!(
+                                        "Parse Error: Value '{}' not found in enumeration repValues",
+                                        num
+                                    );
+                                    Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
+                                }
+                            }
+                        } else {
+                            let mut stack_buf = [0u8; 40];
+                            let wire_str = crate::util::format_i64_stack(num, &mut stack_buf);
+                            if let Some((enum_str, _)) = term
+                                .properties
+                                .facets
+                                .rep_values
+                                .iter()
+                                .find(|(_, r)| r.as_str() == wire_str)
+                            {
+                                Ok(DfdlValue::String(enum_str.clone()))
+                            } else {
+                                let msg = alloc::format!(
+                                    "Parse Error: Value '{}' not found in enumeration repValues",
+                                    num
+                                );
+                                Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
+                            }
+                        }
                     } else {
-                        let msg = alloc::format!(
-                            "Parse Error: Value '{}' not found in enumeration repValues",
-                            wire_str
-                        );
-                        Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
+                        let wire_str = match &wire_res {
+                            DfdlValue::String(s) => s.as_str(),
+                            DfdlValue::Decimal(s) => s.as_str(),
+                            _ => "",
+                        };
+                        if !wire_str.is_empty() {
+                            if let Some((enum_str, _)) = term
+                                .properties
+                                .facets
+                                .rep_values
+                                .iter()
+                                .find(|(_, r)| r.as_str() == wire_str)
+                            {
+                                Ok(DfdlValue::String(enum_str.clone()))
+                            } else {
+                                let wire_formatted = alloc::format!("{}", wire_res);
+                                if let Some((enum_str, _)) = term
+                                    .properties
+                                    .facets
+                                    .rep_values
+                                    .iter()
+                                    .find(|(_, r)| r == &wire_formatted)
+                                {
+                                    Ok(DfdlValue::String(enum_str.clone()))
+                                } else {
+                                    let msg = alloc::format!(
+                                        "Parse Error: Value '{}' not found in enumeration repValues",
+                                        wire_formatted
+                                    );
+                                    Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
+                                }
+                            }
+                        } else {
+                            let wire_formatted = alloc::format!("{}", wire_res);
+                            if let Some((enum_str, _)) = term
+                                .properties
+                                .facets
+                                .rep_values
+                                .iter()
+                                .find(|(_, r)| r == &wire_formatted)
+                            {
+                                Ok(DfdlValue::String(enum_str.clone()))
+                            } else {
+                                let msg = alloc::format!(
+                                    "Parse Error: Value '{}' not found in enumeration repValues",
+                                    wire_formatted
+                                );
+                                Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
+                            }
+                        }
                     }
                 } else {
                     self.parse_simple_value(
                         *st,
-                        Some(elem_pname.as_ref()),
+                        Some(elem_local_name),
                         &term.properties,
                         builder,
                     )
@@ -2271,18 +2494,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         let _ = crate::util::try_push(&mut self.validation_errors, DFDLError::new(DFDLErrorKind::Validation, &msg));
                     }
                 }
-                let push_res = builder.push_event_with_hidden(
-                    InfosetEvent::SimpleValue {
-                        name: elem.name.clone(),
-                        value,
-                    },
+                let elem_end_bit = self.reader.position().0;
+                builder.push_simple_value_with_location(
+                    elem.name.clone(),
+                    value,
                     is_hidden,
-                );
-                if push_res.is_ok() {
-                    let elem_end_bit = self.reader.position().0;
-                    builder.set_last_element_location(elem_start_bit, elem_end_bit.saturating_sub(elem_start_bit));
-                }
-                push_res
+                    Some((elem_start_bit, elem_end_bit.saturating_sub(elem_start_bit))),
+                )
             }
             crate::schema::ir::CompiledType::Complex(child_id) => {
                 let complex_len = self.evaluate_length_property(
@@ -2448,8 +2666,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     }
                 }
             }
-            self.execute_set_variables(term, builder, Some(&elem.name.local_name))?;
-            self.evaluate_asserts(term, Some(&elem.name.local_name), builder)?;
+            if !term.properties.set_variables_compiled.is_empty() {
+                self.execute_set_variables(term, builder, Some(&elem.name.local_name))?;
+            }
+            if !term.properties.asserts.is_empty() {
+                self.evaluate_asserts(term, Some(&elem.name.local_name), builder)?;
+            }
             if term.properties.discriminator.is_some()
                 && term.properties.discriminator_test_kind != crate::schema::ir::TestKind::Pattern
             {
@@ -2465,6 +2687,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         _elem_name: Option<&str>,
         _builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
+        if term.properties.asserts.is_empty() {
+            return Ok(());
+        }
         for assert_item in &term.properties.asserts {
             if assert_item.test_kind != crate::schema::ir::TestKind::Pattern {
                 continue;
@@ -2559,10 +2784,21 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         if let Some(ref disc_expr) = term.properties.discriminator {
             // Pattern discriminators match against the input data stream (reader), not the XML infoset.
             // Only expression discriminators with path navigation require building the active document.
-            let needs_doc = term.properties.discriminator_test_kind == crate::schema::ir::TestKind::Expression
-                && term.properties.discriminator_ast.as_ref().map_or(true, |a| a.needs_infoset_doc());
-            let (active_doc, current_path);
-            let (doc_ref, path_ref) = if needs_doc {
+            let dynamic_ast;
+            let ast_opt = if term.properties.discriminator_test_kind == crate::schema::ir::TestKind::Expression {
+                if let Some(ref a) = term.properties.discriminator_ast {
+                    Some(a)
+                } else if !disc_expr.trim().is_empty() {
+                    dynamic_ast = crate::expr::parse_expr(disc_expr)?;
+                    Some(&dynamic_ast)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let needs_doc = ast_opt.map_or(false, |a| a.needs_full_current_path());
+            let current_path = if needs_doc {
                 let mut path = builder.current_path();
                 if let Some(name) = elem_name {
                     let clean_name = name.split(':').next_back().unwrap_or(name);
@@ -2573,46 +2809,95 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         let _ = path.try_push(clean_name);
                     }
                 }
-                active_doc = Some(builder.active_doc());
-                current_path = path;
-                (active_doc.as_ref(), &current_path)
+                path
             } else {
-                active_doc = None;
-                current_path = crate::types::InfosetPath::root();
-                (None, &current_path)
+                crate::types::InfosetPath::root()
             };
             let mut ctx = crate::expr::ExprContext::with_variable_map(
-                doc_ref,
-                path_ref,
+                None,
+                &current_path,
                 &[],
                 Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
                 self.budget,
             )
+            .with_builder(builder)
             .with_occurs_index(self.current_occurs_index)
             .with_schema(self.schema)
             .with_namespaces(&term.properties.in_scope_namespaces)
             .with_enclosing_lengths(&self.enclosing_complex_elements);
 
+            let mut eval_cause: Option<String> = None;
             let is_true = match term.properties.discriminator_test_kind {
                 crate::schema::ir::TestKind::Expression => {
-                    if disc_expr.trim().is_empty() {
-                        true
-                    } else {
-                        let dynamic_ast;
-                        let ast = match term.properties.discriminator_ast.as_ref() {
-                            Some(a) => a,
-                            None => {
-                                dynamic_ast = crate::expr::parse_expr(disc_expr)?;
-                                &dynamic_ast
-                            }
-                        };
+                    if let Some(ast) = ast_opt {
                         match crate::expr::eval_expr(ast, &mut ctx) {
-                            Ok(val) => val.effective_boolean_value(),
+                            Ok(val) => {
+                                let b = val.effective_boolean_value();
+                                if !b {
+                                    let mut paths = Vec::new();
+                                    fn collect_paths<'a>(
+                                        node: &'a crate::expr::ast::ExprAst,
+                                        paths: &mut Vec<&'a crate::types::InfosetPath>,
+                                    ) {
+                                        match node {
+                                            crate::expr::ast::ExprAst::Path(p) => {
+                                                if !paths.iter().any(|existing| existing == &p) {
+                                                    paths.push(p);
+                                                }
+                                            }
+                                            crate::expr::ast::ExprAst::Unary { expr, .. } => {
+                                                collect_paths(expr, paths);
+                                            }
+                                            crate::expr::ast::ExprAst::Binary { left, right, .. } => {
+                                                collect_paths(left, paths);
+                                                collect_paths(right, paths);
+                                            }
+                                            crate::expr::ast::ExprAst::IfThenElse {
+                                                cond,
+                                                then_expr,
+                                                else_expr,
+                                            } => {
+                                                collect_paths(cond, paths);
+                                                collect_paths(then_expr, paths);
+                                                collect_paths(else_expr, paths);
+                                            }
+                                            crate::expr::ast::ExprAst::FnCall { args, .. } => {
+                                                for a in args {
+                                                    collect_paths(a, paths);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    collect_paths(ast, &mut paths);
+                                    let mut path_vals = Vec::new();
+                                    for p in paths {
+                                        let path_ast = crate::expr::ast::ExprAst::Path(p.clone());
+                                        if let Ok(v) = crate::expr::eval_expr(&path_ast, &mut ctx) {
+                                            path_vals.push(alloc::format!("{} = {}", p, v));
+                                        }
+                                    }
+                                    if path_vals.is_empty() {
+                                        eval_cause = Some(alloc::string::String::from("expression evaluated to false"));
+                                    } else {
+                                        eval_cause = Some(alloc::format!(
+                                            "expression evaluated to false: {}",
+                                            path_vals.join(", ")
+                                        ));
+                                    }
+                                }
+                                b
+                            }
                             Err(e) if e.is_fatal() && !e.message.as_str().contains("does not exist") => {
                                 return Err(e);
                             }
-                            Err(_) => false,
+                            Err(e) => {
+                                eval_cause = Some(alloc::format!("evaluation error: {}", e.message));
+                                false
+                            }
                         }
+                    } else {
+                        true
                     }
                 }
                 crate::schema::ir::TestKind::Pattern => {
@@ -2622,9 +2907,8 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     } else if disc_trimmed == "." || disc_trimmed == "^." {
                         !self.reader.is_eof()
                     } else {
-                        let text_to_match = if let Some(elem) = active_doc
-                            .as_ref()
-                            .and_then(|doc| doc.find_element_with_context(&current_path, self.current_occurs_index))
+                        let text_to_match = if let Some(elem) = ctx
+                            .find_element_with_context(&current_path, self.current_occurs_index)
                         {
                             match &elem.state {
                                 crate::infoset::state::ElementState::Value(v) => match v {
@@ -2688,19 +2972,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
 
             if !is_true {
                 let msg = if let Some(ref m_str) = term.properties.discriminator_message {
-                    if m_str.starts_with('{') && m_str.ends_with('}') {
-                        if let Ok(ast) = crate::expr::parse_expr(m_str) {
-                            if let Ok(eval_val) = crate::expr::eval_expr(&ast, &mut ctx) {
-                                alloc::format!("{}", eval_val)
-                            } else {
-                                m_str.clone()
-                            }
-                        } else {
-                            m_str.clone()
-                        }
-                    } else {
-                        m_str.clone()
-                    }
+                    crate::expr::eval_property_or_literal(m_str, &mut ctx)
+                } else if let Some(ref cause) = eval_cause {
+                    alloc::format!("Discriminator failed for '{}' ({})", disc_expr, cause)
                 } else {
                     alloc::format!("Discriminator failed for '{}'", disc_expr)
                 };
@@ -2718,6 +2992,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
+        if term.properties.asserts.is_empty() {
+            return Ok(());
+        }
         for assert_item in &term.properties.asserts {
             if assert_item.test_kind == crate::schema::ir::TestKind::Pattern {
                 continue;
@@ -2732,8 +3009,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 }
             };
 
-            let (active_doc, current_path);
-            let (doc_ref, path_ref) = if ast.needs_infoset_doc() {
+            let current_path = if ast.needs_full_current_path() {
                 let mut path = builder.current_path();
                 if let Some(name) = elem_name {
                     let clean_name = name.split(':').next_back().unwrap_or(name);
@@ -2744,20 +3020,18 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         let _ = path.try_push(clean_name);
                     }
                 }
-                active_doc = Some(builder.active_doc());
-                current_path = path;
-                (active_doc.as_ref(), &current_path)
+                path
             } else {
-                current_path = crate::types::InfosetPath::root();
-                (None, &current_path)
+                crate::types::InfosetPath::root()
             };
             let mut ctx = crate::expr::ExprContext::with_variable_map(
-                doc_ref,
-                path_ref,
+                None,
+                &current_path,
                 &[],
                 Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
                 self.budget,
             )
+            .with_builder(builder)
             .with_occurs_index(self.current_occurs_index)
             .with_schema(self.schema)
             .with_namespaces(&term.properties.in_scope_namespaces)
@@ -2768,19 +3042,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
 
             if !is_true {
                 let msg = if let Some(ref m_str) = assert_item.message {
-                    if m_str.starts_with('{') && m_str.ends_with('}') {
-                        if let Ok(ast) = crate::expr::parse_expr(m_str) {
-                            if let Ok(eval_val) = crate::expr::eval_expr(&ast, &mut ctx) {
-                                alloc::format!("{}", eval_val)
-                            } else {
-                                m_str.clone()
-                            }
-                        } else {
-                            m_str.clone()
-                        }
-                    } else {
-                        m_str.clone()
-                    }
+                    crate::expr::eval_property_or_literal(m_str, &mut ctx)
                 } else {
                     alloc::string::String::from("Assertion failed: dfdl:assert evaluation failed")
                 };
@@ -3039,8 +3301,35 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             match prop {
                 crate::schema::ir::DfdlProp::Constant(l) => Ok(Some(*l)),
                 crate::schema::ir::DfdlProp::Expression { ast, .. } => {
-                    let (active_doc, current_path);
-                    let (doc_ref, path_ref) = if ast.needs_infoset_doc() {
+                    // Fast path for direct variable references (e.g. {$word-padding-bits})
+                    if let crate::expr::ast::ExprAst::Variable(ref qname) = &**ast {
+                        let ptr = alloc::sync::Arc::as_ptr(qname.inner()) as usize;
+                        if let Some((cached_ptr, cached_len)) = self.cached_var_length {
+                            if cached_ptr == ptr {
+                                return Ok(Some(cached_len));
+                            }
+                        }
+                        let variable_map = self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map);
+                        let var_name = &qname.local_name;
+                        if let Some(val) = variable_map.get_variable(var_name) {
+                            let len = match val {
+                                DfdlValue::Int(v) if *v >= 0 => *v as usize,
+                                DfdlValue::Long(v) if *v >= 0 => *v as usize,
+                                DfdlValue::UnsignedInt(v) => *v as usize,
+                                DfdlValue::UnsignedLong(v) => *v as usize,
+                                DfdlValue::Short(v) if *v >= 0 => *v as usize,
+                                DfdlValue::Byte(v) if *v >= 0 => *v as usize,
+                                DfdlValue::UnsignedShort(v) => *v as usize,
+                                DfdlValue::UnsignedByte(v) => *v as usize,
+                                DfdlValue::String(ref s) => s.trim().parse::<usize>().unwrap_or(0),
+                                _ => 0,
+                            };
+                            self.cached_var_length = Some((ptr, len));
+                            return Ok(Some(len));
+                        }
+                    }
+
+                    let current_path = if ast.needs_full_current_path() {
                         let mut path = builder.current_path();
                         if let Some(name) = elem_name {
                             let clean_name = name.split(':').next_back().unwrap_or(name);
@@ -3049,12 +3338,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                 let _ = path.try_push(clean_name);
                             }
                         }
-                        active_doc = Some(builder.active_doc());
-                        current_path = path;
-                        (active_doc.as_ref(), &current_path)
+                        path
                     } else {
-                        current_path = crate::types::InfosetPath::root();
-                        (None, &current_path)
+                        crate::types::InfosetPath::root()
                     };
                     let (variable_map, schema, budget, reader) = (
                         self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map),
@@ -3067,12 +3353,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         reader_cell.borrow_mut().lookahead_bits(offset, num_bits)
                     };
                     let mut ctx = crate::expr::ExprContext::with_variable_map(
-                        doc_ref,
-                        path_ref,
+                        None,
+                        &current_path,
                         &[],
                         Some(variable_map),
                         budget,
                     )
+                    .with_builder(builder)
                     .with_occurs_index(self.current_occurs_index)
                     .with_schema(schema)
                     .with_namespaces(&props.in_scope_namespaces)
@@ -3096,8 +3383,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             }
         } else if let Some(ref expr_str) = props.length_expr {
             let ast = crate::expr::parse_expr(expr_str)?;
-            let (active_doc, current_path);
-            let (doc_ref, path_ref) = if ast.needs_infoset_doc() {
+            let current_path = if ast.needs_full_current_path() {
                 let mut path = builder.current_path();
                 if let Some(name) = elem_name {
                     let clean_name = name.split(':').next_back().unwrap_or(name);
@@ -3106,20 +3392,18 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         let _ = path.try_push(clean_name);
                     }
                 }
-                active_doc = Some(builder.active_doc());
-                current_path = path;
-                (active_doc.as_ref(), &current_path)
+                path
             } else {
-                current_path = crate::types::InfosetPath::root();
-                (None, &current_path)
+                crate::types::InfosetPath::root()
             };
             let mut ctx = crate::expr::ExprContext::with_variable_map(
-                doc_ref,
-                path_ref,
+                None,
+                &current_path,
                 &[],
                 Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
                 self.budget,
             )
+            .with_builder(builder)
             .with_occurs_index(self.current_occurs_index)
             .with_schema(self.schema)
             .with_namespaces(&props.in_scope_namespaces)
@@ -3158,9 +3442,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             || props.text_standard_exponent_rep_prop.as_ref().is_some_and(|p| p.is_expression())
         {
             local_props = props.clone();
-            if let Some(ast) = props.byte_order_prop.expr_ast() {
-                let bo = self.evaluate_ast_at(ast, builder, elem_name, None)?;
-                local_props.byte_order = crate::expr::properties::parse_byte_order(&bo)?;
+            let needs_byte_order = props.representation == crate::schema::ir::Representation::Binary
+                && !matches!(simple_type, DfdlSimpleType::HexBinary | DfdlSimpleType::String);
+            if needs_byte_order {
+                if let Some(ast) = props.byte_order_prop.expr_ast() {
+                    let bo = self.evaluate_ast_at(ast, builder, elem_name, None)?;
+                    local_props.byte_order = crate::expr::properties::parse_byte_order(&bo)?;
+                }
             }
             if let Some(ast) = props.encoding_prop.expr_ast() {
                 let dyn_encoding = self.evaluate_ast_at(ast, builder, elem_name, None)?;
@@ -3211,7 +3499,21 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         };
 
         let val = match rep {
-            Representation::Binary => self.parse_binary_value(simple_type, props, dynamic_len),
+            Representation::Binary => {
+                // Attach element name context to runtime binary Schema Definition Errors
+                // (e.g. dynamic bit-length bounds violations) so schema authors can locate the element.
+                self.parse_binary_value(simple_type, props, dynamic_len)
+                    .map_err(|err| match elem_name {
+                        Some(name)
+                            if err.kind == DFDLErrorKind::SchemaDefinition
+                                && !err.message.as_str().contains(" on element '") =>
+                        {
+                            let msg = alloc::format!("{} on element '{}'", err.message.as_str(), name);
+                            DFDLError::new(err.kind, &msg)
+                        }
+                        _ => err,
+                    })
+            }
             Representation::Text => self.parse_text_value(simple_type, props, dynamic_len, builder, elem_name),
         }?;
         if props.string_as_xml {

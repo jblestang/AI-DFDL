@@ -58,5 +58,5 @@ prefix = @{ qname_ident }
 local_name = @{ qname_ident | "*" }
 predicate = { "[" ~ expr ~ "]" }
 
-qname_ident = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_" | "-")* }
+qname_ident = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_" | "-" | ".")* }
 

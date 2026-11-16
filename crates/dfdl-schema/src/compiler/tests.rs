@@ -700,6 +700,7 @@ fn test_binary_integer_bit_length_bounds_rejection() {
     let err3 = alloc::format!("{}", compiler.compile_str(xml_unsigned_64).unwrap_err());
     assert!(err3.contains("out of range"));
     assert!(err3.contains("between 1 and 32"));
+    assert!(err3.contains("on element 'spare4'"));
 
     // 4. Binary float with dynamic length expression
     let xml_float_expr = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
@@ -857,8 +858,10 @@ fn test_prefix_length_type_bounds_rejected() {
     </xs:schema>"#;
     let err = alloc::format!("{}", compiler.compile_str(xml_invalid).unwrap_err());
     assert!(
-        err.contains("Length in bits 64 out of range") && err.contains("between 1 and 32"),
-        "Expected bit length error, got: {}",
+        err.contains("Length in bits 64 out of range")
+            && err.contains("between 1 and 32")
+            && err.contains("prefixLengthType 'plt' on element 'elem'"),
+        "Expected bit length error with element context, got: {}",
         err
     );
 
@@ -1370,6 +1373,50 @@ fn test_input_value_calc_type_mismatch_rejected() {
     assert!(res.is_err());
     let err = alloc::format!("{}", res.unwrap_err());
     assert!(err.contains("must be manually cast to Int"));
+}
+
+/// Unit test verifying that integer literal in inputValueCalc to xs:string is allowed
+/// by default and rejected only when allowExpressionResultCoercion is false.
+#[test]
+fn test_input_value_calc_coercion_to_string() {
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited"/>
+        <xs:element name="case-1" type="xs:string" dfdl:inputValueCalc="{1}"/>
+    </xs:schema>"#;
+
+    // 1. By default, allowExpressionResultCoercion is true -> compilation succeeds.
+    let compiler_default = SchemaCompiler::new();
+    assert!(compiler_default.compile_str(schema_xml).is_ok());
+
+    // 2. When allowExpressionResultCoercion is false -> compilation fails with SDE.
+    let compiler_strict = SchemaCompiler::new().with_allow_expression_result_coercion(false);
+    let res_strict = compiler_strict.compile_str(schema_xml);
+    assert!(res_strict.is_err());
+    let err = alloc::format!("{}", res_strict.unwrap_err());
+    assert!(err.contains("Expression result type Int must be manually cast to String"));
+
+    // 3. In-schema daf:allowExpressionResultCoercion="false" disables coercion even with default compiler.
+    let schema_schema_strict = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:daf="urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext">
+        <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited"
+            daf:allowExpressionResultCoercion="false"/>
+        <xs:element name="case-1" type="xs:string" dfdl:inputValueCalc="{1}"/>
+    </xs:schema>"#;
+    let res_schema_strict = compiler_default.compile_str(schema_schema_strict);
+    assert!(res_schema_strict.is_err());
+    let err_schema_strict = alloc::format!("{}", res_schema_strict.unwrap_err());
+    assert!(err_schema_strict.contains("Expression result type Int must be manually cast to String"));
+
+    // 4. In-schema daf:allowExpressionResultCoercion="true" succeeds.
+    let schema_schema_lenient = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:daf="urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext">
+        <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited"
+            daf:allowExpressionResultCoercion="true"/>
+        <xs:element name="case-1" type="xs:string" dfdl:inputValueCalc="{1}"/>
+    </xs:schema>"#;
+    assert!(compiler_default.compile_str(schema_schema_lenient).is_ok());
 }
 
 
@@ -3301,4 +3348,261 @@ fn test_lower_validation_error_paths() {
       <xs:element name="root" type="BothMin"/>
     </xs:schema>"#;
     assert!(SchemaCompiler::new().compile_str(schema_both_min).is_err());
+}
+
+#[test]
+fn test_link16_j12_7_sequence_reproduction() {
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                   xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                   targetNamespace="urn:nato:stanag:5516:test"
+                   xmlns:ms="urn:nato:stanag:5516:test"
+                   elementFormDefault="qualified">
+      <dfdl:format byteOrder="bigEndian" representation="binary" binaryNumberRep="binary"
+                   lengthUnits="bits" lengthKind="explicit" alignment="1" alignmentUnits="bits"/>
+      <xs:element name="Word_J12.7I">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="w_type" type="xs:unsignedInt" dfdl:length="2"/>
+            <xs:element name="continuation" type="xs:unsignedInt" dfdl:length="1"/>
+            <xs:element name="data" type="xs:unsignedLong" dfdl:length="64"/>
+            <xs:element name="data_extra" type="xs:unsignedInt" dfdl:length="3"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Word_J12.7E0">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:annotation>
+              <xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:discriminator test="{ ../ms:Word_J12.7I/ms:w_type eq 1 }"/>
+              </xs:appinfo>
+            </xs:annotation>
+            <xs:element name="w_type" type="xs:unsignedInt" dfdl:length="2"/>
+            <xs:element name="data" type="xs:unsignedLong" dfdl:length="64"/>
+            <xs:element name="data_extra" type="xs:unsignedInt" dfdl:length="4"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Word_J12.7E1">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:annotation>
+              <xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:discriminator test="{ ../ms:Word_J12.7I/ms:w_type eq 2 }"/>
+              </xs:appinfo>
+            </xs:annotation>
+            <xs:element name="w_type" type="xs:unsignedInt" dfdl:length="2"/>
+            <xs:element name="data" type="xs:unsignedLong" dfdl:length="64"/>
+            <xs:element name="data_extra" type="xs:unsignedInt" dfdl:length="4"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Word_J12.7C1">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:annotation>
+              <xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:discriminator test="{ ../Word_J12.7I/continuation eq 1 }"/>
+              </xs:appinfo>
+            </xs:annotation>
+            <xs:element name="w_type" type="xs:unsignedInt" dfdl:length="2"/>
+            <xs:element name="data" type="xs:unsignedLong" dfdl:length="64"/>
+            <xs:element name="data_extra" type="xs:unsignedInt" dfdl:length="4"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Word_J12.7C2">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:annotation>
+              <xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:discriminator test="{ ../ms:Word_J12.7I/ms:continuation eq 2 }"/>
+              </xs:appinfo>
+            </xs:annotation>
+            <xs:element name="w_type" type="xs:unsignedInt" dfdl:length="2"/>
+            <xs:element name="data" type="xs:unsignedLong" dfdl:length="64"/>
+            <xs:element name="data_extra" type="xs:unsignedInt" dfdl:length="4"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="Word_J12.7C3">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:annotation>
+              <xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:discriminator test="{ ../ms:Word_J12.7I/ms:continuation eq 3 }"/>
+              </xs:appinfo>
+            </xs:annotation>
+            <xs:element name="w_type" type="xs:unsignedInt" dfdl:length="2"/>
+            <xs:element name="data" type="xs:unsignedLong" dfdl:length="64"/>
+            <xs:element name="data_extra" type="xs:unsignedInt" dfdl:length="4"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+
+      <xs:element name="Message_J12_7">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element ref="ms:Word_J12.7I"/>
+            <xs:element ref="ms:Word_J12.7E0" minOccurs="0" dfdl:occursCountKind="implicit"/>
+            <xs:element ref="ms:Word_J12.7E1"
+                        minOccurs="0"
+                        dfdl:occursCountKind="implicit"
+                        maxOccurs="unbounded"/>
+            <xs:element ref="ms:Word_J12.7C1" dfdl:occursCountKind="parsed" minOccurs="0"/>
+            <xs:element ref="ms:Word_J12.7C2" dfdl:occursCountKind="parsed" minOccurs="0"/>
+            <xs:element ref="ms:Word_J12.7C3" dfdl:occursCountKind="parsed" minOccurs="0"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>"#;
+
+    let compiler = SchemaCompiler::new();
+    let compiled = compiler.compile_str_with_root(schema_xml, Some("Message_J12_7")).expect("compile schema");
+
+    // Word 1 (70 bits): w_type = 0 (2 bits: 00), continuation = 1 (1 bit: 1), data = 0 (64 bits: 0), data_extra = 0 (3 bits: 000). Total: 70 bits.
+    // Word 2 (70 bits): w_type = 1 (2 bits: 01), data = 0 (64 bits: 0), data_extra = 0 (4 bits: 0000). Total: 70 bits.
+    // Total bits = 140 bits = 17.5 bytes -> 18 bytes (144 bits with 4 bits trailing padding).
+    let mut data = alloc::vec![0u8; 18];
+    // In Word 1, bits 0-1: 00, bit 2: 1. So byte 0 has bit 2 set = 0b0010_0000 = 0x20.
+    data[0] = 0x20;
+
+    let src = dfdl_core::io::SliceByteSource::new(&data);
+    let mut reader = dfdl_core::io::BitReader::new(
+        src,
+        dfdl_core::io::BitOrder::MostSignificantBitFirst,
+        dfdl_core::io::ByteOrder::BigEndian,
+    );
+    // Set bit limit to exactly 140 bits
+    reader.set_bit_limit(Some(140));
+    let mut budget = dfdl_core::WorkBudget::new(100_000);
+    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader, &mut budget);
+    let parse_res = parser.parse_document();
+    assert!(parse_res.is_ok(), "Expected parse to succeed but got {:?}", parse_res);
+    let doc = parse_res.unwrap();
+    let root = doc.root.expect("root exists");
+    assert_eq!(root.children.len(), 2);
+}
+
+#[test]
+fn test_discriminator_in_complex_root_with_target_namespace() {
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                   xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                   targetNamespace="urn:nato:stanag:5516:test"
+                   xmlns:ms="urn:nato:stanag:5516:test">
+      <dfdl:format byteOrder="bigEndian" representation="binary" binaryNumberRep="binary"
+                   lengthUnits="bits" lengthKind="explicit" alignment="1" alignmentUnits="bits"/>
+      <xs:element name="Word_J12.7I">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="WordFormat_1550-001" type="xs:nonNegativeInteger" dfdl:length="2"/>
+            <xs:element name="LabelJSeries_270-004" type="xs:nonNegativeInteger" dfdl:length="5"/>
+            <xs:element name="SublabelJSeries_271-005" type="xs:nonNegativeInteger" dfdl:length="3"/>
+            <xs:sequence>
+              <xs:annotation>
+                <xs:appinfo source="http://www.ogf.org/dfdl/">
+                  <dfdl:discriminator>{ ms:WordFormat_1550-001 eq 0 and ms:LabelJSeries_270-004 eq 12 and ms:SublabelJSeries_271-005 eq 7 }</dfdl:discriminator>
+                </xs:appinfo>
+              </xs:annotation>
+            </xs:sequence>
+            <xs:element name="data" type="xs:unsignedLong" dfdl:length="60"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+
+      <xs:element name="Message_J12_7">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element ref="ms:Word_J12.7I"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>"#;
+
+    let compiler = SchemaCompiler::new();
+    let compiled = compiler.compile_str_with_root(schema_xml, Some("Message_J12_7")).expect("compile schema");
+
+    let mut data = alloc::vec![0u8; 9];
+    data[0] = 0x19;
+    data[1] = 0xC0;
+
+    let src = dfdl_core::io::SliceByteSource::new(&data);
+    let mut reader = dfdl_core::io::BitReader::new(
+        src,
+        dfdl_core::io::BitOrder::MostSignificantBitFirst,
+        dfdl_core::io::ByteOrder::BigEndian,
+    );
+    reader.set_bit_limit(Some(70));
+    let mut budget = dfdl_core::WorkBudget::new(100_000);
+    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader, &mut budget);
+    let parse_res = parser.parse_document();
+    assert!(parse_res.is_ok(), "Expected parse to succeed: {:?}", parse_res);
+}
+
+/// Unit test reproducing the exact discriminator parse error reported when input data does not
+/// match the Link 16 J12.7 discriminator:
+/// '{ ms:WordFormat_1550-001 eq 0 and ms:LabelJSeries_270-004 eq 12 and ms:SublabelJSeries_271-005 eq 7 }'.
+#[test]
+fn test_reproduce_discriminator_parse_error() {
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                   xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                   targetNamespace="urn:nato:stanag:5516:test"
+                   xmlns:ms="urn:nato:stanag:5516:test">
+      <dfdl:format byteOrder="bigEndian" representation="binary" binaryNumberRep="binary"
+                   lengthUnits="bits" lengthKind="explicit" alignment="1" alignmentUnits="bits"/>
+      <xs:element name="Word_J12.7I">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="WordFormat_1550-001" type="xs:nonNegativeInteger" dfdl:length="2"/>
+            <xs:element name="LabelJSeries_270-004" type="xs:nonNegativeInteger" dfdl:length="5"/>
+            <xs:element name="SublabelJSeries_271-005" type="xs:nonNegativeInteger" dfdl:length="3"/>
+            <xs:sequence>
+              <xs:annotation>
+                <xs:appinfo source="http://www.ogf.org/dfdl/">
+                  <dfdl:discriminator>{ ms:WordFormat_1550-001 eq 0 and ms:LabelJSeries_270-004 eq 12 and ms:SublabelJSeries_271-005 eq 7 }</dfdl:discriminator>
+                </xs:appinfo>
+              </xs:annotation>
+            </xs:sequence>
+            <xs:element name="data" type="xs:unsignedLong" dfdl:length="60"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+
+      <xs:element name="Message_J12_7">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element ref="ms:Word_J12.7I"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>"#;
+
+    let compiler = SchemaCompiler::new();
+    let compiled = compiler.compile_str_with_root(schema_xml, Some("Message_J12_7")).expect("compile schema");
+
+    // Construct 70 bits with non-matching Label (e.g. Label 2 = J2.0, instead of Label 12 = J12.7):
+    // WordFormat: 0 (00), Label: 2 (00010), Sublabel: 0 (000)
+    // Bits 0-9: 00 00010 000 -> Byte 0: 0000 0100 = 0x04, Byte 1: 0x00
+    let mut data = alloc::vec![0u8; 9];
+    data[0] = 0x04;
+    data[1] = 0x00;
+
+    let src = dfdl_core::io::SliceByteSource::new(&data);
+    let mut reader = dfdl_core::io::BitReader::new(
+        src,
+        dfdl_core::io::BitOrder::MostSignificantBitFirst,
+        dfdl_core::io::ByteOrder::BigEndian,
+    );
+    reader.set_bit_limit(Some(70));
+    let mut budget = dfdl_core::WorkBudget::new(100_000);
+    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader, &mut budget);
+    let parse_res = parser.parse_document();
+    assert!(parse_res.is_err(), "Expected parse to fail with discriminator error");
+    let err = parse_res.unwrap_err();
+    let err_str = alloc::format!("{}", err);
+    assert!(
+        err_str.contains("Discriminator failed for '{ ms:WordFormat_1550-001 eq 0 and ms:LabelJSeries_270-004 eq 12 and ms:SublabelJSeries_271-005 eq 7 }'"),
+        "Unexpected error message: {}",
+        err_str
+    );
 }

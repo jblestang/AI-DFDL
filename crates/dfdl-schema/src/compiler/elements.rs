@@ -674,9 +674,7 @@ impl SchemaCompiler {
         let effective_type_name = type_opt.clone().or_else(|| inline_base_type_name.clone());
 
         if !in_complex_type {
-            let elem_rep_type = local_props
-                .get_property("repType")
-                .or_else(|| local_props.get_property("dfdlx:repType"));
+            let elem_rep_type = local_props.get_property("repType");
             if let Some(rep_type_name) = elem_rep_type {
                 if inline_base_type_name.is_some() && seen_rep_items.is_empty() {
                     return Err(DFDLError::new(
@@ -759,11 +757,11 @@ impl SchemaCompiler {
             }
         }
 
-        XsdType::Complex(QName {
-            namespace: None,
-            local_name: String::from(name),
-            prefix: prefix_opt.map(String::from),
-        })
+        XsdType::Complex(QName::new(
+            String::from(name),
+            prefix_opt.map(String::from),
+            None,
+        ))
     }
 }
 

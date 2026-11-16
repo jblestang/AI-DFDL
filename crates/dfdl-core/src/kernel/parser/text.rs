@@ -278,7 +278,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
 
                 let mut decode_scheme_prop = |raw_opt: Option<&String>| -> DFDLResult<Option<Vec<u8>>> {
                     if let Some(raw) = raw_opt {
-                        let evaluated = if raw.starts_with('{') && raw.ends_with('}') {
+                        let evaluated = if crate::expr::is_expression(raw) {
                             self.evaluate_property_str_at(raw, builder, elem_name)?
                         } else {
                             raw.clone()

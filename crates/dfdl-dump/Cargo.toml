@@ -1,0 +1,21 @@
+[package]
+name = "dfdl-dump"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "CLI binary that parses a binary payload against a DFDL schema and dumps the XML Infoset"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dfdl-core = { path = "../dfdl-core", features = ["std"] }
+dfdl-layers = { path = "../dfdl-layers" }
+dfdl-schema = { path = "../dfdl-schema" }
+
+[[bin]]
+name = "dfdl-dump"
+path = "src/main.rs"
+test = false
+
+[lints]
+workspace = true
+
