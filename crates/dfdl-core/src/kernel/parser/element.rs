@@ -728,7 +728,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         &current_path,
                         &[],
                         Some(this.active_variable_map.as_ref().unwrap_or(&this.schema.variable_map)),
-                        this.budget,
                     )
                     .with_builder(builder)
                     .with_occurs_index(this.current_occurs_index)
@@ -1823,7 +1822,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         is_occurrence_pou: bool,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        self.budget.consume(1)?;
         let is_hidden = term.properties.is_hidden;
 
         if !term.properties.asserts.is_empty() {
@@ -1881,10 +1879,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             } else {
                 crate::types::InfosetPath::root()
             };
-            let (variable_map, schema, budget, reader) = (
+            let (variable_map, schema, reader) = (
                 self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map),
                 self.schema,
-                &mut *self.budget,
                 &mut *self.reader,
             );
             let reader_cell = core::cell::RefCell::new(reader);
@@ -1896,7 +1893,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 &current_path,
                 &[],
                 Some(variable_map),
-                budget,
             )
             .with_builder(builder)
             .with_occurs_index(self.current_occurs_index)
@@ -2818,7 +2814,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 &current_path,
                 &[],
                 Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
-                self.budget,
             )
             .with_builder(builder)
             .with_occurs_index(self.current_occurs_index)
@@ -3029,7 +3024,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 &current_path,
                 &[],
                 Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
-                self.budget,
             )
             .with_builder(builder)
             .with_occurs_index(self.current_occurs_index)
@@ -3342,10 +3336,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     } else {
                         crate::types::InfosetPath::root()
                     };
-                    let (variable_map, schema, budget, reader) = (
+                    let (variable_map, schema, reader) = (
                         self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map),
                         self.schema,
-                        &mut *self.budget,
                         &mut *self.reader,
                     );
                     let reader_cell = core::cell::RefCell::new(reader);
@@ -3357,7 +3350,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         &current_path,
                         &[],
                         Some(variable_map),
-                        budget,
                     )
                     .with_builder(builder)
                     .with_occurs_index(self.current_occurs_index)
@@ -3401,7 +3393,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 &current_path,
                 &[],
                 Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
-                self.budget,
             )
             .with_builder(builder)
             .with_occurs_index(self.current_occurs_index)

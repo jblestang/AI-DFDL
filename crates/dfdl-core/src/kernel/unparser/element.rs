@@ -11,7 +11,6 @@ use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::sink::VecByteSink;
 use crate::io::traits::{BitOrder, ByteOrder, ByteSink};
-use crate::limits::WorkBudget;
 use crate::schema::ir::{
     CompiledSchema, Representation, ResolvedProperties, TermKind,
 };
@@ -830,8 +829,7 @@ pub fn measure_element_content_bits(
 
     let sink = VecByteSink::new();
     let mut writer = BitWriter::new(sink, term.properties.bit_order, term.properties.byte_order);
-    let mut budget = WorkBudget::new(usize::MAX);
-    let mut unparser = UnparserEngine::new(schema, &mut writer, &mut budget);
+    let mut unparser = UnparserEngine::new(schema, &mut writer);
     if let Some(vm) = vmap {
         unparser.active_variable_map = Some(vm.clone());
     }

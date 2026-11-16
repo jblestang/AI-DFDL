@@ -15,16 +15,13 @@ use super::helpers::*;
 use super::navigation::*;
 use super::operators::*;
 use crate::expr::ast::{BinaryOp, ExprAst, UnaryOp};
-use crate::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
-use crate::limits::WorkBudget;
-use crate::types::QName;
+use crate::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};use crate::types::QName;
 use alloc::boxed::Box;
 
     #[test]
     fn test_eval_new_functions() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         let res_inc = eval_fn_call(
             &QName::local("checkRangeInclusive"),
@@ -83,8 +80,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_constructor_function_range_and_errors() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // Valid conversions
         assert_eq!(
@@ -149,8 +145,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_bitwise_functions_validation() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // Matching signed integers
         let or_res = eval_fn_call(
@@ -196,8 +191,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_bit_not_preserves_operand_width() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
         let not = |v: DfdlValue| eval_fn_call(&QName::local("bitNot"), &[v], &ctx).unwrap();
         assert_eq!(
             not(DfdlValue::UnsignedByte(1)),
@@ -223,9 +217,8 @@ use alloc::boxed::Box;
     #[test]
     fn test_path_past_root_error() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
         let doc = crate::infoset::InfosetDocument::new();
-        let ctx = ExprContext::new(Some(&doc), &path, &[], &mut budget);
+        let ctx = ExprContext::new(Some(&doc), &path, &[]);
 
         // Attempting to evaluate path with '..' past root
         let ipath = crate::types::InfosetPath::parse("../foo");
@@ -238,9 +231,8 @@ use alloc::boxed::Box;
     #[test]
     fn test_lookahead_negative_arguments_rejection() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
         let doc = crate::infoset::InfosetDocument::new();
-        let ctx = ExprContext::new(Some(&doc), &path, &[], &mut budget);
+        let ctx = ExprContext::new(Some(&doc), &path, &[]);
 
         // 1. Negative offset
         let err1 = eval_fn_call(
@@ -266,9 +258,8 @@ use alloc::boxed::Box;
     #[test]
     fn test_nan_and_infinity_arithmetic() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
         let doc = crate::infoset::InfosetDocument::new();
-        let ctx = ExprContext::new(Some(&doc), &path, &[], &mut budget);
+        let ctx = ExprContext::new(Some(&doc), &path, &[]);
 
         // fn:round(NaN), fn:floor(NaN), fn:ceiling(NaN) raise Parse Error on NaN in Daffodil
         let err_round =
@@ -308,8 +299,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_substring_before_after_and_constructors() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // substring-before
         let res_sb = eval_fn_call(
@@ -416,8 +406,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_decode_and_encode_dfdl_entities_eval() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         let decoded = eval_fn_call(
             &QName::local("decodeDFDLEntities"),
@@ -439,8 +428,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_left_and_right_shift_operations() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // Int shifts
         let res_ls_int = eval_fn_call(
@@ -568,8 +556,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_date_time_extraction_functions() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         let y_date = eval_fn_call(
             &QName::local("year-from-date"),
@@ -1534,8 +1521,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_eval_fn_call_constructors() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         assert_eq!(
             eval_fn_call(
@@ -1700,8 +1686,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_eval_fn_call_builtins() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // String functions
         let res_len = eval_fn_call(
@@ -1888,8 +1873,7 @@ use alloc::boxed::Box;
         };
 
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(Some(&doc), &path, &[], &mut budget);
+        let ctx = ExprContext::new(Some(&doc), &path, &[]);
 
         // Value length on child1
         let vl_child = calc_elem_value_length(&child1, None, &path, Some(&ctx));
@@ -1904,10 +1888,9 @@ use alloc::boxed::Box;
     #[test]
     fn test_eval_expr_ast_all_variants_and_depth_limit() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
         let var_val = ("my_var", DfdlValue::Int(99));
         let vars = [var_val];
-        let mut ctx = ExprContext::new(None, &path, &vars, &mut budget);
+        let mut ctx = ExprContext::new(None, &path, &vars);
 
         // Depth limit exceeded error
         ctx.depth = MAX_EVAL_DEPTH;
@@ -2004,8 +1987,7 @@ use alloc::boxed::Box;
         use crate::types::UnqualifiedPathStepPolicy;
 
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget)
+        let ctx = ExprContext::new(None, &path, &[])
             .with_unqualified_path_step_policy(UnqualifiedPathStepPolicy::PreferDefaultNamespace)
             .with_occurs_index(3)
             .for_unparsing();
@@ -2023,8 +2005,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_eval_builtin_all_primitives_and_interop_funcs() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget).with_occurs_index(7);
+        let ctx = ExprContext::new(None, &path, &[]).with_occurs_index(7);
 
         // Primitive and boxed integer functions
         assert_eq!(
@@ -2244,8 +2225,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_bitwise_all_variants() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // bitAnd matching signedness
         assert_eq!(
@@ -2495,8 +2475,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_replace_function_and_errors() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // Valid replace with fn prefix
         let qn_fn = QName::new("replace", Some(String::from("fn")), None);
@@ -2548,8 +2527,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_hexbinary_constructor_variants() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // From HexBinary identity
         let orig_hex = DfdlValue::HexBinary(alloc::vec![0x12, 0x34]);
@@ -2630,8 +2608,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_check_range_inclusive_exclusive() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // Inclusive range
         let qn_inc = QName::local("checkRangeInclusive");
@@ -2719,8 +2696,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_round_half_to_even_precision_and_ties() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         let qn = QName::local("round-half-to-even");
 
@@ -2754,8 +2730,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_date_time_components_parsing_and_extraction() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         let dt_str = DfdlValue::DateTime(String::from("2026-10-07T14:30:45.50"));
 
@@ -2835,12 +2810,9 @@ use alloc::boxed::Box;
     #[test]
     fn test_lookahead_evaluation_branches() {
         let path = InfosetPath::root();
-        let mut budget1 = WorkBudget::new(10000);
-        let mut budget2 = WorkBudget::new(10000);
-        let mut budget3 = WorkBudget::new(10000);
 
         // No lookahead callback defaults to 0
-        let ctx_no_la = ExprContext::new(None, &path, &[], &mut budget1);
+        let ctx_no_la = ExprContext::new(None, &path, &[]);
         assert_eq!(
             eval_fn_call(
                 &QName::local("lookAhead"),
@@ -2854,7 +2826,7 @@ use alloc::boxed::Box;
         // Lookahead callback returning small value <= u64::MAX
         let cb_small = |_off: usize, _bits: usize| -> DFDLResult<u128> { Ok(42) };
         let ctx_small =
-            ExprContext::new(None, &path, &[], &mut budget2).with_lookahead(Some(&cb_small));
+            ExprContext::new(None, &path, &[]).with_lookahead(Some(&cb_small));
         assert_eq!(
             eval_fn_call(
                 &QName::local("lookAhead"),
@@ -2869,7 +2841,7 @@ use alloc::boxed::Box;
         let cb_large =
             |_off: usize, _bits: usize| -> DFDLResult<u128> { Ok((u64::MAX as u128) + 10) };
         let ctx_large =
-            ExprContext::new(None, &path, &[], &mut budget3).with_lookahead(Some(&cb_large));
+            ExprContext::new(None, &path, &[]).with_lookahead(Some(&cb_large));
         match eval_fn_call(
             &QName::local("lookAhead"),
             &[DfdlValue::Int(0), DfdlValue::Int(8)],
@@ -2895,8 +2867,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_trace_and_unsupported_function() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(10000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // trace without prefix passes through
         let qn_trace = QName::local("trace");
@@ -2923,10 +2894,9 @@ use alloc::boxed::Box;
         use crate::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 
         let path = InfosetPath::parse("/root/child");
-        let mut budget = WorkBudget::new(10000);
 
         // 1. No document provided
-        let ctx_nodoc = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx_nodoc = ExprContext::new(None, &path, &[]);
         let err_nodoc = resolve_path(&path, &ctx_nodoc).unwrap_err();
         assert!(err_nodoc.message.as_str().contains("No Infoset document"));
 
@@ -2957,7 +2927,7 @@ use alloc::boxed::Box;
         };
 
         let curr_path = InfosetPath::parse("/root");
-        let ctx = ExprContext::new(Some(&doc), &curr_path, &[], &mut budget);
+        let ctx = ExprContext::new(Some(&doc), &curr_path, &[]);
 
         // 2. Resolve value
         assert_eq!(
@@ -2986,7 +2956,7 @@ use alloc::boxed::Box;
 
         // 7. Self referencing without value
         let noval_path = InfosetPath::parse("/root/noval_child");
-        let self_ctx = ExprContext::new(Some(&doc), &noval_path, &[], &mut budget);
+        let self_ctx = ExprContext::new(Some(&doc), &noval_path, &[]);
         let err_self = resolve_path(&InfosetPath::parse("."), &self_ctx).unwrap_err();
         assert!(
             err_self.message.as_str().contains("Circular reference")
@@ -2996,7 +2966,7 @@ use alloc::boxed::Box;
         // 8. OVC map override
         let mut ovc_map = alloc::collections::BTreeMap::new();
         ovc_map.insert(String::from("/root/noval_child"), DfdlValue::Int(100));
-        let ctx_ovc = ExprContext::new(Some(&doc), &curr_path, &[], &mut budget)
+        let ctx_ovc = ExprContext::new(Some(&doc), &curr_path, &[])
             .with_ovc_values(Some(&ovc_map));
         assert_eq!(
             resolve_path(&InfosetPath::parse("/root/noval_child"), &ctx_ovc).unwrap(),
@@ -3015,8 +2985,7 @@ use alloc::boxed::Box;
             total_nodes: 1,
         };
         let path = InfosetPath::parse("/root");
-        let mut budget = WorkBudget::new(1000);
-        let ctx = ExprContext::new(Some(&doc), &path, &[], &mut budget);
+        let ctx = ExprContext::new(Some(&doc), &path, &[]);
 
         // Relative '..' past root error
         let rel_past_root =
@@ -3069,8 +3038,7 @@ use alloc::boxed::Box;
         };
 
         let path = InfosetPath::parse("/root");
-        let mut budget = WorkBudget::new(10000);
-        let mut ctx = ExprContext::new(Some(&doc), &path, &[], &mut budget);
+        let mut ctx = ExprContext::new(Some(&doc), &path, &[]);
 
         // fn:count with wildcard path
         let ast_count_star = ExprAst::FnCall {
@@ -3165,7 +3133,7 @@ use alloc::boxed::Box;
             crate::schema::ir::LengthUnits::Bits,
             crate::encoding::EncodingKind::Ascii,
         )];
-        let mut ctx_enc = ExprContext::new(Some(&doc), &path, &[], &mut budget)
+        let mut ctx_enc = ExprContext::new(Some(&doc), &path, &[])
             .with_enclosing_lengths(&enc_lengths);
         let ast_vl_bits = ExprAst::FnCall {
             name: QName::local("valueLength"),
@@ -3194,8 +3162,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_eval_builtin_functions_comprehensive() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // String functions
         let res_cat = eval_fn_call(
@@ -3524,8 +3491,7 @@ use alloc::boxed::Box;
     #[test]
     fn test_eval_extended_functions_and_branches() {
         let path = crate::types::InfosetPath::root();
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         // 1. ceiling function across Float and Double with NaN, INF, and finite values
         assert_eq!(
@@ -3965,8 +3931,7 @@ use alloc::boxed::Box;
         assert_eq!(add_b, DfdlValue::Int(35));
 
         // 9. Logical operators error handling on non-boolean operands
-        let mut budget2 = crate::limits::WorkBudget::new(1000);
-        let mut ctx2 = ExprContext::new(None, &path, &[], &mut budget2);
+        let mut ctx2 = ExprContext::new(None, &path, &[]);
         let and_bad1 = ExprAst::Binary {
             op: BinaryOp::And,
             left: Box::new(ExprAst::Literal(DfdlValue::Boolean(true))),
@@ -4008,8 +3973,7 @@ use alloc::boxed::Box;
         doc_find.root = Some(root_find);
 
         let p_child = InfosetPath::from_parts(alloc::vec!["root".into(), "child".into()], true);
-        let mut budget3 = crate::limits::WorkBudget::new(1000);
-        let ctx_find = ExprContext::new(Some(&doc_find), &p_child, &[], &mut budget3);
+        let ctx_find = ExprContext::new(Some(&doc_find), &p_child, &[]);
         let found_elem = ctx_find.find_element(&p_child);
         assert!(found_elem.is_some());
         if let Some(el) = found_elem {
@@ -4043,14 +4007,12 @@ use alloc::boxed::Box;
                 ExprAst::Literal(DfdlValue::String("bits".into())),
             ],
         };
-        let mut budget4 = crate::limits::WorkBudget::new(1000);
-        let mut ctx_vlen = ExprContext::new(Some(&doc_find), &p_child, &[], &mut budget4);
+        let mut ctx_vlen = ExprContext::new(Some(&doc_find), &p_child, &[]);
         let res_vlen = eval_expr(&ast_vlen, &mut ctx_vlen).unwrap();
         assert_eq!(res_vlen, DfdlValue::Long(32)); // 4 bytes * 8 bits
 
         // 13. dfdl:valueLength enclosing element error (lines 486-499)
-        let mut budget5 = crate::limits::WorkBudget::new(1000);
-        let mut ctx_enclosing = ExprContext::new(Some(&doc_find), &p_child, &[], &mut budget5);
+        let mut ctx_enclosing = ExprContext::new(Some(&doc_find), &p_child, &[]);
         let p_parent = InfosetPath::from_parts(alloc::vec!["..".into()], false);
         let ast_vlen_enc = ExprAst::FnCall {
             name: QName::with_namespace(
@@ -4070,8 +4032,7 @@ use alloc::boxed::Box;
             .contains("Value Length cannot be computed for enclosing element"));
 
         // 14. dfdl:valueLength with characters units and enclosing_lengths (lines 444-451)
-        let mut budget6 = crate::limits::WorkBudget::new(1000);
-        let mut ctx_chars = ExprContext::new(Some(&doc_find), &p_child, &[], &mut budget6);
+        let mut ctx_chars = ExprContext::new(Some(&doc_find), &p_child, &[]);
         let enc_lengths = [(
             alloc::string::String::from("child"),
             16, // 16 bits
@@ -4106,9 +4067,8 @@ use alloc::boxed::Box;
             ),
             args: alloc::vec![ExprAst::Path(p_nil)],
         };
-        let mut budget7 = crate::limits::WorkBudget::new(1000);
         let p_curr = InfosetPath::root();
-        let mut ctx_nil = ExprContext::new(Some(&doc_nil), &p_curr, &[], &mut budget7);
+        let mut ctx_nil = ExprContext::new(Some(&doc_nil), &p_curr, &[]);
         let res_cc_nil = eval_expr(&ast_cc_abs, &mut ctx_nil).unwrap();
         assert_eq!(res_cc_nil, DfdlValue::Boolean(true));
 
@@ -4125,8 +4085,7 @@ use alloc::boxed::Box;
             ),
             args: alloc::vec![ExprAst::Path(p_child.clone())],
         };
-        let mut budget8 = crate::limits::WorkBudget::new(1000);
-        let mut ctx_empty = ExprContext::new(Some(&doc_find), &p_child, &[], &mut budget8);
+        let mut ctx_empty = ExprContext::new(Some(&doc_find), &p_child, &[]);
         assert_eq!(
             eval_expr(&ast_empty, &mut ctx_empty).unwrap(),
             DfdlValue::Boolean(false)
@@ -4143,8 +4102,7 @@ use alloc::boxed::Box;
             ),
             args: alloc::vec![ExprAst::Path(p_count_parent)],
         };
-        let mut budget9 = crate::limits::WorkBudget::new(1000);
-        let mut ctx_count = ExprContext::new(Some(&doc_find), &p_child, &[], &mut budget9);
+        let mut ctx_count = ExprContext::new(Some(&doc_find), &p_child, &[]);
         assert_eq!(
             eval_expr(&ast_count, &mut ctx_count).unwrap(),
             DfdlValue::Long(1)
@@ -4159,8 +4117,7 @@ use alloc::boxed::Box;
             ),
             args: alloc::vec![ExprAst::Path(p_child.clone())],
         };
-        let mut budget10 = crate::limits::WorkBudget::new(1000);
-        let mut ctx_vlen_nounits = ExprContext::new(Some(&doc_find), &p_child, &[], &mut budget10);
+        let mut ctx_vlen_nounits = ExprContext::new(Some(&doc_find), &p_child, &[]);
         assert_eq!(
             eval_expr(&ast_vlen_nounits, &mut ctx_vlen_nounits).unwrap(),
             DfdlValue::Long(4)
@@ -4176,13 +4133,11 @@ use alloc::boxed::Box;
             ),
             args: alloc::vec![ExprAst::Path(p_missing)],
         };
-        let mut budget11 = crate::limits::WorkBudget::new(1000);
-        let mut ctx_str_missing = ExprContext::new(Some(&doc_find), &p_child, &[], &mut budget11);
+        let mut ctx_str_missing = ExprContext::new(Some(&doc_find), &p_child, &[]);
         assert!(eval_expr(&ast_str_missing, &mut ctx_str_missing).is_err());
 
         // 21. fn:ceiling and fn:floor with NaN and Infinity (lines 2430-2485)
-        let mut budget12 = crate::limits::WorkBudget::new(1000);
-        let mut ctx_math = ExprContext::new(None, &p_curr, &[], &mut budget12);
+        let mut ctx_math = ExprContext::new(None, &p_curr, &[]);
 
         let ast_ceil_nan = ExprAst::FnCall {
             name: QName::with_namespace(
@@ -4277,9 +4232,8 @@ use alloc::boxed::Box;
             ))],
         };
         let p_elema = InfosetPath::from_parts(alloc::vec!["elemA".into()], false);
-        let mut budget13 = crate::limits::WorkBudget::new(1000);
         let mut ctx_circ =
-            ExprContext::new(None, &p_elema, &[], &mut budget13).with_schema(&schema_circ);
+            ExprContext::new(None, &p_elema, &[]).with_schema(&schema_circ);
         let err_circ = eval_expr(&ast_vl_circ, &mut ctx_circ).unwrap_err();
         assert!(err_circ
             .message
@@ -4296,9 +4250,8 @@ use alloc::boxed::Box;
             args: alloc::vec![ExprAst::Path(InfosetPath::parse("."))],
         };
         let p_elemb = InfosetPath::from_parts(alloc::vec!["elemB".into()], false);
-        let mut budget14 = crate::limits::WorkBudget::new(1000);
         let mut ctx_self =
-            ExprContext::new(None, &p_elemb, &[], &mut budget14).with_schema(&schema_circ);
+            ExprContext::new(None, &p_elemb, &[]).with_schema(&schema_circ);
         let err_self = eval_expr(&ast_vl_self, &mut ctx_self).unwrap_err();
         assert!(err_self
             .message
@@ -4314,9 +4267,8 @@ use alloc::boxed::Box;
             ))],
         };
         let doc_count = crate::infoset::tree::InfosetDocument::new();
-        let mut budget15 = crate::limits::WorkBudget::new(1000);
         let p_sub = InfosetPath::from_parts(alloc::vec!["root".into(), "sub".into()], false);
-        let mut ctx_count = ExprContext::new(Some(&doc_count), &p_sub, &[], &mut budget15);
+        let mut ctx_count = ExprContext::new(Some(&doc_count), &p_sub, &[]);
         assert_eq!(
             eval_expr(&ast_count_parent, &mut ctx_count).unwrap(),
             DfdlValue::Long(0)
@@ -4334,7 +4286,6 @@ use alloc::boxed::Box;
                 ExprAst::Literal(DfdlValue::String("characters".into())),
             ],
         };
-        let mut budget16 = crate::limits::WorkBudget::new(1000);
         let p_root = InfosetPath::root();
         let enc_lengths = [(
             "target".into(),
@@ -4342,7 +4293,7 @@ use alloc::boxed::Box;
             crate::schema::ir::LengthUnits::Characters,
             "UTF-8".into(),
         )];
-        let mut ctx_chars = ExprContext::new(None, &p_root, &[], &mut budget16)
+        let mut ctx_chars = ExprContext::new(None, &p_root, &[])
             .with_enclosing_lengths(&enc_lengths);
         assert_eq!(
             eval_expr(&ast_vl_chars, &mut ctx_chars).unwrap(),
@@ -4354,7 +4305,6 @@ use alloc::boxed::Box;
     fn test_expr_eval_broad_edge_cases() {
         // 1. Predicate indexing with typed integers (Byte, Short, Long, Unsigned*)
         // Validates occurrences indexing using numeric subtypes.
-        let mut budget = WorkBudget::new(10_000);
         let mut doc = InfosetDocument::new();
         let mut root_elem = InfosetElement::complex(crate::types::QName::local("root"));
         let item1 = InfosetElement::simple(
@@ -4370,7 +4320,7 @@ use alloc::boxed::Box;
         doc.root = Some(root_elem);
 
         let p_root = InfosetPath::root();
-        let mut ctx = ExprContext::new(Some(&doc), &p_root, &[], &mut budget);
+        let mut ctx = ExprContext::new(Some(&doc), &p_root, &[]);
 
         // Test path expressions with predicate evaluating to expressions
         for pred_expr in [
@@ -4599,7 +4549,7 @@ use alloc::boxed::Box;
 
         let mut doc2 = InfosetDocument::new();
         doc2.root = Some(comp_elem);
-        let mut ctx2 = ExprContext::new(Some(&doc2), &p_root, &[], &mut budget).with_schema(&sch);
+        let mut ctx2 = ExprContext::new(Some(&doc2), &p_root, &[]).with_schema(&sch);
 
         let ast_vl_comp =
             crate::expr::parse_expr("dfdl:valueLength(complexRoot, 'bytes')").unwrap();
@@ -4613,7 +4563,7 @@ use alloc::boxed::Box;
         // Self-referencing constraint verification without an element value throws an error.
         let mut p_empty = InfosetPath::root();
         p_empty.try_push("missingElem").unwrap();
-        let mut ctx3 = ExprContext::new(None, &p_empty, &[], &mut budget);
+        let mut ctx3 = ExprContext::new(None, &p_empty, &[]);
         let ast_cc = crate::expr::parse_expr("dfdl:checkConstraints()").unwrap();
         assert!(eval_expr(&ast_cc, &mut ctx3).is_err());
     }
@@ -4939,9 +4889,8 @@ use alloc::boxed::Box;
         assert!(!value_to_bool(&DfdlValue::HexBinary(alloc::vec![])));
 
         // 7. eval_fn_call for boolean, not, sayHello, addBoxed, addPrimitive
-        let mut budget = WorkBudget::new(1000);
         let path = InfosetPath::root();
-        let ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let ctx = ExprContext::new(None, &path, &[]);
 
         assert_eq!(
             eval_fn_call(&QName::local("boolean"), &[DfdlValue::Int(1)], &ctx).unwrap(),

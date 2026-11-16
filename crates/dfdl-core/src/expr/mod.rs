@@ -177,9 +177,7 @@ mod tests {
     use crate::error::DFDLErrorKind;
     use crate::infoset::events::{InfosetEvent, InfosetEventSink};
     use crate::infoset::tree::InfosetBuilder;
-    use crate::infoset::value::DfdlValue;
-    use crate::limits::WorkBudget;
-    use crate::types::{InfosetPath, QName};
+    use crate::infoset::value::DfdlValue;    use crate::types::{InfosetPath, QName};
 
     #[test]
     fn test_pest_expression_parsing_literals() {
@@ -334,8 +332,7 @@ mod tests {
 
         let doc = builder.active_doc();
         let curr_path = builder.current_path();
-        let mut budget = WorkBudget::new(100);
-        let mut ctx = ExprContext::new(Some(&doc), &curr_path, &[], &mut budget);
+        let mut ctx = ExprContext::new(Some(&doc), &curr_path, &[]);
 
         let res = eval_expr(&ast, &mut ctx);
         assert_eq!(res.unwrap(), DfdlValue::Boolean(true));
@@ -367,10 +364,9 @@ mod tests {
     fn test_expression_evaluation() {
         let ast = parse_expr("{ $a + ($b * 2) }").unwrap();
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
         let vars = [("a", DfdlValue::Long(10)), ("b", DfdlValue::Long(5))];
 
-        let mut ctx = ExprContext::new(None, &path, &vars, &mut budget);
+        let mut ctx = ExprContext::new(None, &path, &vars);
         let res = eval_expr(&ast, &mut ctx).unwrap();
         assert_eq!(res, DfdlValue::Long(20));
     }
@@ -380,16 +376,14 @@ mod tests {
         let ast1 = parse_expr("{ fn:not(fn:true()) }").unwrap();
         let ast2 = parse_expr("{ fn:not(1 eq 2) }").unwrap();
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
 
-        let mut ctx1 = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx1 = ExprContext::new(None, &path, &[]);
         assert_eq!(
             eval_expr(&ast1, &mut ctx1).unwrap(),
             DfdlValue::Boolean(false)
         );
 
-        let mut budget2 = WorkBudget::new(100);
-        let mut ctx2 = ExprContext::new(None, &path, &[], &mut budget2);
+        let mut ctx2 = ExprContext::new(None, &path, &[]);
         assert_eq!(
             eval_expr(&ast2, &mut ctx2).unwrap(),
             DfdlValue::Boolean(true)
@@ -405,8 +399,7 @@ mod tests {
         let ast_add = parse_expr("{ sgiu:addBoxed(31, 11) }").unwrap();
 
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
-        let mut ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx = ExprContext::new(None, &path, &[]);
 
         assert_eq!(
             eval_expr(&ast_replace, &mut ctx).unwrap(),
@@ -454,10 +447,9 @@ mod tests {
 
         let ast = parse_expr("{ /root/len * 2 }").unwrap();
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
         let vars = [];
 
-        let mut ctx = ExprContext::new(Some(&doc), &path, &vars, &mut budget);
+        let mut ctx = ExprContext::new(Some(&doc), &path, &vars);
         let res = eval_expr(&ast, &mut ctx).unwrap();
         assert_eq!(res, DfdlValue::Long(84));
     }
@@ -487,22 +479,19 @@ mod tests {
     fn test_expression_if_then_else_and_idiv() {
         let ast = parse_expr("{ if ($x gt 10) then ($x idiv 2) else ($x + 1) }").unwrap();
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
 
         let vars_high = [("x", DfdlValue::Long(25))];
-        let mut ctx_high = ExprContext::new(None, &path, &vars_high, &mut budget);
+        let mut ctx_high = ExprContext::new(None, &path, &vars_high);
         assert_eq!(eval_expr(&ast, &mut ctx_high).unwrap(), DfdlValue::Long(12));
 
-        let mut budget2 = WorkBudget::new(100);
         let vars_low = [("x", DfdlValue::Long(4))];
-        let mut ctx_low = ExprContext::new(None, &path, &vars_low, &mut budget2);
+        let mut ctx_low = ExprContext::new(None, &path, &vars_low);
         assert_eq!(eval_expr(&ast, &mut ctx_low).unwrap(), DfdlValue::Long(5));
     }
 
     #[test]
     fn test_xpath_numeric_coercion_and_string_operands() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
 
         // DFDL §23 / XPath 2.0: arithmetic operators require numeric operands; strings are not implicitly coerced.
         let ast1 = parse_expr("{ $a * $b }").unwrap();
@@ -510,14 +499,14 @@ mod tests {
             ("a", DfdlValue::String(alloc::string::String::from("7"))),
             ("b", DfdlValue::String(alloc::string::String::from("7"))),
         ];
-        let mut ctx1 = ExprContext::new(None, &path, &vars1, &mut budget);
+        let mut ctx1 = ExprContext::new(None, &path, &vars1);
         let err1 = eval_expr(&ast1, &mut ctx1).unwrap_err();
         assert!(err1.message.to_string().contains("requires numeric operands"));
 
         // Mixed Int and String addition must also be rejected
         let ast2 = parse_expr("{ $x + 5 }").unwrap();
         let vars2 = [("x", DfdlValue::String(alloc::string::String::from("10")))];
-        let mut ctx2 = ExprContext::new(None, &path, &vars2, &mut budget);
+        let mut ctx2 = ExprContext::new(None, &path, &vars2);
         let err2 = eval_expr(&ast2, &mut ctx2).unwrap_err();
         assert!(err2.message.to_string().contains("requires numeric operands"));
     }
@@ -525,21 +514,20 @@ mod tests {
     #[test]
     fn test_dfdl_length_functions() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
 
         // dfdl:valueLength('hello', 'bytes') -> 5
         let ast1 = parse_expr("{ dfdl:valueLength('hello', 'bytes') }").unwrap();
-        let mut ctx1 = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx1 = ExprContext::new(None, &path, &[]);
         assert_eq!(eval_expr(&ast1, &mut ctx1).unwrap(), DfdlValue::Long(5));
 
         // dfdl:valueLength('hello', 'bits') -> 40
         let ast2 = parse_expr("{ dfdl:valueLength('hello', 'bits') }").unwrap();
-        let mut ctx2 = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx2 = ExprContext::new(None, &path, &[]);
         assert_eq!(eval_expr(&ast2, &mut ctx2).unwrap(), DfdlValue::Long(40));
 
         // dfdl:contentLength('abc') -> default bytes -> 3
         let ast3 = parse_expr("{ dfdl:contentLength('abc') }").unwrap();
-        let mut ctx3 = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx3 = ExprContext::new(None, &path, &[]);
         assert_eq!(eval_expr(&ast3, &mut ctx3).unwrap(), DfdlValue::Long(3));
     }
 
@@ -567,9 +555,8 @@ mod tests {
         let _ = current_path.try_push("e2");
         let _ = current_path.try_push("message");
 
-        let mut budget = WorkBudget::new(100);
         let ast = parse_expr("{ ../header/message_size - 4 }").unwrap();
-        let mut ctx = ExprContext::new(Some(&doc), &current_path, &[], &mut budget);
+        let mut ctx = ExprContext::new(Some(&doc), &current_path, &[]);
 
         assert_eq!(eval_expr(&ast, &mut ctx).unwrap(), DfdlValue::Long(3));
     }
@@ -577,11 +564,10 @@ mod tests {
     #[test]
     fn test_xpath_string_functions_and_edge_cases() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
 
         // Standard 1-based substring
         let ast1 = parse_expr("{ fn:substring('hello world', 1, 5) }").unwrap();
-        let mut ctx1 = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx1 = ExprContext::new(None, &path, &[]);
         assert_eq!(
             eval_expr(&ast1, &mut ctx1).unwrap(),
             DfdlValue::String(alloc::string::String::from("hello"))
@@ -589,7 +575,7 @@ mod tests {
 
         // Missing length parameter -> remainder of string
         let ast2 = parse_expr("{ fn:substring('hello world', 7) }").unwrap();
-        let mut ctx2 = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx2 = ExprContext::new(None, &path, &[]);
         assert_eq!(
             eval_expr(&ast2, &mut ctx2).unwrap(),
             DfdlValue::String(alloc::string::String::from("world"))
@@ -597,7 +583,7 @@ mod tests {
 
         // Out-of-bounds start index -> empty string
         let ast3 = parse_expr("{ fn:substring('hello world', 50, 5) }").unwrap();
-        let mut ctx3 = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx3 = ExprContext::new(None, &path, &[]);
         assert_eq!(
             eval_expr(&ast3, &mut ctx3).unwrap(),
             DfdlValue::String(alloc::string::String::new())
@@ -605,7 +591,7 @@ mod tests {
 
         // Length exceeding available string bounds -> truncated to available length
         let ast4 = parse_expr("{ fn:substring('hello world', 1, 100) }").unwrap();
-        let mut ctx4 = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx4 = ExprContext::new(None, &path, &[]);
         assert_eq!(
             eval_expr(&ast4, &mut ctx4).unwrap(),
             DfdlValue::String(alloc::string::String::from("hello world"))
@@ -614,37 +600,37 @@ mod tests {
         // contains, starts-with, ends-with, upper-case, lower-case, matches
         let ast5 = parse_expr("{ fn:contains('hello world', 'world') }").unwrap();
         assert_eq!(
-            eval_expr(&ast5, &mut ExprContext::new(None, &path, &[], &mut budget)).unwrap(),
+            eval_expr(&ast5, &mut ExprContext::new(None, &path, &[])).unwrap(),
             DfdlValue::Boolean(true)
         );
 
         let ast6 = parse_expr("{ fn:starts-with('hello world', 'hello') }").unwrap();
         assert_eq!(
-            eval_expr(&ast6, &mut ExprContext::new(None, &path, &[], &mut budget)).unwrap(),
+            eval_expr(&ast6, &mut ExprContext::new(None, &path, &[])).unwrap(),
             DfdlValue::Boolean(true)
         );
 
         let ast7 = parse_expr("{ fn:ends-with('hello world', 'world') }").unwrap();
         assert_eq!(
-            eval_expr(&ast7, &mut ExprContext::new(None, &path, &[], &mut budget)).unwrap(),
+            eval_expr(&ast7, &mut ExprContext::new(None, &path, &[])).unwrap(),
             DfdlValue::Boolean(true)
         );
 
         let ast8 = parse_expr("{ fn:upper-case('hello') }").unwrap();
         assert_eq!(
-            eval_expr(&ast8, &mut ExprContext::new(None, &path, &[], &mut budget)).unwrap(),
+            eval_expr(&ast8, &mut ExprContext::new(None, &path, &[])).unwrap(),
             DfdlValue::String(alloc::string::String::from("HELLO"))
         );
 
         let ast9 = parse_expr("{ fn:lower-case('WORLD') }").unwrap();
         assert_eq!(
-            eval_expr(&ast9, &mut ExprContext::new(None, &path, &[], &mut budget)).unwrap(),
+            eval_expr(&ast9, &mut ExprContext::new(None, &path, &[])).unwrap(),
             DfdlValue::String(alloc::string::String::from("world"))
         );
 
         let ast10 = parse_expr("{ fn:matches('foo123bar', '123') }").unwrap();
         assert_eq!(
-            eval_expr(&ast10, &mut ExprContext::new(None, &path, &[], &mut budget)).unwrap(),
+            eval_expr(&ast10, &mut ExprContext::new(None, &path, &[])).unwrap(),
             DfdlValue::Boolean(true)
         );
     }
@@ -652,14 +638,13 @@ mod tests {
     #[test]
     fn test_xpath_numeric_functions_and_edge_cases() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
 
         // fn:abs
         let ast_abs = parse_expr("{ fn:abs(-42) }").unwrap();
         assert_eq!(
             eval_expr(
                 &ast_abs,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Long(42)
@@ -670,7 +655,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_ceil,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Double(13.0)
@@ -681,7 +666,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_floor,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Double(12.0)
@@ -692,7 +677,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_round,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Double(13.0)
@@ -702,7 +687,6 @@ mod tests {
     #[test]
     fn test_dfdl_variables_and_expression_evaluation() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
 
         let mut vmap = VariableMap::new();
         vmap.define_variable(
@@ -714,13 +698,13 @@ mod tests {
         let ast = parse_expr("{ $intVar + 5 }").unwrap();
 
         // 1. Evaluate with default value (10 + 5 = 15)
-        let mut ctx1 = ExprContext::with_variable_map(None, &path, &[], Some(&vmap), &mut budget);
+        let mut ctx1 = ExprContext::with_variable_map(None, &path, &[], Some(&vmap));
         assert_eq!(eval_expr(&ast, &mut ctx1).unwrap(), DfdlValue::Long(15));
 
         // 2. Push a new variable instance with value 100 via newVariableInstance (§7.7) and re-evaluate (100 + 5 = 105)
         vmap.new_variable_instance(&QName::local("intVar"), Some(DfdlValue::Int(100)))
             .unwrap();
-        let mut ctx2 = ExprContext::with_variable_map(None, &path, &[], Some(&vmap), &mut budget);
+        let mut ctx2 = ExprContext::with_variable_map(None, &path, &[], Some(&vmap));
         assert_eq!(eval_expr(&ast, &mut ctx2).unwrap(), DfdlValue::Long(105));
     }
 
@@ -792,12 +776,11 @@ mod tests {
     #[test]
     fn test_dfdl_functions_and_constructors() {
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
 
         // checkConstraints
         let ast1 = parse_expr("{ dfdl:checkConstraints(.) }").unwrap();
         assert_eq!(
-            eval_expr(&ast1, &mut ExprContext::new(None, &path, &[], &mut budget)).unwrap(),
+            eval_expr(&ast1, &mut ExprContext::new(None, &path, &[])).unwrap(),
             DfdlValue::Boolean(true)
         );
 
@@ -806,7 +789,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_dbl,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Double(123.456)
@@ -816,7 +799,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_int,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Int(123)
@@ -826,7 +809,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_flt,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Float(2.5)
@@ -836,7 +819,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_str,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::String(alloc::string::String::from("999"))
@@ -847,7 +830,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_cmp1,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Int(-1)
@@ -857,7 +840,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_cmp2,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Int(0)
@@ -866,7 +849,7 @@ mod tests {
         // fn:true / fn:false
         let ast_t = parse_expr("{ fn:true() }").unwrap();
         assert_eq!(
-            eval_expr(&ast_t, &mut ExprContext::new(None, &path, &[], &mut budget)).unwrap(),
+            eval_expr(&ast_t, &mut ExprContext::new(None, &path, &[])).unwrap(),
             DfdlValue::Boolean(true)
         );
 
@@ -875,7 +858,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_la,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::Long(0)
@@ -886,7 +869,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_enc,
-                &mut ExprContext::new(None, &path, &[], &mut budget)
+                &mut ExprContext::new(None, &path, &[])
             )
             .unwrap(),
             DfdlValue::String(alloc::string::String::from("UTF-8"))
@@ -897,7 +880,7 @@ mod tests {
         assert_eq!(
             eval_expr(
                 &ast_occ,
-                &mut ExprContext::new(None, &path, &[], &mut budget).with_occurs_index(3)
+                &mut ExprContext::new(None, &path, &[]).with_occurs_index(3)
             )
             .unwrap(),
             DfdlValue::Long(3)
@@ -1003,8 +986,7 @@ mod tests {
         assert!(!is_expression("unopened }"));
 
         let path = crate::types::InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
-        let mut ctx = ExprContext::new(None, &path, &[], &mut budget);
+        let mut ctx = ExprContext::new(None, &path, &[]);
 
         // Literal string
         assert_eq!(eval_property_or_literal("Literal message", &mut ctx), "Literal message");

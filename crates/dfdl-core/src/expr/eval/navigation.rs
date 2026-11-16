@@ -9,7 +9,6 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::state::ElementState;
 use crate::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use crate::infoset::value::DfdlValue;
-use crate::limits::WorkBudget;
 use crate::types::InfosetPath;
 use super::context::ExprContext;
 use super::eval_prop_str_with_ctx;
@@ -309,7 +308,6 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
         None
     };
     let ast = ast_cow?;
-    let mut sub_budget = WorkBudget::new(100_000);
     let namespaces = if !term.properties.in_scope_namespaces.is_empty() {
         &term.properties.in_scope_namespaces
     } else {
@@ -320,7 +318,6 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
         norm,
         ctx.variables,
         ctx.variable_map,
-        &mut sub_budget,
     )
     .with_occurs_index(ctx.occurs_index)
     .with_schema(schema)
@@ -474,13 +471,11 @@ pub(crate) fn normalize_infoset_path(
                 let _ = norm.try_push_step(new_step);
             } else if let Some(pred_str) = pred_opt {
                 let evaluated_index = if let Ok(ast) = crate::expr::parse_expr(pred_str) {
-                    let mut pred_budget = WorkBudget::new(100_000);
                     let mut sub_ctx = ExprContext::with_variable_map(
                         ctx.doc,
                         ctx.current_path,
                         ctx.variables,
                         ctx.variable_map,
-                        &mut pred_budget,
                     )
                     .with_occurs_index(ctx.occurs_index);
                     if let Some(builder) = ctx.builder {

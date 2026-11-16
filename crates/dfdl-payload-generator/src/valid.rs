@@ -14,7 +14,6 @@ use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::io::VecByteSink;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::kernel::UnparserEngine;
-use dfdl_core::limits::WorkBudget;
 use dfdl_core::schema::ir::{CompiledElement, CompiledSchema, CompiledTerm, CompiledType, NodeId, TermKind};
 use dfdl_core::types::QName;
 
@@ -105,8 +104,7 @@ impl<'a> ValidPayloadBuilder<'a> {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(100_000);
-        let mut unparser = UnparserEngine::new(self.schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(self.schema, &mut writer);
 
         unparser.unparse_document(doc)?;
         let _ = writer.flush();

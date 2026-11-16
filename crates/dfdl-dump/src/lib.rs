@@ -17,9 +17,7 @@ use dfdl_core::infoset::tree::{InfosetBuilder, InfosetDocument, InfosetElement, 
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::ParserEngine;
-use dfdl_core::limits::WorkBudget;
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::kernel::ParserEngine;use dfdl_core::schema::ir::CompiledSchema;
 use dfdl_schema::resolver::SchemaResolver;
 use dfdl_schema::SchemaCompiler;
 
@@ -345,11 +343,8 @@ pub fn parse_bytes_to_xml_with_options(
     let source = SliceByteSource::new(payload);
     let mut reader = BitReader::new(source, bit_order, byte_order);
 
-    // Scale work budget proportionally to input size with a 1,000,000-step floor.
-    let step_limit = payload.len().saturating_mul(64).max(1_000_000);
-    let mut budget = WorkBudget::new(step_limit);
 
-    let mut parser = ParserEngine::new(schema, &mut reader, &mut budget);
+    let mut parser = ParserEngine::new(schema, &mut reader);
     for (name, val) in variables {
         parser.set_external_variable(name, val)?;
     }
@@ -995,8 +990,7 @@ mod tests {
 
                 let source = SliceByteSource::new(payload_29b);
                 let mut reader = BitReader::new(source, bit_order, byte_order);
-                let mut budget = WorkBudget::new(1_000_000);
-                let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+                let mut parser = ParserEngine::new(&schema, &mut reader);
                 for (name, val) in &vars {
                     parser.set_external_variable(name, val).unwrap();
                 }
@@ -1185,8 +1179,7 @@ mod tests {
                 let source = SliceByteSource::new(payload_29b);
                 let mut reader = BitReader::new(source, bit_order, byte_order);
                 reader.set_bit_limit(Some(exact_bits));
-                let mut budget = WorkBudget::new(1_000_000);
-                let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+                let mut parser = ParserEngine::new(&schema, &mut reader);
                 for (name, val) in &vars {
                     parser.set_external_variable(name, val).unwrap();
                 }
@@ -1214,8 +1207,7 @@ mod tests {
                 let source = SliceByteSource::new(payload_29b);
                 let mut reader = BitReader::new(source, bit_order, byte_order);
                 reader.set_bit_limit(Some(exact_bits));
-                let mut budget = WorkBudget::new(1_000_000);
-                let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+                let mut parser = ParserEngine::new(&schema, &mut reader);
                 for (name, val) in &vars {
                     parser.set_external_variable(name, val).unwrap();
                 }
@@ -1255,8 +1247,7 @@ mod tests {
                 let source = SliceByteSource::new(payload_29b);
                 let mut reader = BitReader::new(source, bit_order, byte_order);
                 reader.set_bit_limit(Some(exact_bits));
-                let mut budget = WorkBudget::new(1_000_000);
-                let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+                let mut parser = ParserEngine::new(&schema, &mut reader);
                 for (name, val) in &vars {
                     parser.set_external_variable(name, val).unwrap();
                 }
@@ -1343,16 +1334,14 @@ mod tests {
 
                     // Evaluate Disc 1
                     let cur_p1 = b.current_path();
-                    let mut bgt = WorkBudget::new(100_000);
-                    let mut ctx1 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p1, &[], None, &mut bgt)
+                    let mut ctx1 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p1, &[], None)
                         .with_builder(&b)
                         .with_schema(&schema)
                         .with_namespaces(&ns_map);
                     let _ = dfdl_core::expr::eval_expr(&disc_ast1, &mut ctx1);
 
                     // Evaluate Disc 2
-                    let mut bgt2 = WorkBudget::new(100_000);
-                    let mut ctx2 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p1, &[], None, &mut bgt2)
+                    let mut ctx2 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p1, &[], None)
                         .with_builder(&b)
                         .with_schema(&schema)
                         .with_namespaces(&ns_map);
@@ -1362,8 +1351,7 @@ mod tests {
                     b.push_event_with_hidden(InfosetEvent::SimpleValue { name: QName::local("ExerciseIndicator_385-003"), value: DfdlValue::UnsignedInt(0) }, false).unwrap();
                     let mut cur_p3 = b.current_path();
                     let _ = cur_p3.try_push("ExerciseIndicator_385-003");
-                    let mut bgt3 = WorkBudget::new(100_000);
-                    let mut ctx3 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p3, &[], None, &mut bgt3)
+                    let mut ctx3 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p3, &[], None)
                         .with_builder(&b)
                         .with_schema(&schema)
                         .with_namespaces(&ns_map);
@@ -1386,8 +1374,7 @@ mod tests {
             {
                 let sink = VecByteSink::new();
                 let mut writer = BitWriter::new(sink, bit_order, byte_order);
-                let mut budget = WorkBudget::new(1_000_000);
-                let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+                let mut unparser = UnparserEngine::new(&schema, &mut writer);
                 for (name, val) in &vars {
                     let _ = unparser.set_external_variable(name, val);
                 }
@@ -1411,8 +1398,7 @@ mod tests {
                     let t_iter = Instant::now();
                     let sink = VecByteSink::new();
                     let mut writer = BitWriter::new(sink, bit_order, byte_order);
-                    let mut budget = WorkBudget::new(1_000_000);
-                    let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+                    let mut unparser = UnparserEngine::new(&schema, &mut writer);
                     for (name, val) in &vars {
                         let _ = unparser.set_external_variable(name, val);
                     }
@@ -1500,8 +1486,7 @@ mod tests {
             let source = SliceByteSource::new(&payload);
             let mut reader = BitReader::new(source, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
             reader.set_bit_limit(Some(exact_bits));
-            let mut budget = WorkBudget::new(100_000);
-            let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+            let mut parser = ParserEngine::new(&schema, &mut reader);
             let doc = parser.parse_document().unwrap();
             sample_doc = Some(doc);
         }
@@ -1512,8 +1497,7 @@ mod tests {
         {
             let sink = VecByteSink::new();
             let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-            let mut budget = WorkBudget::new(100_000);
-            let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+            let mut unparser = UnparserEngine::new(&schema, &mut writer);
             unparser.unparse_document(&doc).expect("telemetry unparse failed");
             let out = writer.into_sink().into_vec();
             assert_eq!(out.as_slice(), &payload, "Unparsed bytes must match original payload bit-for-bit");
@@ -1528,8 +1512,7 @@ mod tests {
             let source = SliceByteSource::new(&payload);
             let mut reader = BitReader::new(source, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
             reader.set_bit_limit(Some(exact_bits));
-            let mut budget = WorkBudget::new(100_000);
-            let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+            let mut parser = ParserEngine::new(&schema, &mut reader);
             let _parsed = parser.parse_document().unwrap();
             parse_latencies_us.push(t_iter.elapsed().as_nanos() as f64 / 1_000.0);
         }
@@ -1565,8 +1548,7 @@ mod tests {
             let t_iter = Instant::now();
             let sink = VecByteSink::new();
             let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-            let mut budget = WorkBudget::new(100_000);
-            let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+            let mut unparser = UnparserEngine::new(&schema, &mut writer);
             unparser.unparse_document(&doc).unwrap();
             unparse_latencies_us.push(t_iter.elapsed().as_nanos() as f64 / 1_000.0);
         }

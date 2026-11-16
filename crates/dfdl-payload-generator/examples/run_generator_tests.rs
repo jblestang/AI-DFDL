@@ -30,8 +30,7 @@ fn main() -> Result<(), String> {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = dfdl_core::WorkBudget::new(100_000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let parse_res = parser.parse_document();
         assert!(parse_res.is_ok(), "Parse error: {:?}", parse_res.err());
     }
@@ -75,8 +74,7 @@ fn main() -> Result<(), String> {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = dfdl_core::WorkBudget::new(100_000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         assert!(res.is_err(), "Truncated payload should fail parsing");
     }
@@ -344,8 +342,7 @@ fn main() -> Result<(), String> {
                 BitOrder::MostSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            let mut budget = dfdl_core::WorkBudget::new(100_000);
-            let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+            let mut parser = ParserEngine::new(&schema, &mut reader);
             let parse_res = parser.parse_document();
             assert!(parse_res.is_ok(), "Payload #{} ({}) parse error: {:?}", i, p.name, parse_res.err());
         }
@@ -375,8 +372,7 @@ fn main() -> Result<(), String> {
                 BitOrder::MostSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            let mut budget = dfdl_core::WorkBudget::new(100_000);
-            let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+            let mut parser = ParserEngine::new(&schema, &mut reader);
             assert!(parser.parse_document().is_ok(), "Packet #{} parse error", i);
         }
     }

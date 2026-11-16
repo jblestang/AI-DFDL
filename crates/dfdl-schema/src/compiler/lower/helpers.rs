@@ -140,14 +140,12 @@ pub(crate) fn parse_default_value(
 
     if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
         if let Ok(ast) = dfdl_core::expr::parse_expr(trimmed) {
-            let mut budget = dfdl_core::limits::WorkBudget::new(1000);
             let root_path = dfdl_core::types::InfosetPath::root();
             let mut ctx = dfdl_core::expr::ExprContext::with_variable_map(
                 None,
                 &root_path,
                 &[],
                 vmap,
-                &mut budget,
             );
             if let Ok(val) = dfdl_core::expr::eval_expr(&ast, &mut ctx) {
                 if let Some(coerced) = coerce_dfdl_value(&val, simple_type) {

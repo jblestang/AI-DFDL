@@ -35,8 +35,7 @@ fn test_valid_payload_generation_simple_control() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut budget = dfdl_core::WorkBudget::new(100_000);
-    let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+    let mut parser = ParserEngine::new(&schema, &mut reader);
     let parse_res = parser.parse_document();
     assert!(
         parse_res.is_ok(),
@@ -105,8 +104,7 @@ fn test_syntactic_anomalies_truncation() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut budget = dfdl_core::WorkBudget::new(100_000);
-    let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+    let mut parser = ParserEngine::new(&schema, &mut reader);
     let res = parser.parse_document();
     assert!(res.is_err(), "Truncated payload should fail parsing");
 }
@@ -393,8 +391,7 @@ fn test_generate_valid_suite() {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = dfdl_core::WorkBudget::new(100_000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let parse_res = parser.parse_document();
         assert!(
             parse_res.is_ok(),
@@ -432,8 +429,7 @@ fn test_export_valid_pcap_bytes() {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = dfdl_core::WorkBudget::new(100_000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         assert!(
             parser.parse_document().is_ok(),
             "Packet #{} extracted from valid PCAP must parse cleanly",

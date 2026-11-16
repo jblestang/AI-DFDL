@@ -364,7 +364,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             &current_path,
             &[],
             Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
-            self.budget,
         )
         .with_builder(builder)
         .with_occurs_index(self.current_occurs_index)
@@ -1377,7 +1376,6 @@ mod brace_tests {
     use crate::io::bitstream::BitReader;
     use crate::io::source::SliceByteSource;
     use crate::io::traits::{BitOrder, ByteOrder};
-    use crate::limits::WorkBudget;
     use crate::schema::builder::SchemaBuilder;
     use crate::schema::ir::{ResolvedProperties, TermKind};
 
@@ -1615,8 +1613,7 @@ mod brace_tests {
 
         let source = SliceByteSource::new(b"test");
         let mut reader = BitReader::new(source, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
 
         let info_builder = InfosetBuilder::new();
 
@@ -1640,8 +1637,7 @@ mod brace_tests {
         let test_delim = |bytes: &[u8], tokens: &[DelimToken]| -> DFDLResult<()> {
             let src = SliceByteSource::new(bytes);
             let mut r = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-            let mut b = WorkBudget::new(100);
-            let mut eng = ParserEngine::new(&schema, &mut r, &mut b);
+            let mut eng = ParserEngine::new(&schema, &mut r);
             eng.match_single_delim_tokens_with_case(tokens, false)
         };
 
@@ -1679,8 +1675,7 @@ mod brace_tests {
         let test_sub_delim = |bytes: &[u8], tokens: &[DelimToken], ignore_case: bool| -> DFDLResult<()> {
             let src = SliceByteSource::new(bytes);
             let mut r = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-            let mut b = WorkBudget::new(100);
-            let mut eng = ParserEngine::new(&schema, &mut r, &mut b);
+            let mut eng = ParserEngine::new(&schema, &mut r);
             eng.delim_encoding = "X-DFDL-BITS".into();
             eng.match_single_delim_tokens_with_case(tokens, ignore_case)
         };
@@ -1717,8 +1712,7 @@ mod brace_tests {
         let test_iso_delim = |bytes: &[u8], tokens: &[DelimToken]| -> DFDLResult<()> {
             let src = SliceByteSource::new(bytes);
             let mut r = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-            let mut b = WorkBudget::new(100);
-            let mut eng = ParserEngine::new(&schema, &mut r, &mut b);
+            let mut eng = ParserEngine::new(&schema, &mut r);
             eng.delim_encoding = "ISO-8859-1".into();
             eng.match_single_delim_tokens_with_case(tokens, false)
         };
@@ -1761,8 +1755,7 @@ mod brace_tests {
         // match_literal_delimiter empty and whitespace (lines 807-813)
         let src_empty = SliceByteSource::new(b"");
         let mut r_empty = BitReader::new(src_empty, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_empty = WorkBudget::new(100);
-        let mut eng_empty = ParserEngine::new(&schema, &mut r_empty, &mut b_empty);
+        let mut eng_empty = ParserEngine::new(&schema, &mut r_empty);
         assert!(eng_empty.match_literal_delimiter("").is_ok());
         assert!(eng_empty.match_literal_delimiter("   ").is_ok());
 
@@ -1782,8 +1775,7 @@ mod brace_tests {
         // is_in_scope_terminator_longer (lines 882-915)
         let src_long = SliceByteSource::new(b"LONGTERMINATOR");
         let mut r_long = BitReader::new(src_long, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_long = WorkBudget::new(100);
-        let mut eng_long = ParserEngine::new(&schema, &mut r_long, &mut b_long);
+        let mut eng_long = ParserEngine::new(&schema, &mut r_long);
         eng_long.in_scope_delimiters.push(crate::schema::ir::InScopeDelimiter {
             text: "LONG".into(),
             ignore_case: false,
@@ -1799,13 +1791,12 @@ mod brace_tests {
         // peek_only_separators_to_end (lines 907-925)
         let src_seps = SliceByteSource::new(b",,,");
         let mut r_seps = BitReader::new(src_seps, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_seps = WorkBudget::new(100);
-        let mut eng_seps = ParserEngine::new(&schema, &mut r_seps, &mut b_seps);
+        let mut eng_seps = ParserEngine::new(&schema, &mut r_seps);
         assert!(!eng_seps.peek_only_separators_to_end(""));
         assert!(eng_seps.peek_only_separators_to_end(","));
         let src_bad = SliceByteSource::new(b",,X");
         let mut r_bad = BitReader::new(src_bad, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_bad = ParserEngine::new(&schema, &mut r_bad, &mut b_seps);
+        let mut eng_bad = ParserEngine::new(&schema, &mut r_bad);
         assert!(!eng_bad.peek_only_separators_to_end(","));
 
         // peek_any_in_scope_delimiter (lines 887-905)
@@ -1881,20 +1872,20 @@ mod brace_tests {
         let crlf_bytes = b"\r\nREST";
         let src_crlf = SliceByteSource::new(crlf_bytes);
         let mut r_crlf = BitReader::new(src_crlf, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_crlf = ParserEngine::new(&schema, &mut r_crlf, &mut budget);
+        let mut eng_crlf = ParserEngine::new(&schema, &mut r_crlf);
         assert!(eng_crlf.match_single_delim_tokens_with_case(&[DelimToken::WSP], false).is_ok());
 
         let cr_only_bytes = b"\rX";
         let src_cr = SliceByteSource::new(cr_only_bytes);
         let mut r_cr = BitReader::new(src_cr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cr = ParserEngine::new(&schema, &mut r_cr, &mut budget);
+        let mut eng_cr = ParserEngine::new(&schema, &mut r_cr);
         assert!(eng_cr.match_single_delim_tokens_with_case(&[DelimToken::WSPStar], false).is_ok());
         assert_eq!(eng_cr.reader.read_bits(8).unwrap() as u8, b'X');
 
         let cr_plus_bytes = b"\rX";
         let src_cr_plus = SliceByteSource::new(cr_plus_bytes);
         let mut r_cr_plus = BitReader::new(src_cr_plus, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cr_plus = ParserEngine::new(&schema, &mut r_cr_plus, &mut budget);
+        let mut eng_cr_plus = ParserEngine::new(&schema, &mut r_cr_plus);
         assert!(eng_cr_plus.match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false).is_ok());
         assert_eq!(eng_cr_plus.reader.read_bits(8).unwrap() as u8, b'X');
 
@@ -1902,7 +1893,7 @@ mod brace_tests {
         let cr_nl_bytes = b"\rX";
         let src_cr_nl = SliceByteSource::new(cr_nl_bytes);
         let mut r_cr_nl = BitReader::new(src_cr_nl, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cr_nl = ParserEngine::new(&schema, &mut r_cr_nl, &mut budget);
+        let mut eng_cr_nl = ParserEngine::new(&schema, &mut r_cr_nl);
         assert!(eng_cr_nl.match_single_delim_tokens_with_case(&[DelimToken::NL], false).is_ok());
         assert_eq!(eng_cr_nl.reader.read_bits(8).unwrap() as u8, b'X');
 
@@ -1910,7 +1901,7 @@ mod brace_tests {
         let cr_wsp_bytes = b"\rX";
         let src_cr_wsp = SliceByteSource::new(cr_wsp_bytes);
         let mut r_cr_wsp = BitReader::new(src_cr_wsp, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cr_wsp = ParserEngine::new(&schema, &mut r_cr_wsp, &mut budget);
+        let mut eng_cr_wsp = ParserEngine::new(&schema, &mut r_cr_wsp);
         assert!(eng_cr_wsp.match_single_delim_tokens_with_case(&[DelimToken::WSP], false).is_ok());
         assert_eq!(eng_cr_wsp.reader.read_bits(8).unwrap() as u8, b'X');
 
@@ -1918,21 +1909,21 @@ mod brace_tests {
         let euro_bytes = "\u{20AC}".as_bytes(); // 0xE2, 0x82, 0xAC
         let src_euro = SliceByteSource::new(euro_bytes);
         let mut r_euro = BitReader::new(src_euro, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_euro = ParserEngine::new(&schema, &mut r_euro, &mut budget);
+        let mut eng_euro = ParserEngine::new(&schema, &mut r_euro);
         assert!(eng_euro.match_single_delim_tokens_with_case(&[DelimToken::CharRef(0x20AC)], false).is_ok());
 
         // Test CharRef mismatch and EOF branches for multibyte UTF-8 codepoint
         let euro_bad_bytes = b"\xE2\x82\x00";
         let src_euro_bad = SliceByteSource::new(euro_bad_bytes);
         let mut r_euro_bad = BitReader::new(src_euro_bad, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_euro_bad = ParserEngine::new(&schema, &mut r_euro_bad, &mut budget);
+        let mut eng_euro_bad = ParserEngine::new(&schema, &mut r_euro_bad);
         assert!(eng_euro_bad.match_single_delim_tokens_with_case(&[DelimToken::CharRef(0x20AC)], false).is_err());
 
         // Test CharRef with surrogate scalar value (char::from_u32 is None)
         let empty_bytes = b"";
         let src_empty = SliceByteSource::new(empty_bytes);
         let mut r_empty = BitReader::new(src_empty, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_empty = ParserEngine::new(&schema, &mut r_empty, &mut budget);
+        let mut eng_empty = ParserEngine::new(&schema, &mut r_empty);
         assert!(eng_empty.match_single_delim_tokens_with_case(&[DelimToken::CharRef(0xD800)], false).is_ok());
 
         // Test delimiter expression parser error branches for invalid entities and formatting

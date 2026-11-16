@@ -31,7 +31,6 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
             &self.current_path,
             &[],
             Some(vmap),
-            self.budget,
         )
         .with_schema(self.schema)
         .with_occurs_index(self.current_occurs_index)

@@ -27,8 +27,6 @@ pub enum DFDLErrorKind {
     Recoverable,
     /// Implementation Limit Error: resource limit, memory, or recursion budget exceeded.
     ImplementationLimit,
-    /// Work Budget Exhausted Error.
-    WorkBudgetExhausted,
     /// External Callback Error: failure returned by user resolver or trace hook.
     ExternalCallback,
     /// Internal Invariant Error: unexpected state error in engine logic.
@@ -113,16 +111,14 @@ impl DFDLError {
     }
 
     /// Returns true if the error represents a fatal, non-recoverable condition
-    /// (such as SchemaDefinition, WorkBudgetExhausted, ImplementationLimit,
-    /// or InternalInvariant) that must NOT trigger speculative backtracking
-    /// at Points of Uncertainty.
+    /// (such as SchemaDefinition, ImplementationLimit, or InternalInvariant)
+    /// that must NOT trigger speculative backtracking at Points of Uncertainty.
     #[inline]
     #[must_use]
     pub fn is_fatal(&self) -> bool {
         matches!(
             self.kind,
             DFDLErrorKind::SchemaDefinition
-                | DFDLErrorKind::WorkBudgetExhausted
                 | DFDLErrorKind::ImplementationLimit
                 | DFDLErrorKind::InternalInvariant
         )

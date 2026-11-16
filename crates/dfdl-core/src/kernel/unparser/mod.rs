@@ -22,7 +22,6 @@ use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::traits::ByteSink;
 use crate::io::VecByteSink;
-use crate::limits::WorkBudget;
 use crate::schema::ir::{CompiledSchema, NodeId, TermKind};
 use crate::util::try_push;
 
@@ -35,7 +34,6 @@ use element::validate_unparse_value;
 pub struct UnparserEngine<'a, S: ByteSink> {
     pub(crate) schema: &'a CompiledSchema,
     pub(crate) writer: &'a mut BitWriter<S>,
-    pub(crate) budget: &'a mut WorkBudget,
     pub(crate) active_variable_map: Option<crate::expr::variables::VariableMap>,
     pub(crate) doc: Option<&'a InfosetDocument>,
     pub(crate) base_path: crate::types::InfosetPath,
@@ -58,13 +56,11 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
     pub fn new(
         schema: &'a CompiledSchema,
         writer: &'a mut BitWriter<S>,
-        budget: &'a mut WorkBudget,
     ) -> Self {
         Self {
             active_variable_map: Some(schema.variable_map.fresh_copy()),
             schema,
             writer,
-            budget,
             doc: None,
             base_path: crate::types::InfosetPath::root(),
             current_path: crate::types::InfosetPath::root(),
@@ -182,8 +178,6 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
     }
 
     pub(crate) fn unparse_term_internal(&mut self, term_id: NodeId, parent_elem: &InfosetElement) -> DFDLResult<()> {
-        self.budget.consume(1)?;
-
         let term = self.schema.get_term(term_id).ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
@@ -396,7 +390,6 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                         let mut sub_unparser = UnparserEngine::new(
                             self.schema,
                             &mut sub_writer,
-                            self.budget,
                         );
                         sub_unparser.doc = self.doc;
                         sub_unparser.base_path = self.base_path.clone();
@@ -1071,7 +1064,6 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         elem: &InfosetElement,
         occurs_index: Option<usize>,
     ) -> DFDLResult<()> {
-        self.budget.consume(1)?;
         let term = self.schema.get_term(term_id).ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
@@ -1455,7 +1447,6 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                                     let mut sub_unparser = UnparserEngine::new(
                                         self.schema,
                                         &mut sub_writer,
-                                        self.budget,
                                     );
                                     sub_unparser.doc = self.doc;
                                     sub_unparser.base_path = self.base_path.clone();

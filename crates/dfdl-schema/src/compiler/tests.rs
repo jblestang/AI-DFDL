@@ -3475,8 +3475,7 @@ fn test_link16_j12_7_sequence_reproduction() {
     );
     // Set bit limit to exactly 140 bits
     reader.set_bit_limit(Some(140));
-    let mut budget = dfdl_core::WorkBudget::new(100_000);
-    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader, &mut budget);
+    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
     assert!(parse_res.is_ok(), "Expected parse to succeed but got {:?}", parse_res);
     let doc = parse_res.unwrap();
@@ -3533,8 +3532,7 @@ fn test_discriminator_in_complex_root_with_target_namespace() {
         dfdl_core::io::ByteOrder::BigEndian,
     );
     reader.set_bit_limit(Some(70));
-    let mut budget = dfdl_core::WorkBudget::new(100_000);
-    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader, &mut budget);
+    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
     assert!(parse_res.is_ok(), "Expected parse to succeed: {:?}", parse_res);
 }
@@ -3594,8 +3592,7 @@ fn test_reproduce_discriminator_parse_error() {
         dfdl_core::io::ByteOrder::BigEndian,
     );
     reader.set_bit_limit(Some(70));
-    let mut budget = dfdl_core::WorkBudget::new(100_000);
-    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader, &mut budget);
+    let mut parser = dfdl_core::ParserEngine::new(&compiled, &mut reader);
     let parse_res = parser.parse_document();
     assert!(parse_res.is_err(), "Expected parse to fail with discriminator error");
     let err = parse_res.unwrap_err();

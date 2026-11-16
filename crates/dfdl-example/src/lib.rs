@@ -21,7 +21,6 @@ use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::ParserEngine;
-use dfdl_core::limits::WorkBudget;
 use dfdl_core::schema::ir::CompiledSchema;
 use dfdl_schema::SchemaCompiler;
 
@@ -111,8 +110,7 @@ pub fn parse_asterix_record(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut budget = WorkBudget::new(100_000);
-    let mut parser = ParserEngine::new(schema, &mut reader, &mut budget);
+    let mut parser = ParserEngine::new(schema, &mut reader);
     parser.parse_document()
 }
 
@@ -189,8 +187,7 @@ pub fn parse_simple_packet(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<I
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut budget = WorkBudget::new(100_000);
-    let mut parser = ParserEngine::new(schema, &mut reader, &mut budget);
+    let mut parser = ParserEngine::new(schema, &mut reader);
     parser.parse_document()
 }
 
@@ -221,8 +218,7 @@ pub fn parse_adexp_message(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<I
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut budget = WorkBudget::new(500_000);
-    let mut parser = ParserEngine::new(schema, &mut reader, &mut budget);
+    let mut parser = ParserEngine::new(schema, &mut reader);
     parser.parse_document()
 }
 

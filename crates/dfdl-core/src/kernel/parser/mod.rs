@@ -12,7 +12,6 @@ use crate::infoset::events::{InfosetEvent, InfosetEventSink};
 use crate::infoset::{DfdlValue, InfosetBuilder, InfosetDocument};
 use crate::io::bitstream::BitReader;
 use crate::io::traits::ByteSource;
-use crate::limits::WorkBudget;
 use crate::schema::ir::{CompiledSchema, LengthKind, LengthUnits, NodeId, TermKind};
 
 pub(crate) mod binary;
@@ -70,7 +69,6 @@ pub(crate) struct PointOfUncertainty {
 pub struct ParserEngine<'a, S: ByteSource> {
     pub(crate) schema: &'a CompiledSchema,
     pub(crate) reader: &'a mut BitReader<S>,
-    pub(crate) budget: &'a mut WorkBudget,
     pub(crate) active_variable_map: Option<crate::expr::variables::VariableMap>,
     pub(crate) current_occurs_index: usize,
     pub(crate) in_scope_delimiters: Vec<crate::schema::ir::InScopeDelimiter>,
@@ -95,13 +93,11 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
     pub fn new(
         schema: &'a CompiledSchema,
         reader: &'a mut BitReader<S>,
-        budget: &'a mut WorkBudget,
     ) -> Self {
         Self {
             active_variable_map: Some(schema.variable_map.fresh_copy()),
             schema,
             reader,
-            budget,
             current_occurs_index: 1,
             in_scope_delimiters: Vec::new(),
             in_scope_terminators: Vec::new(),
@@ -333,7 +329,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     &current_path,
                     &[],
                     Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
-                    self.budget,
                 )
                 .with_builder(builder)
                 .with_occurs_index(self.current_occurs_index)
@@ -387,7 +382,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     &current_path,
                     &[],
                     Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
-                    self.budget,
                 )
                 .with_builder(builder)
                 .with_occurs_index(self.current_occurs_index)
@@ -458,8 +452,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
     }
 
     fn parse_term_inner(&mut self, id: NodeId, builder: &mut InfosetBuilder) -> DFDLResult<()> {
-        self.budget.consume(1)?;
-
         let term = self.schema.get_term(id).ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
@@ -865,10 +857,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         } else {
                             crate::types::InfosetPath::root()
                         };
-                        let (variable_map, schema, budget, reader) = (
+                        let (variable_map, schema, reader) = (
                             self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map),
                             self.schema,
-                            &mut *self.budget,
                             &mut *self.reader,
                         );
                         let reader_cell = core::cell::RefCell::new(reader);
@@ -880,7 +871,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             &current_path,
                             &[],
                             Some(variable_map),
-                            budget,
                         )
                         .with_builder(builder)
                         .with_occurs_index(self.current_occurs_index)
@@ -1218,7 +1208,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
 
     /// Executes a closure using a child [`ParserEngine`] bound to a sub-stream [`BitReader`].
     ///
-    /// Preserves parser engine execution state (schema, work budget, occurring indices,
+    /// Preserves parser engine execution state (schema, occurring indices,
     /// in-scope delimiters, and enclosing complexes) while synchronizing mutated variable state
     /// back upon completion.
     ///
@@ -1241,7 +1231,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         let mut sub_engine = ParserEngine {
             schema: self.schema,
             reader: sub_reader,
-            budget: self.budget,
             active_variable_map: self.active_variable_map.clone(),
             current_occurs_index: self.current_occurs_index,
             in_scope_delimiters: self.in_scope_delimiters.clone(),

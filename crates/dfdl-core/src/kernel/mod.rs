@@ -17,9 +17,7 @@ mod tests {
     use crate::io::bitstream::{BitReader, BitWriter};
     use crate::io::sink::VecByteSink;
     use crate::io::source::SliceByteSource;
-    use crate::io::traits::{BitOrder, ByteOrder};
-    use crate::limits::WorkBudget;
-    use crate::schema::builder::SchemaBuilder;
+    use crate::io::traits::{BitOrder, ByteOrder};    use crate::schema::builder::SchemaBuilder;
     use crate::schema::ir::{CompiledElement, CompiledType, TermKind};
     use crate::types::QName;
 
@@ -64,9 +62,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         let bytes = writer.sink().as_slice();
@@ -76,9 +73,8 @@ mod tests {
         let src = SliceByteSource::new(bytes);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut parse_budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut parse_budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let parsed_doc = parser.parse_document().unwrap();
 
         let root = parsed_doc.root.unwrap();
@@ -156,9 +152,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -171,9 +166,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -261,9 +255,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -281,9 +274,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -365,9 +357,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -407,9 +398,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -423,9 +413,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -463,9 +452,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -482,9 +470,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -527,9 +514,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let res = unparser.unparse_document(&doc);
         assert!(res.is_err());
         assert_eq!(res.unwrap_err().kind, crate::error::DFDLErrorKind::Unparse);
@@ -569,9 +555,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -588,9 +573,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), b"42    ");
@@ -629,9 +613,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -649,9 +632,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -689,9 +671,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -743,9 +724,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), b"100");
@@ -788,9 +768,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -837,9 +816,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         assert!(res.is_err());
         let err = res.unwrap_err();
@@ -898,9 +876,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         assert!(res.is_err());
         let err = res.unwrap_err();
@@ -992,9 +969,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let full_doc = parser.parse_document().unwrap();
 
         // Internal tree contains both HeaderSecret and BodyPayload
@@ -1020,9 +996,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&public_doc).unwrap();
 
         let output_bytes = writer.into_sink().into_vec();
@@ -1058,9 +1033,8 @@ mod tests {
         let src = SliceByteSource::new(short_bytes);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         assert!(res.is_err());
         let err = res.err().unwrap();
@@ -1101,8 +1075,7 @@ mod tests {
 
         let sink = VecByteSink::new();
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let res = unparser.unparse_document(&doc);
         assert!(res.is_err());
         let err_msg = alloc::format!("{}", res.unwrap_err());
@@ -1141,8 +1114,7 @@ mod tests {
         // 1. Parser fails when dynamic length exceeds 32 bits for xs:int
         let src = SliceByteSource::new(&[0xFF; 8]);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res_parse = parser.parse_document();
         assert!(res_parse.is_err());
         let err_msg = alloc::format!("{}", res_parse.unwrap_err());
@@ -1182,8 +1154,7 @@ mod tests {
         // 1. Parsing leading sign with base 16 is rejected
         let src = SliceByteSource::new(b"-0");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         assert!(res.is_err());
         assert!(alloc::format!("{}", res.unwrap_err()).contains("Non-base 10 representation cannot contain leading sign"));
@@ -1191,8 +1162,7 @@ mod tests {
         // 2. Unparsing negative number with base 16 is rejected
         let sink = VecByteSink::new();
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let val = DfdlValue::Int(-1);
         let res_unparse = unparser.unparse_text_value(&val, &props);
         assert!(res_unparse.is_err());
@@ -1269,8 +1239,7 @@ mod tests {
 
         let src = SliceByteSource::new(&[0xF3, 0x34, 0x35, 0x36]);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         assert!(res.is_err());
         let err_msg = alloc::format!("{}", res.unwrap_err());
@@ -1330,8 +1299,7 @@ mod tests {
         // 1. Only 2 elements provided with separator "a,b": fails because maxOccurs (3) required with 'never'
         let src1 = SliceByteSource::new(b"a,b");
         let mut reader1 = BitReader::new(src1, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget1 = WorkBudget::new(100);
-        let mut parser1 = ParserEngine::new(&schema, &mut reader1, &mut budget1);
+        let mut parser1 = ParserEngine::new(&schema, &mut reader1);
         let res1 = parser1.parse_document();
         assert!(res1.is_err());
         let err1 = alloc::format!("{}", res1.unwrap_err());
@@ -1341,8 +1309,7 @@ mod tests {
         // 2. All 3 elements provided "a,b,c": succeeds
         let src2 = SliceByteSource::new(b"a,b,c");
         let mut reader2 = BitReader::new(src2, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget2 = WorkBudget::new(100);
-        let mut parser2 = ParserEngine::new(&schema, &mut reader2, &mut budget2);
+        let mut parser2 = ParserEngine::new(&schema, &mut reader2);
         let res2 = parser2.parse_document();
         assert!(res2.is_ok());
     }
@@ -1376,8 +1343,7 @@ mod tests {
         let src = SliceByteSource::new(&[0xC0]);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         reader.set_bit_limit(Some(2));
-        let mut budget = WorkBudget::new(100);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         assert!(res.is_err());
         let err = alloc::format!("{}", res.unwrap_err());
@@ -1387,149 +1353,7 @@ mod tests {
         let src2 = SliceByteSource::new(&[0x80]);
         let mut reader2 = BitReader::new(src2, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         reader2.set_bit_limit(Some(1));
-        let mut budget2 = WorkBudget::new(100);
-        let mut parser2 = ParserEngine::new(&schema, &mut reader2, &mut budget2);
+        let mut parser2 = ParserEngine::new(&schema, &mut reader2);
         assert!(parser2.parse_document().is_ok());
-    }
-
-    #[test]
-    fn test_choice_budget_exhaustion_does_not_backtrack() {
-        use crate::schema::ir::CompiledChoice;
-
-        let mut builder = SchemaBuilder::new();
-        let elem_a = CompiledElement {
-            name: QName::local("BranchA"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let props_a = crate::schema::ir::ResolvedProperties {
-            representation: crate::schema::ir::Representation::Text,
-            initiator: Some(alloc::string::String::from("A:")),
-            ..Default::default()
-        };
-        let id_a = builder
-            .add_term_with_props(QName::local("BranchA"), TermKind::Element(elem_a), props_a)
-            .unwrap();
-
-        let elem_b = CompiledElement {
-            name: QName::local("BranchB"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let props_b = crate::schema::ir::ResolvedProperties {
-            representation: crate::schema::ir::Representation::Text,
-            initiator: Some(alloc::string::String::from("B:")),
-            ..Default::default()
-        };
-        let id_b = builder
-            .add_term_with_props(QName::local("BranchB"), TermKind::Element(elem_b), props_b)
-            .unwrap();
-
-        let choice_term = TermKind::Choice(CompiledChoice {
-            branches: alloc::vec![id_a, id_b],
-        });
-        let choice_id = builder
-            .add_term_with_props(QName::local("choice"), choice_term, Default::default())
-            .unwrap();
-
-        let root_elem = CompiledElement {
-            name: QName::local("ChoiceRecord"),
-            type_ir: CompiledType::Complex(choice_id),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let root_id = builder
-            .add_term_with_props(
-                QName::local("ChoiceRecord"),
-                TermKind::Element(root_elem),
-                Default::default(),
-            )
-            .unwrap();
-
-        builder.set_root(root_id);
-        let schema = builder.build().unwrap();
-
-        let data = b"A:42";
-        let src = SliceByteSource::new(data);
-        let mut reader =
-            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-
-        // Budget of 2 is exhausted when entering Branch A (root + choice consume 2)
-        let mut budget = WorkBudget::new(2);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
-        let err = parser.parse_document().unwrap_err();
-        // Crucial test: it must be WorkBudgetExhausted, NOT "Parse Error: All Choice Alternatives Failed"
-        assert_eq!(err.kind, crate::error::DFDLErrorKind::WorkBudgetExhausted);
-    }
-
-    #[test]
-    fn test_array_budget_exhaustion_does_not_truncate() {
-        let mut builder = SchemaBuilder::new();
-        let item_elem = CompiledElement {
-            name: QName::local("Item"),
-            type_ir: CompiledType::Simple(DfdlSimpleType::Int),
-            min_occurs: 0,
-            max_occurs: Some(3),
-            is_nillable: false,
-            default_value: None,
-        };
-        let item_props = crate::schema::ir::ResolvedProperties {
-            representation: crate::schema::ir::Representation::Binary,
-            length_kind: crate::schema::ir::LengthKind::Explicit,
-            length: Some(1),
-            length_units: crate::schema::ir::LengthUnits::Bytes,
-            occurs_count_kind: crate::schema::ir::OccursCountKind::Implicit,
-            ..Default::default()
-        };
-        let item_id = builder
-            .add_term_with_props(QName::local("Item"), TermKind::Element(item_elem), item_props)
-            .unwrap();
-
-        let seq_term = TermKind::Sequence(crate::schema::ir::CompiledSequence {
-            members: alloc::vec![item_id],
-        });
-        let seq_id = builder
-            .add_term_with_props(QName::local("seq"), seq_term, Default::default())
-            .unwrap();
-
-        let root_elem = CompiledElement {
-            name: QName::local("root"),
-            type_ir: CompiledType::Complex(seq_id),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let root_id = builder
-            .add_term_with_props(
-                QName::local("root"),
-                TermKind::Element(root_elem),
-                Default::default(),
-            )
-            .unwrap();
-
-        builder.set_root(root_id);
-        let schema = builder.build().unwrap();
-
-        let data = [1u8, 2u8, 3u8];
-        let src = SliceByteSource::new(&data);
-        let mut reader =
-            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-
-        // Budget of 3: root(1) + seq(1) + Item#1(1). Item#2 will exhaust budget.
-        // Even though minOccurs = 0 has been satisfied by Item#1, it must NOT swallow
-        // WorkBudgetExhausted and return a partial/truncated infoset!
-        let mut budget = WorkBudget::new(3);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
-        let err = parser.parse_document().unwrap_err();
-        assert_eq!(err.kind, crate::error::DFDLErrorKind::WorkBudgetExhausted);
     }
 }

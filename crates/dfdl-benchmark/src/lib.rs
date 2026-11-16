@@ -20,7 +20,6 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-use dfdl_core::limits::WorkBudget;
 use dfdl_core::schema::ir::CompiledSchema;
 use dfdl_core::types::QName;
 use dfdl_schema::SchemaCompiler;
@@ -118,8 +117,7 @@ pub fn parse_faketdl(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<Infoset
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut budget = WorkBudget::new(100_000);
-    let mut parser = ParserEngine::new(schema, &mut reader, &mut budget);
+    let mut parser = ParserEngine::new(schema, &mut reader);
     parser.parse_document()
 }
 
@@ -134,8 +132,7 @@ pub fn unparse_faketdl(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLRe
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut budget = WorkBudget::new(100_000);
-    let mut unparser = UnparserEngine::new(schema, &mut writer, &mut budget);
+    let mut unparser = UnparserEngine::new(schema, &mut writer);
     unparser.unparse_document(doc)?;
     let bytes = writer.into_sink().into_vec();
     Ok(bytes)

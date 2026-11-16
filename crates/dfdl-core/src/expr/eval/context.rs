@@ -6,13 +6,12 @@ use alloc::string::String;
 use crate::error::DFDLResult;
 use crate::infoset::tree::{InfosetDocument, InfosetElement};
 use crate::infoset::value::DfdlValue;
-use crate::limits::WorkBudget;
 use crate::types::InfosetPath;
 
 /// Maximum evaluation recursion depth to prevent stack overflow.
 pub const MAX_EVAL_DEPTH: usize = 64;
 
-/// Evaluation context containing variables, target document, and work budget limits.
+/// Evaluation context containing variables and target document.
 pub struct ExprContext<'a> {
     /// Optional reference to active Infoset document.
     pub doc: Option<&'a InfosetDocument>,
@@ -26,8 +25,6 @@ pub struct ExprContext<'a> {
     pub variable_map: Option<&'a crate::expr::variables::VariableMap>,
     /// Optional compiled schema for property lookups.
     pub schema: Option<&'a crate::schema::ir::CompiledSchema>,
-    /// Remaining work budget.
-    pub budget: &'a mut WorkBudget,
     /// Current recursion depth.
     pub depth: usize,
     /// Current 1-based array iteration index (DFDL §23.1 dfdl:occursIndex()).
@@ -52,7 +49,6 @@ impl<'a> ExprContext<'a> {
         doc: Option<&'a InfosetDocument>,
         current_path: &'a InfosetPath,
         variables: &'a [(&'a str, DfdlValue)],
-        budget: &'a mut WorkBudget,
     ) -> Self {
         Self {
             doc,
@@ -61,7 +57,6 @@ impl<'a> ExprContext<'a> {
             variables,
             variable_map: None,
             schema: None,
-            budget,
             depth: 0,
             occurs_index: 1,
             is_parsing: true,
@@ -79,7 +74,6 @@ impl<'a> ExprContext<'a> {
         current_path: &'a InfosetPath,
         variables: &'a [(&'a str, DfdlValue)],
         variable_map: Option<&'a crate::expr::variables::VariableMap>,
-        budget: &'a mut WorkBudget,
     ) -> Self {
         Self {
             doc,
@@ -88,7 +82,6 @@ impl<'a> ExprContext<'a> {
             variables,
             variable_map,
             schema: None,
-            budget,
             depth: 0,
             occurs_index: 1,
             is_parsing: true,

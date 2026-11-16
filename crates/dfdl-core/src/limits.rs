@@ -1,9 +1,7 @@
-//! Resource limits and execution budgets for DFDL parsing, unparsing, and schema compilation.
+//! Resource limits for DFDL parsing, unparsing, and schema compilation.
 //!
 //! To enforce panic-freedom and prevent infinite recursion or unbounded memory growth,
 //! all engine operations evaluate operations against configured [`ResourceLimits`].
-
-use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Execution and memory limits for the DFDL engine.
 ///
@@ -68,46 +66,7 @@ impl ResourceLimits {
     }
 }
 
-/// Dynamic work budget counter to prevent CPU resource exhaustion or infinite loops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WorkBudget {
-    remaining_work: usize,
-}
-
-impl WorkBudget {
-    /// Creates a new work budget initialized to `limit`.
-    #[inline]
-    #[must_use]
-    pub const fn new(limit: usize) -> Self {
-        Self {
-            remaining_work: limit,
-        }
-    }
-
-    /// Consumes `cost` work units from the budget, returning an error if depleted.
-    pub fn consume(&mut self, cost: usize) -> DFDLResult<()> {
-        match self.remaining_work.checked_sub(cost) {
-            Some(rem) => {
-                self.remaining_work = rem;
-                Ok(())
-            }
-            None => Err(DFDLError::new_static(
-                DFDLErrorKind::WorkBudgetExhausted,
-                "Work budget exceeded during execution",
-            )),
-        }
-    }
-
-    /// Returns the remaining work units.
-    #[inline]
-    #[must_use]
-    pub const fn remaining(&self) -> usize {
-        self.remaining_work
-    }
-}
-
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -120,16 +79,5 @@ mod tests {
         assert!(!limits.check_nesting(257));
         assert!(limits.check_array_occurrences(65_536));
         assert!(!limits.check_array_occurrences(65_537));
-    }
-
-    #[test]
-    fn test_work_budget_consumption() {
-        let mut budget = WorkBudget::new(100);
-        assert_eq!(budget.remaining(), 100);
-        budget.consume(40).unwrap();
-        assert_eq!(budget.remaining(), 60);
-        budget.consume(60).unwrap();
-        assert_eq!(budget.remaining(), 0);
-        assert!(budget.consume(1).is_err());
     }
 }

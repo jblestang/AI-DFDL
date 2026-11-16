@@ -15,9 +15,7 @@ use dfdl_core::io::bitstream::{BitReader, BitWriter};
 use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-use dfdl_core::limits::WorkBudget;
-use dfdl_core::types::QName;
+use dfdl_core::kernel::{ParserEngine, UnparserEngine};use dfdl_core::types::QName;
 use dfdl_schema::SchemaCompiler;
 use dfdl_xml::{XmlEvent, XmlReader};
 
@@ -1920,9 +1918,8 @@ impl TdmlRunner {
                         ByteOrder::BigEndian,
                     );
                     reader.set_bit_limit(Some(total_bits));
-                    let mut budget = WorkBudget::new(100_000.max(doc_bytes.len().saturating_mul(20)).min(1_500_000));
 
-                    let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+                    let mut parser = ParserEngine::new(&schema, &mut reader);
                     let ext_bindings: &[(String, String)] = tc
                         .config
                         .as_deref()
@@ -2099,10 +2096,9 @@ impl TdmlRunner {
                                     BitOrder::MostSignificantBitFirst,
                                     ByteOrder::BigEndian,
                                 );
-                                let mut budget = WorkBudget::new(100_000);
 
                                 let mut unparser =
-                                    UnparserEngine::new(&schema, &mut writer, &mut budget);
+                                    UnparserEngine::new(&schema, &mut writer);
                                 let ext_bindings: &[(String, String)] = tc
                                     .config
                                     .as_deref()
@@ -2142,11 +2138,9 @@ impl TdmlRunner {
                                                     BitOrder::MostSignificantBitFirst,
                                                     ByteOrder::BigEndian,
                                                 );
-                                                let mut rt_budget = WorkBudget::new(100_000);
                                                 let mut rt_parser = ParserEngine::new(
                                                     &schema,
                                                     &mut rt_reader,
-                                                    &mut rt_budget,
                                                 );
                                                 for (var_name, var_val) in ext_bindings {
                                                     let _ = rt_parser
@@ -2898,8 +2892,7 @@ mod tests {
             ByteOrder::BigEndian,
         );
         reader.set_bit_limit(Some(n * 8));
-        let mut budget = WorkBudget::new(10_000);
-        ParserEngine::new(&schema, &mut reader, &mut budget).parse_document()
+        ParserEngine::new(&schema, &mut reader).parse_document()
     }
 
     /// The tunable errors only when more occurrences remain beyond the bound.
@@ -2975,8 +2968,7 @@ mod tests {
             ByteOrder::BigEndian,
         );
         reader.set_bit_limit(Some(bytes.len() * 8));
-        let mut budget = WorkBudget::new(10_000);
-        ParserEngine::new(&schema, &mut reader, &mut budget).parse_document()
+        ParserEngine::new(&schema, &mut reader).parse_document()
     }
 
     /// With several matching initiator alternatives the longest is consumed (DFDL §12.3.2).
@@ -3022,8 +3014,7 @@ mod tests {
             ByteOrder::BigEndian,
         );
         reader.set_bit_limit(Some(40));
-        let mut budget = WorkBudget::new(10_000);
-        let r = ParserEngine::new(&schema, &mut reader, &mut budget).parse_document();
+        let r = ParserEngine::new(&schema, &mut reader).parse_document();
         let doc = r.unwrap();
         let count = doc.root.as_ref().map_or(0, |e| e.children.len());
         assert_eq!(count, 3);

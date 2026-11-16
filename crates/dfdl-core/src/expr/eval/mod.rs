@@ -1,7 +1,7 @@
 //! Expression Evaluation Engine for DFDL expressions.
 //!
 //! Evaluates compiled [`ExprAst`] against an [`InfosetDocument`] context.
-//! Enforces bounded stack depth and consumes [`WorkBudget`]. Panic-free.
+//! Enforces bounded stack depth. Panic-free.
 
 pub mod context;
 pub mod functions;
@@ -32,8 +32,6 @@ use operators::{eval_binary, eval_unary};
 
 /// Evaluates a compiled [`ExprAst`] within an [`ExprContext`].
 pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> {
-    ctx.budget.consume(1)?;
-
     if ctx.depth >= MAX_EVAL_DEPTH {
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
@@ -472,13 +470,11 @@ fn eval_prop_str_with_ctx(
         let expr_content = &trimmed[1..trimmed.len().saturating_sub(1)];
         if let Some(c) = ctx {
             if let Ok(ast) = crate::expr::parse_expr(expr_content) {
-                let mut local_budget = crate::limits::WorkBudget::new(100_000);
                 let mut sub_ctx = crate::expr::ExprContext::with_variable_map(
                     c.doc,
                     current_path,
                     &[],
                     c.variable_map,
-                    &mut local_budget,
                 );
                 if let Some(sch) = c.schema {
                     sub_ctx = sub_ctx.with_schema(sch);

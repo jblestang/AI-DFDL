@@ -22,7 +22,7 @@ pub mod util;
 
 pub use error::{DFDLError, DFDLErrorKind, DFDLResult, ErrorMessage};
 pub use kernel::{ParserEngine, UnparserEngine};
-pub use limits::{ResourceLimits, WorkBudget};
+pub use limits::ResourceLimits;
 pub use spec::{ConformanceLevel, FeatureProfile, SpecBaseline, DFDL_1_0_BASELINE};
 pub use types::{BitOffset, ByteOffset, InfosetPath, Namespace, QName, QNameInner, SourceLocation, SymbolId};
 pub use util::{

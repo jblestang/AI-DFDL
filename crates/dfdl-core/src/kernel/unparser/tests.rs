@@ -15,7 +15,6 @@ use crate::infoset::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::sink::VecByteSink;
 use crate::io::traits::{BitOrder, ByteOrder};
-use crate::limits::WorkBudget;
 use crate::schema::builder::SchemaBuilder;
 use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind};
 
@@ -35,7 +34,6 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
             crate::io::traits::BitOrder::MostSignificantBitFirst,
             crate::io::traits::ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(1000);
         let mut builder = SchemaBuilder::new();
         let elem = crate::schema::ir::CompiledElement {
             name: crate::types::QName::local("root"),
@@ -55,7 +53,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         builder.set_root(root_id);
         let schema = builder.build().unwrap();
         {
-            let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+            let mut unparser = UnparserEngine::new(&schema, &mut writer);
             let props = ResolvedProperties {
                 representation: Representation::Binary,
                 binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
@@ -102,7 +100,6 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
             crate::io::traits::BitOrder::MostSignificantBitFirst,
             crate::io::traits::ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(1000);
         let mut builder = SchemaBuilder::new();
         let elem = crate::schema::ir::CompiledElement {
             name: crate::types::QName::local("root"),
@@ -123,7 +120,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
             .unwrap();
         builder.set_root(root_id);
         let schema = builder.build().unwrap();
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let props = ResolvedProperties {
             representation: Representation::Text,
             length_kind: LengthKind::Explicit,
@@ -146,7 +143,6 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
     ) -> Result<Vec<u8>, String> {
         let sink = VecByteSink::new();
         let mut writer = BitWriter::new(sink, order, crate::io::traits::ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
         let mut builder = SchemaBuilder::new();
         let elem = crate::schema::ir::CompiledElement {
             name: crate::types::QName::local("root"),
@@ -168,7 +164,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         builder.set_root(root_id);
         let schema = builder.build().unwrap();
         {
-            let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+            let mut unparser = UnparserEngine::new(&schema, &mut writer);
             unparser
                 .unparse_text_value(val, props)
                 .map_err(|e| String::from(e.message.as_str()))?;
@@ -261,7 +257,6 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
             crate::io::traits::BitOrder::MostSignificantBitFirst,
             crate::io::traits::ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(1000);
         let mut builder = SchemaBuilder::new();
         let elem = crate::schema::ir::CompiledElement {
             name: crate::types::QName::local("root"),
@@ -284,7 +279,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema = builder.build().unwrap();
 
         // 1. Element with nil_attribute: Some(true) on non-nillable element
-        let mut unparser1 = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser1 = UnparserEngine::new(&schema, &mut writer);
         let doc1 = crate::infoset::InfosetDocument::with_root(
             crate::infoset::tree::InfosetElement::simple(
                 crate::types::QName::local("root"),
@@ -299,7 +294,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
             .contains("defines nil property but is not nillable"));
 
         // 2. Element with nil_attribute: Some(false) on non-nillable element
-        let mut unparser2 = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser2 = UnparserEngine::new(&schema, &mut writer);
         let doc2 = crate::infoset::InfosetDocument::with_root(
             crate::infoset::tree::InfosetElement::simple(
                 crate::types::QName::local("root"),
@@ -318,7 +313,6 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
 
     #[test]
     fn test_unparse_unexpected_child_and_simple_element_with_children() {
-        let mut budget = WorkBudget::new(1000);
 
         // 1. Simple element with child elements
         let sink1 = VecByteSink::new();
@@ -348,7 +342,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         builder.set_root(root_id);
         let schema1 = builder.build().unwrap();
 
-        let mut unparser1 = UnparserEngine::new(&schema1, &mut writer1, &mut budget);
+        let mut unparser1 = UnparserEngine::new(&schema1, &mut writer1);
         let mut bad_simple_elem = crate::infoset::tree::InfosetElement::complex(
             crate::types::QName::local("simple_root"),
         );
@@ -437,7 +431,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         builder2.set_root(choice_root_id);
         let schema2 = builder2.build().unwrap();
 
-        let mut unparser2 = UnparserEngine::new(&schema2, &mut writer2, &mut budget);
+        let mut unparser2 = UnparserEngine::new(&schema2, &mut writer2);
         let mut bad_choice_elem = crate::infoset::tree::InfosetElement::complex(
             crate::types::QName::local("root_choice"),
         );
@@ -502,8 +496,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
             .unwrap();
         builder.set_root(root_id);
         let schema = builder.build().unwrap();
-        let mut budget = WorkBudget::new(10_000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser
             .unparse_simple_value(&DfdlValue::String(String::from("12345678")), &props)
             .unwrap();
@@ -512,7 +505,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
 
         // Padding with Right justification
         let mut writer_pad = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser_pad = UnparserEngine::new(&schema, &mut writer_pad, &mut budget);
+        let mut unparser_pad = UnparserEngine::new(&schema, &mut writer_pad);
         unparser_pad
             .unparse_simple_value(&DfdlValue::String(String::from("12")), &props)
             .unwrap();
@@ -522,7 +515,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         // Center justification: truncation is prohibited by DFDL §13.7.1.3
         props.text_string_justification = crate::schema::ir::TextJustification::Center;
         let mut writer_ctr = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser_ctr = UnparserEngine::new(&schema, &mut writer_ctr, &mut budget);
+        let mut unparser_ctr = UnparserEngine::new(&schema, &mut writer_ctr);
         let err = unparser_ctr
             .unparse_simple_value(&DfdlValue::String(String::from("1234567")), &props)
             .unwrap_err();
@@ -565,8 +558,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let mut props_right = base_props.clone();
         props_right.text_number_justification = crate::schema::ir::TextJustification::Right;
         let mut writer_r = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser_r = UnparserEngine::new(&schema, &mut writer_r, &mut budget);
+        let mut unparser_r = UnparserEngine::new(&schema, &mut writer_r);
         unparser_r.unparse_simple_value(&DfdlValue::Int(20), &props_right).unwrap();
         writer_r.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_r.into_sink().as_slice()).unwrap(), "xx20");
@@ -575,8 +567,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let mut props_left = base_props.clone();
         props_left.text_number_justification = crate::schema::ir::TextJustification::Left;
         let mut writer_l = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser_l = UnparserEngine::new(&schema, &mut writer_l, &mut budget);
+        let mut unparser_l = UnparserEngine::new(&schema, &mut writer_l);
         unparser_l.unparse_simple_value(&DfdlValue::Int(20), &props_left).unwrap();
         writer_l.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_l.into_sink().as_slice()).unwrap(), "20xx");
@@ -585,8 +576,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let mut props_ctr = base_props;
         props_ctr.text_number_justification = crate::schema::ir::TextJustification::Center;
         let mut writer_c = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser_c = UnparserEngine::new(&schema, &mut writer_c, &mut budget);
+        let mut unparser_c = UnparserEngine::new(&schema, &mut writer_c);
         unparser_c.unparse_simple_value(&DfdlValue::Int(20), &props_ctr).unwrap();
         writer_c.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_c.into_sink().as_slice()).unwrap(), "x20x");
@@ -740,8 +730,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema = builder.build().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(10_000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
 
         // Document has unqualified root {}root instead of {http://example.com}root
         let unqual_elem = crate::infoset::tree::InfosetElement::simple(
@@ -778,8 +767,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
 
         // 1. Unsigned binary decimal with 0 bits length -> error
         let mut writer1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget1 = WorkBudget::new(1000);
-        let mut unparser1 = UnparserEngine::new(&schema, &mut writer1, &mut budget1);
+        let mut unparser1 = UnparserEngine::new(&schema, &mut writer1);
         let props_u = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
@@ -795,8 +783,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let mut schema_disallow = schema.clone();
         schema_disallow.disallow_signed_integer_length_1bit = true;
         let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget2 = WorkBudget::new(1000);
-        let mut unparser2 = UnparserEngine::new(&schema_disallow, &mut writer2, &mut budget2);
+        let mut unparser2 = UnparserEngine::new(&schema_disallow, &mut writer2);
         let props_s = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
@@ -810,8 +797,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
 
         // 3. Binary decimal unparsing with virtual decimal point
         let mut writer3 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget3 = WorkBudget::new(1000);
-        let mut unparser3 = UnparserEngine::new(&schema, &mut writer3, &mut budget3);
+        let mut unparser3 = UnparserEngine::new(&schema, &mut writer3);
         let props_scale = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
@@ -897,8 +883,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let doc = InfosetDocument::with_root(root_infoset);
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
 
         let err = unparser.unparse_document(&doc).unwrap_err();
         let err_msg = err.message.as_str();
@@ -926,8 +911,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         builder.set_root(root_id);
         let schema = builder.build().unwrap();
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.active_delimiters.push(alloc::string::String::from(","));
 
         // EscapeCharacter scheme with '/' as escape char and '//' escaping itself
@@ -987,8 +971,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema = builder.build().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::LeastSignificantBitFirst, ByteOrder::LittleEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
 
         // 1.25f32 has IEEE 754 bits 0x3fa00000. LittleEndian byte representation is [0x00, 0x00, 0xa0, 0x3f].
         let elem_info = InfosetElement::simple(crate::types::QName::local("f"), ElementState::Value(DfdlValue::Float(1.25)));
@@ -1054,8 +1037,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema = builder.build().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
 
         // Infoset has ONLY ONE child <a> with value 10 (the regular element)
         let mut root_info = InfosetElement::complex(crate::types::QName::local("root"));
@@ -1105,8 +1087,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema = CompiledSchema::default();
         let sink = VecByteSink::new();
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut engine = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut engine = UnparserEngine::new(&schema, &mut writer);
 
         let props = ResolvedProperties {
             separator: Some(alloc::string::ToString::to_string(",")),
@@ -1190,8 +1171,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema = builder.build().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
 
         // BCD negative int value returns an unparse error
         let neg_info = InfosetElement::simple(crate::types::QName::local("val"), ElementState::Value(DfdlValue::Int(-42)));
@@ -1221,8 +1201,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema2 = builder2.build().unwrap();
 
         let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget2 = WorkBudget::new(1000);
-        let mut unparser2 = UnparserEngine::new(&schema2, &mut writer2, &mut budget2);
+        let mut unparser2 = UnparserEngine::new(&schema2, &mut writer2);
 
         // IBM4690 non-numeric value returns an unparse error
         let non_num_info = InfosetElement::simple(crate::types::QName::local("ibm"), ElementState::Value(DfdlValue::Boolean(true)));
@@ -1254,8 +1233,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema = builder.build().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
 
         // Odd length hex string
         let odd_info = InfosetElement::simple(
@@ -1293,8 +1271,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema = builder.build().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
 
         // Empty document with no root element
         let empty_doc = InfosetDocument { root: None, total_nodes: 0 };
@@ -1343,8 +1320,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let mut writer_bo = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         // Write unaligned 3 bits
         writer_bo.write_bits(0b101, 3).unwrap();
-        let mut budget_bo = WorkBudget::new(1000);
-        let mut unparser_bo = UnparserEngine::new(&schema_bo, &mut writer_bo, &mut budget_bo);
+        let mut unparser_bo = UnparserEngine::new(&schema_bo, &mut writer_bo);
         let elem_info = InfosetElement::simple(crate::types::QName::local("root_bo"), ElementState::Value(DfdlValue::Byte(1)));
         let doc_bo = InfosetDocument::with_root(elem_info);
         let res_bo = unparser_bo.unparse_document(&doc_bo);
@@ -1382,15 +1358,13 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let doc_too_few = InfosetDocument::with_root(elem_too_few.clone());
 
         let mut writer1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget1 = WorkBudget::new(1000);
-        let mut unparser1 = UnparserEngine::new(&schema_occ, &mut writer1, &mut budget1);
+        let mut unparser1 = UnparserEngine::new(&schema_occ, &mut writer1);
         let err_too_few = unparser1.unparse_document(&doc_too_few).unwrap_err();
         assert!(err_too_few.message.as_str().contains("at least 2 required"));
 
         // Direct unparse_term for element occurrence lower bound
         let mut writer_direct1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget_direct1 = WorkBudget::new(1000);
-        let mut unparser_direct1 = UnparserEngine::new(&schema_occ, &mut writer_direct1, &mut budget_direct1);
+        let mut unparser_direct1 = UnparserEngine::new(&schema_occ, &mut writer_direct1);
         let err_direct1 = unparser_direct1.unparse_term(child_id, &elem_too_few).unwrap_err();
         assert!(err_direct1.message.as_str().contains("Expected at least 2 occurrence(s)"));
 
@@ -1402,15 +1376,13 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let doc_too_many = InfosetDocument::with_root(elem_too_many.clone());
 
         let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget2 = WorkBudget::new(1000);
-        let mut unparser2 = UnparserEngine::new(&schema_occ, &mut writer2, &mut budget2);
+        let mut unparser2 = UnparserEngine::new(&schema_occ, &mut writer2);
         let err_too_many = unparser2.unparse_document(&doc_too_many).unwrap_err();
         assert!(err_too_many.message.as_str().contains("exceeding maxOccurs 3"));
 
         // Direct unparse_term for element occurrence upper bound
         let mut writer_direct2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget_direct2 = WorkBudget::new(1000);
-        let mut unparser_direct2 = UnparserEngine::new(&schema_occ, &mut writer_direct2, &mut budget_direct2);
+        let mut unparser_direct2 = UnparserEngine::new(&schema_occ, &mut writer_direct2);
         let err_direct2 = unparser_direct2.unparse_term(child_id, &elem_too_many).unwrap_err();
         assert!(err_direct2.message.as_str().contains("exceeding maxOccurs 3"));
 
@@ -1427,8 +1399,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema_skip = builder_skip.build().unwrap();
 
         let mut writer_skip = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget_skip = WorkBudget::new(1000);
-        let mut unparser_skip = UnparserEngine::new(&schema_skip, &mut writer_skip, &mut budget_skip);
+        let mut unparser_skip = UnparserEngine::new(&schema_skip, &mut writer_skip);
         let elem_dummy = InfosetElement::complex(crate::types::QName::local("s"));
         assert!(unparser_skip.unparse_term(skip_seq_id, &elem_dummy).is_ok());
 
@@ -1447,8 +1418,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
 
         let mut writer_bo_seq = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         writer_bo_seq.write_bits(0b11, 2).unwrap(); // non-byte boundary
-        let mut budget_bo_seq = WorkBudget::new(1000);
-        let mut unparser_bo_seq = UnparserEngine::new(&schema_bo_seq, &mut writer_bo_seq, &mut budget_bo_seq);
+        let mut unparser_bo_seq = UnparserEngine::new(&schema_bo_seq, &mut writer_bo_seq);
         let err_bo_seq = unparser_bo_seq.unparse_term(bo_seq_id, &elem_dummy).unwrap_err();
         assert!(err_bo_seq.message.as_str().contains("Can only change bitOrder on a byte boundary"));
 
@@ -1456,8 +1426,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let mut schema_missing_root = schema_skip.clone();
         schema_missing_root.root_element_id = NodeId(999999);
         let mut writer_miss = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget_miss = WorkBudget::new(1000);
-        let mut unparser_miss = UnparserEngine::new(&schema_missing_root, &mut writer_miss, &mut budget_miss);
+        let mut unparser_miss = UnparserEngine::new(&schema_missing_root, &mut writer_miss);
         let doc_dummy = InfosetDocument::with_root(elem_dummy.clone());
         let err_miss = unparser_miss.unparse_document(&doc_dummy).unwrap_err();
         assert!(err_miss.message.as_str().contains("Term NodeId missing from compiled schema graph"));
@@ -1479,8 +1448,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema_skip_bits = builder_skip_bits.build().unwrap();
 
         let mut writer_sb = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget_sb = WorkBudget::new(1000);
-        let mut unparser_sb = UnparserEngine::new(&schema_skip_bits, &mut writer_sb, &mut budget_sb);
+        let mut unparser_sb = UnparserEngine::new(&schema_skip_bits, &mut writer_sb);
         assert!(unparser_sb.unparse_term(skip_bits_id, &elem_dummy).is_ok());
         assert_eq!(writer_sb.position().0, 3);
 
@@ -1509,8 +1477,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema_swap = builder_swap.build().unwrap();
 
         let mut writer_swap = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget_swap = WorkBudget::new(1000);
-        let mut unparser_swap = UnparserEngine::new(&schema_swap, &mut writer_swap, &mut budget_swap);
+        let mut unparser_swap = UnparserEngine::new(&schema_swap, &mut writer_swap);
         unparser_swap.variable_map_mut().define_variable(
             crate::types::QName::local("requireLengthInWholeWords"),
             crate::infoset::value::DfdlSimpleType::String,
@@ -1542,8 +1509,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
 
         // PE bomb
         let mut w1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b1 = WorkBudget::new(1000);
-        let mut u1 = UnparserEngine::new(&schema_bomb, &mut w1, &mut b1);
+        let mut u1 = UnparserEngine::new(&schema_bomb, &mut w1);
         u1.variable_map_mut().define_variable(
             crate::types::QName::local("bombWhere"),
             DfdlSimpleType::String,
@@ -1560,8 +1526,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
 
         // RSDE bomb
         let mut w2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b2 = WorkBudget::new(1000);
-        let mut u2 = UnparserEngine::new(&schema_bomb, &mut w2, &mut b2);
+        let mut u2 = UnparserEngine::new(&schema_bomb, &mut w2);
         u2.variable_map_mut().define_variable(
             crate::types::QName::local("bombWhere"),
             DfdlSimpleType::String,
@@ -1587,8 +1552,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema_bm = b_bm.build().unwrap();
 
         let mut w_bm = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_bm_work = WorkBudget::new(1000);
-        let mut u_bm = UnparserEngine::new(&schema_bm, &mut w_bm, &mut b_bm_work);
+        let mut u_bm = UnparserEngine::new(&schema_bm, &mut w_bm);
         u_bm.variable_map_mut().define_variable(
             crate::types::QName::local("boundaryMark"),
             DfdlSimpleType::String,
@@ -1610,8 +1574,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema_gz = b_gz.build().unwrap();
 
         let mut w_gz = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_gz_work = WorkBudget::new(1000);
-        let mut u_gz = UnparserEngine::new(&schema_gz, &mut w_gz, &mut b_gz_work);
+        let mut u_gz = UnparserEngine::new(&schema_gz, &mut w_gz);
         u_gz.variable_map_mut().define_variable(
             crate::types::QName::local("compressionLevel"),
             DfdlSimpleType::Int,
@@ -1630,8 +1593,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema_b64 = b_b64.build().unwrap();
 
         let mut w_b64 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_b64_work = WorkBudget::new(1000);
-        let mut u_b64 = UnparserEngine::new(&schema_b64, &mut w_b64, &mut b_b64_work);
+        let mut u_b64 = UnparserEngine::new(&schema_b64, &mut w_b64);
         assert!(u_b64.unparse_term(b64_id, &elem_c).is_ok());
 
         // 4. stlBombOutLayer PE and RSDE errors during unparsing (lines 360-390)
@@ -1646,8 +1608,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let schema_bomb = b_bomb.build().unwrap();
 
         let mut w_b1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_b1_work = WorkBudget::new(1000);
-        let mut u_b1 = UnparserEngine::new(&schema_bomb, &mut w_b1, &mut b_b1_work);
+        let mut u_b1 = UnparserEngine::new(&schema_bomb, &mut w_b1);
         u_b1.variable_map_mut().define_variable(
             crate::types::QName::local("bombWhere"),
             DfdlSimpleType::String,
@@ -1662,8 +1623,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         assert!(err_b1.message.as_str().contains("Unparse Error: Bombed out at write"));
 
         let mut w_b2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_b2_work = WorkBudget::new(1000);
-        let mut u_b2 = UnparserEngine::new(&schema_bomb, &mut w_b2, &mut b_b2_work);
+        let mut u_b2 = UnparserEngine::new(&schema_bomb, &mut w_b2);
         u_b2.variable_map_mut().define_variable(
             crate::types::QName::local("bombWhere"),
             DfdlSimpleType::String,
@@ -1712,8 +1672,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         doc_tbs.root = Some(root_elem_tbs.clone());
 
         let mut w_tbs = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_tbs_work = WorkBudget::new(1000);
-        let mut u_tbs = UnparserEngine::new(&schema_tbs, &mut w_tbs, &mut b_tbs_work);
+        let mut u_tbs = UnparserEngine::new(&schema_tbs, &mut w_tbs);
         u_tbs.doc = Some(&doc_tbs);
         u_tbs.variable_map_mut().define_variable(
             crate::types::QName::local("requireLengthInWholeWords"),
@@ -1797,12 +1756,11 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let root_id = builder.add_term_with_props(crate::types::QName::local("root"), TermKind::Element(elem), ResolvedProperties::default()).unwrap();
         builder.set_root(root_id);
         let schema = builder.build().unwrap();
-        let mut budget = WorkBudget::new(100);
 
         // Hex string unparsing
         let mut w_hex = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_hex = UnparserEngine::new(&schema, &mut w_hex, &mut budget);
+            let mut u_hex = UnparserEngine::new(&schema, &mut w_hex);
             let mut hex_props = default_props.clone();
             hex_props.representation = Representation::Binary;
             u_hex.unparse_binary_value(&DfdlValue::String("ABCD".into()), &hex_props).unwrap();
@@ -1812,7 +1770,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         // Integer string binary unparsing
         let mut w_int = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_int = UnparserEngine::new(&schema, &mut w_int, &mut budget);
+            let mut u_int = UnparserEngine::new(&schema, &mut w_int);
             let mut int_props = default_props.clone();
             int_props.representation = Representation::Binary;
             int_props.length = Some(32);
@@ -1824,7 +1782,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         // Raw string binary unparsing
         let mut w_raw = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_raw = UnparserEngine::new(&schema, &mut w_raw, &mut budget);
+            let mut u_raw = UnparserEngine::new(&schema, &mut w_raw);
             let mut raw_props = default_props.clone();
             raw_props.representation = Representation::Binary;
             u_raw.unparse_binary_value(&DfdlValue::String("xyz".into()), &raw_props).unwrap();
@@ -1843,7 +1801,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         };
         let mut w_pr = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_pr = UnparserEngine::new(&schema, &mut w_pr, &mut budget);
+            let mut u_pr = UnparserEngine::new(&schema, &mut w_pr);
             u_pr.unparse_text_value(&DfdlValue::String("hi".into()), &props_pad_r).unwrap();
         }
         assert_eq!(w_pr.into_sink().into_vec(), b"###hi");
@@ -1852,7 +1810,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         props_pad_c.text_string_justification = crate::schema::ir::TextJustification::Center;
         let mut w_pc = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_pc = UnparserEngine::new(&schema, &mut w_pc, &mut budget);
+            let mut u_pc = UnparserEngine::new(&schema, &mut w_pc);
             u_pc.unparse_text_value(&DfdlValue::String("hi".into()), &props_pad_c).unwrap();
         }
         assert_eq!(w_pc.into_sink().into_vec(), b"##hi#");
@@ -1862,7 +1820,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         props_pad_l.text_trim_kind = crate::schema::ir::TextTrimKind::Head;
         let mut w_pl = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_pl = UnparserEngine::new(&schema, &mut w_pl, &mut budget);
+            let mut u_pl = UnparserEngine::new(&schema, &mut w_pl);
             u_pl.unparse_text_value(&DfdlValue::String("hi".into()), &props_pad_l).unwrap();
         }
         assert_eq!(w_pl.into_sink().into_vec(), b"###hi");
@@ -1943,8 +1901,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let doc1 = crate::infoset::InfosetDocument::with_root(root_val);
 
         let mut writer1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(10_000);
-        let mut unparser1 = UnparserEngine::new(&schema, &mut writer1, &mut budget);
+        let mut unparser1 = UnparserEngine::new(&schema, &mut writer1);
         unparser1.unparse_document(&doc1).unwrap();
         writer1.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer1.into_sink().as_slice()).unwrap(), "[hello,42,world]");
@@ -1957,7 +1914,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let doc2 = crate::infoset::InfosetDocument::with_root(root_val2);
 
         let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser2 = UnparserEngine::new(&schema, &mut writer2, &mut budget);
+        let mut unparser2 = UnparserEngine::new(&schema, &mut writer2);
         unparser2.unparse_document(&doc2).unwrap();
         writer2.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer2.into_sink().as_slice()).unwrap(), "[hello]");
@@ -2008,8 +1965,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let doc1 = crate::infoset::InfosetDocument::with_root(root_elem);
 
         let mut writer1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(10_000);
-        let mut unparser1 = UnparserEngine::new(&schema1, &mut writer1, &mut budget);
+        let mut unparser1 = UnparserEngine::new(&schema1, &mut writer1);
         unparser1.unparse_document(&doc1).unwrap();
         writer1.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer1.into_sink().as_slice()).unwrap(), "BADC");
@@ -2040,7 +1996,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let doc2 = crate::infoset::InfosetDocument::with_root(nil_item);
 
         let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser2 = UnparserEngine::new(&schema2, &mut writer2, &mut budget);
+        let mut unparser2 = UnparserEngine::new(&schema2, &mut writer2);
         unparser2.unparse_document(&doc2).unwrap();
         writer2.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer2.into_sink().as_slice()).unwrap(), "NIL");
@@ -2097,8 +2053,7 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         let doc = crate::infoset::InfosetDocument::with_root(root_elem);
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(10_000);
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
         writer.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer.into_sink().as_slice()).unwrap(), "99");

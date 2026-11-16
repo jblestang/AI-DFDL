@@ -20,7 +20,7 @@ mod tests {
     use dfdl_core::io::sink::{FixedSliceByteSink, VecByteSink};
     use dfdl_core::io::source::{BoundedSource, SliceByteSource};
     use dfdl_core::io::traits::{BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};
-    use dfdl_core::limits::{ResourceLimits, WorkBudget};
+    use dfdl_core::limits::ResourceLimits;
     use dfdl_core::schema::builder::SchemaBuilder;
     use dfdl_core::schema::ir::{
         CompiledElement, CompiledSequence, CompiledType, NodeId, TermKind,
@@ -65,19 +65,6 @@ mod tests {
         let res_slice = get_slice_checked(&buffer, 1, 5);
         assert!(res_slice.is_err());
         assert_eq!(res_slice.unwrap_err().kind, DFDLErrorKind::Parse);
-    }
-
-    #[test]
-    fn test_section_b_work_budget_depletion() {
-        let mut budget = WorkBudget::new(10);
-        assert!(budget.consume(5).is_ok());
-        assert!(budget.consume(5).is_ok());
-        let res_depleted = budget.consume(1);
-        assert!(res_depleted.is_err());
-        assert_eq!(
-            res_depleted.unwrap_err().kind,
-            DFDLErrorKind::WorkBudgetExhausted
-        );
     }
 
     #[test]
@@ -452,10 +439,9 @@ mod tests {
 
         let ast = parse_expr("{ fn:concat('Length: ', $len + 10) }").unwrap();
         let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(100);
         let vars = [("len", DfdlValue::Long(32))];
 
-        let mut ctx = ExprContext::new(None, &path, &vars, &mut budget);
+        let mut ctx = ExprContext::new(None, &path, &vars);
         let val = eval_expr(&ast, &mut ctx).unwrap();
         assert_eq!(val, DfdlValue::String(String::from("Length: 42")));
     }
@@ -496,21 +482,6 @@ mod tests {
     }
 
     #[test]
-    fn test_section_g_expression_budget_depletion() {
-        use dfdl_core::expr::{eval_expr, parse_expr, ExprContext};
-
-        let ast = parse_expr("{ 1 + 2 + 3 + 4 + 5 }").unwrap();
-        let path = InfosetPath::root();
-        let mut budget = WorkBudget::new(2); // Only 2 operations budget
-        let vars = [];
-
-        let mut ctx = ExprContext::new(None, &path, &vars, &mut budget);
-        let res = eval_expr(&ast, &mut ctx);
-        assert!(res.is_err());
-        assert_eq!(res.unwrap_err().kind, DFDLErrorKind::WorkBudgetExhausted);
-    }
-
-    #[test]
     fn test_section_h_schema_compiler_end_to_end() {
         use dfdl_schema::SchemaCompiler;
         let compiler = SchemaCompiler::new();
@@ -545,9 +516,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -563,9 +532,8 @@ mod tests {
         let src = SliceByteSource::new(&data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -582,9 +550,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         let unparsed_bytes = writer.sink().as_slice();
@@ -598,9 +565,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -622,9 +587,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -652,9 +616,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -667,9 +630,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -691,9 +652,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -718,9 +678,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -733,9 +692,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -757,9 +714,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -784,9 +740,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -799,9 +754,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -823,9 +776,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -850,9 +802,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -863,9 +814,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -887,9 +836,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         let err = res.expect_err("Expected parse error due to missing separator");
         assert_eq!(err.kind, DFDLErrorKind::Parse);
@@ -908,9 +856,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -931,9 +877,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -964,9 +909,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -979,9 +923,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1002,9 +944,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -1023,9 +964,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -1036,9 +976,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1059,9 +997,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         let err = res.expect_err("Expected parse error due to minOccurs violation");
         assert_eq!(err.kind, DFDLErrorKind::Parse);
@@ -1081,9 +1018,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1105,9 +1040,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -1126,9 +1060,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -1141,9 +1074,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1165,9 +1096,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -1186,9 +1116,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -1199,9 +1128,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1223,9 +1150,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let res = parser.parse_document();
         let err = res.expect_err("Expected parse error when all choice branches fail");
         assert_eq!(err.kind, DFDLErrorKind::Parse);
@@ -1242,9 +1168,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1260,9 +1184,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -1276,9 +1199,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), data);
@@ -1290,9 +1212,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1308,9 +1228,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -1327,9 +1246,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), b"42  ");
@@ -1341,9 +1259,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1359,9 +1275,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -1378,9 +1293,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&doc).unwrap();
 
         assert_eq!(writer.sink().as_slice(), b"99    ");
@@ -1391,9 +1305,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1415,9 +1327,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -1435,9 +1346,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1459,9 +1368,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
 
         let root = doc.root.as_ref().unwrap();
@@ -1480,9 +1388,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1509,9 +1415,8 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let full_doc = parser.parse_document().unwrap();
 
         // 2. Public stripped doc contains ONLY "Data", NOT "Magic"
@@ -1533,9 +1438,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.unparse_document(&public_doc).unwrap();
 
         let output_bytes = writer.into_sink().into_vec();
@@ -1594,8 +1498,7 @@ mod tests {
                 BitOrder::MostSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            let mut budget = WorkBudget::new(500);
-            let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+            let mut parser = ParserEngine::new(&schema, &mut reader);
             assert!(parser.parse_document().is_err());
         }
 
@@ -1605,8 +1508,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(500);
-        let doc = ParserEngine::new(&schema, &mut reader, &mut budget)
+        let doc = ParserEngine::new(&schema, &mut reader)
             .parse_document()
             .unwrap()
             .strip_hidden();
@@ -1615,8 +1517,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(500);
-        UnparserEngine::new(&schema, &mut writer, &mut unparse_budget)
+        UnparserEngine::new(&schema, &mut writer)
             .unparse_document(&doc)
             .unwrap();
         assert_eq!(writer.into_sink().into_vec(), b"10,42");
@@ -2673,9 +2574,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let schema_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
@@ -2702,8 +2601,7 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
         assert!(doc.root.is_some());
     }
@@ -2713,9 +2611,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let schema_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
@@ -2737,8 +2633,7 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().unwrap();
         assert!(doc.root.is_some());
         assert!(reader.is_eof());
@@ -2749,9 +2644,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, ValidationMode};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, ValidationMode};        use dfdl_schema::SchemaCompiler;
 
         let schema_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
@@ -2776,8 +2669,7 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         parser.set_validation_mode(ValidationMode::Off);
         let doc_off = parser.parse_document();
         assert!(doc_off.is_ok());
@@ -2789,8 +2681,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget2 = WorkBudget::new(1000);
-        let mut parser2 = ParserEngine::new(&schema, &mut reader2, &mut budget2);
+        let mut parser2 = ParserEngine::new(&schema, &mut reader2);
         parser2.set_validation_mode(ValidationMode::Limited);
         let doc_limited = parser2.parse_document();
         assert!(doc_limited.is_err());
@@ -3614,9 +3505,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         // 1. IBM 4690 Packed Decimal roundtrip codec across multiple values
         for val in [
@@ -3659,8 +3548,7 @@ mod tests {
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser
             .parse_document()
             .expect("Failed to parse positive decimal");
@@ -3697,8 +3585,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_flt = WorkBudget::new(100);
-        let mut parser_flt = ParserEngine::new(&schema_flt, &mut reader_flt, &mut budget_flt);
+        let mut parser_flt = ParserEngine::new(&schema_flt, &mut reader_flt);
         let doc_flt = parser_flt
             .parse_document()
             .expect("Failed to parse float document");
@@ -3742,8 +3629,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_cal = WorkBudget::new(100);
-        let mut parser_cal = ParserEngine::new(&schema_cal, &mut reader_cal, &mut budget_cal);
+        let mut parser_cal = ParserEngine::new(&schema_cal, &mut reader_cal);
         let doc_cal = parser_cal
             .parse_document()
             .expect("Failed to parse calendar document");
@@ -3779,8 +3665,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_ibm = WorkBudget::new(100);
-        let mut parser_ibm = ParserEngine::new(&schema_ibm, &mut reader_ibm, &mut budget_ibm);
+        let mut parser_ibm = ParserEngine::new(&schema_ibm, &mut reader_ibm);
         let doc_ibm = parser_ibm
             .parse_document()
             .expect("Failed to parse IBM 4690 packed element");
@@ -3797,9 +3682,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
 
@@ -3829,9 +3712,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_float = WorkBudget::new(100);
         let mut parser_float =
-            ParserEngine::new(&schema_float, &mut reader_float, &mut budget_float);
+            ParserEngine::new(&schema_float, &mut reader_float);
         let doc_float = parser_float
             .parse_document()
             .expect("Failed to parse custom exponent float document");
@@ -3866,8 +3748,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_bool = WorkBudget::new(100);
-        let mut parser_bool = ParserEngine::new(&schema_bool, &mut reader_bool, &mut budget_bool);
+        let mut parser_bool = ParserEngine::new(&schema_bool, &mut reader_bool);
         let doc_bool = parser_bool
             .parse_document()
             .expect("Failed to parse boolean document");
@@ -3904,8 +3785,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_pad = WorkBudget::new(100);
-        let mut parser_pad = ParserEngine::new(&schema_pad, &mut reader_pad, &mut budget_pad);
+        let mut parser_pad = ParserEngine::new(&schema_pad, &mut reader_pad);
         let doc_pad = parser_pad
             .parse_document()
             .expect("Failed to parse pattern padding document");
@@ -3943,9 +3823,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_delim = WorkBudget::new(100);
         let mut parser_delim =
-            ParserEngine::new(&schema_delim, &mut reader_delim, &mut budget_delim);
+            ParserEngine::new(&schema_delim, &mut reader_delim);
         let doc_delim = parser_delim
             .parse_document()
             .expect("Failed to parse character entity delimited document");
@@ -3976,8 +3855,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_arr = WorkBudget::new(100);
-        let mut parser_arr = ParserEngine::new(&schema_arr, &mut reader_arr, &mut budget_arr);
+        let mut parser_arr = ParserEngine::new(&schema_arr, &mut reader_arr);
         let doc_arr = parser_arr
             .parse_document()
             .expect("Failed to parse empty parsed array");
@@ -5978,9 +5856,7 @@ mod tests {
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6005,9 +5881,8 @@ mod tests {
         let src = SliceByteSource::new(&data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser
             .parse_document()
             .expect("Parse 16-bit branch inside 2-byte choice must succeed");
@@ -6028,9 +5903,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut unparse_budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut unparse_budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser
             .unparse_document(&doc)
             .expect("Unparse 16-bit branch inside 2-byte choice must succeed");
@@ -6047,9 +5921,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, ValidationMode};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, ValidationMode};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6074,9 +5946,8 @@ mod tests {
         let src = SliceByteSource::new(&data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         parser.set_validation_mode(ValidationMode::Off);
 
         let doc = parser
@@ -6103,9 +5974,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::{ParserEngine, ValidationMode};
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::{ParserEngine, ValidationMode};        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6130,9 +5999,8 @@ mod tests {
         let src = SliceByteSource::new(&data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         parser.set_validation_mode(ValidationMode::Limited);
 
         let err = parser
@@ -6162,9 +6030,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitWriter;
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::UnparserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::UnparserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6262,9 +6128,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser
             .unparse_document(&doc)
             .expect("Unparse document with prefixed complex and outputValueCalc");
@@ -6284,9 +6149,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6304,9 +6167,8 @@ mod tests {
         let src = SliceByteSource::new(&input_data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser.parse_document().expect(
             "Parsing 5,000 'A's with lengthPattern=A+ must not fail or leave trailing data",
         );
@@ -6331,9 +6193,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6361,9 +6221,8 @@ mod tests {
         let src = SliceByteSource::new(&input_data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser
             .parse_document()
             .expect("Parsing sequence with Field1 (pattern) and Field2 (delimited) must succeed");
@@ -6408,9 +6267,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6441,9 +6298,8 @@ mod tests {
         let src = SliceByteSource::new(input_data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser
             .parse_document()
             .expect("Parsing 'éA' into complex parent of length 2 characters must succeed");
@@ -6475,9 +6331,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6512,9 +6366,8 @@ mod tests {
         let src = SliceByteSource::new(input_data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let doc = parser
             .parse_document()
             .expect("Parsing 'éAZ' into sequence (p[2 chars], tail) must succeed");
@@ -6556,9 +6409,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitReader;
         use dfdl_core::io::source::SliceByteSource;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::ParserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_schema::SchemaCompiler;
+        use dfdl_core::kernel::ParserEngine;        use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -6584,9 +6435,8 @@ mod tests {
         let src = SliceByteSource::new(truncated_data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
 
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
         let parse_res = parser.parse_document();
         assert!(
             parse_res.is_err(),
@@ -6602,9 +6452,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget_full = WorkBudget::new(100);
 
-        let mut parser_full = ParserEngine::new(&schema, &mut reader_full, &mut budget_full);
+        let mut parser_full = ParserEngine::new(&schema, &mut reader_full);
         let doc = parser_full
             .parse_document()
             .expect("Parsing full 4-byte input for explicit choice must succeed");
@@ -6633,9 +6482,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitWriter;
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::UnparserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_core::types::QName;
+        use dfdl_core::kernel::UnparserEngine;        use dfdl_core::types::QName;
         use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
@@ -6702,9 +6549,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser
             .unparse_document(&doc)
             .expect("Unparse document with explicit 4-byte complex parent");
@@ -6728,9 +6574,7 @@ mod tests {
         use dfdl_core::io::bitstream::BitWriter;
         use dfdl_core::io::sink::VecByteSink;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::kernel::UnparserEngine;
-        use dfdl_core::limits::WorkBudget;
-        use dfdl_core::types::QName;
+        use dfdl_core::kernel::UnparserEngine;        use dfdl_core::types::QName;
         use dfdl_schema::SchemaCompiler;
 
         let compiler = SchemaCompiler::new();
@@ -6797,9 +6641,8 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget = WorkBudget::new(100);
 
-        let mut unparser = UnparserEngine::new(&schema, &mut writer, &mut budget);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let res = unparser.unparse_document(&doc);
 
         assert!(
@@ -6932,8 +6775,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut b_off = WorkBudget::new(100);
-        let mut parser_off = ParserEngine::new(&schema_facet, &mut r_off, &mut b_off);
+        let mut parser_off = ParserEngine::new(&schema_facet, &mut r_off);
         parser_off.set_validation_mode(ValidationMode::Off);
         let doc_off = parser_off.parse_document();
         assert!(
@@ -6948,8 +6790,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut b_lim = WorkBudget::new(100);
-        let mut parser_lim = ParserEngine::new(&schema_facet, &mut r_lim, &mut b_lim);
+        let mut parser_lim = ParserEngine::new(&schema_facet, &mut r_lim);
         parser_lim.set_validation_mode(ValidationMode::Limited);
         let doc_lim = parser_lim.parse_document();
         assert!(
@@ -6985,8 +6826,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut b_unp_off = WorkBudget::new(100);
-        let mut unp_off = UnparserEngine::new(&schema_facet, &mut w_off, &mut b_unp_off);
+        let mut unp_off = UnparserEngine::new(&schema_facet, &mut w_off);
         unp_off.set_validation_mode(ValidationMode::Off);
         let unp_off_res = unp_off.unparse_document(&doc_unparse);
         assert!(
@@ -7002,8 +6842,7 @@ mod tests {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut b_unp_lim = WorkBudget::new(100);
-        let mut unp_lim = UnparserEngine::new(&schema_facet, &mut w_lim, &mut b_unp_lim);
+        let mut unp_lim = UnparserEngine::new(&schema_facet, &mut w_lim);
         unp_lim.set_validation_mode(ValidationMode::Limited);
         let unp_res = unp_lim.unparse_document(&doc_unparse);
         assert!(unp_res.is_err());

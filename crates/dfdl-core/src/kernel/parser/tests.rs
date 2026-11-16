@@ -60,9 +60,8 @@
             BitOrder::MostSignificantBitFirst,
             ByteOrder::LittleEndian,
         );
-        let mut budget = WorkBudget::new(100);
         let schema = dummy_schema();
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
 
         let mut props = ResolvedProperties::default();
         props.byte_order = ByteOrder::LittleEndian;
@@ -97,9 +96,8 @@
         let src = SliceByteSource::new(bytes);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
         let schema = dummy_schema();
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
 
         let mut props = ResolvedProperties::default();
         props.representation = Representation::Text;
@@ -123,9 +121,8 @@
         let src = SliceByteSource::new(&bytes);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
         let schema = dummy_schema();
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
 
         let mut props = ResolvedProperties::default();
         props.representation = Representation::Binary;
@@ -149,9 +146,8 @@
         let src = SliceByteSource::new(bytes);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
         let schema = dummy_schema();
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
 
         let mut props = ResolvedProperties::default();
         props.representation = Representation::Text;
@@ -416,8 +412,7 @@
         let src = SliceByteSource::new(bytes);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
 
         let mut infoset_builder = InfosetBuilder::new();
         let res = engine.parse_term(root_id, &mut infoset_builder);
@@ -493,8 +488,7 @@
         let src = SliceByteSource::new(bytes);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
         let mut infoset_builder = InfosetBuilder::new();
         let res = engine.parse_term(choice_id, &mut infoset_builder);
         assert!(res.is_ok());
@@ -507,8 +501,7 @@
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget2 = WorkBudget::new(100);
-        let mut engine2 = ParserEngine::new(&schema2, &mut reader2, &mut budget2);
+        let mut engine2 = ParserEngine::new(&schema2, &mut reader2);
         let mut infoset_builder2 = InfosetBuilder::new();
         let err2 = engine2
             .parse_term(choice_id2, &mut infoset_builder2)
@@ -523,8 +516,7 @@
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut budget3 = WorkBudget::new(100);
-        let mut engine3 = ParserEngine::new(&schema3, &mut reader3, &mut budget3);
+        let mut engine3 = ParserEngine::new(&schema3, &mut reader3);
         let mut infoset_builder3 = InfosetBuilder::new();
         let err3 = engine3
             .parse_term(choice_id3, &mut infoset_builder3)
@@ -660,8 +652,7 @@
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = crate::limits::WorkBudget::new(100);
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
         let doc = engine.parse_document().unwrap();
         let root = doc.root.unwrap();
         assert_eq!(root.name.local_name, "root");
@@ -776,8 +767,7 @@
         let src = SliceByteSource::new(data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = crate::limits::WorkBudget::new(100);
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
         let doc = engine.parse_document().unwrap();
         let root = doc.root.unwrap();
         assert_eq!(root.children.len(), 3);
@@ -881,8 +871,7 @@
         let src = SliceByteSource::new(&data);
         let mut reader =
             BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = crate::limits::WorkBudget::new(100);
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
         let err = engine.parse_document().unwrap_err();
         assert!(err.to_string().contains("bitOrder on a byte boundary"));
     }
@@ -1253,8 +1242,7 @@
         let input = b"1,y,YES,0,NO,n;";
         let src = SliceByteSource::new(input);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = crate::limits::WorkBudget::new(1000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
 
         let doc = parser.parse_document().expect("parse document successful");
         let root = doc.root.expect("root element present");
@@ -1343,8 +1331,7 @@
         let data = [0xFF, 0xFE, 0x00, 0x01, 0x00, 0x01];
         let src = SliceByteSource::new(&data);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
 
         let doc = parser.parse_document().unwrap();
         let root = doc.root.unwrap();
@@ -1419,8 +1406,7 @@
         let data = [];
         let src = SliceByteSource::new(&data);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
 
         // Step 7: Verify parse successfully produces empty LP_01 infoset without error
         let doc = parser.parse_document().expect("parse document with empty parsed array");
@@ -1637,8 +1623,7 @@
         let data = b"tfa";
         let src = SliceByteSource::new(data);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(2000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
 
         // Step 15: Verify that backtracking from inner choice to outer choice succeeded
         let doc = parser.parse_document().expect("parse document with multiple discriminators");
@@ -1669,8 +1654,7 @@
         let float_bytes = [0x42, 0xF6, 0xE6, 0x66]; // 123.45f32 in BE
         let src = SliceByteSource::new(&float_bytes);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(100);
-        let mut engine = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut engine = ParserEngine::new(&schema, &mut reader);
 
         let mut props_float = ResolvedProperties::default();
         props_float.byte_order = ByteOrder::BigEndian;
@@ -1685,7 +1669,7 @@
         let double_bytes = [0x40, 0x5E, 0xDC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCD]; // 123.45f64 in BE
         let src_d = SliceByteSource::new(&double_bytes);
         let mut reader_d = BitReader::new(src_d, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut engine_d = ParserEngine::new(&schema, &mut reader_d, &mut budget);
+        let mut engine_d = ParserEngine::new(&schema, &mut reader_d);
 
         let mut props_double = ResolvedProperties::default();
         props_double.byte_order = ByteOrder::BigEndian;
@@ -1700,7 +1684,7 @@
         let bool_bytes = [0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02];
         let src_b = SliceByteSource::new(&bool_bytes);
         let mut reader_b = BitReader::new(src_b, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut engine_b = ParserEngine::new(&schema, &mut reader_b, &mut budget);
+        let mut engine_b = ParserEngine::new(&schema, &mut reader_b);
 
         let mut props_bool = ResolvedProperties::default();
         props_bool.binary_boolean_true_rep = BinaryBooleanRep::Value(1);
@@ -1715,7 +1699,7 @@
         let dummy_bytes = [0xAA, 0xBB];
         let src_lim = SliceByteSource::new(&dummy_bytes);
         let mut reader_lim = BitReader::new(src_lim, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut engine_lim = ParserEngine::new(&schema, &mut reader_lim, &mut budget);
+        let mut engine_lim = ParserEngine::new(&schema, &mut reader_lim);
 
         let mut props_lim = ResolvedProperties::default();
         props_lim.length_units = LengthUnits::Bits;
@@ -1733,7 +1717,7 @@
         let hex_data = [0xAB, 0xCD, 0xEF];
         let src_hex = SliceByteSource::new(&hex_data);
         let mut reader_hex = BitReader::new(src_hex, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut engine_hex = ParserEngine::new(&schema, &mut reader_hex, &mut budget);
+        let mut engine_hex = ParserEngine::new(&schema, &mut reader_hex);
 
         let mut props_hex = ResolvedProperties::default();
         props_hex.length_units = LengthUnits::Bits;
@@ -1748,7 +1732,7 @@
         let neg_packed = [0x12, 0x3D]; // -123 in packed decimal
         let src_pack = SliceByteSource::new(&neg_packed);
         let mut reader_pack = BitReader::new(src_pack, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut engine_pack = ParserEngine::new(&schema, &mut reader_pack, &mut budget);
+        let mut engine_pack = ParserEngine::new(&schema, &mut reader_pack);
 
         let mut props_pack = ResolvedProperties::default();
         props_pack.binary_number_rep = BinaryNumberRep::Packed;
@@ -1759,8 +1743,7 @@
         let parse_bin = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
             let src = SliceByteSource::new(bytes);
             let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-            let mut b = WorkBudget::new(100);
-            let mut eng = ParserEngine::new(&schema, &mut reader, &mut b);
+            let mut eng = ParserEngine::new(&schema, &mut reader);
             eng.parse_binary_value(st, p, len)
         };
 
@@ -1823,7 +1806,7 @@
         let raw_hex = [0x11, 0x22, 0x33];
         let src_hl = SliceByteSource::new(&raw_hex);
         let mut reader_hl = BitReader::new(src_hl, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut engine_hl = ParserEngine::new(&schema_hex_lim, &mut reader_hl, &mut budget);
+        let mut engine_hl = ParserEngine::new(&schema_hex_lim, &mut reader_hl);
         let mut props_hl = ResolvedProperties::default();
         props_hl.representation = Representation::Binary;
         assert!(engine_hl.parse_binary_value(DfdlSimpleType::HexBinary, &props_hl, Some(3)).is_err());
@@ -2163,8 +2146,7 @@
         let hex_bytes = [0xAA, 0xBB, 0xCC, 0xDD];
         let src_hex = SliceByteSource::new(&hex_bytes);
         let mut reader_hex = BitReader::new(src_hex, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget_hex = WorkBudget::new(1000);
-        let mut p_engine_hex = ParserEngine::new(&schema_hex, &mut reader_hex, &mut budget_hex);
+        let mut p_engine_hex = ParserEngine::new(&schema_hex, &mut reader_hex);
         let err_hex = p_engine_hex.parse_document().unwrap_err();
         assert!(err_hex.message.as_str().contains("exceeds maximum allowed length of 2 bytes"));
 
@@ -2314,8 +2296,7 @@
         schema_hb_max.max_hex_binary_length_in_bytes = Some(1);
         let src_hb_max = SliceByteSource::new(&[0x11, 0x22]);
         let mut r_hb_max = BitReader::new(src_hb_max, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_hb_max = WorkBudget::new(100);
-        let mut eng_hb_max = ParserEngine::new(&schema_hb_max, &mut r_hb_max, &mut b_hb_max);
+        let mut eng_hb_max = ParserEngine::new(&schema_hb_max, &mut r_hb_max);
         let mut p_hb_max = ResolvedProperties::default();
         p_hb_max.representation = Representation::Binary;
         p_hb_max.length_kind = LengthKind::Delimited;
@@ -2326,8 +2307,7 @@
         let test_delim = |bytes: &[u8], pattern: &str| {
             let src = SliceByteSource::new(bytes);
             let mut r = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-            let mut b = WorkBudget::new(100);
-            let mut eng = ParserEngine::new(&schema, &mut r, &mut b);
+            let mut eng = ParserEngine::new(&schema, &mut r);
             let res = eng.match_literal_delimiter(pattern);
             let mut rem = alloc::vec::Vec::new();
             while !eng.reader.is_eof() {
@@ -2369,8 +2349,7 @@
         let parse_text = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
             let src = SliceByteSource::new(bytes);
             let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-            let mut b = WorkBudget::new(100);
-            let mut eng = ParserEngine::new(&schema, &mut reader, &mut b);
+            let mut eng = ParserEngine::new(&schema, &mut reader);
             let builder = crate::infoset::tree::InfosetBuilder::new();
             eng.parse_text_value(st, p, len, &builder, None)
         };
@@ -2551,8 +2530,7 @@
         let bytes = [0xFF, 0x00, 0xAA, 0x55];
         let src = SliceByteSource::new(&bytes);
         let mut r = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b = WorkBudget::new(100);
-        let eng = ParserEngine::new(&schema, &mut r, &mut b);
+        let eng = ParserEngine::new(&schema, &mut r);
 
         // 1. reader_position query (lines 148-150)
         assert_eq!(eng.reader_position(), 0);
@@ -2574,8 +2552,7 @@
         b_seq.set_root(seq_id);
         let schema_sde = b_seq.build().unwrap();
 
-        let mut b_eng = WorkBudget::new(100);
-        let mut eng_sde = ParserEngine::new(&schema_sde, eng.reader, &mut b_eng);
+        let mut eng_sde = ParserEngine::new(&schema_sde, eng.reader);
         let mut tree_builder = InfosetBuilder::new();
         let err_bit_order = eng_sde.parse_term_inner(seq_id, &mut tree_builder).unwrap_err();
         assert!(err_bit_order.message.as_str().contains("Can only change bitOrder on a byte boundary"));
@@ -2597,8 +2574,7 @@
         let bytes_skip = [0x11, 0x22, 0x33];
         let src_skip = SliceByteSource::new(&bytes_skip);
         let mut r_skip = BitReader::new(src_skip, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_skip_work = WorkBudget::new(100);
-        let mut eng_skip = ParserEngine::new(&schema_skip, &mut r_skip, &mut b_skip_work);
+        let mut eng_skip = ParserEngine::new(&schema_skip, &mut r_skip);
         let mut b_out = InfosetBuilder::new();
         assert!(eng_skip.parse_term_inner(skip_id, &mut b_out).is_ok());
         assert_eq!(eng_skip.reader_position(), 8); // 1 byte skipped
@@ -2623,8 +2599,7 @@
         let bytes_sb = [0xAA, 0x55];
         let src_sb = SliceByteSource::new(&bytes_sb);
         let mut r_sb = BitReader::new(src_sb, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_sb_work = WorkBudget::new(100);
-        let mut eng_sb = ParserEngine::new(&schema_skip_bits, &mut r_sb, &mut b_sb_work);
+        let mut eng_sb = ParserEngine::new(&schema_skip_bits, &mut r_sb);
         let mut b_out_sb = InfosetBuilder::new();
         assert!(eng_sb.parse_term_inner(skip_bits_id, &mut b_out_sb).is_ok());
         assert_eq!(eng_sb.reader_position(), 5); // 5 bits skipped
@@ -2645,8 +2620,7 @@
         let bytes_short = [0x01, 0x02]; // only 2 bytes < 20
         let src_ipv4 = SliceByteSource::new(&bytes_short);
         let mut r_ipv4 = BitReader::new(src_ipv4, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_ipv4_work = WorkBudget::new(100);
-        let mut eng_ipv4 = ParserEngine::new(&schema_ipv4, &mut r_ipv4, &mut b_ipv4_work);
+        let mut eng_ipv4 = ParserEngine::new(&schema_ipv4, &mut r_ipv4);
         let mut b_out_ipv4 = InfosetBuilder::new();
         let err_ipv4 = eng_ipv4.parse_term_inner(ipv4_id, &mut b_out_ipv4).unwrap_err();
         assert!(err_ipv4.message.as_str().contains("Insufficient data for IPv4 layer"));
@@ -2667,8 +2641,7 @@
         let bytes_odd = [0x01, 0x02, 0x03]; // 3 bytes, odd
         let src_swap = SliceByteSource::new(&bytes_odd);
         let mut r_swap = BitReader::new(src_swap, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_swap_work = WorkBudget::new(100);
-        let mut eng_swap = ParserEngine::new(&schema_swap, &mut r_swap, &mut b_swap_work);
+        let mut eng_swap = ParserEngine::new(&schema_swap, &mut r_swap);
         eng_swap.variable_map_mut().define_variable(
             QName::local("requireLengthInWholeWords"),
             crate::infoset::value::DfdlSimpleType::String,
@@ -2682,8 +2655,7 @@
         let bytes_peek = *b",;";
         let src_peek = SliceByteSource::new(&bytes_peek);
         let mut r_peek = BitReader::new(src_peek, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_peek = WorkBudget::new(100);
-        let mut eng_peek = ParserEngine::new(&schema, &mut r_peek, &mut b_peek);
+        let mut eng_peek = ParserEngine::new(&schema, &mut r_peek);
         eng_peek.push_in_scope_delimiter(",".into(), false, "UTF-8".into());
         eng_peek.push_in_scope_terminator(";".into(), false, "UTF-8".into());
         let delim_in_scope = crate::schema::ir::InScopeDelimiter {
@@ -2710,8 +2682,7 @@
         let bytes_cd_short = [0x01, 0x02];
         let src_cd_short = SliceByteSource::new(&bytes_cd_short);
         let mut r_cd_short = BitReader::new(src_cd_short, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_cd_work = WorkBudget::new(100);
-        let mut eng_cd_short = ParserEngine::new(&schema_cd, &mut r_cd_short, &mut b_cd_work);
+        let mut eng_cd_short = ParserEngine::new(&schema_cd, &mut r_cd_short);
         let mut b_out_cd = InfosetBuilder::new();
         let err_cd = eng_cd_short.parse_term_inner(cd_id, &mut b_out_cd).unwrap_err();
         assert!(err_cd.message.as_str().contains("Insufficient data for checkDigit layer"));
@@ -2720,8 +2691,7 @@
         let bytes_cd_ok = [0x01, 0x02, 0x03, 0x04];
         let src_cd_ok = SliceByteSource::new(&bytes_cd_ok);
         let mut r_cd_ok = BitReader::new(src_cd_ok, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_cd_ok_work = WorkBudget::new(100);
-        let mut eng_cd_ok = ParserEngine::new(&schema_cd, &mut r_cd_ok, &mut b_cd_ok_work);
+        let mut eng_cd_ok = ParserEngine::new(&schema_cd, &mut r_cd_ok);
         eng_cd_ok.variable_map_mut().define_variable(
             QName::local("length"),
             crate::infoset::value::DfdlSimpleType::Int,
@@ -2755,8 +2725,7 @@
         let bytes_bm = b"abc//def";
         let src_bm = SliceByteSource::new(bytes_bm);
         let mut r_bm = BitReader::new(src_bm, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_bm_work = WorkBudget::new(100);
-        let mut eng_bm = ParserEngine::new(&schema_bm, &mut r_bm, &mut b_bm_work);
+        let mut eng_bm = ParserEngine::new(&schema_bm, &mut r_bm);
         let mut b_out_bm = InfosetBuilder::new();
         assert!(eng_bm.parse_term_inner(bm_id, &mut b_out_bm).is_ok());
         assert_eq!(eng_bm.reader.bit_limit(), None);
@@ -2777,8 +2746,7 @@
 
         let src_bomb1 = SliceByteSource::new(b"data");
         let mut r_bomb1 = BitReader::new(src_bomb1, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_bomb1_work = WorkBudget::new(100);
-        let mut eng_bomb1 = ParserEngine::new(&schema_bomb, &mut r_bomb1, &mut b_bomb1_work);
+        let mut eng_bomb1 = ParserEngine::new(&schema_bomb, &mut r_bomb1);
         eng_bomb1.variable_map_mut().define_variable(
             QName::local("bombWhere"),
             crate::infoset::value::DfdlSimpleType::String,
@@ -2795,8 +2763,7 @@
 
         let src_bomb2 = SliceByteSource::new(b"data");
         let mut r_bomb2 = BitReader::new(src_bomb2, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_bomb2_work = WorkBudget::new(100);
-        let mut eng_bomb2 = ParserEngine::new(&schema_bomb, &mut r_bomb2, &mut b_bomb2_work);
+        let mut eng_bomb2 = ParserEngine::new(&schema_bomb, &mut r_bomb2);
         eng_bomb2.variable_map_mut().define_variable(
             QName::local("bombWhere"),
             crate::infoset::value::DfdlSimpleType::String,
@@ -2826,8 +2793,7 @@
 
         let src_b64 = SliceByteSource::new(b"SGVsbG8=");
         let mut r_b64 = BitReader::new(src_b64, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_b64_work = WorkBudget::new(100);
-        let mut eng_b64 = ParserEngine::new(&schema_b64, &mut r_b64, &mut b_b64_work);
+        let mut eng_b64 = ParserEngine::new(&schema_b64, &mut r_b64);
         let mut b_out_b64 = InfosetBuilder::new();
         assert!(eng_b64.parse_term_inner(b64_id, &mut b_out_b64).is_ok());
 
@@ -2847,8 +2813,7 @@
         // Insufficient bytes (< 20)
         let src_ipv4_err = SliceByteSource::new(&[0u8; 10]);
         let mut r_ipv4_err = BitReader::new(src_ipv4_err, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut b_ipv4_work = WorkBudget::new(100);
-        let mut eng_ipv4_err = ParserEngine::new(&schema_ipv4, &mut r_ipv4_err, &mut b_ipv4_work);
+        let mut eng_ipv4_err = ParserEngine::new(&schema_ipv4, &mut r_ipv4_err);
         let mut b_out_ip_err = InfosetBuilder::new();
         let err_ip = eng_ipv4_err.parse_term_inner(ipv4_id, &mut b_out_ip_err).unwrap_err();
         assert!(err_ip.message.as_str().contains("Insufficient data for IPv4 layer"));
@@ -2856,7 +2821,7 @@
         // Sufficient bytes (20 bytes)
         let src_ipv4_ok = SliceByteSource::new(&[0x45, 0x00, 0x00, 0x3c, 0x1c, 0x46, 0x40, 0x00, 0x40, 0x06, 0xb1, 0xe6, 0xac, 0x10, 0x0a, 0x63, 0xac, 0x10, 0x0a, 0x0c]);
         let mut r_ipv4_ok = BitReader::new(src_ipv4_ok, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_ipv4_ok = ParserEngine::new(&schema_ipv4, &mut r_ipv4_ok, &mut b_ipv4_work);
+        let mut eng_ipv4_ok = ParserEngine::new(&schema_ipv4, &mut r_ipv4_ok);
         eng_ipv4_ok.variable_map_mut().define_variable(
             QName::with_namespace("urn:org.apache.daffodil.layers.IPv4Checksum", "IPv4Checksum", None),
             DfdlSimpleType::UnsignedShort,
@@ -2881,7 +2846,7 @@
         // Insufficient bytes
         let src_cd_err = SliceByteSource::new(b"123");
         let mut r_cd_err = BitReader::new(src_cd_err, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cd_err = ParserEngine::new(&schema_cd, &mut r_cd_err, &mut b_ipv4_work);
+        let mut eng_cd_err = ParserEngine::new(&schema_cd, &mut r_cd_err);
         eng_cd_err.variable_map_mut().define_variable(
             QName::local("length"),
             DfdlSimpleType::Int,
@@ -2894,7 +2859,7 @@
         // Sufficient bytes
         let src_cd_ok = SliceByteSource::new(b"0123456789");
         let mut r_cd_ok = BitReader::new(src_cd_ok, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cd_ok = ParserEngine::new(&schema_cd, &mut r_cd_ok, &mut b_ipv4_work);
+        let mut eng_cd_ok = ParserEngine::new(&schema_cd, &mut r_cd_ok);
         eng_cd_ok.variable_map_mut().define_variable(
             QName::local("length"),
             DfdlSimpleType::Int,
@@ -2923,7 +2888,7 @@
 
         let src_tbs = SliceByteSource::new(b"odd");
         let mut r_tbs = BitReader::new(src_tbs, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_tbs = ParserEngine::new(&schema_tbs, &mut r_tbs, &mut b_ipv4_work);
+        let mut eng_tbs = ParserEngine::new(&schema_tbs, &mut r_tbs);
         eng_tbs.variable_map_mut().define_variable(
             QName::local("requireLengthInWholeWords"),
             DfdlSimpleType::String,
@@ -2948,7 +2913,7 @@
 
         let src_bm = SliceByteSource::new(b"hello//world");
         let mut r_bm = BitReader::new(src_bm, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_bm = ParserEngine::new(&schema_bm, &mut r_bm, &mut b_ipv4_work);
+        let mut eng_bm = ParserEngine::new(&schema_bm, &mut r_bm);
         eng_bm.variable_map_mut().define_variable(
             QName::local("boundaryMark"),
             DfdlSimpleType::String,
@@ -2977,7 +2942,7 @@
 
         let src_tes = SliceByteSource::new(b",,,");
         let mut r_tes = BitReader::new(src_tes, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_tes = ParserEngine::new(&schema_tes, &mut r_tes, &mut b_ipv4_work);
+        let mut eng_tes = ParserEngine::new(&schema_tes, &mut r_tes);
         let mut b_out_tes = InfosetBuilder::new();
         let err_tes = eng_tes.parse_term_inner(tes_id, &mut b_out_tes).unwrap_err();
         assert!(err_tes.message.as_str().contains("Trailing separators found with trailingEmptyStrict"));
@@ -2985,7 +2950,7 @@
         // 19. stlBombOutLayer stringVar doubling (lines 794-805)
         let src_bomb3 = SliceByteSource::new(b"data");
         let mut r_bomb3 = BitReader::new(src_bomb3, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_bomb3 = ParserEngine::new(&schema_bomb, &mut r_bomb3, &mut b_ipv4_work);
+        let mut eng_bomb3 = ParserEngine::new(&schema_bomb, &mut r_bomb3);
         eng_bomb3.variable_map_mut().define_variable(
             QName::with_namespace("urn:STL", "stringVar", None),
             DfdlSimpleType::String,
@@ -3009,7 +2974,7 @@
 
         let src_ok1 = SliceByteSource::new(b"ok");
         let mut r_ok1 = BitReader::new(src_ok1, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_ok1 = ParserEngine::new(&schema_ok1, &mut r_ok1, &mut b_ipv4_work);
+        let mut eng_ok1 = ParserEngine::new(&schema_ok1, &mut r_ok1);
         let mut b_out_ok1 = InfosetBuilder::new();
         assert!(eng_ok1.parse_term_inner(ok1_id, &mut b_out_ok1).is_ok());
 
@@ -3033,7 +2998,7 @@
 
         let src_grp = SliceByteSource::new(b"data");
         let mut r_grp = BitReader::new(src_grp, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_grp = ParserEngine::new(&schema_grp, &mut r_grp, &mut b_ipv4_work);
+        let mut eng_grp = ParserEngine::new(&schema_grp, &mut r_grp);
         let mut b_out_grp = InfosetBuilder::new();
         assert!(eng_grp.parse_term_inner(grp_id, &mut b_out_grp).is_ok());
 
@@ -3064,7 +3029,7 @@
 
         let src_cho = SliceByteSource::new(&[0x12, 0x34]);
         let mut r_cho = BitReader::new(src_cho, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cho = ParserEngine::new(&schema_cho, &mut r_cho, &mut b_ipv4_work);
+        let mut eng_cho = ParserEngine::new(&schema_cho, &mut r_cho);
         let mut b_out_cho = InfosetBuilder::new();
         let err_cho = eng_cho.parse_term_inner(cho_id, &mut b_out_cho).unwrap_err();
         assert!(err_cho.message.as_str().contains("All Choice Alternatives Failed"));
@@ -3075,13 +3040,12 @@
         use crate::schema::ir::{BinaryCalendarRep, BinaryNumberRep, LengthKind, LengthUnits};
 
         let schema = dummy_schema();
-        let mut budget = WorkBudget::new(100);
 
         // 1. Binary number delimited by literal terminator and EOF break (lines 160-175)
         let num_delim_data = [0x12, 0x34, 0x5C, b';'];
         let src_nd = SliceByteSource::new(&num_delim_data);
         let mut r_nd = BitReader::new(src_nd, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_nd = ParserEngine::new(&schema, &mut r_nd, &mut budget);
+        let mut eng_nd = ParserEngine::new(&schema, &mut r_nd);
         let props_nd = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: BinaryNumberRep::Packed,
@@ -3096,7 +3060,7 @@
         let num_eof_data = [0x12, 0x34, 0x5C];
         let src_ne = SliceByteSource::new(&num_eof_data);
         let mut r_ne = BitReader::new(src_ne, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_ne = ParserEngine::new(&schema, &mut r_ne, &mut budget);
+        let mut eng_ne = ParserEngine::new(&schema, &mut r_ne);
         let props_ne = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: BinaryNumberRep::Packed,
@@ -3110,7 +3074,7 @@
         let hex_eof_data = [0xAA, 0xBB, 0xCC];
         let src_he = SliceByteSource::new(&hex_eof_data);
         let mut r_he = BitReader::new(src_he, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_he = ParserEngine::new(&schema, &mut r_he, &mut budget);
+        let mut eng_he = ParserEngine::new(&schema, &mut r_he);
         let props_he = ResolvedProperties {
             representation: Representation::Binary,
             length_kind: LengthKind::Implicit,
@@ -3123,7 +3087,7 @@
         let u8_inv_lead = [0xFF];
         let src_u8 = SliceByteSource::new(&u8_inv_lead);
         let mut r_u8 = BitReader::new(src_u8, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_u8 = ParserEngine::new(&schema, &mut r_u8, &mut budget);
+        let mut eng_u8 = ParserEngine::new(&schema, &mut r_u8);
         let props_u8 = ResolvedProperties {
             representation: Representation::Binary,
             encoding: "UTF-8".into(),
@@ -3137,7 +3101,7 @@
         let cal_delim_data = [0x02, 0x02, 0x61, 0x00, 0x7C, b';'];
         let src_cd = SliceByteSource::new(&cal_delim_data);
         let mut r_cd = BitReader::new(src_cd, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cd = ParserEngine::new(&schema, &mut r_cd, &mut budget);
+        let mut eng_cd = ParserEngine::new(&schema, &mut r_cd);
         let props_cd = ResolvedProperties {
             representation: Representation::Binary,
             binary_calendar_rep: BinaryCalendarRep::Packed,
@@ -3153,7 +3117,7 @@
         let cal_neg_data = [0x02, 0x02, 0x61, 0x00, 0x7D]; // 0x0D negative
         let src_cneg = SliceByteSource::new(&cal_neg_data);
         let mut r_cneg = BitReader::new(src_cneg, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cneg = ParserEngine::new(&schema, &mut r_cneg, &mut budget);
+        let mut eng_cneg = ParserEngine::new(&schema, &mut r_cneg);
         let props_cneg = ResolvedProperties {
             representation: Representation::Binary,
             binary_calendar_rep: BinaryCalendarRep::Packed,
@@ -3165,7 +3129,7 @@
 
         let src_ct = SliceByteSource::new(&cal_neg_data);
         let mut r_ct = BitReader::new(src_ct, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_ct = ParserEngine::new(&schema, &mut r_ct, &mut budget);
+        let mut eng_ct = ParserEngine::new(&schema, &mut r_ct);
         let err_t = eng_ct.parse_binary_value(DfdlSimpleType::Time, &props_cneg, Some(5)).unwrap_err();
         assert!(err_t.message.as_str().contains("Unable to parse xs:time from negative packed number"));
 
@@ -3173,7 +3137,7 @@
         let cal_nibble_data = [0xFA, 0x02, 0x02, 0x61, 0x00, 0x7C];
         let src_cnib = SliceByteSource::new(&cal_nibble_data);
         let mut r_cnib = BitReader::new(src_cnib, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cnib = ParserEngine::new(&schema, &mut r_cnib, &mut budget);
+        let mut eng_cnib = ParserEngine::new(&schema, &mut r_cnib);
         let props_cnib = ResolvedProperties {
             representation: Representation::Binary,
             binary_calendar_rep: BinaryCalendarRep::Packed,
@@ -3187,13 +3151,13 @@
         let cal_inv_month = [0x20, 0x26, 0x99, 0x01, 0x7C];
         let src_inv = SliceByteSource::new(&cal_inv_month);
         let mut r_inv = BitReader::new(src_inv, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_inv = ParserEngine::new(&schema, &mut r_inv, &mut budget);
+        let mut eng_inv = ParserEngine::new(&schema, &mut r_inv);
         assert!(eng_inv.parse_binary_value(DfdlSimpleType::Date, &props_cnib, Some(5)).is_err());
 
         let bcd_inv_month = [0x20, 0x26, 0x99, 0x01];
         let src_bcd = SliceByteSource::new(&bcd_inv_month);
         let mut r_bcd = BitReader::new(src_bcd, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_bcd = ParserEngine::new(&schema, &mut r_bcd, &mut budget);
+        let mut eng_bcd = ParserEngine::new(&schema, &mut r_bcd);
         let mut props_bcd_inv = props_cnib.clone();
         props_bcd_inv.binary_calendar_rep = BinaryCalendarRep::Bcd;
         assert!(eng_bcd.parse_binary_value(DfdlSimpleType::Date, &props_bcd_inv, Some(4)).is_err());
@@ -3205,7 +3169,7 @@
         let hex_too_long = [0xAA, 0xBB, 0xCC];
         let src_hex_tl = SliceByteSource::new(&hex_too_long);
         let mut r_hex_tl = BitReader::new(src_hex_tl, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_hex_tl = ParserEngine::new(&max_hex_schema, &mut r_hex_tl, &mut budget);
+        let mut eng_hex_tl = ParserEngine::new(&max_hex_schema, &mut r_hex_tl);
         let err_hex = eng_hex_tl.parse_binary_value(DfdlSimpleType::HexBinary, &props_he, None).unwrap_err();
         assert!(err_hex.message.as_str().contains("exceeds maximum allowed length"));
 
@@ -3213,7 +3177,7 @@
         let dt_neg_packed = [0x20, 0x26, 0x10, 0x07, 0x12, 0x00, 0x00, 0x0D];
         let src_dt_neg = SliceByteSource::new(&dt_neg_packed);
         let mut r_dt_neg = BitReader::new(src_dt_neg, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_dt_neg = ParserEngine::new(&schema, &mut r_dt_neg, &mut budget);
+        let mut eng_dt_neg = ParserEngine::new(&schema, &mut r_dt_neg);
         let mut props_dt = props_cnib;
         props_dt.calendar_pattern = Some("yyyyMMddHHmmss".into());
         let err_dt = eng_dt_neg.parse_binary_value(DfdlSimpleType::DateTime, &props_dt, Some(8)).unwrap_err();
@@ -3224,15 +3188,14 @@
     fn test_binary_parser_scalars_and_strings() {
         use crate::schema::ir::{BinaryBooleanRep, BinaryCalendarRep, BinaryNumberRep};
 
-        // Schema and budget setup for testing binary scalar parsing
+        // Schema setup for testing binary scalar parsing
         let schema = dummy_schema();
-        let mut budget = WorkBudget::new(10_000);
 
         // 1. UnsignedInt, UnsignedLong, UnsignedShort parsing
         let int_bytes = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
         let src_int = SliceByteSource::new(&int_bytes);
         let mut r_int = BitReader::new(src_int, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_int = ParserEngine::new(&schema, &mut r_int, &mut budget);
+        let mut eng_int = ParserEngine::new(&schema, &mut r_int);
         let props_int = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: BinaryNumberRep::Binary,
@@ -3252,7 +3215,7 @@
         let long_bytes = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
         let src_long = SliceByteSource::new(&long_bytes);
         let mut r_long = BitReader::new(src_long, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_long = ParserEngine::new(&schema, &mut r_long, &mut budget);
+        let mut eng_long = ParserEngine::new(&schema, &mut r_long);
         let v_ulong = eng_long.parse_binary_value(DfdlSimpleType::UnsignedLong, &props_int, None).unwrap();
         assert_eq!(v_ulong, DfdlValue::UnsignedLong(0x0123_4567_89AB_CDEF));
 
@@ -3260,7 +3223,7 @@
         let bool_bytes = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02];
         let src_bool = SliceByteSource::new(&bool_bytes);
         let mut r_bool = BitReader::new(src_bool, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_bool = ParserEngine::new(&schema, &mut r_bool, &mut budget);
+        let mut eng_bool = ParserEngine::new(&schema, &mut r_bool);
         let props_bool = ResolvedProperties {
             representation: Representation::Binary,
             binary_boolean_true_rep: BinaryBooleanRep::Value(1),
@@ -3282,7 +3245,7 @@
         let hex_bits = [0xAB, 0xCD, b';'];
         let src_hb = SliceByteSource::new(&hex_bits);
         let mut r_hb = BitReader::new(src_hb, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_hb = ParserEngine::new(&schema, &mut r_hb, &mut budget);
+        let mut eng_hb = ParserEngine::new(&schema, &mut r_hb);
         let props_hb = ResolvedProperties {
             representation: Representation::Binary,
             length_units: LengthUnits::Bits,
@@ -3295,7 +3258,7 @@
         // Delimited HexBinary reading until delimiter
         let src_hb_delim = SliceByteSource::new(&hex_bits);
         let mut r_hb_delim = BitReader::new(src_hb_delim, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_hb_delim = ParserEngine::new(&schema, &mut r_hb_delim, &mut budget);
+        let mut eng_hb_delim = ParserEngine::new(&schema, &mut r_hb_delim);
         eng_hb_delim.in_scope_delimiters.push(crate::schema::ir::InScopeDelimiter {
             text: ";".into(),
             ignore_case: false,
@@ -3314,7 +3277,7 @@
         let packed_ascii = [0b1100_0011, 0b1000_1011, 0b0001_1000];
         let src_pascii = SliceByteSource::new(&packed_ascii);
         let mut r_pascii = BitReader::new(src_pascii, BitOrder::LeastSignificantBitFirst, ByteOrder::LittleEndian);
-        let mut eng_pascii = ParserEngine::new(&schema, &mut r_pascii, &mut budget);
+        let mut eng_pascii = ParserEngine::new(&schema, &mut r_pascii);
         let props_pascii = ResolvedProperties {
             representation: Representation::Binary,
             encoding: "X-DFDL-US-ASCII-7-BIT-PACKED".into(),
@@ -3334,7 +3297,7 @@
         let str_bits = b"Hello, World!";
         let src_sb = SliceByteSource::new(str_bits);
         let mut r_sb = BitReader::new(src_sb, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_sb = ParserEngine::new(&schema, &mut r_sb, &mut budget);
+        let mut eng_sb = ParserEngine::new(&schema, &mut r_sb);
         let props_sb = ResolvedProperties {
             representation: Representation::Binary,
             encoding: "UTF-8".into(),
@@ -3347,7 +3310,7 @@
         // Binary string with LengthUnits::Bytes
         let src_sbytes = SliceByteSource::new(str_bits);
         let mut r_sbytes = BitReader::new(src_sbytes, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_sbytes = ParserEngine::new(&schema, &mut r_sbytes, &mut budget);
+        let mut eng_sbytes = ParserEngine::new(&schema, &mut r_sbytes);
         let props_sbytes = ResolvedProperties {
             representation: Representation::Binary,
             encoding: "UTF-8".into(),
@@ -3361,7 +3324,7 @@
         let packed_cal_pos = [0x20, 0x26, 0x10, 0x1C];
         let src_cpos = SliceByteSource::new(&packed_cal_pos);
         let mut r_cpos = BitReader::new(src_cpos, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cpos = ParserEngine::new(&schema, &mut r_cpos, &mut budget);
+        let mut eng_cpos = ParserEngine::new(&schema, &mut r_cpos);
         let props_cpos = ResolvedProperties {
             representation: Representation::Binary,
             binary_calendar_rep: BinaryCalendarRep::Packed,
@@ -3377,7 +3340,6 @@
     #[test]
     fn test_delimiters_extended_coverage() {
         let schema = dummy_schema();
-        let mut budget = WorkBudget::new(1000);
 
         // 1. Tokenizing hexadecimal and raw character reference entities
         // Verifies %#x and %#r syntax along with invalid entity rejection.
@@ -3395,14 +3357,14 @@
         let nl_crlf = b"\r\nREST";
         let src_crlf = SliceByteSource::new(nl_crlf);
         let mut r_crlf = BitReader::new(src_crlf, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_crlf = ParserEngine::new(&schema, &mut r_crlf, &mut budget);
+        let mut eng_crlf = ParserEngine::new(&schema, &mut r_crlf);
         assert!(eng_crlf.match_single_delim_tokens_with_case(&[DelimToken::NL], false).is_ok());
         assert_eq!(r_crlf.position().0, 16);
 
         let nl_cr_only = b"\rREST";
         let src_cr = SliceByteSource::new(nl_cr_only);
         let mut r_cr = BitReader::new(src_cr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cr = ParserEngine::new(&schema, &mut r_cr, &mut budget);
+        let mut eng_cr = ParserEngine::new(&schema, &mut r_cr);
         assert!(eng_cr.match_single_delim_tokens_with_case(&[DelimToken::NL], false).is_ok());
         assert_eq!(r_cr.position().0, 8);
 
@@ -3412,21 +3374,21 @@
         let wsp_data = b" \t\r\n\rX";
         let src_wsp = SliceByteSource::new(wsp_data);
         let mut r_wsp = BitReader::new(src_wsp, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_wsp = ParserEngine::new(&schema, &mut r_wsp, &mut budget);
+        let mut eng_wsp = ParserEngine::new(&schema, &mut r_wsp);
         assert!(eng_wsp.match_single_delim_tokens_with_case(&[DelimToken::WSPStar], false).is_ok());
         assert_eq!(r_wsp.position().0, 40); // 5 bytes: space, tab, CR, LF, CR
 
         let wspp_data = b"\r\n ";
         let src_wspp = SliceByteSource::new(wspp_data);
         let mut r_wspp = BitReader::new(src_wspp, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_wspp = ParserEngine::new(&schema, &mut r_wspp, &mut budget);
+        let mut eng_wspp = ParserEngine::new(&schema, &mut r_wspp);
         assert!(eng_wspp.match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false).is_ok());
         assert_eq!(r_wspp.position().0, 24);
 
         let wspp_cr_only = b"\r ";
         let src_wcr = SliceByteSource::new(wspp_cr_only);
         let mut r_wcr = BitReader::new(src_wcr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_wcr = ParserEngine::new(&schema, &mut r_wcr, &mut budget);
+        let mut eng_wcr = ParserEngine::new(&schema, &mut r_wcr);
         assert!(eng_wcr.match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false).is_ok());
 
         // 4. DelimToken::CharRef multi-byte UTF-8 matching and mismatch
@@ -3434,14 +3396,14 @@
         let euro_bytes = "€".as_bytes(); // 0xE2, 0x82, 0xAC
         let src_euro = SliceByteSource::new(euro_bytes);
         let mut r_euro = BitReader::new(src_euro, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_euro = ParserEngine::new(&schema, &mut r_euro, &mut budget);
+        let mut eng_euro = ParserEngine::new(&schema, &mut r_euro);
         let euro_tok = DelimToken::CharRef(0x20AC);
         assert!(eng_euro.match_single_delim_tokens_with_case(core::slice::from_ref(&euro_tok), false).is_ok());
 
         let bad_euro_bytes = [0xE2, 0x00, 0x00];
         let src_beuro = SliceByteSource::new(&bad_euro_bytes);
         let mut r_beuro = BitReader::new(src_beuro, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_beuro = ParserEngine::new(&schema, &mut r_beuro, &mut budget);
+        let mut eng_beuro = ParserEngine::new(&schema, &mut r_beuro);
         assert!(eng_beuro.match_single_delim_tokens_with_case(&[euro_tok], false).is_err());
 
         // 5. In-scope terminator length precedence and detection
@@ -3449,7 +3411,7 @@
         let input_term = b"long_term_data";
         let src_term = SliceByteSource::new(input_term);
         let mut r_term = BitReader::new(src_term, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_term = ParserEngine::new(&schema, &mut r_term, &mut budget);
+        let mut eng_term = ParserEngine::new(&schema, &mut r_term);
         eng_term.push_in_scope_terminator("long_term".into(), false, "UTF-8".into());
         assert!(eng_term.is_in_scope_terminator_longer(32)); // 32 bits = 4 bytes, terminator is 9 bytes
         assert!(!eng_term.is_in_scope_terminator_longer(100)); // 100 bits > 9 bytes
@@ -3482,7 +3444,7 @@
         let non_utf8_data = [0xFF];
         let src_non_utf8 = SliceByteSource::new(&non_utf8_data);
         let mut r_non_utf8 = BitReader::new(src_non_utf8, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_non_utf8 = ParserEngine::new(&schema, &mut r_non_utf8, &mut budget);
+        let mut eng_non_utf8 = ParserEngine::new(&schema, &mut r_non_utf8);
         eng_non_utf8.delim_encoding = "ISO-8859-1".into();
         assert!(eng_non_utf8.match_single_delim_tokens_with_case(&[DelimToken::Literal(vec![0xFF])], false).is_ok());
 
@@ -3497,7 +3459,6 @@
     #[test]
     fn test_parser_edge_cases_and_delimiters_extended() {
         let schema = dummy_schema();
-        let mut budget = WorkBudget::new(100_000);
 
         // 1. Delimiter token parsing errors: invalid hex entity and unknown entity name
         // §6.3.1 Character entity references must specify valid hexadecimal or decimal codepoints.
@@ -3519,7 +3480,7 @@
         let mismatched_euro = [0xE2, 0x00, 0x00];
         let src_meuro = SliceByteSource::new(&mismatched_euro);
         let mut r_meuro = BitReader::new(src_meuro, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_meuro = ParserEngine::new(&schema, &mut r_meuro, &mut budget);
+        let mut eng_meuro = ParserEngine::new(&schema, &mut r_meuro);
         assert!(eng_meuro.match_single_delim_tokens_with_case(&[euro_tok], false).is_err());
 
         // DelimToken::CharRef with codepoint above Unicode maximum (0x110000)
@@ -3527,7 +3488,7 @@
         let valid_bytes = [0x41, 0x42];
         let src_inv = SliceByteSource::new(&valid_bytes);
         let mut r_inv = BitReader::new(src_inv, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_inv = ParserEngine::new(&schema, &mut r_inv, &mut budget);
+        let mut eng_inv = ParserEngine::new(&schema, &mut r_inv);
         // CharRef with invalid Unicode char falls through safely
         let _ = eng_inv.match_single_delim_tokens_with_case(&[invalid_char_tok], false);
 
@@ -3536,20 +3497,20 @@
         let cr_only_data = b"\rX";
         let src_cr = SliceByteSource::new(cr_only_data);
         let mut r_cr = BitReader::new(src_cr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_cr = ParserEngine::new(&schema, &mut r_cr, &mut budget);
+        let mut eng_cr = ParserEngine::new(&schema, &mut r_cr);
         // NL matches \r followed by non-\n by rolling back second byte
         assert!(eng_cr.match_single_delim_tokens_with_case(&[DelimToken::NL], false).is_ok());
 
         // WSPStar with CR followed by non-LF
         let src_wsp_cr = SliceByteSource::new(cr_only_data);
         let mut r_wsp_cr = BitReader::new(src_wsp_cr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_wsp_cr = ParserEngine::new(&schema, &mut r_wsp_cr, &mut budget);
+        let mut eng_wsp_cr = ParserEngine::new(&schema, &mut r_wsp_cr);
         assert!(eng_wsp_cr.match_single_delim_tokens_with_case(&[DelimToken::WSPStar], false).is_ok());
 
         // WSPPlus with CR followed by non-LF
         let src_wspp_cr = SliceByteSource::new(cr_only_data);
         let mut r_wspp_cr = BitReader::new(src_wspp_cr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_wspp_cr = ParserEngine::new(&schema, &mut r_wspp_cr, &mut budget);
+        let mut eng_wspp_cr = ParserEngine::new(&schema, &mut r_wspp_cr);
         assert!(eng_wspp_cr.match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false).is_ok());
 
         // 5. Binary calendar delimited by in-scope delimiter (§13.11)
@@ -3557,7 +3518,7 @@
         let bin_sec_data = [0x00, 0x00, 0x00, 0x01, b';', b'A'];
         let src_bin_sec = SliceByteSource::new(&bin_sec_data);
         let mut r_bin_sec = BitReader::new(src_bin_sec, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut eng_bin_sec = ParserEngine::new(&schema, &mut r_bin_sec, &mut budget);
+        let mut eng_bin_sec = ParserEngine::new(&schema, &mut r_bin_sec);
         eng_bin_sec.push_in_scope_delimiter(";".into(), false, "UTF-8".into());
         let mut props_bin_sec = ResolvedProperties::default();
         props_bin_sec.representation = Representation::Binary;
@@ -3607,8 +3568,7 @@
         let data = [0x12, 0x34, 0xFE, 0x00, 0x00, 0x01, 0x02, 0x03];
         let src = SliceByteSource::new(&data);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut budget = WorkBudget::new(1000);
-        let mut parser = ParserEngine::new(&schema, &mut reader, &mut budget);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
 
         // 1a. Unsigned 16-bit decimal with scale 0 -> UnsignedInt
         let mut props_u16 = ResolvedProperties::default();
