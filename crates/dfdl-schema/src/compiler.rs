@@ -57,6 +57,8 @@ pub struct SchemaCompiler {
     pub escalate_warnings: bool,
     /// Policy for resolving unqualified path steps in expressions (§23).
     pub unqualified_path_step_policy: UnqualifiedPathStepPolicy,
+    /// Tracks whether `unqualified_path_step_policy` was explicitly configured by the caller.
+    pub(crate) unqualified_path_step_policy_explicit: bool,
     /// Maximum allowed byte length for xs:hexBinary values.
     pub max_hex_binary_length_in_bytes: Option<usize>,
     /// Policy for handling invalid facet restrictions (`daf:invalidRestrictionPolicy`).
@@ -83,6 +85,7 @@ impl SchemaCompiler {
             require_floating: false,
             escalate_warnings: false,
             unqualified_path_step_policy: Default::default(),
+            unqualified_path_step_policy_explicit: false,
             max_hex_binary_length_in_bytes: None,
             invalid_restriction_policy: InvalidRestrictionPolicy::Validate,
             disallow_expression_result_coercion: false,
@@ -104,6 +107,7 @@ impl SchemaCompiler {
             require_floating: false,
             escalate_warnings: false,
             unqualified_path_step_policy: UnqualifiedPathStepPolicy::NoNamespace,
+            unqualified_path_step_policy_explicit: false,
             max_hex_binary_length_in_bytes: None,
             invalid_restriction_policy: InvalidRestrictionPolicy::Validate,
             disallow_expression_result_coercion: false,
@@ -143,6 +147,7 @@ impl SchemaCompiler {
     #[must_use]
     pub const fn with_unqualified_path_step_policy(mut self, policy: UnqualifiedPathStepPolicy) -> Self {
         self.unqualified_path_step_policy = policy;
+        self.unqualified_path_step_policy_explicit = true;
         self
     }
 

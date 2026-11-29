@@ -803,4 +803,22 @@ mod tests {
         bad_ack[15] = 13; // count 13
         assert!(AckMessage::decode(&bad_ack).is_err());
     }
+
+    #[test]
+    fn test_native_raw_track_roundtrip() {
+        let mut msg_arr = [0u8; 64];
+        msg_arr.copy_from_slice(data::TEST_MSG_01_DAT);
+
+        let raw = RawTrackMessage::decode(&msg_arr).expect("raw track decode failed");
+        assert_eq!(raw.message_id, 1);
+        assert_eq!(raw.course, 75);
+        assert_eq!(raw.speed, 200);
+
+        let encoded = raw.encode();
+        assert_eq!(&encoded[..48], &msg_arr[..48]);
+
+        let mut bad_arr = msg_arr;
+        bad_arr[0] = b'Z';
+        assert!(RawTrackMessage::decode(&bad_arr).is_err());
+    }
 }

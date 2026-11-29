@@ -1,0 +1,152 @@
+//! DFDL §12.3: Length Calculation Properties (`lengthKind`, `length`, `lengthUnits`, `lengthPattern`, `prefixLengthType`).
+
+use alloc::string::{String, ToString};
+
+use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::schema::ir::{DfdlProp, LengthKind, LengthUnits, PrefixLengthDescriptor};
+
+use super::super::store::PropertyStore;
+
+/// Intermediate resolved properties for §12.3 Length Calculation.
+pub(super) struct LengthProps {
+    pub length_kind: LengthKind,
+    pub length: Option<usize>,
+    pub length_expr: Option<String>,
+    pub length_prop: Option<DfdlProp<usize>>,
+    pub length_units: LengthUnits,
+    pub length_pattern: Option<String>,
+    pub prefix_length_type: Option<PrefixLengthDescriptor>,
+    pub prefix_includes_prefix_length: bool,
+}
+
+/// Resolves §12.3 length calculation properties.
+pub(super) fn resolve_length(
+    store: &PropertyStore,
+    parent: Option<&PropertyStore>,
+) -> DFDLResult<LengthProps> {
+    let default_lk = if store.get_property("length").is_some() {
+        "explicit"
+    } else {
+        "implicit"
+    };
+    let lk_str = store.resolve_property(parent, "lengthKind", default_lk);
+    let length_kind = match lk_str {
+        "explicit" => LengthKind::Explicit,
+        "implicit" => LengthKind::Implicit,
+        "prefixed" => LengthKind::Prefixed,
+        "expression" => LengthKind::Expression,
+        "delimited" => LengthKind::Delimited,
+        "pattern" => LengthKind::Pattern,
+        "endOfParent" => LengthKind::EndOfParent,
+        _ => {
+            let msg = alloc::format!("Invalid lengthKind property: {}", lk_str);
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    };
+
+    if length_kind == LengthKind::Pattern {
+        let lp_str = store
+            .get_property("lengthPattern")
+            .or_else(|| parent.and_then(|p| p.get_property("lengthPattern")))
+            .unwrap_or("");
+        if lp_str.is_empty() {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "dfdl:lengthPattern property missing when lengthKind='pattern'",
+            ));
+        }
+        if let Err(e) = crate::pattern::DfdlRegex::new(lp_str) {
+            let msg = alloc::format!(
+                "Schema Definition Error: InvalidRegex: '{}' is not a valid regular expression: {}",
+                lp_str, e
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    }
+
+    let len_str = store
+        .get_property("length")
+        .or_else(|| parent.and_then(|p| p.get_property("length")));
+    let (length, length_expr) = if let Some(s) = len_str {
+        if s.starts_with('{') && s.ends_with('}') {
+            (None, Some(s.to_string()))
+        } else if let Ok(val) = s.parse::<usize>() {
+            (Some(val), None)
+        } else {
+            (None, Some(s.to_string()))
+        }
+    } else {
+        (None, None)
+    };
+
+    if let Some(l_str) = store.get_property("length") {
+        if let Ok(val) = l_str.parse::<i64>() {
+            if val < 0 {
+                let msg = alloc::format!(
+                    "Runtime Schema Definition Error: dfdl:length cannot be negative: {}",
+                    val
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        }
+    }
+
+    let lu_str = store.resolve_property(parent, "lengthUnits", "bytes");
+    let length_units = match lu_str {
+        "bits" => LengthUnits::Bits,
+        "characters" => LengthUnits::Characters,
+        _ => LengthUnits::Bytes,
+    };
+
+    let length_pattern = store
+        .get_property("lengthPattern")
+        .or_else(|| parent.and_then(|p| p.get_property("lengthPattern")))
+        .map(String::from);
+
+    let prefix_length_type = store
+        .get_property("prefixLengthType")
+        .or_else(|| parent.and_then(|p| p.get_property("prefixLengthType")))
+        .map(PrefixLengthDescriptor::from_legacy_desc);
+
+    let prefix_includes_prefix_length = store
+        .get_property("prefixIncludesPrefixLength")
+        .or_else(|| parent.and_then(|p| p.get_property("prefixIncludesPrefixLength")))
+        .is_some_and(|v| v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true"));
+
+    let length_prop = if let Some(s) = len_str {
+        if let Ok(p) = DfdlProp::parse_with(s, |raw| {
+            raw.trim().parse::<usize>().map_err(|e| {
+                DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!("Invalid length constant '{}': {}", raw, e),
+                )
+            })
+        }) {
+            Some(p)
+        } else if length_kind == LengthKind::Explicit {
+            Some(DfdlProp::parse_with(s, |raw| {
+                raw.trim().parse::<usize>().map_err(|e| {
+                    DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &alloc::format!("Invalid length constant '{}': {}", raw, e),
+                    )
+                })
+            })?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok(LengthProps {
+        length_kind,
+        length,
+        length_expr,
+        length_prop,
+        length_units,
+        length_pattern,
+        prefix_length_type,
+        prefix_includes_prefix_length,
+    })
+}

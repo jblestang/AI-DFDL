@@ -8,19 +8,9 @@ use alloc::string::String;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
-/// Validates whether a DFDL regular expression pattern is syntactically sound.
+/// Validates whether a DFDL regular expression pattern is syntactically sound under Section 19.
 pub(crate) fn is_valid_dfdl_regex(pat: &str) -> bool {
-    let mut in_brace = false;
-    for c in pat.chars() {
-        if c == '{' {
-            in_brace = true;
-        } else if c == '}' {
-            in_brace = false;
-        } else if in_brace && c.is_whitespace() {
-            return false;
-        }
-    }
-    crate::pattern::DfdlRegex::new(pat).is_ok()
+    crate::pattern::is_valid_dfdl_regex(pat)
 }
 
 pub(crate) fn is_string_literal_property(key: &str) -> bool {

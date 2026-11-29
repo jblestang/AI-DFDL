@@ -227,36 +227,59 @@ impl<S: ByteSource> BitReader<S> {
         let mut result: u64 = 0;
         let mut bits_needed = num_bits;
 
-        while bits_needed > 0 {
-            if self.bits_in_buf == 0 {
-                self.bit_buf = self.source.read_byte()?;
-                self.bits_in_buf = 8;
-            }
-
-            let take = bits_needed.min(self.bits_in_buf);
-            let chunk_bits: u64 = match self.bit_order {
-                BitOrder::MostSignificantBitFirst => {
+        match self.bit_order {
+            BitOrder::MostSignificantBitFirst => {
+                if self.bits_in_buf > 0 {
+                    let take = bits_needed.min(self.bits_in_buf);
                     let shift = self.bits_in_buf.saturating_sub(take);
                     let mask = bit_mask_u8(take);
-                    ((self.bit_buf >> shift) & mask) as u64
+                    let chunk = ((self.bit_buf >> shift) & mask) as u64;
+                    result = (result << take) | chunk;
+                    self.bits_in_buf = self.bits_in_buf.saturating_sub(take);
+                    bits_needed = bits_needed.saturating_sub(take);
                 }
-                BitOrder::LeastSignificantBitFirst => {
+
+                while bits_needed >= 8 {
+                    let b = self.source.read_byte()? as u64;
+                    result = (result << 8) | b;
+                    bits_needed = bits_needed.saturating_sub(8);
+                }
+
+                if bits_needed > 0 {
+                    self.bit_buf = self.source.read_byte()?;
+                    let shift = 8usize.saturating_sub(bits_needed);
+                    let mask = bit_mask_u8(bits_needed);
+                    let chunk = ((self.bit_buf >> shift) & mask) as u64;
+                    result = (result << bits_needed) | chunk;
+                    self.bits_in_buf = shift;
+                }
+            }
+            BitOrder::LeastSignificantBitFirst => {
+                let mut bits_read = 0;
+                if self.bits_in_buf > 0 {
+                    let take = bits_needed.min(self.bits_in_buf);
                     let shift = 8usize.saturating_sub(self.bits_in_buf);
                     let mask = bit_mask_u8(take);
-                    ((self.bit_buf >> shift) & mask) as u64
+                    let chunk = ((self.bit_buf >> shift) & mask) as u64;
+                    result |= chunk << bits_read;
+                    bits_read += take;
+                    self.bits_in_buf = self.bits_in_buf.saturating_sub(take);
+                    bits_needed = bits_needed.saturating_sub(take);
                 }
-            };
 
-            self.bits_in_buf = self.bits_in_buf.saturating_sub(take);
-            bits_needed = bits_needed.saturating_sub(take);
-
-            match self.bit_order {
-                BitOrder::MostSignificantBitFirst => {
-                    result = (result << take) | chunk_bits;
+                while bits_needed >= 8 {
+                    let b = self.source.read_byte()? as u64;
+                    result |= b << bits_read;
+                    bits_read += 8;
+                    bits_needed = bits_needed.saturating_sub(8);
                 }
-                BitOrder::LeastSignificantBitFirst => {
-                    let shift = num_bits.saturating_sub(bits_needed).saturating_sub(take);
-                    result |= chunk_bits << shift;
+
+                if bits_needed > 0 {
+                    self.bit_buf = self.source.read_byte()?;
+                    let mask = bit_mask_u8(bits_needed);
+                    let chunk = (self.bit_buf & mask) as u64;
+                    result |= chunk << bits_read;
+                    self.bits_in_buf = 8usize.saturating_sub(bits_needed);
                 }
             }
         }
@@ -528,8 +551,8 @@ impl<W: ByteSink> BitWriter<W> {
             match self.bit_order {
                 BitOrder::MostSignificantBitFirst => match num_bits {
                     16 => {
-                        self.sink.write_byte(((value >> 8) & 0xFF) as u8)?;
-                        return self.sink.write_byte((value & 0xFF) as u8);
+                        let b = (value as u16).to_be_bytes();
+                        return self.sink.write_bytes(&b);
                     }
                     32 => {
                         let b = (value as u32).to_be_bytes();
@@ -543,8 +566,8 @@ impl<W: ByteSink> BitWriter<W> {
                 },
                 BitOrder::LeastSignificantBitFirst => match num_bits {
                     16 => {
-                        self.sink.write_byte((value & 0xFF) as u8)?;
-                        return self.sink.write_byte(((value >> 8) & 0xFF) as u8);
+                        let b = (value as u16).to_le_bytes();
+                        return self.sink.write_bytes(&b);
                     }
                     32 => {
                         let b = (value as u32).to_le_bytes();

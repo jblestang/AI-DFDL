@@ -8,12 +8,12 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = []
-std = []
+std = ["dfdl-regex/std"]
 
 [dependencies]
+dfdl-regex = { path = "../dfdl-regex" }
 pest = { version = "2.7", default-features = false }
 pest_derive = { version = "2.7", default-features = false }
-regex = { version = "1.10", default-features = false, features = ["unicode-perl", "unicode-case", "unicode-gencat"] }
 xmlparser = { version = "0.13", default-features = false }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 

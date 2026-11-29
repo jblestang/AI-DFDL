@@ -368,14 +368,7 @@ impl PropertyStore {
             None
         };
         let compiled_regex = if test_kind == crate::schema::ir::TestKind::Pattern {
-            let anchored = if let Some(stripped) = test_expr.strip_prefix('^') {
-                alloc::format!("^(?:{})", stripped)
-            } else {
-                alloc::format!("^(?:{})", test_expr)
-            };
-            crate::pattern::DfdlRegex::new(&anchored)
-                .or_else(|_| crate::pattern::DfdlRegex::new(test_expr))
-                .ok()
+            crate::pattern::DfdlRegex::new(test_expr).ok()
         } else {
             None
         };

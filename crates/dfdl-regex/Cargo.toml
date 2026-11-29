@@ -1,0 +1,17 @@
+[package]
+name = "dfdl-regex"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "DFDL 1.0 Section 19 regular expression engine (Java 7 ∩ ICU, UTS #18 Level 1)"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+std = ["regex-syntax/std"]
+
+[dependencies]
+regex-syntax = { version = "0.8", default-features = false, features = ["unicode-perl", "unicode-case", "unicode-gencat", "unicode-script", "unicode-bool", "unicode-age"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,559 @@
+//! Compiler for DFDL 1.0 Section 19 regular expressions and W3C XML Schema 1.0 patterns.
+//!
+//! Performs static lookbehind bounds validation (rejecting unbounded repetitions and
+//! backreferences inside `(?<=...)` / `(?<!...)`), optional W3C XML Schema Appendix F validation
+//! (rejecting lookarounds, atomic groups, possessive quantifiers, and backreferences for `xs:pattern`),
+//! and compiles patterns into native bytecode [`Program`]s for [`crate::vm`].
+
+use alloc::format;
+use alloc::vec::Vec;
+use regex_syntax::hir::ClassUnicode;
+
+use crate::ast::{AnchorKind, AstNode, LookaroundKind, QuantifierKind};
+use crate::error::RegexError;
+
+/// Maximum upper bound accepted inside a static lookbehind expression if unboundedness is
+/// expressed via huge explicit quantifiers, preventing combinatorial candidate scans.
+const MAX_LOOKBEHIND_CHARS: usize = 65_536;
+
+/// Bytecode program executed by [`crate::vm`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    /// Linear instruction buffer.
+    pub instructions: Vec<Instruction>,
+    /// Total number of capture groups (excluding group 0).
+    pub capture_count: usize,
+    /// Number of bounded/unbounded loop counters allocated during execution.
+    pub counter_count: usize,
+    /// Number of zero-width progress guards allocated during execution.
+    pub guard_count: usize,
+}
+
+/// Single instruction in the DFDL Section 19 backtracking VM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Instruction {
+    /// Matches a single character (optionally under `UNICODE_CASE` simple case folding).
+    Char {
+        /// Expected Unicode scalar value.
+        ch: char,
+        /// Whether Unicode simple case folding is active.
+        case_insensitive: bool,
+    },
+    /// Matches a single character against a resolved [`ClassUnicode`].
+    Class(ClassUnicode),
+    /// Zero-width boundary assertion (`^`, `$`, `\A`, `\Z`, `\z`, `\G`, `\b`, `\B`).
+    Anchor(AnchorKind),
+    /// Unconditional jump to target PC.
+    Jump(usize),
+    /// Nondeterministic branch: try `first` immediately, push backtrack frame for `second`.
+    Split {
+        /// Preferred branch PC.
+        first: usize,
+        /// Alternative backtrack branch PC.
+        second: usize,
+    },
+    /// Records the current byte offset into capture slot `slot`.
+    SaveSlot(usize),
+    /// Matches exact substring captured by group `index` (optionally case-folded).
+    Backref {
+        /// 1-based capture group index.
+        index: usize,
+        /// Whether Unicode simple case folding applies.
+        case_insensitive: bool,
+    },
+    /// Pushes current backtrack stack depth as an atomic barrier.
+    AtomicPush,
+    /// Discards all backtrack frames pushed since matching `AtomicPush`.
+    AtomicPop,
+    /// Resets loop counter `cid` to 0 before entering repetition.
+    CounterInit(usize),
+    /// Evaluates loop condition for counter `cid`:
+    /// - if `c < min`: jump to `body_pc`
+    /// - if `max == Some(m) && c >= m`: jump to `next_pc`
+    /// - else: split between `body_pc` and `next_pc` according to `reluctant`.
+    CounterBranch {
+        /// Loop counter index.
+        cid: usize,
+        /// Minimum required repetitions.
+        min: u32,
+        /// Optional maximum repetitions.
+        max: Option<u32>,
+        /// True for lazy (`*?`), false for greedy/possessive.
+        reluctant: bool,
+        /// PC of the loop body start.
+        body_pc: usize,
+        /// PC immediately after the loop.
+        next_pc: usize,
+    },
+    /// Records current input byte offset into zero-width guard `gid` before loop body.
+    ZeroWidthGuardStart {
+        /// Guard register index.
+        gid: usize,
+    },
+    /// Fails/backtracks if iteration made zero progress (`guard[gid] == Some(pos)`) once
+    /// mandatory repetitions (`c >= min`) have already been satisfied.
+    ZeroWidthGuardCheck {
+        /// Guard register index.
+        gid: usize,
+        /// Associated loop counter index.
+        cid: usize,
+        /// Minimum required repetitions from the loop.
+        min: u32,
+    },
+    /// Increments counter `cid` and jumps back to `loop_head_pc`.
+    CounterIncJump {
+        /// Loop counter index.
+        cid: usize,
+        /// Loop header PC.
+        loop_head_pc: usize,
+    },
+    /// Evaluates a compiled lookaround sub-program at the current cursor position.
+    Lookaround {
+        /// Lookaround direction and polarity.
+        kind: LookaroundKind,
+        /// Compiled sub-program for the lookaround body.
+        sub_program: Program,
+        /// Minimum character length for lookbehind scanning (0 for lookahead).
+        min_chars: usize,
+        /// Maximum character length for lookbehind scanning (0 for lookahead).
+        max_chars: usize,
+    },
+    /// Records match completion and halts thread (succeeds).
+    Match,
+}
+
+/// Validates lookbehinds statically and compiles `root` into a [`Program`] for [`crate::vm`].
+///
+/// # Errors
+/// Returns [`RegexError`] if any lookbehind contains unbounded repetitions or backreferences.
+pub fn compile_ast(root: &AstNode, capture_count: usize) -> Result<Program, RegexError> {
+    validate_lookbehinds(root)?;
+    compile_vm(root, capture_count)
+}
+
+/// Validates that `node` conforms to W3C XML Schema 1.0 Part 2 Appendix F (as used by `xs:pattern`).
+///
+/// Rejects lookarounds, atomic groups, possessive quantifiers, and backreferences.
+///
+/// # Errors
+/// Returns [`RegexError`] with [`crate::RegexErrorKind::DisallowedConstruct`] on forbidden constructs.
+pub fn validate_xsd_pattern(node: &AstNode) -> Result<(), RegexError> {
+    let mut stack = Vec::new();
+    stack.push(node);
+    while let Some(curr) = stack.pop() {
+        match curr {
+            AstNode::Empty
+            | AstNode::Literal { .. }
+            | AstNode::Class(_)
+            | AstNode::Anchor(_) => {}
+            AstNode::Concat(subs) | AstNode::Alternation(subs) => {
+                for s in subs {
+                    stack.push(s);
+                }
+            }
+            AstNode::Group { sub, .. } | AstNode::NonCapturingGroup(sub) => {
+                stack.push(sub.as_ref());
+            }
+            AstNode::Repetition { sub, kind, .. } => {
+                if *kind == QuantifierKind::Possessive {
+                    return Err(RegexError::disallowed(
+                        "Possessive quantifiers are not supported in W3C XML Schema xs:pattern facets",
+                        0,
+                    ));
+                }
+                stack.push(sub.as_ref());
+            }
+            AstNode::AtomicGroup(_) => {
+                return Err(RegexError::disallowed(
+                    "Atomic groups are not supported in W3C XML Schema xs:pattern facets",
+                    0,
+                ));
+            }
+            AstNode::Lookaround { .. } => {
+                return Err(RegexError::disallowed(
+                    "Lookarounds are not supported in W3C XML Schema xs:pattern facets",
+                    0,
+                ));
+            }
+            AstNode::Backref { .. } | AstNode::NamedBackref { .. } => {
+                return Err(RegexError::disallowed(
+                    "Backreferences are not supported in W3C XML Schema xs:pattern facets",
+                    0,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recursively validates that every lookbehind node in `node` has bounded character length
+/// and contains no backreferences.
+pub fn validate_lookbehinds(node: &AstNode) -> Result<(), RegexError> {
+    match node {
+        AstNode::Empty | AstNode::Literal { .. } | AstNode::Class(_) | AstNode::Anchor(_) => Ok(()),
+        AstNode::Backref { .. } | AstNode::NamedBackref { .. } => Ok(()),
+        AstNode::Concat(subs) | AstNode::Alternation(subs) => {
+            for s in subs {
+                validate_lookbehinds(s)?;
+            }
+            Ok(())
+        }
+        AstNode::Group { sub, .. }
+        | AstNode::NonCapturingGroup(sub)
+        | AstNode::AtomicGroup(sub)
+        | AstNode::Repetition { sub, .. } => validate_lookbehinds(sub),
+        AstNode::Lookaround { kind, sub } => {
+            validate_lookbehinds(sub)?;
+            if matches!(
+                kind,
+                LookaroundKind::PositiveLookbehind | LookaroundKind::NegativeLookbehind
+            ) {
+                let _ = compute_lookbehind_bounds(sub)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Computes `(min_chars, max_chars)` for a lookbehind body, rejecting unbounded repetitions and
+/// backreferences inside lookbehind.
+pub fn compute_lookbehind_bounds(node: &AstNode) -> Result<(usize, usize), RegexError> {
+    match node {
+        AstNode::Empty | AstNode::Anchor(_) => Ok((0, 0)),
+        AstNode::Literal { .. } | AstNode::Class(_) => Ok((1, 1)),
+        AstNode::Backref { .. } | AstNode::NamedBackref { .. } => Err(RegexError::lookbehind(
+            "Backreferences are not supported inside lookbehind expressions",
+            None,
+        )),
+        AstNode::Group { sub, .. }
+        | AstNode::NonCapturingGroup(sub)
+        | AstNode::AtomicGroup(sub) => compute_lookbehind_bounds(sub),
+        AstNode::Lookaround { sub, .. } => {
+            // Validate nested lookaround inside lookbehind, itself zero-width!
+            validate_lookbehinds(sub)?;
+            Ok((0, 0))
+        }
+        AstNode::Concat(subs) => {
+            let mut min_sum: usize = 0;
+            let mut max_sum: usize = 0;
+            for s in subs {
+                let (s_min, s_max) = compute_lookbehind_bounds(s)?;
+                min_sum = min_sum.saturating_add(s_min);
+                max_sum = max_sum.saturating_add(s_max);
+                if max_sum > MAX_LOOKBEHIND_CHARS {
+                    return Err(RegexError::lookbehind(
+                        "Lookbehind expression exceeds maximum character length",
+                        None,
+                    ));
+                }
+            }
+            Ok((min_sum, max_sum))
+        }
+        AstNode::Alternation(subs) => {
+            let mut min_all = usize::MAX;
+            let mut max_all = 0usize;
+            for s in subs {
+                let (s_min, s_max) = compute_lookbehind_bounds(s)?;
+                min_all = min_all.min(s_min);
+                max_all = max_all.max(s_max);
+            }
+            if subs.is_empty() {
+                Ok((0, 0))
+            } else {
+                Ok((min_all, max_all))
+            }
+        }
+        AstNode::Repetition { sub, min, max, .. } => {
+            let (s_min, s_max) = compute_lookbehind_bounds(sub)?;
+            if s_max == 0 {
+                return Ok((0, 0));
+            }
+            let Some(m) = max else {
+                return Err(RegexError::lookbehind(
+                    "Lookbehind group does not have an obvious maximum length",
+                    None,
+                ));
+            };
+            let min_u = *min as usize;
+            let max_u = *m as usize;
+            let total_min = s_min.saturating_mul(min_u);
+            let total_max = s_max.checked_mul(max_u).ok_or_else(|| {
+                RegexError::lookbehind("Lookbehind maximum length overflow", None)
+            })?;
+            if total_max > MAX_LOOKBEHIND_CHARS {
+                return Err(RegexError::lookbehind(
+                    "Lookbehind expression exceeds maximum character length",
+                    None,
+                ));
+            }
+            Ok((total_min, total_max))
+        }
+    }
+}
+
+/// Compiles `root` into a bytecode [`Program`] for the iterative backtracking VM.
+///
+/// # Errors
+/// Returns [`RegexError`] if any lookbehind constraint fails during sub-program compilation.
+pub fn compile_vm(root: &AstNode, capture_count: usize) -> Result<Program, RegexError> {
+    let mut compiler = VmCompiler {
+        instructions: Vec::new(),
+        counter_count: 0,
+        guard_count: 0,
+    };
+
+    compiler.instructions.push(Instruction::SaveSlot(0));
+    compiler.emit_node(root)?;
+    compiler.instructions.push(Instruction::SaveSlot(1));
+    compiler.instructions.push(Instruction::Match);
+
+    Ok(Program {
+        instructions: compiler.instructions,
+        capture_count,
+        counter_count: compiler.counter_count,
+        guard_count: compiler.guard_count,
+    })
+}
+
+/// Sub-program compiler state tracking emitted instructions and allocated registers.
+struct VmCompiler {
+    instructions: Vec<Instruction>,
+    counter_count: usize,
+    guard_count: usize,
+}
+
+impl VmCompiler {
+    /// Allocates a fresh loop counter register ID.
+    fn alloc_counter(&mut self) -> Result<usize, RegexError> {
+        let id = self.counter_count;
+        self.counter_count = self.counter_count.checked_add(1).ok_or_else(|| {
+            RegexError::compilation_failed("Loop counter register limit exceeded")
+        })?;
+        Ok(id)
+    }
+
+    /// Allocates a fresh zero-width guard register ID.
+    fn alloc_guard(&mut self) -> Result<usize, RegexError> {
+        let id = self.guard_count;
+        self.guard_count = self.guard_count.checked_add(1).ok_or_else(|| {
+            RegexError::compilation_failed("Zero-width guard register limit exceeded")
+        })?;
+        Ok(id)
+    }
+
+    /// Returns the PC of the next instruction to be pushed.
+    #[inline]
+    fn current_pc(&self) -> usize {
+        self.instructions.len()
+    }
+
+    /// Patches an existing instruction at `pc` via mutable slice lookup without panicking.
+    fn patch(&mut self, pc: usize, instr: Instruction) -> Result<(), RegexError> {
+        let slot = self.instructions.get_mut(pc).ok_or_else(|| {
+            RegexError::compilation_failed("Internal compiler error: invalid patch PC")
+        })?;
+        *slot = instr;
+        Ok(())
+    }
+
+    /// Compiles an [`AstNode`] sequentially into `self.instructions`.
+    fn emit_node(&mut self, node: &AstNode) -> Result<(), RegexError> {
+        match node {
+            AstNode::Empty => Ok(()),
+            AstNode::Literal {
+                ch,
+                case_insensitive,
+            } => {
+                self.instructions.push(Instruction::Char {
+                    ch: *ch,
+                    case_insensitive: *case_insensitive,
+                });
+                Ok(())
+            }
+            AstNode::Class(cls) => {
+                self.instructions.push(Instruction::Class(cls.clone()));
+                Ok(())
+            }
+            AstNode::Anchor(kind) => {
+                self.instructions.push(Instruction::Anchor(*kind));
+                Ok(())
+            }
+            AstNode::Concat(subs) => {
+                for s in subs {
+                    self.emit_node(s)?;
+                }
+                Ok(())
+            }
+            AstNode::Alternation(subs) => self.emit_alternation(subs),
+            AstNode::Group { index, sub } => {
+                let start_slot = index.checked_mul(2).ok_or_else(|| {
+                    RegexError::compilation_failed("Capture slot index overflow")
+                })?;
+                let end_slot = start_slot.checked_add(1).ok_or_else(|| {
+                    RegexError::compilation_failed("Capture slot index overflow")
+                })?;
+                self.instructions.push(Instruction::SaveSlot(start_slot));
+                self.emit_node(sub)?;
+                self.instructions.push(Instruction::SaveSlot(end_slot));
+                Ok(())
+            }
+            AstNode::NonCapturingGroup(sub) => self.emit_node(sub),
+            AstNode::AtomicGroup(sub) => {
+                self.instructions.push(Instruction::AtomicPush);
+                self.emit_node(sub)?;
+                self.instructions.push(Instruction::AtomicPop);
+                Ok(())
+            }
+            AstNode::Repetition {
+                sub,
+                min,
+                max,
+                kind,
+            } => self.emit_repetition(sub, *min, *max, *kind),
+            AstNode::Lookaround { kind, sub } => {
+                let (min_chars, max_chars) = if matches!(
+                    kind,
+                    LookaroundKind::PositiveLookbehind | LookaroundKind::NegativeLookbehind
+                ) {
+                    compute_lookbehind_bounds(sub)?
+                } else {
+                    (0, 0)
+                };
+                // Compile inner sub-program preserving global capture indices inside sub-program.
+                let sub_program = compile_sub_program(sub)?;
+                self.instructions.push(Instruction::Lookaround {
+                    kind: *kind,
+                    sub_program,
+                    min_chars,
+                    max_chars,
+                });
+                Ok(())
+            }
+            AstNode::Backref {
+                index,
+                case_insensitive,
+            } => {
+                self.instructions.push(Instruction::Backref {
+                    index: *index,
+                    case_insensitive: *case_insensitive,
+                });
+                Ok(())
+            }
+            AstNode::NamedBackref { name, offset, .. } => Err(RegexError::backreference(
+                format!("Unresolved named backreference <{name}>"),
+                Some(*offset),
+            )),
+        }
+    }
+
+    /// Emits ordered left-to-right alternation `b0 | b1 | ... | bn`.
+    fn emit_alternation(&mut self, subs: &[AstNode]) -> Result<(), RegexError> {
+        let Some((last, head)) = subs.split_last() else {
+            return Ok(());
+        };
+        if head.is_empty() {
+            return self.emit_node(last);
+        }
+
+        let mut end_jumps = Vec::with_capacity(head.len());
+        for branch in head {
+            let split_pc = self.current_pc();
+            self.instructions
+                .push(Instruction::Split { first: 0, second: 0 });
+            let first_pc = self.current_pc();
+            self.emit_node(branch)?;
+            let jump_pc = self.current_pc();
+            self.instructions.push(Instruction::Jump(0));
+            end_jumps.push(jump_pc);
+            let second_pc = self.current_pc();
+            self.patch(
+                split_pc,
+                Instruction::Split {
+                    first: first_pc,
+                    second: second_pc,
+                },
+            )?;
+        }
+
+        self.emit_node(last)?;
+        let after_pc = self.current_pc();
+        for jpc in end_jumps {
+            self.patch(jpc, Instruction::Jump(after_pc))?;
+        }
+        Ok(())
+    }
+
+    /// Emits counter-managed loop bytecode for bounded and unbounded quantifiers.
+    fn emit_repetition(
+        &mut self,
+        sub: &AstNode,
+        min: u32,
+        max: Option<u32>,
+        kind: QuantifierKind,
+    ) -> Result<(), RegexError> {
+        if kind == QuantifierKind::Possessive {
+            self.instructions.push(Instruction::AtomicPush);
+        }
+
+        let cid = self.alloc_counter()?;
+        let gid = self.alloc_guard()?;
+        self.instructions.push(Instruction::CounterInit(cid));
+
+        let head_pc = self.current_pc();
+        self.instructions.push(Instruction::CounterBranch {
+            cid,
+            min,
+            max,
+            reluctant: kind == QuantifierKind::Reluctant,
+            body_pc: 0,
+            next_pc: 0,
+        });
+
+        let body_pc = self.current_pc();
+        self.instructions
+            .push(Instruction::ZeroWidthGuardStart { gid });
+        self.emit_node(sub)?;
+        self.instructions
+            .push(Instruction::ZeroWidthGuardCheck { gid, cid, min });
+        self.instructions.push(Instruction::CounterIncJump {
+            cid,
+            loop_head_pc: head_pc,
+        });
+
+        let next_pc = self.current_pc();
+        self.patch(
+            head_pc,
+            Instruction::CounterBranch {
+                cid,
+                min,
+                max,
+                reluctant: kind == QuantifierKind::Reluctant,
+                body_pc,
+                next_pc,
+            },
+        )?;
+
+        if kind == QuantifierKind::Possessive {
+            self.instructions.push(Instruction::AtomicPop);
+        }
+
+        Ok(())
+    }
+}
+
+/// Compiles a standalone sub-program (used for lookarounds without overwriting outer group 0 slots).
+fn compile_sub_program(sub: &AstNode) -> Result<Program, RegexError> {
+    let mut compiler = VmCompiler {
+        instructions: Vec::new(),
+        counter_count: 0,
+        guard_count: 0,
+    };
+    compiler.emit_node(sub)?;
+    compiler.instructions.push(Instruction::Match);
+    Ok(Program {
+        instructions: compiler.instructions,
+        capture_count: 0,
+        counter_count: compiler.counter_count,
+        guard_count: compiler.guard_count,
+    })
+}

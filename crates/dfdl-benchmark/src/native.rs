@@ -476,6 +476,159 @@ impl TrackMessage {
     }
 }
 
+/// Raw, schema-symmetrical native Rust representation of FakeTDL Track Message.
+///
+/// Corresponds 1:1 with the DFDL schema field layout without domain-level
+/// transformations (such as BCD arithmetic or typed enum parsing). Performs
+/// identical verification to the JIT compiler: initiator byte validation and buffer
+/// bounds checks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawTrackMessage {
+    /// 5-character originating unit number.
+    pub source: [u8; 5],
+    /// Transmission timestamp (3 raw wire bytes).
+    pub send_time: [u8; 3],
+    /// Acknowledgment requested flag (0 or 1).
+    pub must_ack: u8,
+    /// Originating message sequence identifier.
+    pub message_id: u32,
+    /// Latitude of message originator in degrees (-90.0 ..= +90.0).
+    pub source_lat: f32,
+    /// Longitude of message originator in degrees (-180.0 ..= +180.0).
+    pub source_lon: f32,
+    /// Elevation of message originator (units of 25 feet MSL).
+    pub source_elev: i16,
+    /// 5-character track identifier.
+    pub track_num: [u8; 5],
+    /// Track observation timestamp (3 raw wire bytes).
+    pub time: [u8; 3],
+    /// Latitude of track in degrees (-90.0 ..= +90.0).
+    pub lat: f32,
+    /// Longitude of track in degrees (-180.0 ..= +180.0).
+    pub lon: f32,
+    /// Elevation of track (units of 25 feet MSL).
+    pub elev: i16,
+    /// Track point geometry classification (ASCII byte).
+    pub point_type: u8,
+    /// Track measurement confidence/quality (ASCII byte).
+    pub quality: u8,
+    /// Track heading in integer degrees (0..=359).
+    pub course: u16,
+    /// Track speed in data-miles per hour (0..=2000).
+    pub speed: u16,
+}
+
+impl RawTrackMessage {
+    /// Decodes a [`RawTrackMessage`] from a 64-byte array slice.
+    ///
+    /// Validates the message initiator byte `b'T'` and unpacks all 16 fields with big-endian
+    /// conversions matching the exact operations performed by the JIT compiler.
+    ///
+    /// # Errors
+    /// Returns [`NativeCodecError::UnknownMessageType`] if `bytes[0] != b'T'`.
+    pub fn decode(bytes: &[u8; MESSAGE_LEN]) -> Result<Self, NativeCodecError> {
+        if bytes[0] != b'T' {
+            return Err(NativeCodecError::UnknownMessageType { byte: bytes[0] });
+        }
+
+        let mut source = [0u8; 5];
+        source.copy_from_slice(&bytes[1..6]);
+
+        let mut send_time = [0u8; 3];
+        send_time.copy_from_slice(&bytes[6..9]);
+
+        let must_ack = bytes[9];
+
+        let mut b4 = [0u8; 4];
+        let mut b2 = [0u8; 2];
+
+        b4.copy_from_slice(&bytes[10..14]);
+        let message_id = u32::from_be_bytes(b4);
+
+        b4.copy_from_slice(&bytes[14..18]);
+        let source_lat = f32::from_bits(u32::from_be_bytes(b4));
+
+        b4.copy_from_slice(&bytes[18..22]);
+        let source_lon = f32::from_bits(u32::from_be_bytes(b4));
+
+        b2.copy_from_slice(&bytes[22..24]);
+        let source_elev = i16::from_be_bytes(b2);
+
+        let mut track_num = [0u8; 5];
+        track_num.copy_from_slice(&bytes[24..29]);
+
+        let mut time = [0u8; 3];
+        time.copy_from_slice(&bytes[29..32]);
+
+        b4.copy_from_slice(&bytes[32..36]);
+        let lat = f32::from_bits(u32::from_be_bytes(b4));
+
+        b4.copy_from_slice(&bytes[36..40]);
+        let lon = f32::from_bits(u32::from_be_bytes(b4));
+
+        b2.copy_from_slice(&bytes[40..42]);
+        let elev = i16::from_be_bytes(b2);
+
+        let point_type = bytes[42];
+        let quality = bytes[43];
+
+        b2.copy_from_slice(&bytes[44..46]);
+        let course = u16::from_be_bytes(b2);
+
+        b2.copy_from_slice(&bytes[46..48]);
+        let speed = u16::from_be_bytes(b2);
+
+        Ok(Self {
+            source,
+            send_time,
+            must_ack,
+            message_id,
+            source_lat,
+            source_lon,
+            source_elev,
+            track_num,
+            time,
+            lat,
+            lon,
+            elev,
+            point_type,
+            quality,
+            course,
+            speed,
+        })
+    }
+
+    /// Serializes this [`RawTrackMessage`] directly into a 64-byte array.
+    #[must_use]
+    pub fn encode(&self) -> [u8; MESSAGE_LEN] {
+        let mut buf = [FILL_BYTE; MESSAGE_LEN];
+        self.encode_into(&mut buf);
+        buf
+    }
+
+    /// Serializes this [`RawTrackMessage`] directly into the provided 64-byte destination buffer.
+    pub fn encode_into(&self, buf: &mut [u8; MESSAGE_LEN]) {
+        buf[0] = b'T';
+        buf[1..6].copy_from_slice(&self.source);
+        buf[6..9].copy_from_slice(&self.send_time);
+        buf[9] = self.must_ack;
+        buf[10..14].copy_from_slice(&self.message_id.to_be_bytes());
+        buf[14..18].copy_from_slice(&self.source_lat.to_bits().to_be_bytes());
+        buf[18..22].copy_from_slice(&self.source_lon.to_bits().to_be_bytes());
+        buf[22..24].copy_from_slice(&self.source_elev.to_be_bytes());
+        buf[24..29].copy_from_slice(&self.track_num);
+        buf[29..32].copy_from_slice(&self.time);
+        buf[32..36].copy_from_slice(&self.lat.to_bits().to_be_bytes());
+        buf[36..40].copy_from_slice(&self.lon.to_bits().to_be_bytes());
+        buf[40..42].copy_from_slice(&self.elev.to_be_bytes());
+        buf[42] = self.point_type;
+        buf[43] = self.quality;
+        buf[44..46].copy_from_slice(&self.course.to_be_bytes());
+        buf[46..48].copy_from_slice(&self.speed.to_be_bytes());
+        buf[48..64].fill(FILL_BYTE);
+    }
+}
+
 /// FakeTDL Identity Message (initiator `'D'`). Fixed 64 bytes on the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityMessage {

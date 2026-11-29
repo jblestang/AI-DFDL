@@ -17,29 +17,68 @@ use crate::types::QName;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct NodeId(pub u32);
 
-/// DFDL Representation property (textual vs binary physical representation).
+// =============================================================================
+// §12.1–§12.2 Framing, Alignment & Delimiter Properties
+// =============================================================================
+
+/// DFDL AlignmentUnits property (§12.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Representation {
-    /// Text physical representation (ASCII, UTF-8, etc.).
+pub enum AlignmentUnits {
+    /// Alignment boundary specified in bytes (8 bits per unit).
     #[default]
-    Text,
-    /// Binary physical representation (IEEE float, binary int, BCD).
-    Binary,
+    Bytes,
+    /// Alignment boundary specified in bits.
+    Bits,
 }
 
-/// DFDL binaryNumberRep property (binary, packed, bcd, ibm4690Packed).
+/// DFDL AlignmentKind property (`dfdlx:alignmentKind` extension).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum BinaryNumberRep {
-    /// Standard binary integer/float.
+pub enum AlignmentKind {
+    /// Automatic alignment as defined by the DFDL specification.
     #[default]
-    Binary,
-    /// IBM Comp-3 Packed decimal.
-    Packed,
-    /// Binary Coded Decimal.
-    Bcd,
-    /// IBM 4690 Packed decimal.
-    Ibm4690Packed,
+    Automatic,
+    /// Manual alignment disabling automatic alignment skipping.
+    Manual,
 }
+
+/// DFDL emptyValueDelimiterPolicy property (§12.3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum EmptyValueDelimiterPolicy {
+    /// Neither initiator nor terminator is present when empty.
+    None,
+    /// Initiator is present; terminator is not present when empty.
+    Initiator,
+    /// Terminator is present; initiator is not present when empty.
+    Terminator,
+    /// Both initiator and terminator are present when empty.
+    #[default]
+    Both,
+}
+
+/// DFDL emptyElementParsePolicy property (§9.4, §13.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum EmptyElementParsePolicy {
+    /// When empty representation is parsed, element is created with empty value.
+    #[default]
+    TreatAsEmpty,
+    /// When empty representation is parsed, optional element is absent; required element without default is an error.
+    TreatAsAbsent,
+}
+
+/// An in-scope delimiter paired with its case sensitivity and encoding.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InScopeDelimiter {
+    /// Literal delimiter text or expression pattern.
+    pub text: String,
+    /// Case sensitivity (`dfdl:ignoreCase`).
+    pub ignore_case: bool,
+    /// Encoding under which delimiter characters are encoded.
+    pub encoding: crate::encoding::EncodingKind,
+}
+
+// =============================================================================
+// §12.3 Length Calculation Properties
+// =============================================================================
 
 /// DFDL LengthKind property defining length calculation strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -61,96 +100,6 @@ pub enum LengthKind {
     EndOfParent,
 }
 
-/// Position of sequence member separator (§14.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SeparatorPosition {
-    /// Infix separator between elements.
-    #[default]
-    Infix,
-    /// Prefix separator before each element.
-    Prefix,
-    /// Postfix separator after each element.
-    Postfix,
-}
-
-/// Separator suppression policy for empty elements (§14.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SeparatorSuppressionPolicy {
-    /// Never suppress separators.
-    #[default]
-    Never,
-    /// Suppress trailing empty element separators.
-    TrailingEmpty,
-    /// Suppress trailing empty element separators strictly.
-    TrailingEmptyStrict,
-    /// Suppress any empty element separators.
-    AnyEmpty,
-}
-
-/// DFDL parse/unparse policy (`dfdl:parseUnparsePolicy` or `dfdlx:parseUnparsePolicy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ParseUnparsePolicy {
-    /// Element supports both parsing and unparsing.
-    #[default]
-    Both,
-    /// Element supports parsing only.
-    ParseOnly,
-    /// Element supports unparsing only.
-    UnparseOnly,
-}
-
-/// DFDL SequenceKind property defining member ordering strategy (§14.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SequenceKind {
-    /// Ordered sequence where members must appear in schema definition order.
-    #[default]
-    Ordered,
-    /// Unordered sequence where members may appear in data in arbitrary order.
-    Unordered,
-}
-
-/// DFDL OccursCountKind property defining array repetition strategy (§16).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum OccursCountKind {
-    /// Fixed occurrences given by `maxOccurs` / `minOccurs`.
-    Fixed,
-    /// Implicit occurrences up to maxOccurs or unbounded (§16.1).
-    #[default]
-    Implicit,
-    /// Parsed occurrences up to stream failure, EOF, or delimiter.
-    Parsed,
-    /// Expression-driven occurrences evaluated dynamically via `dfdl:occursCount`.
-    Expression,
-    /// Occurrences parse until a stop value is encountered.
-    StopValue,
-}
-
-/// DFDL NilKind property defining nil representation strategy (§13.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum NilKind {
-    /// Nil value represented by literal value or character.
-    #[default]
-    LiteralValue,
-    /// Nil value represented by literal character.
-    LiteralCharacter,
-    /// Nil value represented by logical scalar value.
-    LogicalValue,
-}
-
-/// DFDL NilValueDelimiterPolicy property defining delimiters for nil values (§13.15).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum NilValueDelimiterPolicy {
-    /// Both initiator and terminator must be present for nil representation.
-    #[default]
-    Both,
-    /// Initiator must be present; terminator is omitted for nil representation.
-    Initiator,
-    /// Terminator must be present; initiator is omitted for nil representation.
-    Terminator,
-    /// Neither initiator nor terminator is present for nil representation.
-    None,
-}
-
 /// DFDL LengthUnits property (§12.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LengthUnits {
@@ -163,25 +112,23 @@ pub enum LengthUnits {
     Characters,
 }
 
-/// DFDL AlignmentUnits property (§12.1).
+// =============================================================================
+// §13.1 Properties Common to All Simple Types
+// =============================================================================
+
+/// DFDL Representation property (textual vs binary physical representation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum AlignmentUnits {
-    /// Alignment boundary specified in bytes (8 bits per unit).
+pub enum Representation {
+    /// Text physical representation (ASCII, UTF-8, etc.).
     #[default]
-    Bytes,
-    /// Alignment boundary specified in bits.
-    Bits,
+    Text,
+    /// Binary physical representation (IEEE float, binary int, BCD).
+    Binary,
 }
 
-/// DFDL AlignmentKind property (`dfdlx:alignmentKind` extension).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum AlignmentKind {
-    /// Automatic alignment as defined by the DFDL specification.
-    #[default]
-    Automatic,
-    /// Manual alignment disabling automatic alignment skipping.
-    Manual,
-}
+// =============================================================================
+// §13.2 Properties Common to All Simple Types with Text Representation & §13.2.1 EscapeScheme
+// =============================================================================
 
 /// DFDL TextTrimKind property (§13.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -207,6 +154,20 @@ pub enum TextPadKind {
     PadChar,
 }
 
+/// DFDL text justification property (§13.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextJustification {
+    /// Default or no justification specified.
+    #[default]
+    None,
+    /// Left justified (pad on right, truncate from right).
+    Left,
+    /// Right justified (pad on left, truncate from left).
+    Right,
+    /// Center justified (pad evenly, truncate evenly).
+    Center,
+}
+
 /// DFDL escapeKind property (§13.2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum EscapeKind {
@@ -225,31 +186,6 @@ pub enum GenerateEscapeBlock {
     WhenNeeded,
     /// Escape block generated always.
     Always,
-}
-
-/// DFDL emptyValueDelimiterPolicy property (§12.3.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum EmptyValueDelimiterPolicy {
-    /// Neither initiator nor terminator is present when empty.
-    None,
-    /// Initiator is present; terminator is not present when empty.
-    Initiator,
-    /// Terminator is present; initiator is not present when empty.
-    Terminator,
-    /// Both initiator and terminator are present when empty.
-    #[default]
-    Both,
-}
-
-/// An in-scope delimiter paired with its case sensitivity and encoding.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct InScopeDelimiter {
-    /// Literal delimiter text or expression pattern.
-    pub text: String,
-    /// Case sensitivity (`dfdl:ignoreCase`).
-    pub ignore_case: bool,
-    /// Encoding under which delimiter characters are encoded.
-    pub encoding: crate::encoding::EncodingKind,
 }
 
 /// Compiled DFDL escapeScheme definition (§13.2.1).
@@ -433,18 +369,28 @@ impl CompiledEscapeScheme {
     }
 }
 
-/// DFDL text justification property (§13.2).
+// =============================================================================
+// §13.6 Properties Specific to Number with Text Representation
+// =============================================================================
+
+/// DFDL textNumberCheckPolicy property (§13.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextJustification {
-    /// Default or no justification specified.
+pub enum TextNumberCheckPolicy {
+    /// Lax number parsing tolerates loose formatting, hex prefixes, loose commas.
     #[default]
-    None,
-    /// Left justified (pad on right, truncate from right).
-    Left,
-    /// Right justified (pad on left, truncate from left).
-    Right,
-    /// Center justified (pad evenly, truncate evenly).
-    Center,
+    Lax,
+    /// Strict number parsing requires exact ICU DecimalFormat pattern matching.
+    Strict,
+}
+
+/// DFDL textNumberRep property defining text representation kind (§13.7.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextNumberRep {
+    /// Standard numbers formatted with textNumberPattern (§13.7.1).
+    #[default]
+    Standard,
+    /// Zoned decimal numbers with overpunched signs (§13.7.2).
+    Zoned,
 }
 
 /// DFDL textNumberRoundingMode property (§13.7.1.4).
@@ -468,6 +414,194 @@ pub enum TextNumberRoundingMode {
     /// Error if rounding is required.
     RoundUnnecessary,
 }
+
+/// DFDL textZonedSignStyle property defining overpunch code style (§13.7.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextZonedSignStyle {
+    /// Standard ASCII overpunch characters ('p'..='y').
+    #[default]
+    AsciiStandard,
+    /// Translated EBCDIC overpunch characters ('}'/'{' and 'J'..'R'/'A'..'I').
+    AsciiTranslatedEbcdic,
+    /// CA Realia modified overpunch characters (' ', '!'..=')').
+    AsciiCaRealiaModified,
+    /// Tandem modified overpunch characters (0x80..=0x89).
+    AsciiTandemModified,
+}
+
+// =============================================================================
+// §13.7 Properties Specific to Number with Binary Representation
+// =============================================================================
+
+/// DFDL binaryNumberRep property (binary, packed, bcd, ibm4690Packed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BinaryNumberRep {
+    /// Standard binary integer/float.
+    #[default]
+    Binary,
+    /// IBM Comp-3 Packed decimal.
+    Packed,
+    /// Binary Coded Decimal.
+    Bcd,
+    /// IBM 4690 Packed decimal.
+    Ibm4690Packed,
+}
+
+// =============================================================================
+// §13.10 Properties Specific to Boolean with Binary Representation
+// =============================================================================
+
+/// DFDL binaryBooleanTrueRep and binaryBooleanFalseRep representations (§13.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BinaryBooleanRep {
+    /// Property is not specified.
+    #[default]
+    NotSpecified,
+    /// Property is specified as empty string `""` (meaning any other value).
+    Empty,
+    /// Property is specified with an explicit integer value.
+    Value(i64),
+}
+
+// =============================================================================
+// §13.11–§13.13 Properties Specific to Calendar (Common, Text & Binary Representation)
+// =============================================================================
+
+/// DFDL calendarCheckPolicy property controlling calendar date/time rollover (§13.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CalendarCheckPolicy {
+    /// Strict verification of days, months, and hours.
+    Strict,
+    /// Lax calendar parsing with date/time rollover normalization.
+    #[default]
+    Lax,
+}
+
+/// DFDL calendarFirstDayOfWeek property defining the first day of the week (§13.14.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CalendarFirstDayOfWeek {
+    /// Sunday is the first day of the week (default in DFDL).
+    #[default]
+    Sunday,
+    /// Monday is the first day of the week.
+    Monday,
+    /// Tuesday is the first day of the week.
+    Tuesday,
+    /// Wednesday is the first day of the week.
+    Wednesday,
+    /// Thursday is the first day of the week.
+    Thursday,
+    /// Friday is the first day of the week.
+    Friday,
+    /// Saturday is the first day of the week.
+    Saturday,
+}
+
+/// DFDL binaryCalendarRep property defining binary date/time serialization (§13.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BinaryCalendarRep {
+    /// 32-bit signed integer count of seconds since binaryCalendarEpoch (§13.11).
+    #[default]
+    BinarySeconds,
+    /// 64-bit signed integer count of milliseconds since binaryCalendarEpoch (§13.11).
+    BinaryMilliseconds,
+    /// Binary Coded Decimal format.
+    Bcd,
+    /// Packed decimal format.
+    Packed,
+    /// IBM 4690 packed decimal format.
+    Ibm4690Packed,
+}
+
+// =============================================================================
+// §13.15–§13.16 Properties for Nillable Elements
+// =============================================================================
+
+/// DFDL NilKind property defining nil representation strategy (§13.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NilKind {
+    /// Nil value represented by literal value or character.
+    #[default]
+    LiteralValue,
+    /// Nil value represented by literal character.
+    LiteralCharacter,
+    /// Nil value represented by logical scalar value.
+    LogicalValue,
+}
+
+/// DFDL NilValueDelimiterPolicy property defining delimiters for nil values (§13.15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum NilValueDelimiterPolicy {
+    /// Both initiator and terminator must be present for nil representation.
+    #[default]
+    Both,
+    /// Initiator must be present; terminator is omitted for nil representation.
+    Initiator,
+    /// Terminator must be present; initiator is omitted for nil representation.
+    Terminator,
+    /// Neither initiator nor terminator is present for nil representation.
+    None,
+}
+
+// =============================================================================
+// §14 Sequence Group & §16 Array Occurrence Properties
+// =============================================================================
+
+/// Position of sequence member separator (§14.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SeparatorPosition {
+    /// Infix separator between elements.
+    #[default]
+    Infix,
+    /// Prefix separator before each element.
+    Prefix,
+    /// Postfix separator after each element.
+    Postfix,
+}
+
+/// Separator suppression policy for empty elements (§14.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SeparatorSuppressionPolicy {
+    /// Never suppress separators.
+    #[default]
+    Never,
+    /// Suppress trailing empty element separators.
+    TrailingEmpty,
+    /// Suppress trailing empty element separators strictly.
+    TrailingEmptyStrict,
+    /// Suppress any empty element separators.
+    AnyEmpty,
+}
+
+/// DFDL SequenceKind property defining member ordering strategy (§14.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SequenceKind {
+    /// Ordered sequence where members must appear in schema definition order.
+    #[default]
+    Ordered,
+    /// Unordered sequence where members may appear in data in arbitrary order.
+    Unordered,
+}
+
+/// DFDL OccursCountKind property defining array repetition strategy (§16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum OccursCountKind {
+    /// Fixed occurrences given by `maxOccurs` / `minOccurs`.
+    Fixed,
+    /// Implicit occurrences up to maxOccurs or unbounded (§16.1).
+    #[default]
+    Implicit,
+    /// Parsed occurrences up to stream failure, EOF, or delimiter.
+    Parsed,
+    /// Expression-driven occurrences evaluated dynamically via `dfdl:occursCount`.
+    Expression,
+    /// Occurrences parse until a stop value is encountered.
+    StopValue,
+}
+
+// =============================================================================
+// §7 Statements, Assertions & Extensions
+// =============================================================================
 
 /// Kind of DFDL assertion or discriminator test (§15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -517,94 +651,16 @@ impl PartialEq for CompiledAssert {
 
 impl Eq for CompiledAssert {}
 
-/// DFDL textNumberCheckPolicy property (§13.7).
+/// DFDL parse/unparse policy (`dfdl:parseUnparsePolicy` or `dfdlx:parseUnparsePolicy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextNumberCheckPolicy {
-    /// Lax number parsing tolerates loose formatting, hex prefixes, loose commas.
+pub enum ParseUnparsePolicy {
+    /// Element supports both parsing and unparsing.
     #[default]
-    Lax,
-    /// Strict number parsing requires exact ICU DecimalFormat pattern matching.
-    Strict,
-}
-
-/// DFDL textNumberRep property defining text representation kind (§13.7.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextNumberRep {
-    /// Standard numbers formatted with textNumberPattern (§13.7.1).
-    #[default]
-    Standard,
-    /// Zoned decimal numbers with overpunched signs (§13.7.2).
-    Zoned,
-}
-
-/// DFDL textZonedSignStyle property defining overpunch code style (§13.7.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextZonedSignStyle {
-    /// Standard ASCII overpunch characters ('p'..='y').
-    #[default]
-    AsciiStandard,
-    /// Translated EBCDIC overpunch characters ('}'/'{' and 'J'..'R'/'A'..'I').
-    AsciiTranslatedEbcdic,
-    /// CA Realia modified overpunch characters (' ', '!'..=')').
-    AsciiCaRealiaModified,
-    /// Tandem modified overpunch characters (0x80..=0x89).
-    AsciiTandemModified,
-}
-
-/// DFDL calendarCheckPolicy property controlling calendar date/time rollover (§13.11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum CalendarCheckPolicy {
-    /// Strict verification of days, months, and hours.
-    Strict,
-    /// Lax calendar parsing with date/time rollover normalization.
-    #[default]
-    Lax,
-}
-
-/// DFDL calendarFirstDayOfWeek property defining the first day of the week (§13.14.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum CalendarFirstDayOfWeek {
-    /// Sunday is the first day of the week (default in DFDL).
-    #[default]
-    Sunday,
-    /// Monday is the first day of the week.
-    Monday,
-    /// Tuesday is the first day of the week.
-    Tuesday,
-    /// Wednesday is the first day of the week.
-    Wednesday,
-    /// Thursday is the first day of the week.
-    Thursday,
-    /// Friday is the first day of the week.
-    Friday,
-    /// Saturday is the first day of the week.
-    Saturday,
-}
-
-/// DFDL binaryCalendarRep property defining binary date/time serialization (§13.11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum BinaryCalendarRep {
-    /// 32-bit signed integer count of seconds since binaryCalendarEpoch (§13.11).
-    #[default]
-    BinarySeconds,
-    /// 64-bit signed integer count of milliseconds since binaryCalendarEpoch (§13.11).
-    BinaryMilliseconds,
-    /// Binary Coded Decimal format.
-    Bcd,
-    /// Packed decimal format.
-    Packed,
-    /// IBM 4690 packed decimal format.
-    Ibm4690Packed,
-}
-
-/// DFDL emptyElementParsePolicy property (§9.4, §13.2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum EmptyElementParsePolicy {
-    /// When empty representation is parsed, element is created with empty value.
-    #[default]
-    TreatAsEmpty,
-    /// When empty representation is parsed, optional element is absent; required element without default is an error.
-    TreatAsAbsent,
+    Both,
+    /// Element supports parsing only.
+    ParseOnly,
+    /// Element supports unparsing only.
+    UnparseOnly,
 }
 
 /// Strongly-typed descriptor for `dfdl:prefixLengthType` (§12.3.4).
@@ -944,46 +1000,22 @@ impl DfdlProp<String> {
     }
 }
 
-/// Resolved DFDL physical format properties bound to a schema term.
+/// Resolved DFDL physical format properties bound to a schema term,
+/// organized by OGF DFDL 1.0 Specification categories (§11–§17, with §13 Simple Types).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedProperties {
-    /// Physical representation mode.
-    pub representation: Representation,
-    /// Byte ordering mode.
+    // -------------------------------------------------------------------------
+    // §11 Properties Common to Both Content and Framing
+    // -------------------------------------------------------------------------
+    /// Byte ordering mode (`dfdl:byteOrder`).
     pub byte_order: ByteOrder,
     /// Optional dynamic byte order expression string if calculated at runtime.
     pub byte_order_expr: Option<String>,
     /// Pre-compiled byte order property (`Constant(ByteOrder)` or pre-compiled `Expression`).
     pub byte_order_prop: DfdlProp<ByteOrder>,
-    /// Bit ordering mode.
+    /// Bit ordering mode (`dfdl:bitOrder`).
     pub bit_order: BitOrder,
-    /// Length strategy.
-    pub length_kind: LengthKind,
-    /// Explicit length in length units if known at compile time.
-    pub length: Option<usize>,
-    /// Optional dynamic length expression string if length is calculated at runtime.
-    pub length_expr: Option<String>,
-    /// Pre-compiled length property (`Constant(usize)` or pre-compiled `Expression`).
-    pub length_prop: Option<DfdlProp<usize>>,
-    /// Optional prefix length type descriptor if lengthKind="prefixed" (`dfdl:prefixLengthType`).
-    pub prefix_length_type: Option<PrefixLengthDescriptor>,
-    /// Whether prefix length includes prefix length itself (`dfdl:prefixIncludesPrefixLength`).
-    pub prefix_includes_prefix_length: bool,
-    /// Optional length pattern regex string if lengthKind="pattern" (`dfdl:lengthPattern`).
-    pub length_pattern: Option<String>,
-    /// Length units (Bytes, Bits, or Characters).
-    pub length_units: LengthUnits,
-    /// Byte or bit alignment required before parsing term.
-    pub alignment: usize,
-    /// Alignment units (Bytes or Bits).
-    pub alignment_units: AlignmentUnits,
-    /// Alignment kind (Automatic or Manual).
-    pub alignment_kind: AlignmentKind,
-    /// Number of bytes or bits to skip before alignment and initiator (`dfdl:leadingSkip`).
-    pub leading_skip: usize,
-    /// Number of bytes or bits to skip after terminator (`dfdl:trailingSkip`).
-    pub trailing_skip: usize,
-    /// Character encoding for textual scalars.
+    /// Character encoding for textual scalars (`dfdl:encoding`).
     pub encoding: crate::encoding::EncodingKind,
     /// Pre-compiled character encoding property (`Constant(EncodingKind)` or pre-compiled `Expression`).
     pub encoding_prop: DfdlProp<crate::encoding::EncodingKind>,
@@ -991,91 +1023,122 @@ pub struct ResolvedProperties {
     pub encoding_char_bits: Option<usize>,
     /// Pre-computed mandatory character alignment in bits.
     pub encoding_unit_bits: usize,
-    /// Sequence separator string if specified.
-    pub separator: Option<String>,
-    /// Pre-compiled sequence separator property if specified.
-    pub separator_prop: Option<DfdlProp<String>>,
-    /// Separator position strategy (Infix, Prefix, Postfix).
-    pub separator_position: SeparatorPosition,
-    /// Separator suppression policy for empty elements.
-    pub separator_suppression_policy: SeparatorSuppressionPolicy,
-    /// Sequence ordering strategy (Ordered or Unordered) (§14.3).
-    pub sequence_kind: SequenceKind,
-    /// Optional initiator string.
-    pub initiator: Option<String>,
-    /// Pre-compiled initiator property if specified.
-    pub initiator_prop: Option<DfdlProp<String>>,
-    /// Initiated content policy for sequence/choice.
-    pub initiated_content: bool,
-    /// Choice length strategy (Implicit or Explicit) (`dfdl:choiceLengthKind`).
-    pub choice_length_kind: LengthKind,
-    /// Choice explicit length in bytes (DFDL §15.1.2: `dfdl:choiceLength`).
-    pub choice_length: Option<usize>,
-    /// Optional terminator string.
-    pub terminator: Option<String>,
-    /// Pre-compiled terminator property if specified.
-    pub terminator_prop: Option<DfdlProp<String>>,
-    /// Occurs count strategy (Fixed, Parsed, Expression, StopValue).
-    pub occurs_count_kind: OccursCountKind,
-    /// Optional occurs count expression string if specified.
-    pub occurs_count_expr: Option<String>,
-    /// Pre-compiled occurs count property (`Constant(usize)` or pre-compiled `Expression`).
-    pub occurs_count_prop: Option<DfdlProp<usize>>,
-    /// Optional choice branch discriminator expression string if specified.
-    pub discriminator: Option<String>,
-    /// Pre-compiled choice branch discriminator expression AST.
-    pub discriminator_ast: Option<crate::expr::ast::ExprAst>,
-    /// Pre-compiled choice branch discriminator regular expression (if `discriminator_test_kind` is Pattern).
-    pub discriminator_regex: Option<crate::pattern::DfdlRegex>,
-    /// Test kind for discriminator (Expression or Pattern).
-    pub discriminator_test_kind: TestKind,
-    /// Optional failure message for discriminator.
-    pub discriminator_message: Option<String>,
-    /// Nil value representation strategy (LiteralValue, LiteralCharacter, LogicalValue).
-    pub nil_kind: NilKind,
-    /// Optional nil value string if specified.
-    pub nil_value: Option<String>,
-    /// Pre-compiled nil value property.
-    pub nil_value_prop: Option<DfdlProp<String>>,
-    /// Delimiter policy for nil representation (`dfdl:nilValueDelimiterPolicy`).
-    pub nil_value_delimiter_policy: NilValueDelimiterPolicy,
-    /// Text trimming strategy (None, Head, Tail, Both).
-    pub text_trim_kind: TextTrimKind,
-    /// Single-character text padding character string (default space `" "`).
-    pub text_pad_char: String,
-    /// Fill byte value for binary bitstream padding (default `0x00`).
+    /// DFDL encodingErrorPolicy is `error` (default `false`, i.e. `replace`).
+    pub encoding_error_policy_error: bool,
+    /// Whether `encodingErrorPolicy` is explicitly defined in the property chain (default `true`
+    /// so hand-built properties are never reported as missing).
+    pub encoding_error_policy_defined: bool,
+    /// DFDL outputNewLine property (`dfdl:outputNewLine`).
+    pub output_new_line: Option<String>,
+    /// Pre-compiled output newline property.
+    pub output_new_line_prop: Option<DfdlProp<String>>,
+    /// DFDL ignoreCase property (`dfdl:ignoreCase`).
+    pub ignore_case: bool,
+
+    // -------------------------------------------------------------------------
+    // §12.1–§12.2 Framing & Delimiter Properties
+    // -------------------------------------------------------------------------
+    /// Byte or bit alignment required before parsing term (`dfdl:alignment`).
+    pub alignment: usize,
+    /// Alignment units (Bytes or Bits) (`dfdl:alignmentUnits`).
+    pub alignment_units: AlignmentUnits,
+    /// Alignment kind (Automatic or Manual) (`dfdlx:alignmentKind`).
+    pub alignment_kind: AlignmentKind,
+    /// Number of bytes or bits to skip before alignment and initiator (`dfdl:leadingSkip`).
+    pub leading_skip: usize,
+    /// Number of bytes or bits to skip after terminator (`dfdl:trailingSkip`).
+    pub trailing_skip: usize,
+    /// Fill byte value for binary bitstream padding (`dfdl:fillByte`, default `0x00`).
     pub fill_byte: u8,
     /// Whether `dfdl:fillByte` was explicitly defined (default `true` for hand-built IR);
     /// unparsing that needs fill with an undefined property is a Schema Definition Error.
     pub fill_byte_defined: bool,
     /// Raw unparsed `dfdl:fillByte` string for validation against dynamic encoding.
     pub fill_byte_raw: Option<String>,
-    /// Optional dynamic input value calculation expression string (`dfdl:inputValueCalc`).
-    pub input_value_calc: Option<String>,
-    /// Pre-compiled input value calculation property (`dfdl:inputValueCalc`).
-    pub input_value_calc_prop: Option<DfdlProp<String>>,
-    /// Optional dynamic output value calculation expression string (`dfdl:outputValueCalc`).
-    pub output_value_calc: Option<String>,
-    /// Pre-compiled output value calculation property (`dfdl:outputValueCalc`).
-    pub output_value_calc_prop: Option<DfdlProp<String>>,
-    /// Assertions attached to this term.
-    pub asserts: Vec<CompiledAssert>,
-    /// Optional hidden group reference string (`dfdl:hiddenGroupRef`).
-    pub hidden_group_ref: Option<String>,
-    /// Indicates if term is inside a hidden group and suppressed from public infoset (§14.2).
-    pub is_hidden: bool,
-    /// DFDL setVariable statements attached to this term (`(var_name, value_expr)`).
-    pub set_variables: Vec<(QName, String)>,
-    /// Pre-compiled DFDL setVariable statements (`(var_name, Option<ExprAst>, raw_string)`).
-    pub set_variables_compiled: Vec<(QName, Option<crate::expr::ExprAst>, String)>,
-    /// DFDL newVariableInstance statements attached to this term (`(var_name, default_value_expr)`).
-    pub new_variable_instances: Vec<(QName, Option<String>)>,
-    /// Pre-compiled DFDL newVariableInstance statements (`(var_name, Option<ExprAst>, raw_string_opt)`).
-    pub new_variable_instances_compiled: Vec<(QName, Option<crate::expr::ExprAst>, Option<String>)>,
-    /// Text number check policy (Lax or Strict).
-    pub text_number_check_policy: TextNumberCheckPolicy,
-    /// Optional text number pattern (ICU DecimalFormat pattern string).
+    /// Optional initiator string (`dfdl:initiator`).
+    pub initiator: Option<String>,
+    /// Pre-compiled initiator property if specified.
+    pub initiator_prop: Option<DfdlProp<String>>,
+    /// Optional terminator string (`dfdl:terminator`).
+    pub terminator: Option<String>,
+    /// Pre-compiled terminator property if specified.
+    pub terminator_prop: Option<DfdlProp<String>>,
+    /// DFDL documentFinalTerminatorCanBeMissing property (`dfdl:documentFinalTerminatorCanBeMissing`).
+    pub document_final_terminator_can_be_missing: bool,
+    /// DFDL emptyValueDelimiterPolicy property (`dfdl:emptyValueDelimiterPolicy`), default `both` (§12.3.4).
+    pub empty_value_delimiter_policy: EmptyValueDelimiterPolicy,
+    /// DFDL emptyElementParsePolicy property (treatAsEmpty or treatAsAbsent) (§9.4).
+    pub empty_element_parse_policy: EmptyElementParsePolicy,
+
+    // -------------------------------------------------------------------------
+    // §12.3 Length Calculation Properties
+    // -------------------------------------------------------------------------
+    /// Length strategy (`dfdl:lengthKind`).
+    pub length_kind: LengthKind,
+    /// Explicit length in length units if known at compile time (`dfdl:length`).
+    pub length: Option<usize>,
+    /// Optional dynamic length expression string if length is calculated at runtime.
+    pub length_expr: Option<String>,
+    /// Pre-compiled length property (`Constant(usize)` or pre-compiled `Expression`).
+    pub length_prop: Option<DfdlProp<usize>>,
+    /// Length units (Bytes, Bits, or Characters) (`dfdl:lengthUnits`).
+    pub length_units: LengthUnits,
+    /// Optional length pattern regex string if lengthKind="pattern" (`dfdl:lengthPattern`).
+    pub length_pattern: Option<String>,
+    /// Optional prefix length type descriptor if lengthKind="prefixed" (`dfdl:prefixLengthType`).
+    pub prefix_length_type: Option<PrefixLengthDescriptor>,
+    /// Whether prefix length includes prefix length itself (`dfdl:prefixIncludesPrefixLength`).
+    pub prefix_includes_prefix_length: bool,
+
+    // -------------------------------------------------------------------------
+    // §13.1 Properties Common to All Simple Types
+    // -------------------------------------------------------------------------
+    /// Physical representation mode (`dfdl:representation`).
+    pub representation: Representation,
+
+    // -------------------------------------------------------------------------
+    // §13.2 Properties Common to All Simple Types with Text Representation & §13.2.1 EscapeScheme
+    // -------------------------------------------------------------------------
+    /// DFDL textPadKind property (`dfdl:textPadKind`), default none (§13.2).
+    pub text_pad_kind: TextPadKind,
+    /// Text trimming strategy (None, Head, Tail, Both) (`dfdl:textTrimKind`).
+    pub text_trim_kind: TextTrimKind,
+    /// DFDL textOutputMinLength property (`dfdl:textOutputMinLength`), default 0 (§13.7.1.3).
+    pub text_output_min_length: usize,
+    /// Compiled DFDL escapeScheme definition if bound to this term (§13.2.1).
+    pub escape_scheme: Option<CompiledEscapeScheme>,
+
+    // -------------------------------------------------------------------------
+    // §13.4 Properties Specific to String
+    // -------------------------------------------------------------------------
+    /// DFDL textStringJustification property (§13.2, default `Left`).
+    pub text_string_justification: TextJustification,
+    /// Single-character text padding character string (`dfdl:textStringPadCharacter`, default space `" "`).
+    pub text_pad_char: String,
+    /// DFDL truncateSpecifiedLengthString property (default `false`).
+    pub truncate_specified_length_string: bool,
+
+    // -------------------------------------------------------------------------
+    // §13.5 Properties Specific to Number with Text or Binary Representation
+    // -------------------------------------------------------------------------
+    /// DFDL decimalSigned property (`dfdl:decimalSigned`), default true (§13.7.2).
+    pub decimal_signed: bool,
+
+    // -------------------------------------------------------------------------
+    // §13.6 Properties Specific to Number with Text Representation
+    // -------------------------------------------------------------------------
+    /// DFDL textNumberRep property (`dfdl:textNumberRep`), default standard (§13.7.2).
+    pub text_number_rep: TextNumberRep,
+    /// Optional text number pattern (ICU DecimalFormat pattern string) (`dfdl:textNumberPattern`).
     pub text_number_pattern: Option<String>,
+    /// Text number check policy (Lax or Strict) (`dfdl:textNumberCheckPolicy`).
+    pub text_number_check_policy: TextNumberCheckPolicy,
+    /// DFDL textNumberJustification property (§13.2, default `Right`).
+    pub text_number_justification: TextJustification,
+    /// DFDL textNumberPadCharacter property (`dfdl:textNumberPadCharacter`).
+    pub text_number_pad_character: Option<String>,
+    /// Number base for textual integer representation (2, 8, 10, 16; default 10) (`dfdl:textStandardBase`).
+    pub text_standard_base: u32,
     /// Text standard decimal separator string (default `"."`).
     pub text_standard_decimal_separator: String,
     /// Pre-compiled decimal separator property.
@@ -1084,16 +1147,16 @@ pub struct ResolvedProperties {
     pub text_standard_grouping_separator: String,
     /// Pre-compiled grouping separator property.
     pub text_standard_grouping_separator_prop: DfdlProp<String>,
-    /// DFDL truncateSpecifiedLengthString property (default `false`).
-    pub truncate_specified_length_string: bool,
-    /// DFDL textStringJustification property (§13.2, default `Left`).
-    pub text_string_justification: TextJustification,
-    /// DFDL textNumberJustification property (§13.2, default `Right`).
-    pub text_number_justification: TextJustification,
-    /// DFDL textBooleanJustification property (§13.2, default `Left`).
-    pub text_boolean_justification: TextJustification,
-    /// DFDL textCalendarJustification property (§13.2, default `Left`).
-    pub text_calendar_justification: TextJustification,
+    /// DFDL textStandardExponentRep property (`dfdl:textStandardExponentRep`).
+    pub text_standard_exponent_rep: Option<String>,
+    /// Pre-compiled exponent rep property.
+    pub text_standard_exponent_rep_prop: Option<DfdlProp<String>>,
+    /// DFDL textStandardNaNRep property (`dfdl:textStandardNaNRep`).
+    pub text_standard_nan_rep: Option<String>,
+    /// DFDL textStandardInfinityRep property (`dfdl:textStandardInfinityRep`).
+    pub text_standard_infinity_rep: Option<String>,
+    /// DFDL textStandardZeroRep property (`dfdl:textStandardZeroRep`).
+    pub text_standard_zero_rep: Option<String>,
     /// DFDL textNumberRoundingMode property (§13.7.1.4, default `RoundHalfEven`).
     pub text_number_rounding_mode: TextNumberRoundingMode,
     /// DFDL textNumberRounding is `explicit` (§13.7.1.4): mode and increment come from properties
@@ -1101,13 +1164,46 @@ pub struct ResolvedProperties {
     pub text_number_rounding_explicit: bool,
     /// DFDL textNumberRoundingIncrement as a decimal string (only used when rounding is explicit).
     pub text_number_rounding_increment: Option<String>,
-    /// DFDL encodingErrorPolicy is `error` (default `false`, i.e. `replace`).
-    pub encoding_error_policy_error: bool,
-    /// Whether `encodingErrorPolicy` is explicitly defined in the property chain (default `true`
-    /// so hand-built properties are never reported as missing).
-    pub encoding_error_policy_defined: bool,
+    /// DFDL textZonedSignStyle property (`dfdl:textZonedSignStyle`), default asciiStandard (§13.7.3).
+    pub text_zoned_sign_style: TextZonedSignStyle,
+
+    // -------------------------------------------------------------------------
+    // §13.7 Properties Specific to Number with Binary Representation
+    // -------------------------------------------------------------------------
+    /// DFDL binaryNumberRep property (binary, packed, bcd, ibm4690Packed).
+    pub binary_number_rep: BinaryNumberRep,
     /// DFDL binaryDecimalVirtualPoint property (default 0).
     pub binary_decimal_virtual_point: i32,
+    /// DFDL binaryPackedSignCodes property (`dfdl:binaryPackedSignCodes`).
+    pub binary_packed_sign_codes: Option<String>,
+
+    // -------------------------------------------------------------------------
+    // §13.9 Properties Specific to Boolean with Text Representation
+    // -------------------------------------------------------------------------
+    /// DFDL textBooleanTrueRep property (`dfdl:textBooleanTrueRep`).
+    pub text_boolean_true_rep: Option<String>,
+    /// Pre-compiled boolean true rep property.
+    pub text_boolean_true_rep_prop: Option<DfdlProp<String>>,
+    /// DFDL textBooleanFalseRep property (`dfdl:textBooleanFalseRep`).
+    pub text_boolean_false_rep: Option<String>,
+    /// Pre-compiled boolean false rep property.
+    pub text_boolean_false_rep_prop: Option<DfdlProp<String>>,
+    /// DFDL textBooleanJustification property (§13.2, default `Left`).
+    pub text_boolean_justification: TextJustification,
+    /// DFDL textBooleanPadCharacter property (`dfdl:textBooleanPadCharacter`).
+    pub text_boolean_pad_character: Option<String>,
+
+    // -------------------------------------------------------------------------
+    // §13.10 Properties Specific to Boolean with Binary Representation
+    // -------------------------------------------------------------------------
+    /// DFDL binaryBooleanTrueRep property (`dfdl:binaryBooleanTrueRep`).
+    pub binary_boolean_true_rep: BinaryBooleanRep,
+    /// DFDL binaryBooleanFalseRep property (`dfdl:binaryBooleanFalseRep`).
+    pub binary_boolean_false_rep: BinaryBooleanRep,
+
+    // -------------------------------------------------------------------------
+    // §13.11 Properties Specific to Calendar with Text or Binary Representation
+    // -------------------------------------------------------------------------
     /// DFDL calendarPattern property (`dfdl:calendarPattern`).
     pub calendar_pattern: Option<String>,
     /// Pre-compiled calendar pattern property.
@@ -1120,16 +1216,66 @@ pub struct ResolvedProperties {
     pub calendar_time_zone: Option<String>,
     /// Pre-compiled calendar time zone property.
     pub calendar_time_zone_prop: Option<DfdlProp<String>>,
-    /// DFDL binaryNumberRep property (binary, packed, bcd, ibm4690Packed).
-    pub binary_number_rep: BinaryNumberRep,
-    /// DFDL binaryPackedSignCodes property (`dfdl:binaryPackedSignCodes`).
-    pub binary_packed_sign_codes: Option<String>,
+    /// DFDL calendarCheckPolicy property (`dfdl:calendarCheckPolicy`), default lax (§13.11).
+    pub calendar_check_policy: CalendarCheckPolicy,
+    /// DFDL calendarFirstDayOfWeek property (`dfdl:calendarFirstDayOfWeek`), default Sunday (§13.14.2).
+    pub calendar_first_day_of_week: CalendarFirstDayOfWeek,
+
+    // -------------------------------------------------------------------------
+    // §13.12 Properties Specific to Calendar with Text Representation
+    // -------------------------------------------------------------------------
+    /// DFDL textCalendarJustification property (§13.2, default `Left`).
+    pub text_calendar_justification: TextJustification,
+    /// DFDL textCalendarPadCharacter property (`dfdl:textCalendarPadCharacter`).
+    pub text_calendar_pad_character: Option<String>,
+
+    // -------------------------------------------------------------------------
+    // §13.13 Properties Specific to Calendar with Binary Representation
+    // -------------------------------------------------------------------------
     /// DFDL binaryCalendarRep property (binarySeconds, binaryMilliseconds, bcd, packed, ibm4690Packed).
     pub binary_calendar_rep: BinaryCalendarRep,
-    /// Number base for textual integer representation (2, 8, 10, 16; default 10).
-    pub text_standard_base: u32,
-    /// XSD Simple Type Restriction Facets.
-    pub facets: SimpleTypeFacets,
+    /// DFDL binaryCalendarEpoch property (`dfdl:binaryCalendarEpoch`) (§13.11).
+    pub binary_calendar_epoch: Option<String>,
+
+    // -------------------------------------------------------------------------
+    // §13.15–§13.16 Properties for Nillable Elements
+    // -------------------------------------------------------------------------
+    /// Nil value representation strategy (LiteralValue, LiteralCharacter, LogicalValue) (`dfdl:nilKind`).
+    pub nil_kind: NilKind,
+    /// Optional nil value string if specified (`dfdl:nilValue`).
+    pub nil_value: Option<String>,
+    /// Pre-compiled nil value property.
+    pub nil_value_prop: Option<DfdlProp<String>>,
+    /// Delimiter policy for nil representation (`dfdl:nilValueDelimiterPolicy`).
+    pub nil_value_delimiter_policy: NilValueDelimiterPolicy,
+
+    // -------------------------------------------------------------------------
+    // §14 Sequence Group Properties
+    // -------------------------------------------------------------------------
+    /// Sequence ordering strategy (Ordered or Unordered) (`dfdl:sequenceKind`, §14.3).
+    pub sequence_kind: SequenceKind,
+    /// Sequence separator string if specified (`dfdl:separator`).
+    pub separator: Option<String>,
+    /// Pre-compiled sequence separator property if specified.
+    pub separator_prop: Option<DfdlProp<String>>,
+    /// Separator position strategy (Infix, Prefix, Postfix) (`dfdl:separatorPosition`).
+    pub separator_position: SeparatorPosition,
+    /// Separator suppression policy for empty elements (`dfdl:separatorSuppressionPolicy`).
+    pub separator_suppression_policy: SeparatorSuppressionPolicy,
+    /// Initiated content policy for sequence/choice (`dfdl:initiatedContent`).
+    pub initiated_content: bool,
+    /// Optional hidden group reference string (`dfdl:hiddenGroupRef`).
+    pub hidden_group_ref: Option<String>,
+    /// Indicates if term is inside a hidden group and suppressed from public infoset (§14.2).
+    pub is_hidden: bool,
+
+    // -------------------------------------------------------------------------
+    // §15 Choice Group Properties
+    // -------------------------------------------------------------------------
+    /// Choice length strategy (Implicit or Explicit) (`dfdl:choiceLengthKind`).
+    pub choice_length_kind: LengthKind,
+    /// Choice explicit length in bytes (DFDL §15.1.2: `dfdl:choiceLength`).
+    pub choice_length: Option<usize>,
     /// Optional choice dispatch key expression string (`dfdl:choiceDispatchKey`) (§15).
     pub choice_dispatch_key: Option<String>,
     /// Pre-compiled choice dispatch key expression AST.
@@ -1138,64 +1284,56 @@ pub struct ResolvedProperties {
     pub choice_branch_key: Option<String>,
     /// Optional choice branch key ranges string (`dfdlx:choiceBranchKeyRanges`).
     pub choice_branch_key_ranges: Option<String>,
-    /// DFDL emptyElementParsePolicy property (treatAsEmpty or treatAsAbsent) (§9.4).
-    pub empty_element_parse_policy: EmptyElementParsePolicy,
-    /// DFDL binaryCalendarEpoch property (`dfdl:binaryCalendarEpoch`) (§13.11).
-    pub binary_calendar_epoch: Option<String>,
+
+    // -------------------------------------------------------------------------
+    // §16 Arrays and Optional Elements
+    // -------------------------------------------------------------------------
+    /// Occurs count strategy (Fixed, Parsed, Expression, StopValue) (`dfdl:occursCountKind`).
+    pub occurs_count_kind: OccursCountKind,
+    /// Optional occurs count expression string if specified (`dfdl:occursCount`).
+    pub occurs_count_expr: Option<String>,
+    /// Pre-compiled occurs count property (`Constant(usize)` or pre-compiled `Expression`).
+    pub occurs_count_prop: Option<DfdlProp<usize>>,
+
+    // -------------------------------------------------------------------------
+    // §17 Calculated Value Properties & §7 Assertions / Discriminators / Variables
+    // -------------------------------------------------------------------------
+    /// Optional dynamic input value calculation expression string (`dfdl:inputValueCalc`).
+    pub input_value_calc: Option<String>,
+    /// Pre-compiled input value calculation property (`dfdl:inputValueCalc`).
+    pub input_value_calc_prop: Option<DfdlProp<String>>,
+    /// Optional dynamic output value calculation expression string (`dfdl:outputValueCalc`).
+    pub output_value_calc: Option<String>,
+    /// Pre-compiled output value calculation property (`dfdl:outputValueCalc`).
+    pub output_value_calc_prop: Option<DfdlProp<String>>,
+    /// Assertions attached to this term.
+    pub asserts: Vec<CompiledAssert>,
+    /// Optional choice branch discriminator expression string if specified.
+    pub discriminator: Option<String>,
+    /// Pre-compiled choice branch discriminator expression AST.
+    pub discriminator_ast: Option<crate::expr::ast::ExprAst>,
+    /// Pre-compiled choice branch discriminator regular expression (if `discriminator_test_kind` is Pattern).
+    pub discriminator_regex: Option<crate::pattern::DfdlRegex>,
+    /// Test kind for discriminator (Expression or Pattern).
+    pub discriminator_test_kind: TestKind,
+    /// Optional failure message for discriminator.
+    pub discriminator_message: Option<String>,
+    /// DFDL setVariable statements attached to this term (`(var_name, value_expr)`).
+    pub set_variables: Vec<(QName, String)>,
+    /// Pre-compiled DFDL setVariable statements (`(var_name, Option<ExprAst>, raw_string)`).
+    pub set_variables_compiled: Vec<(QName, Option<crate::expr::ExprAst>, String)>,
+    /// DFDL newVariableInstance statements attached to this term (`(var_name, default_value_expr)`).
+    pub new_variable_instances: Vec<(QName, Option<String>)>,
+    /// Pre-compiled DFDL newVariableInstance statements (`(var_name, Option<ExprAst>, raw_string_opt)`).
+    pub new_variable_instances_compiled: Vec<(QName, Option<crate::expr::ExprAst>, Option<String>)>,
+
+    // -------------------------------------------------------------------------
+    // Extensions (`dfdlx:`, `daf:`) & XSD Facets
+    // -------------------------------------------------------------------------
     /// DFDL parse/unparse policy (`dfdl:parseUnparsePolicy` or `dfdlx:parseUnparsePolicy`).
     pub parse_unparse_policy: ParseUnparsePolicy,
-    /// DFDL outputNewLine property (`dfdl:outputNewLine`).
-    pub output_new_line: Option<String>,
-    /// Pre-compiled output newline property.
-    pub output_new_line_prop: Option<DfdlProp<String>>,
-    /// DFDL textStandardNaNRep property (`dfdl:textStandardNaNRep`).
-    pub text_standard_nan_rep: Option<String>,
-    /// DFDL textStandardInfinityRep property (`dfdl:textStandardInfinityRep`).
-    pub text_standard_infinity_rep: Option<String>,
-    /// DFDL textStandardZeroRep property (`dfdl:textStandardZeroRep`).
-    pub text_standard_zero_rep: Option<String>,
-    /// DFDL textNumberPadCharacter property (`dfdl:textNumberPadCharacter`).
-    pub text_number_pad_character: Option<String>,
-    /// DFDL textCalendarPadCharacter property (`dfdl:textCalendarPadCharacter`).
-    pub text_calendar_pad_character: Option<String>,
-    /// DFDL textStandardExponentRep property (`dfdl:textStandardExponentRep`).
-    pub text_standard_exponent_rep: Option<String>,
-    /// Pre-compiled exponent rep property.
-    pub text_standard_exponent_rep_prop: Option<DfdlProp<String>>,
-    /// DFDL ignoreCase property (`dfdl:ignoreCase`).
-    pub ignore_case: bool,
-    /// DFDL textBooleanTrueRep property (`dfdl:textBooleanTrueRep`).
-    pub text_boolean_true_rep: Option<String>,
-    /// Pre-compiled boolean true rep property.
-    pub text_boolean_true_rep_prop: Option<DfdlProp<String>>,
-    /// DFDL textBooleanFalseRep property (`dfdl:textBooleanFalseRep`).
-    pub text_boolean_false_rep: Option<String>,
-    /// Pre-compiled boolean false rep property.
-    pub text_boolean_false_rep_prop: Option<DfdlProp<String>>,
-    /// DFDL textBooleanPadCharacter property (`dfdl:textBooleanPadCharacter`).
-    pub text_boolean_pad_character: Option<String>,
-    /// DFDL binaryBooleanTrueRep property (`dfdl:binaryBooleanTrueRep`).
-    pub binary_boolean_true_rep: BinaryBooleanRep,
-    /// DFDL binaryBooleanFalseRep property (`dfdl:binaryBooleanFalseRep`).
-    pub binary_boolean_false_rep: BinaryBooleanRep,
-    /// DFDL documentFinalTerminatorCanBeMissing property (`dfdl:documentFinalTerminatorCanBeMissing`).
-    pub document_final_terminator_can_be_missing: bool,
-    /// DFDL decimalSigned property (`dfdl:decimalSigned`), default true (§13.7.2).
-    pub decimal_signed: bool,
-    /// DFDL textNumberRep property (`dfdl:textNumberRep`), default standard (§13.7.2).
-    pub text_number_rep: TextNumberRep,
-    /// DFDL textZonedSignStyle property (`dfdl:textZonedSignStyle`), default asciiStandard (§13.7.3).
-    pub text_zoned_sign_style: TextZonedSignStyle,
-    /// DFDL calendarCheckPolicy property (`dfdl:calendarCheckPolicy`), default lax (§13.11).
-    pub calendar_check_policy: CalendarCheckPolicy,
-    /// DFDL calendarFirstDayOfWeek property (`dfdl:calendarFirstDayOfWeek`), default Sunday (§13.14.2).
-    pub calendar_first_day_of_week: CalendarFirstDayOfWeek,
-    /// DFDL textPadKind property (`dfdl:textPadKind`), default none (§13.2).
-    pub text_pad_kind: TextPadKind,
-    /// DFDL textOutputMinLength property (`dfdl:textOutputMinLength`), default 0 (§13.7.1.3).
-    pub text_output_min_length: usize,
-    /// Compiled DFDL escapeScheme definition if bound to this term (§13.2.1).
-    pub escape_scheme: Option<CompiledEscapeScheme>,
+    /// XSD Simple Type Restriction Facets.
+    pub facets: SimpleTypeFacets,
     /// DFDL extension repType (`dfdlx:repType`).
     pub rep_type: Option<String>,
     /// Resolved representation simple type for `dfdlx:repType`.
@@ -1206,8 +1344,6 @@ pub struct ResolvedProperties {
     pub in_scope_namespaces: Vec<(String, String)>,
     /// Whether this string element represents XML content (`dfdlx:runtimeProperties="stringAsXml=true"`).
     pub string_as_xml: bool,
-    /// DFDL emptyValueDelimiterPolicy property (`dfdl:emptyValueDelimiterPolicy`), default `both` (§12.3.4).
-    pub empty_value_delimiter_policy: EmptyValueDelimiterPolicy,
 }
 
 impl ResolvedProperties {
@@ -1234,18 +1370,6 @@ impl ResolvedProperties {
             _ => self.text_string_justification,
         }
     }
-}
-
-/// DFDL binaryBooleanTrueRep and binaryBooleanFalseRep representations (§13.10).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BinaryBooleanRep {
-    /// Property is not specified.
-    #[default]
-    NotSpecified,
-    /// Property is specified as empty string `""` (meaning any other value).
-    Empty,
-    /// Property is specified with an explicit integer value.
-    Value(i64),
 }
 
 /// XSD Simple Type Facet Restrictions (§5.2, §15.2).
@@ -1301,15 +1425,11 @@ impl SimpleTypeFacets {
         };
 
         if let Some(ref pattern) = self.pattern {
-            let anchored_pattern = alloc::format!("^(?:{})$", pattern);
             // W3C XML Schema 1.0 Part 2 §4.3.4 (Pattern Facet):
-            // The pattern facet uses the XML Schema regular expression language, which
-            // matches the entire literal representation and does not support lookarounds.
-            let re_res = regex::Regex::new(&anchored_pattern)
-                .or_else(|_| regex::Regex::new(pattern));
-            match re_res {
+            // Matches the entire literal representation and disallows lookarounds/backreferences.
+            match crate::pattern::DfdlRegex::new_xsd_pattern(pattern) {
                 Ok(re) => {
-                    if !re.is_match(str_rep) {
+                    if !re.is_full_match(str_rep) {
                         let msg = alloc::format!(
                             "Validation Error: failed facet checks due to: facet pattern match failed for {}",
                             pattern
@@ -1546,135 +1666,155 @@ impl SimpleTypeFacets {
 impl Default for ResolvedProperties {
     fn default() -> Self {
         Self {
-            representation: Representation::default(),
+            // §11 Content & Framing Common
             byte_order: ByteOrder::default(),
             byte_order_expr: None,
             byte_order_prop: DfdlProp::constant(ByteOrder::default()),
             bit_order: BitOrder::default(),
-            length_kind: LengthKind::default(),
-            length: None,
-            length_expr: None,
-            length_prop: None,
-            prefix_length_type: None,
-            prefix_includes_prefix_length: false,
-            length_pattern: None,
-            length_units: LengthUnits::default(),
+            encoding: crate::encoding::EncodingKind::Utf8,
+            encoding_prop: DfdlProp::constant(crate::encoding::EncodingKind::Utf8),
+            encoding_char_bits: None,
+            encoding_unit_bits: 8,
+            encoding_error_policy_error: false,
+            encoding_error_policy_defined: true,
+            output_new_line: None,
+            output_new_line_prop: None,
+            ignore_case: false,
+            // §12.1–§12.2 Framing & Delimiters
             alignment: 1,
             alignment_units: AlignmentUnits::default(),
             alignment_kind: AlignmentKind::default(),
             leading_skip: 0,
             trailing_skip: 0,
-            encoding: crate::encoding::EncodingKind::Utf8,
-            encoding_prop: DfdlProp::constant(crate::encoding::EncodingKind::Utf8),
-            encoding_char_bits: None,
-            encoding_unit_bits: 8,
-            separator: None,
-            separator_prop: None,
-            separator_position: SeparatorPosition::default(),
-            separator_suppression_policy: SeparatorSuppressionPolicy::default(),
-            sequence_kind: SequenceKind::default(),
-            initiator: None,
-            initiator_prop: None,
-            initiated_content: false,
-            choice_length_kind: LengthKind::Implicit,
-            choice_length: None,
-            terminator: None,
-            terminator_prop: None,
-            occurs_count_kind: OccursCountKind::default(),
-            occurs_count_expr: None,
-            occurs_count_prop: None,
-            discriminator: None,
-            discriminator_ast: None,
-            discriminator_regex: None,
-            discriminator_test_kind: TestKind::default(),
-            discriminator_message: None,
-            nil_kind: NilKind::default(),
-            nil_value: None,
-            nil_value_prop: None,
-            nil_value_delimiter_policy: NilValueDelimiterPolicy::default(),
-            text_trim_kind: TextTrimKind::default(),
-            text_pad_char: String::from(" "),
             fill_byte: 0,
             fill_byte_defined: true,
             fill_byte_raw: None,
-            input_value_calc: None,
-            input_value_calc_prop: None,
-            output_value_calc: None,
-            output_value_calc_prop: None,
-            asserts: Vec::new(),
-            hidden_group_ref: None,
-            is_hidden: false,
-            set_variables: Vec::new(),
-            set_variables_compiled: Vec::new(),
-            new_variable_instances: Vec::new(),
-            new_variable_instances_compiled: Vec::new(),
-            text_number_check_policy: TextNumberCheckPolicy::Lax,
+            initiator: None,
+            initiator_prop: None,
+            terminator: None,
+            terminator_prop: None,
+            document_final_terminator_can_be_missing: true,
+            empty_value_delimiter_policy: EmptyValueDelimiterPolicy::default(),
+            empty_element_parse_policy: EmptyElementParsePolicy::default(),
+            // §12.3 Length Properties
+            length_kind: LengthKind::default(),
+            length: None,
+            length_expr: None,
+            length_prop: None,
+            length_units: LengthUnits::default(),
+            length_pattern: None,
+            prefix_length_type: None,
+            prefix_includes_prefix_length: false,
+            // §13.1 Properties Common to All Simple Types
+            representation: Representation::default(),
+            // §13.2 Text Common & §13.2.1 EscapeScheme
+            text_pad_kind: TextPadKind::default(),
+            text_trim_kind: TextTrimKind::default(),
+            text_output_min_length: 0,
+            escape_scheme: None,
+            // §13.4 Properties Specific to String
+            text_string_justification: TextJustification::Left,
+            text_pad_char: String::from(" "),
+            truncate_specified_length_string: false,
+            // §13.5 Properties Specific to Number with Text or Binary Representation
+            decimal_signed: true,
+            // §13.6 Properties Specific to Number with Text Representation
+            text_number_rep: TextNumberRep::default(),
             text_number_pattern: None,
+            text_number_check_policy: TextNumberCheckPolicy::Lax,
+            text_number_justification: TextJustification::Right,
+            text_number_pad_character: None,
+            text_standard_base: 10,
             text_standard_decimal_separator: String::from("."),
             text_standard_decimal_separator_prop: DfdlProp::constant(String::from(".")),
             text_standard_grouping_separator: String::from(","),
             text_standard_grouping_separator_prop: DfdlProp::constant(String::from(",")),
-            truncate_specified_length_string: false,
-            text_string_justification: TextJustification::Left,
-            text_number_justification: TextJustification::Right,
-            text_boolean_justification: TextJustification::Left,
-            text_calendar_justification: TextJustification::Left,
+            text_standard_exponent_rep: None,
+            text_standard_exponent_rep_prop: None,
+            text_standard_nan_rep: None,
+            text_standard_infinity_rep: None,
+            text_standard_zero_rep: None,
             text_number_rounding_mode: TextNumberRoundingMode::RoundHalfEven,
             text_number_rounding_explicit: false,
             text_number_rounding_increment: None,
-            encoding_error_policy_error: false,
-            encoding_error_policy_defined: true,
+            text_zoned_sign_style: TextZonedSignStyle::default(),
+            // §13.7 Properties Specific to Number with Binary Representation
+            binary_number_rep: BinaryNumberRep::default(),
             binary_decimal_virtual_point: 0,
+            binary_packed_sign_codes: None,
+            // §13.9 Properties Specific to Boolean with Text Representation
+            text_boolean_true_rep: None,
+            text_boolean_true_rep_prop: None,
+            text_boolean_false_rep: None,
+            text_boolean_false_rep_prop: None,
+            text_boolean_justification: TextJustification::Left,
+            text_boolean_pad_character: None,
+            // §13.10 Properties Specific to Boolean with Binary Representation
+            binary_boolean_true_rep: BinaryBooleanRep::NotSpecified,
+            binary_boolean_false_rep: BinaryBooleanRep::NotSpecified,
+            // §13.11 Properties Specific to Calendar with Text or Binary Representation
             calendar_pattern: None,
             calendar_pattern_prop: None,
             calendar_language: None,
             calendar_language_prop: None,
             calendar_time_zone: None,
             calendar_time_zone_prop: None,
-            binary_number_rep: BinaryNumberRep::default(),
-            binary_packed_sign_codes: None,
+            calendar_check_policy: CalendarCheckPolicy::default(),
+            calendar_first_day_of_week: CalendarFirstDayOfWeek::default(),
+            // §13.12 Properties Specific to Calendar with Text Representation
+            text_calendar_justification: TextJustification::Left,
+            text_calendar_pad_character: None,
+            // §13.13 Properties Specific to Calendar with Binary Representation
             binary_calendar_rep: BinaryCalendarRep::default(),
-            text_standard_base: 10,
-            facets: SimpleTypeFacets::default(),
+            binary_calendar_epoch: None,
+            // §13.15–§13.16 Properties for Nillable Elements
+            nil_kind: NilKind::default(),
+            nil_value: None,
+            nil_value_prop: None,
+            nil_value_delimiter_policy: NilValueDelimiterPolicy::default(),
+            // §14 Sequence Groups
+            sequence_kind: SequenceKind::default(),
+            separator: None,
+            separator_prop: None,
+            separator_position: SeparatorPosition::default(),
+            separator_suppression_policy: SeparatorSuppressionPolicy::default(),
+            initiated_content: false,
+            hidden_group_ref: None,
+            is_hidden: false,
+            // §15 Choice Groups
+            choice_length_kind: LengthKind::Implicit,
+            choice_length: None,
             choice_dispatch_key: None,
             choice_dispatch_key_ast: None,
             choice_branch_key: None,
             choice_branch_key_ranges: None,
-            empty_element_parse_policy: EmptyElementParsePolicy::default(),
-            binary_calendar_epoch: None,
+            // §16 Arrays and Optional Elements
+            occurs_count_kind: OccursCountKind::default(),
+            occurs_count_expr: None,
+            occurs_count_prop: None,
+            // §17 Calculated Value Properties & §7 Assertions / Discriminators / Variables
+            input_value_calc: None,
+            input_value_calc_prop: None,
+            output_value_calc: None,
+            output_value_calc_prop: None,
+            asserts: Vec::new(),
+            discriminator: None,
+            discriminator_ast: None,
+            discriminator_regex: None,
+            discriminator_test_kind: TestKind::default(),
+            discriminator_message: None,
+            set_variables: Vec::new(),
+            set_variables_compiled: Vec::new(),
+            new_variable_instances: Vec::new(),
+            new_variable_instances_compiled: Vec::new(),
+            // Extensions & XSD Facets
             parse_unparse_policy: ParseUnparsePolicy::default(),
-            output_new_line: None,
-            output_new_line_prop: None,
-            text_standard_nan_rep: None,
-            text_standard_infinity_rep: None,
-            text_standard_zero_rep: None,
-            text_number_pad_character: None,
-            text_calendar_pad_character: None,
-            text_standard_exponent_rep: None,
-            text_standard_exponent_rep_prop: None,
-            ignore_case: false,
-            text_boolean_true_rep: None,
-            text_boolean_true_rep_prop: None,
-            text_boolean_false_rep: None,
-            text_boolean_false_rep_prop: None,
-            text_boolean_pad_character: None,
-            binary_boolean_true_rep: BinaryBooleanRep::NotSpecified,
-            binary_boolean_false_rep: BinaryBooleanRep::NotSpecified,
-            document_final_terminator_can_be_missing: true,
-            decimal_signed: true,
-            text_number_rep: TextNumberRep::default(),
-            text_zoned_sign_style: TextZonedSignStyle::default(),
-            calendar_check_policy: CalendarCheckPolicy::default(),
-            calendar_first_day_of_week: CalendarFirstDayOfWeek::default(),
-            text_pad_kind: TextPadKind::default(),
-            text_output_min_length: 0,
-            escape_scheme: None,
+            facets: SimpleTypeFacets::default(),
             rep_type: None,
             rep_simple_type: None,
             layer: None,
             in_scope_namespaces: Vec::new(),
             string_as_xml: false,
-            empty_value_delimiter_policy: EmptyValueDelimiterPolicy::default(),
         }
     }
 }
@@ -1905,6 +2045,153 @@ impl CompiledSchema {
         }
     }
 
+    /// Returns `true` if `term_id` strictly requires reading or consuming non-empty
+    /// physical representation from the bitstream (mandatory element, delimiter, or all choice branches).
+    #[must_use]
+    pub fn term_requires_representation(&self, term_id: NodeId) -> bool {
+        let mut visited = alloc::vec::Vec::new();
+        self.term_requires_representation_impl(term_id, &mut visited)
+    }
+
+    fn term_requires_representation_impl(
+        &self,
+        term_id: NodeId,
+        visited: &mut alloc::vec::Vec<NodeId>,
+    ) -> bool {
+        if visited.contains(&term_id) {
+            return false;
+        }
+        visited.push(term_id);
+
+        let term = match self.get_term(term_id) {
+            Some(t) => t,
+            None => return false,
+        };
+
+        // An inputValueCalc element never consumes data from the bitstream (§11.3).
+        if term.properties.input_value_calc.is_some() {
+            return false;
+        }
+
+        if term
+            .properties
+            .initiator
+            .as_ref()
+            .is_some_and(|s| !s.is_empty())
+            || term
+                .properties
+                .terminator
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
+        {
+            return true;
+        }
+
+        match &term.kind {
+            TermKind::Element(elem) => match &elem.type_ir {
+                CompiledType::Simple(_) => true,
+                CompiledType::Complex(child_id) => {
+                    if matches!(
+                        term.properties.length_kind,
+                        LengthKind::Explicit | LengthKind::Prefixed | LengthKind::Pattern
+                    ) {
+                        true
+                    } else {
+                        self.term_requires_representation_impl(*child_id, visited)
+                    }
+                }
+            },
+            TermKind::Sequence(seq) => seq.members.iter().any(|&member_id| {
+                // Skip optional element members; only mandatory children require representation.
+                if let Some(m_term) = self.get_term(member_id) {
+                    if let TermKind::Element(ref m_el) = m_term.kind {
+                        if m_el.min_occurs == 0 {
+                            return false;
+                        }
+                    }
+                }
+                self.term_requires_representation_impl(member_id, visited)
+            }),
+            TermKind::Choice(choice) => {
+                !choice.branches.is_empty()
+                    && choice.branches.iter().all(|&branch_id| {
+                        if let Some(b_term) = self.get_term(branch_id) {
+                            if let TermKind::Element(ref b_el) = b_term.kind {
+                                if b_el.min_occurs == 0 {
+                                    return false;
+                                }
+                            }
+                        }
+                        self.term_requires_representation_impl(branch_id, visited)
+                    })
+            }
+            TermKind::GroupRef(ref_id) => self.term_requires_representation_impl(*ref_id, visited),
+        }
+    }
+
+    /// Returns `true` if `term_id` contains mandatory zero-representation evaluation work
+    /// (such as a required `dfdl:inputValueCalc` element) that can still fail or succeed at EOF.
+    #[must_use]
+    pub fn term_has_required_zero_repr_work(&self, term_id: NodeId) -> bool {
+        let mut visited = alloc::vec::Vec::new();
+        self.term_has_required_zero_repr_work_impl(term_id, &mut visited)
+    }
+
+    fn term_has_required_zero_repr_work_impl(
+        &self,
+        term_id: NodeId,
+        visited: &mut alloc::vec::Vec<NodeId>,
+    ) -> bool {
+        if visited.contains(&term_id) {
+            return false;
+        }
+        visited.push(term_id);
+
+        let term = match self.get_term(term_id) {
+            Some(t) => t,
+            None => return false,
+        };
+
+        if term.properties.input_value_calc.is_some() {
+            return true;
+        }
+
+        match &term.kind {
+            TermKind::Element(elem) => match &elem.type_ir {
+                CompiledType::Simple(_) => false,
+                CompiledType::Complex(child_id) => {
+                    self.term_has_required_zero_repr_work_impl(*child_id, visited)
+                }
+            },
+            TermKind::Sequence(seq) => seq.members.iter().any(|&member_id| {
+                if let Some(m_term) = self.get_term(member_id) {
+                    if let TermKind::Element(ref m_el) = m_term.kind {
+                        if m_el.min_occurs == 0 {
+                            return false;
+                        }
+                    }
+                }
+                self.term_has_required_zero_repr_work_impl(member_id, visited)
+            }),
+            TermKind::Choice(choice) => {
+                !choice.branches.is_empty()
+                    && choice.branches.iter().all(|&branch_id| {
+                        if let Some(b_term) = self.get_term(branch_id) {
+                            if let TermKind::Element(ref b_el) = b_term.kind {
+                                if b_el.min_occurs == 0 {
+                                    return false;
+                                }
+                            }
+                        }
+                        self.term_has_required_zero_repr_work_impl(branch_id, visited)
+                    })
+            }
+            TermKind::GroupRef(ref_id) => {
+                self.term_has_required_zero_repr_work_impl(*ref_id, visited)
+            }
+        }
+    }
+
     /// Finds a compiled element term by traversing an `InfosetPath` from schema root.
     #[must_use]
     pub fn find_term_by_path(&self, path: &crate::types::InfosetPath) -> Option<&CompiledTerm> {
@@ -1989,43 +2276,174 @@ impl CompiledSchema {
         }
     }
 
-    fn find_all_child_element_terms<'a>(
+    /// Finds direct child element terms of `parent_id` whose local name matches `child_name`,
+    /// recursing only through sequence, choice, and group-ref model groups (not into child complex elements).
+    fn find_direct_child_element_terms<'a>(
         &'a self,
         parent_id: NodeId,
         child_name: &str,
         results: &mut Vec<&'a CompiledTerm>,
     ) {
-        let Some(parent) = self.get_term(parent_id) else { return; };
-        match &parent.kind {
+        let mut visited = Vec::new();
+        self.find_direct_child_element_terms_impl(parent_id, child_name, true, &mut visited, results);
+    }
+
+    fn find_direct_child_element_terms_impl<'a>(
+        &'a self,
+        node_id: NodeId,
+        child_name: &str,
+        descend_into_element: bool,
+        visited: &mut Vec<NodeId>,
+        results: &mut Vec<&'a CompiledTerm>,
+    ) {
+        if visited.contains(&node_id) {
+            return;
+        }
+        visited.push(node_id);
+
+        let Some(node) = self.get_term(node_id) else {
+            return;
+        };
+        match &node.kind {
             TermKind::Element(el) => {
-                if let CompiledType::Complex(seq_id) = el.type_ir {
-                    self.find_all_child_element_terms(seq_id, child_name, results);
+                if descend_into_element {
+                    if let CompiledType::Complex(seq_id) = el.type_ir {
+                        self.find_direct_child_element_terms_impl(
+                            seq_id,
+                            child_name,
+                            false,
+                            visited,
+                            results,
+                        );
+                    }
                 }
             }
             TermKind::Sequence(seq) => {
                 for &member_id in &seq.members {
                     if let Some(term) = self.get_term(member_id) {
-                        let local = term.name.local_name.split(':').next_back().unwrap_or(&term.name.local_name);
-                        if local == child_name {
-                            results.push(term);
+                        if matches!(term.kind, TermKind::Element(_)) {
+                            let local = term
+                                .name
+                                .local_name
+                                .split(':')
+                                .next_back()
+                                .unwrap_or(&term.name.local_name);
+                            if local == child_name {
+                                results.push(term);
+                            }
+                        } else {
+                            self.find_direct_child_element_terms_impl(
+                                member_id,
+                                child_name,
+                                false,
+                                visited,
+                                results,
+                            );
                         }
-                        self.find_all_child_element_terms(member_id, child_name, results);
                     }
                 }
             }
             TermKind::Choice(ch) => {
                 for &branch_id in &ch.branches {
                     if let Some(term) = self.get_term(branch_id) {
-                        let local = term.name.local_name.split(':').next_back().unwrap_or(&term.name.local_name);
-                        if local == child_name {
-                            results.push(term);
+                        if matches!(term.kind, TermKind::Element(_)) {
+                            let local = term
+                                .name
+                                .local_name
+                                .split(':')
+                                .next_back()
+                                .unwrap_or(&term.name.local_name);
+                            if local == child_name {
+                                results.push(term);
+                            }
+                        } else {
+                            self.find_direct_child_element_terms_impl(
+                                branch_id,
+                                child_name,
+                                false,
+                                visited,
+                                results,
+                            );
                         }
-                        self.find_all_child_element_terms(branch_id, child_name, results);
                     }
                 }
             }
             TermKind::GroupRef(target_id) => {
-                self.find_all_child_element_terms(*target_id, child_name, results);
+                self.find_direct_child_element_terms_impl(
+                    *target_id,
+                    child_name,
+                    false,
+                    visited,
+                    results,
+                );
+            }
+        }
+    }
+
+    /// Computes for each term ID in `self.terms` the stack of enclosing `Element` `NodeId`s
+    /// (from root down to the element itself, or innermost enclosing element for groups).
+    fn build_element_ancestor_stacks(&self) -> Vec<Vec<NodeId>> {
+        let mut stacks: Vec<Vec<NodeId>> = alloc::vec![Vec::new(); self.terms.len()];
+        let mut visited: Vec<bool> = alloc::vec![false; self.terms.len()];
+        let mut elem_stack: Vec<NodeId> = Vec::new();
+        self.collect_ancestor_stacks_dfs(
+            self.root_element_id,
+            &mut elem_stack,
+            &mut visited,
+            &mut stacks,
+        );
+        stacks
+    }
+
+    fn collect_ancestor_stacks_dfs(
+        &self,
+        term_id: NodeId,
+        elem_stack: &mut Vec<NodeId>,
+        visited: &mut [bool],
+        stacks: &mut [Vec<NodeId>],
+    ) {
+        let idx = term_id.0 as usize;
+        if visited.get(idx).copied().unwrap_or(true) {
+            return;
+        }
+        if let Some(slot) = visited.get_mut(idx) {
+            *slot = true;
+        }
+        let Some(term) = self.get_term(term_id) else {
+            return;
+        };
+        match &term.kind {
+            TermKind::Element(el) => {
+                elem_stack.push(term_id);
+                if let Some(stack_slot) = stacks.get_mut(idx) {
+                    *stack_slot = elem_stack.clone();
+                }
+                if let CompiledType::Complex(child_id) = el.type_ir {
+                    self.collect_ancestor_stacks_dfs(child_id, elem_stack, visited, stacks);
+                }
+                let _ = elem_stack.pop();
+            }
+            TermKind::Sequence(seq) => {
+                if let Some(stack_slot) = stacks.get_mut(idx) {
+                    *stack_slot = elem_stack.clone();
+                }
+                for &member_id in &seq.members {
+                    self.collect_ancestor_stacks_dfs(member_id, elem_stack, visited, stacks);
+                }
+            }
+            TermKind::Choice(ch) => {
+                if let Some(stack_slot) = stacks.get_mut(idx) {
+                    *stack_slot = elem_stack.clone();
+                }
+                for &branch_id in &ch.branches {
+                    self.collect_ancestor_stacks_dfs(branch_id, elem_stack, visited, stacks);
+                }
+            }
+            TermKind::GroupRef(target_id) => {
+                if let Some(stack_slot) = stacks.get_mut(idx) {
+                    *stack_slot = elem_stack.clone();
+                }
+                self.collect_ancestor_stacks_dfs(*target_id, elem_stack, visited, stacks);
             }
         }
     }
@@ -2033,6 +2451,7 @@ impl CompiledSchema {
     /// Validates all path expressions in the compiled schema to ensure query-style paths
     /// (paths referencing array elements without index predicates) are rejected (§23.2).
     pub fn validate_query_style_paths(&self) -> DFDLResult<()> {
+        let ancestor_stacks = self.build_element_ancestor_stacks();
         for term in &self.terms {
             if !term.properties.in_scope_namespaces.is_empty() {
                 let ns = &term.properties.in_scope_namespaces;
@@ -2069,32 +2488,40 @@ impl CompiledSchema {
                     }
                 }
             }
+            let ctx_stack = ancestor_stacks
+                .get(term.id.0 as usize)
+                .filter(|v| !v.is_empty())
+                .map(|v| v.as_slice());
             if let Some(ref expr_str) = term.properties.input_value_calc {
-                self.validate_expr_query_paths(expr_str)?;
+                self.validate_expr_query_paths(expr_str, ctx_stack)?;
             }
             if let Some(ref expr_str) = term.properties.output_value_calc {
-                self.validate_expr_query_paths(expr_str)?;
+                self.validate_expr_query_paths(expr_str, ctx_stack)?;
             }
             if let Some(ref expr_str) = term.properties.length_expr {
-                self.validate_expr_query_paths(expr_str)?;
+                self.validate_expr_query_paths(expr_str, ctx_stack)?;
             }
             if let Some(ref expr_str) = term.properties.occurs_count_expr {
-                self.validate_expr_query_paths(expr_str)?;
+                self.validate_expr_query_paths(expr_str, ctx_stack)?;
             }
             if let Some(ref expr_str) = term.properties.discriminator {
-                self.validate_expr_query_paths(expr_str)?;
+                self.validate_expr_query_paths(expr_str, ctx_stack)?;
             }
             for assert in &term.properties.asserts {
-                self.validate_expr_query_paths(&assert.test_expr)?;
+                self.validate_expr_query_paths(&assert.test_expr, ctx_stack)?;
             }
             for (_, expr_str) in &term.properties.set_variables {
-                self.validate_expr_query_paths(expr_str)?;
+                self.validate_expr_query_paths(expr_str, ctx_stack)?;
             }
         }
         Ok(())
     }
 
-    fn validate_expr_query_paths(&self, raw_expr: &str) -> DFDLResult<()> {
+    fn validate_expr_query_paths(
+        &self,
+        raw_expr: &str,
+        context_stack: Option<&[NodeId]>,
+    ) -> DFDLResult<()> {
         let trimmed = raw_expr.trim();
         let expr = if trimmed.starts_with('{') && trimmed.ends_with('}') {
             trimmed[1..trimmed.len().saturating_sub(1)].trim()
@@ -2102,31 +2529,35 @@ impl CompiledSchema {
             trimmed
         };
         if let Ok(ast) = crate::expr::parse_expr(expr) {
-            self.check_ast_query_paths(&ast)?;
+            self.check_ast_query_paths(&ast, context_stack)?;
         }
         Ok(())
     }
 
-    fn check_ast_query_paths(&self, ast: &crate::expr::ExprAst) -> DFDLResult<()> {
+    fn check_ast_query_paths(
+        &self,
+        ast: &crate::expr::ExprAst,
+        context_stack: Option<&[NodeId]>,
+    ) -> DFDLResult<()> {
         match ast {
             crate::expr::ExprAst::Path(ref path) => {
-                self.check_path_for_query_style(path)?;
+                self.check_path_for_query_style_from(path, context_stack)?;
             }
             crate::expr::ExprAst::IfThenElse {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                self.check_ast_query_paths(cond)?;
-                self.check_ast_query_paths(then_expr)?;
-                self.check_ast_query_paths(else_expr)?;
+                self.check_ast_query_paths(cond, context_stack)?;
+                self.check_ast_query_paths(then_expr, context_stack)?;
+                self.check_ast_query_paths(else_expr, context_stack)?;
             }
             crate::expr::ExprAst::Unary { expr, .. } => {
-                self.check_ast_query_paths(expr)?;
+                self.check_ast_query_paths(expr, context_stack)?;
             }
             crate::expr::ExprAst::Binary { left, right, .. } => {
-                self.check_ast_query_paths(left)?;
-                self.check_ast_query_paths(right)?;
+                self.check_ast_query_paths(left, context_stack)?;
+                self.check_ast_query_paths(right, context_stack)?;
             }
             crate::expr::ExprAst::FnCall { ref name, ref args } => {
                 let local = name.local_name.as_str();
@@ -2134,7 +2565,7 @@ impl CompiledSchema {
                     // fn:count and fn:exists take an array node sequence without index predicates per DFDL §23.5
                 } else {
                     for arg in args {
-                        self.check_ast_query_paths(arg)?;
+                        self.check_ast_query_paths(arg, context_stack)?;
                     }
                 }
             }
@@ -2143,7 +2574,16 @@ impl CompiledSchema {
         Ok(())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn check_path_for_query_style(&self, path: &crate::types::InfosetPath) -> DFDLResult<()> {
+        self.check_path_for_query_style_from(path, None)
+    }
+
+    fn check_path_for_query_style_from(
+        &self,
+        path: &crate::types::InfosetPath,
+        context_stack: Option<&[NodeId]>,
+    ) -> DFDLResult<()> {
         let steps = path.steps();
         if steps.is_empty() {
             return Ok(());
@@ -2153,24 +2593,37 @@ impl CompiledSchema {
             None => return Ok(()),
         };
         let mut stack: Vec<&CompiledTerm> = Vec::new();
-        stack.push(root);
-        let mut curr_term = root;
-
-        let clean_root = root
-            .name
-            .local_name
-            .split(':')
-            .next_back()
-            .unwrap_or(&root.name.local_name);
-
         let mut idx = 0;
-        if path.is_absolute() {
-            if let Some(first) = steps.first() {
-                if first.local_name() == clean_root {
-                    idx = 1;
+
+        if !path.is_absolute() {
+            if let Some(ctx_ids) = context_stack {
+                for &id in ctx_ids {
+                    if let Some(t) = self.get_term(id) {
+                        stack.push(t);
+                    }
                 }
             }
         }
+        if stack.is_empty() {
+            stack.push(root);
+            let clean_root = root
+                .name
+                .local_name
+                .split(':')
+                .next_back()
+                .unwrap_or(&root.name.local_name);
+            if path.is_absolute() {
+                if let Some(first) = steps.first() {
+                    if first.local_name() == clean_root {
+                        idx = 1;
+                    }
+                }
+            }
+        }
+        let mut curr_term = match stack.last() {
+            Some(&t) => t,
+            None => return Ok(()),
+        };
 
         while idx < steps.len() {
             let step = match steps.get(idx) {
@@ -2196,7 +2649,7 @@ impl CompiledSchema {
 
             let target_name = step.local_name();
             let mut matches: Vec<&CompiledTerm> = Vec::new();
-            self.find_all_child_element_terms(curr_term.id, target_name, &mut matches);
+            self.find_direct_child_element_terms(curr_term.id, target_name, &mut matches);
             if matches.is_empty() {
                 break;
             }
@@ -2620,5 +3073,141 @@ mod tests {
         // Check relative steps in query style check
         let dot_path = InfosetPath::parse("/root/child/../child/./arr[1]");
         assert!(schema_with_arr.check_path_for_query_style(&dot_path).is_ok());
+
+        // Distinct sibling complex elements using scalar `Length` vs array `Length[1]` must not cross-contaminate.
+        let mut b2 = crate::schema::SchemaBuilder::new();
+        let scalar_len_id = b2
+            .add_term_with_props(
+                QName::local("Length"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("Length"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        let mut scalar_user_props = ResolvedProperties::default();
+        scalar_user_props.length_expr = Some("{ ../Length }".into());
+        let scalar_user_id = b2
+            .add_term_with_props(
+                QName::local("Payload"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("Payload"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                scalar_user_props,
+            )
+            .unwrap();
+        let seg_a_seq_id = b2
+            .add_term_with_props(
+                QName::local("seg_a_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![scalar_len_id, scalar_user_id],
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        let seg_a_id = b2
+            .add_term_with_props(
+                QName::local("SegA"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("SegA"),
+                    type_ir: CompiledType::Complex(seg_a_seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+
+        let arr_len_id = b2
+            .add_term_with_props(
+                QName::local("Length"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("Length"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(4),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        let mut arr_user_props = ResolvedProperties::default();
+        arr_user_props.length_expr = Some("{ ../Length[1] }".into());
+        let arr_user_id = b2
+            .add_term_with_props(
+                QName::local("Value"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("Value"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                arr_user_props,
+            )
+            .unwrap();
+        let seg_b_seq_id = b2
+            .add_term_with_props(
+                QName::local("seg_b_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![arr_len_id, arr_user_id],
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        let seg_b_id = b2
+            .add_term_with_props(
+                QName::local("SegB"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("SegB"),
+                    type_ir: CompiledType::Complex(seg_b_seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        let top_seq_id = b2
+            .add_term_with_props(
+                QName::local("top_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![seg_a_id, seg_b_id],
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        let top_id = b2
+            .add_term_with_props(
+                QName::local("Top"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("Top"),
+                    type_ir: CompiledType::Complex(top_seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        b2.set_root(top_id);
+        let seg_schema = b2.build().unwrap();
+        assert!(seg_schema.validate_query_style_paths().is_ok());
     }
 }

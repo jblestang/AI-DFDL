@@ -95,7 +95,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         reader: &'a mut BitReader<S>,
     ) -> Self {
         Self {
-            active_variable_map: Some(schema.variable_map.fresh_copy()),
+            active_variable_map: None,
             schema,
             reader,
             current_occurs_index: 1,
@@ -120,11 +120,11 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             .unwrap_or(&self.schema.variable_map)
     }
 
-    /// Returns a mutable reference to the active variable map, lazily cloning from schema if needed.
+    /// Returns a mutable reference to the active variable map, lazily copying from schema if needed.
     #[inline]
     pub fn variable_map_mut(&mut self) -> &mut crate::expr::variables::VariableMap {
         self.active_variable_map
-            .get_or_insert_with(|| self.schema.variable_map.clone())
+            .get_or_insert_with(|| self.schema.variable_map.fresh_copy())
     }
 
     /// Returns a checkpoint of the active variable map, or 0 if uninitialized.

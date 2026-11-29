@@ -214,7 +214,8 @@ impl SchemaCompiler {
                 "preferDefaultNamespace" => dfdl_core::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace,
                 _ => self.unqualified_path_step_policy,
             }
-        } else if self.unqualified_path_step_policy == dfdl_core::types::UnqualifiedPathStepPolicy::NoNamespace
+        } else if !self.unqualified_path_step_policy_explicit
+            && self.unqualified_path_step_policy == dfdl_core::types::UnqualifiedPathStepPolicy::NoNamespace
             && (schema.target_namespace.is_some() || schema.global_format.in_scope_namespaces().iter().any(|(p, _)| p.is_empty()))
         {
             // Per Daffodil compatibility: when compiling schemas with a default/target namespace,

@@ -6924,6 +6924,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Upstream OwlCyberDefense gps-sps schema is an unfinished WIP (TestGpssps.scala comments out test_gpssps_01; gpssps.dfdl.xsd has an unclosed paren in outputValueCalc and references an undefined custom layer gpssps:parityLayer)"]
     fn test_dfdlschema_gps_sps() {
         run_external_suite("gps-sps", "gps-sps/src/test/resources/com/owlcyberdefense/gpssps/TestGpssps.tdml");
     }

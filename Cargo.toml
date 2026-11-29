@@ -10,6 +10,7 @@ members = [
     "crates/dfdl-payload-generator",
     "crates/dfdl-dump",
     "crates/dfdl-jit",
+    "crates/dfdl-regex",
 ]
 
 [workspace.lints.rust]

@@ -293,6 +293,226 @@ impl SchemaCompiler {
             }
         }
 
+        // Check polymorphic array-vs-scalar path ambiguity across multiple callers of named groups.
+        Self::validate_polymorphic_group_multiplicity(schema)?;
+
+        Ok(())
+    }
+
+    /// Detects unpredicated path steps inside reusable named groups that could refer to either
+    /// an array or a non-array sibling element depending on which caller invokes the group.
+    fn validate_polymorphic_group_multiplicity(schema: &XsdSchema) -> DFDLResult<()> {
+        use alloc::collections::BTreeMap;
+
+        fn collect_caller_scopes_in_elem<'a>(
+            elem: &'a crate::xsd_ast::XsdElement,
+            group_local: &str,
+            out: &mut Vec<&'a crate::xsd_ast::XsdSequence>,
+        ) {
+            match &elem.elem_type {
+                XsdType::InlineSequence(seq) => collect_caller_scopes_in_seq(seq, group_local, out),
+                XsdType::InlineChoice(ch) => collect_caller_scopes_in_choice(ch, group_local, out),
+                _ => {}
+            }
+        }
+
+        fn collect_caller_scopes_in_seq<'a>(
+            seq: &'a crate::xsd_ast::XsdSequence,
+            group_local: &str,
+            out: &mut Vec<&'a crate::xsd_ast::XsdSequence>,
+        ) {
+            let references_group = seq
+                .members
+                .iter()
+                .any(|m| matches!(m, XsdTerm::GroupRef(q, _) if q.local_name == group_local));
+            if references_group {
+                out.push(seq);
+            }
+            for m in &seq.members {
+                match m {
+                    XsdTerm::Element(el) => collect_caller_scopes_in_elem(el, group_local, out),
+                    XsdTerm::Sequence(s) => collect_caller_scopes_in_seq(s, group_local, out),
+                    XsdTerm::Choice(c) => collect_caller_scopes_in_choice(c, group_local, out),
+                    XsdTerm::GroupRef(_, _) => {}
+                }
+            }
+        }
+
+        fn collect_caller_scopes_in_choice<'a>(
+            ch: &'a crate::xsd_ast::XsdChoice,
+            group_local: &str,
+            out: &mut Vec<&'a crate::xsd_ast::XsdSequence>,
+        ) {
+            for opt in &ch.options {
+                match opt {
+                    XsdTerm::Element(el) => collect_caller_scopes_in_elem(el, group_local, out),
+                    XsdTerm::Sequence(s) => collect_caller_scopes_in_seq(s, group_local, out),
+                    XsdTerm::Choice(c) => collect_caller_scopes_in_choice(c, group_local, out),
+                    XsdTerm::GroupRef(_, _) => {}
+                }
+            }
+        }
+
+        fn check_ast_for_ambiguous_steps(
+            ast: &dfdl_core::expr::ExprAst,
+            multiplicity: &BTreeMap<String, (bool, bool)>,
+        ) -> DFDLResult<()> {
+            use dfdl_core::expr::ExprAst;
+            match ast {
+                ExprAst::Path(ref path) => {
+                    for step in path.steps() {
+                        if step.is_self() || step.is_parent() {
+                            continue;
+                        }
+                        let has_pred =
+                            step.index_predicate.is_some() || step.predicate_expr.is_some();
+                        if !has_pred {
+                            let target = step.local_name();
+                            if let Some(&(has_scalar, has_array)) = multiplicity.get(target) {
+                                if has_scalar && has_array {
+                                    let msg = alloc::format!(
+                                        "Schema Definition Error: Path step is ambiguous: '{}' can be to an array or a non-array element depending on context",
+                                        target
+                                    );
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &msg,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                ExprAst::IfThenElse {
+                    cond,
+                    then_expr,
+                    else_expr,
+                } => {
+                    check_ast_for_ambiguous_steps(cond, multiplicity)?;
+                    check_ast_for_ambiguous_steps(then_expr, multiplicity)?;
+                    check_ast_for_ambiguous_steps(else_expr, multiplicity)?;
+                }
+                ExprAst::Unary { expr, .. } => {
+                    check_ast_for_ambiguous_steps(expr, multiplicity)?;
+                }
+                ExprAst::Binary { left, right, .. } => {
+                    check_ast_for_ambiguous_steps(left, multiplicity)?;
+                    check_ast_for_ambiguous_steps(right, multiplicity)?;
+                }
+                ExprAst::FnCall { ref name, ref args } => {
+                    let local = name.local_name.as_str();
+                    if local != "count" && local != "exists" {
+                        for arg in args {
+                            check_ast_for_ambiguous_steps(arg, multiplicity)?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+
+        fn collect_all_group_exprs(term: &XsdTerm, exprs: &mut Vec<String>) {
+            match term {
+                XsdTerm::Sequence(seq) => {
+                    for (_, v) in seq.properties.set_variables() {
+                        exprs.push(v.clone());
+                    }
+                    if let Some(d) = seq.properties.get_property("discriminator") {
+                        exprs.push(String::from(d));
+                    }
+                    for a in seq.properties.asserts() {
+                        exprs.push(a.test_expr.clone());
+                    }
+                    for m in &seq.members {
+                        collect_all_group_exprs(m, exprs);
+                    }
+                }
+                XsdTerm::Choice(ch) => {
+                    if let Some(k) = ch.properties.get_property("choiceDispatchKey") {
+                        exprs.push(String::from(k));
+                    }
+                    for opt in &ch.options {
+                        collect_all_group_exprs(opt, exprs);
+                    }
+                }
+                XsdTerm::Element(el) => {
+                    for (_, v) in el.properties.set_variables() {
+                        exprs.push(v.clone());
+                    }
+                    for prop in ["inputValueCalc", "outputValueCalc", "length", "occursCount"] {
+                        if let Some(v) = el.properties.get_property(prop) {
+                            exprs.push(String::from(v));
+                        }
+                    }
+                    match &el.elem_type {
+                        XsdType::InlineSequence(seq) => {
+                            collect_all_group_exprs(&XsdTerm::Sequence(seq.clone()), exprs);
+                        }
+                        XsdType::InlineChoice(ch) => {
+                            collect_all_group_exprs(&XsdTerm::Choice(ch.clone()), exprs);
+                        }
+                        _ => {}
+                    }
+                }
+                XsdTerm::GroupRef(_, props) => {
+                    for (_, v) in props.set_variables() {
+                        exprs.push(v.clone());
+                    }
+                }
+            }
+        }
+
+        for (group_qname, group_seq) in &schema.named_groups {
+            let mut scopes: Vec<&crate::xsd_ast::XsdSequence> = Vec::new();
+            for el in &schema.top_level_elements {
+                collect_caller_scopes_in_elem(el, &group_qname.local_name, &mut scopes);
+            }
+            for (_, ty) in &schema.named_complex_types {
+                match ty {
+                    XsdType::InlineSequence(seq) => {
+                        collect_caller_scopes_in_seq(seq, &group_qname.local_name, &mut scopes);
+                    }
+                    XsdType::InlineChoice(ch) => {
+                        collect_caller_scopes_in_choice(ch, &group_qname.local_name, &mut scopes);
+                    }
+                    _ => {}
+                }
+            }
+            if scopes.len() < 2 {
+                continue;
+            }
+
+            let mut multiplicity: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+            for scope in &scopes {
+                for m in &scope.members {
+                    if let XsdTerm::Element(sibling) = m {
+                        let is_array =
+                            sibling.max_occurs.is_none() || sibling.max_occurs > Some(1);
+                        let is_scalar = sibling.max_occurs == Some(1);
+                        let entry = multiplicity
+                            .entry(sibling.name.local_name.clone())
+                            .or_insert((false, false));
+                        entry.0 |= is_scalar;
+                        entry.1 |= is_array;
+                    }
+                }
+            }
+
+            let mut exprs = Vec::new();
+            collect_all_group_exprs(&XsdTerm::Sequence(group_seq.clone()), &mut exprs);
+            for raw_expr in exprs {
+                let trimmed = raw_expr.trim();
+                if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                    let inner = inner.trim();
+                    if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
+                        check_ast_for_ambiguous_steps(&ast, &multiplicity)?;
+                    }
+                } else if let Ok(ast) = dfdl_core::expr::parse_expr(trimmed) {
+                    check_ast_for_ambiguous_steps(&ast, &multiplicity)?;
+                }
+            }
+        }
         Ok(())
     }
 }

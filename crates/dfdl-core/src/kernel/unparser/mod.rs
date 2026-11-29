@@ -58,13 +58,13 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         writer: &'a mut BitWriter<S>,
     ) -> Self {
         Self {
-            active_variable_map: Some(schema.variable_map.fresh_copy()),
+            active_variable_map: None,
             schema,
             writer,
             doc: None,
             base_path: crate::types::InfosetPath::root(),
             current_path: crate::types::InfosetPath::root(),
-            path_stack: Vec::with_capacity(16),
+            path_stack: Vec::new(),
             current_occurs_index: 1,
             child_cursor: 0,
             active_delimiters: Vec::new(),
@@ -84,11 +84,11 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
             .unwrap_or(&self.schema.variable_map)
     }
 
-    /// Returns a mutable reference to the active variable map, lazily cloning from schema if needed.
+    /// Returns a mutable reference to the active variable map, lazily copying from schema if needed.
     #[inline]
     pub fn variable_map_mut(&mut self) -> &mut crate::expr::variables::VariableMap {
         self.active_variable_map
-            .get_or_insert_with(|| self.schema.variable_map.clone())
+            .get_or_insert_with(|| self.schema.variable_map.fresh_copy())
     }
 
     /// Sets the validation mode for the unparser (§21).

@@ -3604,3 +3604,113 @@
         assert_eq!(parser.delim_encoding, crate::encoding::EncodingKind::Utf8);
         assert!(!parser.delim_ignore_case);
     }
+
+    #[test]
+    fn test_optional_repeating_complex_with_mandatory_ivc_at_eof() {
+        let mut builder = SchemaBuilder::new();
+        let mut missing_props = ResolvedProperties::default();
+        missing_props.length_kind = LengthKind::Explicit;
+        missing_props.length_units = LengthUnits::Bytes;
+        missing_props.length_expr = Some("1".into());
+        missing_props.occurs_count_kind = OccursCountKind::Implicit;
+        let missing_id = builder
+            .add_term_with_props(
+                QName::local("missing"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("missing"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 0,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                missing_props,
+            )
+            .unwrap();
+
+        let mut ivc_props = ResolvedProperties::default();
+        ivc_props.length_kind = LengthKind::Implicit;
+        ivc_props.input_value_calc = Some("{ ../missing }".into());
+        let ivc_id = builder
+            .add_term_with_props(
+                QName::local("ivcMissing"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("ivcMissing"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ivc_props,
+            )
+            .unwrap();
+
+        let rep_seq_id = builder
+            .add_term_with_props(
+                QName::local("rep_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![missing_id, ivc_id],
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+
+        let mut rep_props = ResolvedProperties::default();
+        rep_props.length_kind = LengthKind::Implicit;
+        rep_props.occurs_count_kind = OccursCountKind::Implicit;
+        let rep_id = builder
+            .add_term_with_props(
+                QName::local("rep"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("rep"),
+                    type_ir: CompiledType::Complex(rep_seq_id),
+                    min_occurs: 0,
+                    max_occurs: None,
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                rep_props,
+            )
+            .unwrap();
+
+        let root_seq_id = builder
+            .add_term_with_props(
+                QName::local("root_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![rep_id],
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        let mut root_props = ResolvedProperties::default();
+        root_props.length_kind = LengthKind::Implicit;
+        let root_id = builder
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(root_seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                root_props,
+            )
+            .unwrap();
+        builder.set_root(root_id);
+        let schema = builder.build().unwrap();
+
+        assert!(schema.term_has_representation(rep_id));
+        assert!(!schema.term_requires_representation(rep_id));
+        assert!(schema.term_has_required_zero_repr_work(rep_id));
+
+        let src = SliceByteSource::new(b"");
+        let mut reader =
+            BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
+        let err = parser.parse_document().unwrap_err();
+        assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+        assert!(err.message.as_str().contains("does not exist"));
+    }

@@ -1,159 +1,14 @@
-//! DFDL regular-expression patterns with trailing look-ahead support.
+//! DFDL 1.0 Section 19 regular-expression engine re-export and compatibility tests.
 //!
-//! DFDL 1.0 (§12.3.2 `lengthPattern`, §7.3.1 `testPattern`, §9.4.1 discriminators)
-//! specifies ICU/Java-style regular expressions. Real-world schemas use
-//! zero-width look-ahead, e.g. `.*?(?=END)`, to describe "the data up to, but
-//! not including, a terminator". The `regex` crate (linear time, no
-//! backtracking) rejects look-around, so we rewrite positive look-ahead
-//! `(?=X)` into an empty capture group followed by `X`:
-//!
-//! ```text
-//!   P(?=X)   ==>   P()(?:X)
-//! ```
-//!
-//! The regex crate uses leftmost-first (Perl-like) semantics, so the overall
-//! match is identical to the backtracking engine's. The *consumed* length is
-//! the start offset of the first empty group that participated in the match
-//! (the look-ahead boundary) instead of the overall match end.
-//!
-//! Limitation: a look-ahead must be the last consuming construct of its
-//! alternative (the universal use in DFDL schemas). Negative look-ahead and
-//! look-behind are rejected.
+//! Backed by the [`dfdl_regex`] crate implementing the inclusive subset of Java 7+ and ICU
+//! regular expressions conforming to UTS #18 Level 1 (`UNICODE_CASE` and `UNICODE_CHARACTER_CLASS`
+//! enabled by default), enforcing Table 68 disallowed constructs and supporting lookarounds,
+//! atomic groups, possessive quantifiers, and backreferences.
 
-extern crate alloc;
-use alloc::string::{String, ToString};
-use alloc::vec::Vec;
-
-/// A compiled DFDL pattern (regex with optional trailing look-ahead).
-#[derive(Debug, Clone)]
-pub struct DfdlRegex {
-    re: regex::Regex,
-    /// Capture-group indices of the rewritten (empty) look-ahead markers.
-    lookahead_groups: Vec<usize>,
-}
-
-impl PartialEq for DfdlRegex {
-    fn eq(&self, other: &Self) -> bool {
-        self.re.as_str() == other.re.as_str()
-            && self.lookahead_groups == other.lookahead_groups
-    }
-}
-
-impl Eq for DfdlRegex {}
-
-/// Rewrites positive look-ahead groups; returns the new pattern and the capture
-/// indices of the inserted markers, or an error message for unsupported syntax.
-#[allow(clippy::arithmetic_side_effects)]
-fn rewrite_lookahead(pat: &str) -> Result<(String, Vec<usize>), String> {
-    let chars: Vec<char> = pat.chars().collect();
-    let mut out = String::with_capacity(pat.len() + 8);
-    let mut groups = Vec::new();
-    let mut capture_count = 0usize;
-    let mut in_class = false;
-    let mut i = 0;
-    while i < chars.len() {
-        let Some(&c) = chars.get(i) else { break; };
-        let peek = |idx: usize| chars.get(idx).copied();
-        if c == '\\' {
-            if peek(i + 1) == Some('U') {
-                return Err("escape \\U is not a valid regular expression escape in Java/DFDL regex".to_string());
-            }
-            out.push(c);
-            if let Some(n) = peek(i + 1) {
-                out.push(n);
-            }
-            i += 2;
-            continue;
-        }
-        if in_class {
-            if c == ']' {
-                in_class = false;
-            }
-            out.push(c);
-            i += 1;
-            continue;
-        }
-        match c {
-            '[' => {
-                in_class = true;
-                out.push(c);
-                i += 1;
-                // A leading `^` and/or `]` are literal members of the class.
-                if peek(i) == Some('^') {
-                    out.push('^');
-                    i += 1;
-                }
-                if peek(i) == Some(']') {
-                    out.push(']');
-                    i += 1;
-                }
-            }
-            '(' => {
-                if peek(i + 1) == Some('?') {
-                    match (peek(i + 2), peek(i + 3)) {
-                        (Some('='), _) => {
-                            capture_count += 1;
-                            groups.push(capture_count);
-                            out.push_str("()(?:");
-                            i += 3;
-                            continue;
-                        }
-                        (Some('!'), _) => return Err("negative look-ahead is not supported".to_string()),
-                        (Some('<'), Some('=')) | (Some('<'), Some('!')) => {
-                            return Err("look-behind is not supported".to_string())
-                        }
-                        (Some('P'), Some('<')) | (Some('<'), _) => capture_count += 1,
-                        _ => {}
-                    }
-                } else {
-                    capture_count += 1;
-                }
-                out.push(c);
-                i += 1;
-            }
-            _ => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    Ok((out, groups))
-}
-
-impl DfdlRegex {
-    /// Compiles `pat`, rewriting supported look-ahead. Errors carry a short reason.
-    pub fn new(pat: &str) -> Result<Self, String> {
-        let (rewritten, lookahead_groups) = rewrite_lookahead(pat)?;
-        let re = regex::Regex::new(&rewritten).map_err(|e| e.to_string())?;
-        Ok(Self {
-            re,
-            lookahead_groups,
-        })
-    }
-
-    /// Unanchored test: does the pattern match anywhere in `text`?
-    #[must_use]
-    pub fn is_match(&self, text: &str) -> bool {
-        self.re.is_match(text)
-    }
-
-    /// Anchored match at offset 0. Returns the number of bytes *consumed*
-    /// (excluding any look-ahead), or `None` if there is no match at offset 0.
-    #[must_use]
-    pub fn match_prefix_len(&self, text: &str) -> Option<usize> {
-        let caps = self.re.captures(text)?;
-        let whole = caps.get(0)?;
-        if whole.start() != 0 {
-            return None;
-        }
-        let end = self
-            .lookahead_groups
-            .iter()
-            .find_map(|&g| caps.get(g))
-            .map_or(whole.end(), |m| m.start());
-        Some(end)
-    }
-}
+pub use dfdl_regex::{
+    is_valid_dfdl_regex, Captures, CompileOptions, DfdlRegex, Match, MatchError, RegexError,
+    RegexErrorKind, RegexWarning,
+};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -199,14 +54,22 @@ mod tests {
     fn capture_groups_before_lookahead_do_not_shift_marker() {
         let re = DfdlRegex::new(r"(\d)(\d)(?=\D+)").unwrap();
         assert_eq!(re.match_prefix_len("12ab"), Some(2));
-        let re = DfdlRegex::new(r"(?P<n>\d\d)(?=\D+)").unwrap();
+        let re = DfdlRegex::new(r"(?<n>\d\d)(?=\D+)").unwrap();
         assert_eq!(re.match_prefix_len("12ab"), Some(2));
     }
 
     #[test]
-    fn unsupported_lookaround_is_rejected() {
-        assert!(DfdlRegex::new("a(?!b)").is_err());
-        assert!(DfdlRegex::new("(?<=a)b").is_err());
+    fn section19_lookaround_supported_and_table68_rejected() {
+        // Section 19 supports negative lookahead and bounded lookbehind natively
+        assert!(DfdlRegex::new("a(?!b)").unwrap().is_match("ac"));
+        assert!(!DfdlRegex::new("a(?!b)").unwrap().is_match("ab"));
+        assert!(DfdlRegex::new("(?<=a)b").unwrap().is_match("ab"));
+        assert!(!DfdlRegex::new("(?<=a)b").unwrap().is_match("cb"));
+
+        // Table 68 disallowed constructs and unbalanced syntax remain rejected
+        assert!(DfdlRegex::new(r"\U0010ffff").is_err());
+        assert!(DfdlRegex::new(r"\X").is_err());
+        assert!(DfdlRegex::new(r"(?#comment)").is_err());
         assert!(DfdlRegex::new("(unbalanced").is_err());
     }
 

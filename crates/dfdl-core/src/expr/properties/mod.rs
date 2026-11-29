@@ -10,7 +10,9 @@
 //! - [`keys`]: Strongly typed [`PropertyKey`] enum, dynamic [`PropertyKeyName`], and [`PropertyBinding`] (§6.3).
 //! - [`scope`]: Lexical hierarchy and property delegation without deep copying ([`PropertyScope`], §13).
 //! - [`store`]: Scoped property storage, namespaces, assertions, variables, and parent merging ([`PropertyStore`]).
-//! - [`resolution`]: Property compilation into typed [`crate::schema::ir::ResolvedProperties`] with resource limits.
+//! - [`resolution`]: Property compilation into typed [`crate::schema::ir::ResolvedProperties`]
+//!   organized by DFDL 1.0 §11–§17 categories (framing, length, text, string, number_text,
+//!   number_binary, boolean, calendar, nil, groups, calc, extensions).
 
 pub mod entities;
 pub mod keys;

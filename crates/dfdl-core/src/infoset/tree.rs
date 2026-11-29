@@ -306,47 +306,27 @@ pub(crate) fn find_element_in_tree<'a>(
                     let _ = try_push(&mut matches, elem);
                 }
                 StepTarget::Clark { uri, local, .. } => {
-                    if clean_elem == local.as_str() {
-                        if elem.name.namespace.as_deref() == Some(uri.as_str()) {
-                            let _ = try_push(&mut matches, elem);
-                        } else if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                            let has_qualified_match = child_elements.clone().any(|e| {
-                                let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
-                                c_name == local.as_str() && e.name.namespace.as_deref() == Some(uri.as_str())
-                            });
-                            if !has_qualified_match {
-                                let _ = try_push(&mut matches, elem);
-                            }
-                        }
+                    if clean_elem == local.as_str()
+                        && elem.name.namespace.as_deref() == Some(uri.as_str())
+                    {
+                        let _ = try_push(&mut matches, elem);
                     }
                 }
                 StepTarget::Prefixed { prefix, local, .. } => {
-                    if clean_elem == local.as_str() {
+                    if clean_elem == local.as_str()
+                        && (elem.name.namespace.is_some() || elem.name.prefix.is_some())
+                    {
                         let resolved_uri = in_scope_namespaces
                             .iter()
                             .find(|(p, _)| p == prefix)
                             .map(|(_, u)| u.as_str());
 
-                        if elem.name.namespace.is_some() || elem.name.prefix.is_some() {
-                            if let Some(uri) = resolved_uri {
-                                if elem.name.namespace.as_deref() == Some(uri) {
-                                    let _ = try_push(&mut matches, elem);
-                                }
-                            } else if elem.name.prefix.as_deref() == Some(prefix.as_str()) {
+                        if let Some(uri) = resolved_uri {
+                            if elem.name.namespace.as_deref() == Some(uri) {
                                 let _ = try_push(&mut matches, elem);
                             }
-                        } else {
-                            let has_qualified_match = if let Some(uri) = resolved_uri {
-                                child_elements.clone().any(|e| {
-                                    let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
-                                    c_name == local.as_str() && e.name.namespace.as_deref() == Some(uri)
-                                })
-                            } else {
-                                false
-                            };
-                            if !has_qualified_match {
-                                let _ = try_push(&mut matches, elem);
-                            }
+                        } else if elem.name.prefix.as_deref() == Some(prefix.as_str()) {
+                            let _ = try_push(&mut matches, elem);
                         }
                     }
                 }
@@ -921,10 +901,7 @@ impl InfosetBuilder {
                     ElementState::NoValue
                 };
 
-                let mut elem = InfosetElement::simple(name, state).with_hidden(is_hidden);
-                if !is_nil {
-                    let _ = elem.children.try_reserve(24);
-                }
+                let elem = InfosetElement::simple(name, state).with_hidden(is_hidden);
                 try_push(&mut self.stack, elem)
             }
             InfosetEvent::EndElement { name } => self.end_element(&name),
@@ -1724,11 +1701,11 @@ mod tests {
         assert!(found_other_no_def.is_some());
     }
 
-    /// Verifies that prefixed and Clark-notation path steps fall back to matching
-    /// unqualified local elements when no qualified element matches, supporting schemas
-    /// where elementFormDefault is unqualified but XPath expressions use a namespace prefix.
+    /// Verifies strict DFDL/XSD 1.0 namespace matching for prefixed and Clark-notation path steps.
+    ///
+    /// A prefixed or Clark step must NOT match an unqualified local element (no namespace).
     #[test]
-    fn test_prefixed_and_clark_fallback_to_unqualified_element() {
+    fn test_prefixed_and_clark_strict_namespace_matching() {
         let mut doc = InfosetDocument::new();
         let mut root = InfosetElement::complex(QName::local("root"));
 
@@ -1742,21 +1719,20 @@ mod tests {
 
         let in_scope_ns = [("ms".into(), "urn:nato:stanag".into())];
 
-        // 1. Prefixed step ms:field resolves to unqualified element when no qualified child exists
+        // 1. Prefixed step ms:field does NOT match unqualified element
         let p_prefixed = InfosetPath::from_parts(alloc::vec!["root".into(), "ms:field".into()], true);
         let found_pfx = doc
             .find_element_with_policy_checked(
                 &p_prefixed,
                 0,
                 false,
-                crate::types::UnqualifiedPathStepPolicy::NoNamespace,
+                crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace,
                 &in_scope_ns,
             )
             .unwrap();
-        assert!(found_pfx.is_some());
-        assert_eq!(found_pfx.unwrap().name.local_name, "field");
+        assert!(found_pfx.is_none());
 
-        // 2. Clark notation step {urn:nato:stanag}field resolves to unqualified element
+        // 2. Clark notation step {urn:nato:stanag}field does NOT match unqualified element
         let p_clark = InfosetPath::from_parts(
             alloc::vec!["root".into(), "{urn:nato:stanag}field".into()],
             true,
@@ -1766,14 +1742,13 @@ mod tests {
                 &p_clark,
                 0,
                 false,
-                crate::types::UnqualifiedPathStepPolicy::NoNamespace,
+                crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace,
                 &in_scope_ns,
             )
             .unwrap();
-        assert!(found_clark.is_some());
-        assert_eq!(found_clark.unwrap().name.local_name, "field");
+        assert!(found_clark.is_none());
 
-        // 3. When a qualified child exists, the qualified child is matched instead of the unqualified one
+        // 3. When a qualified child exists, both prefixed and Clark steps match the qualified child
         let mut doc_both = InfosetDocument::new();
         let mut root_both = InfosetElement::complex(QName::local("root"));
         let unqual = InfosetElement::simple(
@@ -1799,6 +1774,18 @@ mod tests {
             .unwrap();
         assert!(found_qual.is_some());
         assert_eq!(found_qual.unwrap().name.namespace.as_deref(), Some("urn:nato:stanag"));
+
+        let found_qual_clark = doc_both
+            .find_element_with_policy_checked(
+                &p_clark,
+                0,
+                false,
+                crate::types::UnqualifiedPathStepPolicy::NoNamespace,
+                &in_scope_ns,
+            )
+            .unwrap();
+        assert!(found_qual_clark.is_some());
+        assert_eq!(found_qual_clark.unwrap().name.namespace.as_deref(), Some("urn:nato:stanag"));
     }
 
     #[test]

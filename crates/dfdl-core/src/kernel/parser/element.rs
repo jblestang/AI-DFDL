@@ -976,8 +976,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         while count < max_occurs && slots_processed < max_occurs {
             let is_simple_repr = matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_))
                 && term.properties.input_value_calc.is_none();
-            let has_repr = self.schema.term_has_representation(term.id);
-            if (count > 0 || is_simple_repr || has_repr) && count >= min_occurs && self.reader.is_eof() {
+            let skip_at_eof = if count > 0 || is_simple_repr || self.schema.term_requires_representation(term.id) {
+                true
+            } else {
+                self.schema.term_has_representation(term.id)
+                    && !self.schema.term_has_required_zero_repr_work(term.id)
+            };
+            if skip_at_eof && count >= min_occurs && self.reader.is_eof() {
                 if sep_policy == crate::schema::ir::SeparatorSuppressionPolicy::Never
                     && slots_processed < max_occurs
                 {
@@ -2741,21 +2746,11 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             };
 
             let is_true = if let Some(ref re) = assert_item.compiled_regex {
-                re.is_match(&raw_text_peek)
+                re.is_match_at_start(&raw_text_peek)
+            } else if let Ok(re) = crate::pattern::DfdlRegex::new(pat_trimmed) {
+                re.is_match_at_start(&raw_text_peek)
             } else {
-                let anchored_pat = if let Some(stripped) = pat_trimmed.strip_prefix('^') {
-                    alloc::format!("^(?:{})", stripped)
-                } else {
-                    alloc::format!("^(?:{})", pat_trimmed)
-                };
-
-                if let Ok(re) = crate::pattern::DfdlRegex::new(&anchored_pat) {
-                    re.is_match(&raw_text_peek)
-                } else if let Ok(re) = crate::pattern::DfdlRegex::new(pat_trimmed) {
-                    re.is_match(&raw_text_peek)
-                } else {
-                    false
-                }
+                false
             };
 
             if !is_true {
@@ -2942,24 +2937,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                 .unwrap_or_default();
 
                         if let Some(ref re) = term.properties.discriminator_regex {
-                            re.is_match(&raw_text_peek)
-                                || (!text_to_match.is_empty() && re.is_match(&text_to_match))
+                            re.is_match_at_start(&raw_text_peek)
+                                || (!text_to_match.is_empty() && re.is_match_at_start(&text_to_match))
+                        } else if let Ok(re) = crate::pattern::DfdlRegex::new(disc_trimmed) {
+                            re.is_match_at_start(&raw_text_peek)
+                                || (!text_to_match.is_empty() && re.is_match_at_start(&text_to_match))
                         } else {
-                            let anchored_pat = if let Some(stripped) = disc_trimmed.strip_prefix('^') {
-                                alloc::format!("^(?:{})", stripped)
-                            } else {
-                                alloc::format!("^(?:{})", disc_trimmed)
-                            };
-
-                            if let Ok(re) = crate::pattern::DfdlRegex::new(&anchored_pat) {
-                                re.is_match(&raw_text_peek)
-                                    || (!text_to_match.is_empty() && re.is_match(&text_to_match))
-                            } else if let Ok(re) = crate::pattern::DfdlRegex::new(disc_trimmed) {
-                                re.is_match(&raw_text_peek)
-                                    || (!text_to_match.is_empty() && re.is_match(&text_to_match))
-                            } else {
-                                false
-                            }
+                            false
                         }
                     }
                 }

@@ -1334,7 +1334,7 @@ fn test_occurs_count_expression_non_upward_relative_path_rejected() {
     assert!(err.contains("must be absolute or begin with an upward step"));
 }
 
-/// Unit test verifying that occursCountKind='implicit' with unbounded maxOccurs cannot precede required elements in a sequence (DFDL §16.1.2).
+/// Unit test verifying that occursCountKind='implicit' with unbounded maxOccurs cannot precede required elements in a positional separated sequence (DFDL §14.2.2 & §16.1.2).
 #[test]
 fn test_occurs_count_kind_implicit_unbounded_not_last_rejected() {
     let compiler = SchemaCompiler::new();
@@ -1342,7 +1342,7 @@ fn test_occurs_count_kind_implicit_unbounded_not_last_rejected() {
         <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited"/>
         <xs:element name="root">
             <xs:complexType>
-                <xs:sequence>
+                <xs:sequence dfdl:separator="," dfdl:separatorSuppressionPolicy="trailingEmpty">
                     <xs:element name="arr" type="xs:string" minOccurs="1" maxOccurs="unbounded" dfdl:occursCountKind="implicit"/>
                     <xs:element name="required" type="xs:int" minOccurs="1"/>
                 </xs:sequence>
@@ -1353,6 +1353,59 @@ fn test_occurs_count_kind_implicit_unbounded_not_last_rejected() {
     assert!(res.is_err());
     let err = alloc::format!("{}", res.unwrap_err());
     assert!(err.contains("occursCountKind='implicit' with unbounded maxOccurs only allowed for last element"));
+}
+
+/// Unit test verifying that an unseparated sequence with unbounded occursCountKind='implicit'
+/// before a required element is allowed (not a positional sequence).
+#[test]
+fn test_occurs_count_kind_implicit_unbounded_unseparated_allowed() {
+    let compiler = SchemaCompiler::new();
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited"/>
+        <xs:element name="root">
+            <xs:complexType>
+                <xs:sequence>
+                    <xs:element name="arr" type="xs:string" minOccurs="1" maxOccurs="unbounded" dfdl:occursCountKind="implicit" dfdl:terminator=";"/>
+                    <xs:element name="required" type="xs:int" minOccurs="1" dfdl:terminator="."/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(schema_xml).is_ok());
+}
+
+/// Unit tests for separator/delimiter encoding compatibility checking on text delimited sequences.
+#[test]
+fn test_separator_delimiter_encoding_compatibility() {
+    let compiler = SchemaCompiler::new();
+    // Last scalar UTF-8 element in an infix ISO-8859-1 separated sequence is NOT terminated by the separator.
+    let ok_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited" encoding="ISO-8859-1"/>
+        <xs:element name="root">
+            <xs:complexType>
+                <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix">
+                    <xs:element name="head" type="xs:string"/>
+                    <xs:element name="msg" type="xs:string" dfdl:encoding="UTF-8"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(ok_xml).is_ok());
+
+    // Non-last delimited simple element with mismatched encoding against infix separator IS rejected.
+    let bad_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited" encoding="UTF-16BE"/>
+        <xs:element name="root">
+            <xs:complexType>
+                <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix">
+                    <xs:element name="first" type="xs:string" dfdl:encoding="UTF-8"/>
+                    <xs:element name="second" type="xs:string"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let err = compiler.compile_str(bad_xml).unwrap_err();
+    assert!(alloc::format!("{}", err).contains("encoding of separator does not match element encoding"));
 }
 
 /// Unit test verifying that inputValueCalc with type mismatch requires manual cast (DFDL §17).
@@ -2105,10 +2158,24 @@ fn test_schema_compiler_tunables_and_builder_methods() {
         .with_invalid_restriction_policy(InvalidRestrictionPolicy::Error);
 
     assert!(compiler.escalate_warnings);
+    assert!(compiler.unqualified_path_step_policy_explicit);
     assert_eq!(compiler.unqualified_path_step_policy, UnqualifiedPathStepPolicy::PreferDefaultNamespace);
     assert_eq!(compiler.max_hex_binary_length_in_bytes, Some(256));
     assert_eq!(compiler.invalid_restriction_policy, InvalidRestrictionPolicy::Error);
     assert_eq!(compiler.limits.max_depth, 32);
+
+    // Explicit NoNamespace must not be overridden by targetNamespace during lowering.
+    let explicit_no_ns_compiler = SchemaCompiler::new()
+        .with_unqualified_path_step_policy(UnqualifiedPathStepPolicy::NoNamespace);
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                   xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                   targetNamespace="urn:test:ns"
+                   xmlns:tns="urn:test:ns">
+        <dfdl:format byteOrder="bigEndian" representation="text" encoding="US-ASCII" lengthKind="explicit" length="1"/>
+        <xs:element name="root" type="xs:string"/>
+    </xs:schema>"#;
+    let compiled = explicit_no_ns_compiler.compile_str(schema_xml).unwrap();
+    assert_eq!(compiled.unqualified_path_step_policy, UnqualifiedPathStepPolicy::NoNamespace);
 }
 
 /// Verifies simple type facet applicability and validation rules per XSD Part 2 §4.3 and DFDL 1.0.
@@ -3488,7 +3555,8 @@ fn test_discriminator_in_complex_root_with_target_namespace() {
     let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                    xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
                    targetNamespace="urn:nato:stanag:5516:test"
-                   xmlns:ms="urn:nato:stanag:5516:test">
+                   xmlns:ms="urn:nato:stanag:5516:test"
+                   elementFormDefault="qualified">
       <dfdl:format byteOrder="bigEndian" representation="binary" binaryNumberRep="binary"
                    lengthUnits="bits" lengthKind="explicit" alignment="1" alignmentUnits="bits"/>
       <xs:element name="Word_J12.7I">
@@ -3545,7 +3613,8 @@ fn test_reproduce_discriminator_parse_error() {
     let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                    xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
                    targetNamespace="urn:nato:stanag:5516:test"
-                   xmlns:ms="urn:nato:stanag:5516:test">
+                   xmlns:ms="urn:nato:stanag:5516:test"
+                   elementFormDefault="qualified">
       <dfdl:format byteOrder="bigEndian" representation="binary" binaryNumberRep="binary"
                    lengthUnits="bits" lengthKind="explicit" alignment="1" alignmentUnits="bits"/>
       <xs:element name="Word_J12.7I">
@@ -3602,4 +3671,45 @@ fn test_reproduce_discriminator_parse_error() {
         "Unexpected error message: {}",
         err_str
     );
+}
+
+/// Unit test verifying that reusable named groups referenced from both scalar and array sibling contexts reject ambiguous unpredicated path steps.
+#[test]
+fn test_polymorphic_group_multiplicity_ambiguity_rejected() {
+    let compiler = SchemaCompiler::new();
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:tns="urn:test:poly"
+        targetNamespace="urn:test:poly"
+        elementFormDefault="unqualified">
+        <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited"/>
+        <dfdl:defineVariable name="v" type="xs:int"/>
+        <xs:group name="g">
+            <xs:sequence>
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:setVariable ref="tns:v">{ ./foo }</dfdl:setVariable>
+                </xs:appinfo></xs:annotation>
+            </xs:sequence>
+        </xs:group>
+        <xs:element name="r">
+            <xs:complexType>
+                <xs:sequence>
+                    <xs:element name="e1">
+                        <xs:complexType><xs:sequence>
+                            <xs:element name="foo" type="xs:int"/>
+                            <xs:group ref="tns:g"/>
+                        </xs:sequence></xs:complexType>
+                    </xs:element>
+                    <xs:element name="e2">
+                        <xs:complexType><xs:sequence>
+                            <xs:element name="foo" type="xs:int" maxOccurs="unbounded"/>
+                            <xs:group ref="tns:g"/>
+                        </xs:sequence></xs:complexType>
+                    </xs:element>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let err = compiler.compile_str(schema_xml).unwrap_err();
+    assert!(alloc::format!("{}", err).contains("Path step is ambiguous"));
 }

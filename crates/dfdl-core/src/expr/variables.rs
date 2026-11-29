@@ -156,14 +156,20 @@ impl VariableMap {
         map
     }
 
-    /// Creates a pristine, isolated copy of this variable map with all variables
-    /// reset to their initial defined or undefined state, free of runtime read or set markers.
+    /// Creates a pristine, isolated copy of this variable map with runtime `Read` / `Set` states
+    /// reset to `Defined` (or `Undefined` when no default exists), while preserving compile-time
+    /// `VariableState::ReadDefault` markers from default-value expression evaluation.
     #[must_use]
     pub fn fresh_copy(&self) -> Self {
         let mut vars = Vec::with_capacity(self.variables.len());
         for v in &self.variables {
             let (init_val, init_state) = if let Some(ref d) = v.default_value {
-                (Some(d.clone()), VariableState::Defined)
+                let state = if v.state.get() == VariableState::ReadDefault {
+                    VariableState::ReadDefault
+                } else {
+                    VariableState::Defined
+                };
+                (Some(d.clone()), state)
             } else {
                 (None, VariableState::Undefined)
             };
@@ -722,6 +728,16 @@ mod tests {
         map_err.escalate_warnings = true;
         let err_res = map_err.set_variable_validated(&QName::local("vDefault2"), DfdlValue::Int(200), true);
         assert!(matches!(err_res, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
+
+        // fresh_copy preserves ReadDefault while resetting runtime Read/Set to Defined
+        let mut mixed = VariableMap::new();
+        mixed.define_variable(QName::local("vRD"), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
+        mixed.define_variable(QName::local("vRun"), DfdlSimpleType::Int, Some(DfdlValue::Int(9)));
+        mixed.variables[0].state.set(VariableState::ReadDefault);
+        mixed.variables[1].state.set(VariableState::Read);
+        let cloned = mixed.fresh_copy();
+        assert_eq!(cloned.variables[0].state.get(), VariableState::ReadDefault);
+        assert_eq!(cloned.variables[1].state.get(), VariableState::Defined);
     }
 
     #[test]

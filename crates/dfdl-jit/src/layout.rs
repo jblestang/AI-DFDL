@@ -65,6 +65,20 @@ pub struct JitRecordLayout {
 }
 
 impl JitRecordLayout {
+    /// Maximum wire bytes across all branches.
+    #[must_use]
+    pub fn max_wire_bytes(&self) -> usize {
+        if self.choice_branches.is_empty() {
+            self.min_wire_bytes
+        } else {
+            self.choice_branches
+                .iter()
+                .map(|b| b.min_wire_bytes)
+                .max()
+                .unwrap_or(self.min_wire_bytes)
+        }
+    }
+
     /// Computes the JIT layout from a [`CompiledSchema`].
     ///
     /// # Errors

@@ -101,8 +101,10 @@ impl SchemaCompiler {
         let resolved_props = effective_props
             .to_resolved_properties_with_limits(Some(parent_props), &self.resource_limits())?;
 
-        // DFDL §16.1.1 & §16.1.2: The restriction that occursCountKind='implicit' with unbounded
-        // maxOccurs must be the last element applies to positional sequences (ordered sequences
+        // DFDL §14.2.2 & §16.1.2: Positional sequences (separated ordered sequences with
+        // separatorSuppressionPolicy in {never, trailingEmpty, trailingEmptyStrict}) only allow
+        // occursCountKind='implicit' with unbounded maxOccurs as the last required element unless
+        // terminated by a discriminator. Unseparated sequences are not positional.
         let has_separator = resolved_props.separator.as_ref().is_some_and(|s| !s.is_empty());
         let seq_scope = PropertyScope::root(&effective_props);
         if resolved_props.sequence_kind != dfdl_core::schema::ir::SequenceKind::Unordered {
@@ -117,8 +119,8 @@ impl SchemaCompiler {
                             let ssp = seq_scope
                                 .get_property_key(PropertyKey::SeparatorSuppressionPolicy)
                                 .unwrap_or("trailingEmpty");
-                            let is_positional = !has_separator
-                                || matches!(ssp, "never" | "trailingEmpty" | "trailingEmptyStrict");
+                            let is_positional = has_separator
+                                && matches!(ssp, "never" | "trailingEmpty" | "trailingEmptyStrict");
                             let cannot_precede =
                                 is_positional && !elem_has_discriminator(elem, schema);
                             if cannot_precede {
@@ -253,47 +255,72 @@ impl SchemaCompiler {
         };
         if !self.disallow_delimiter_encoding_check {
             for (idx, &child_id) in members.iter().enumerate() {
-                if let Some(child_props) = builder.get_term_props(child_id) {
-                    if child_props.representation == dfdl_core::schema::ir::Representation::Text
-                        && child_props.length_kind == dfdl_core::schema::ir::LengthKind::Delimited
-                        && child_props.input_value_calc.is_none()
-                        && child_props.output_value_calc.is_none()
-                    {
-                        let has_child_term = child_props
-                            .terminator
-                            .as_deref()
-                            .is_some_and(|t| !t.is_empty());
-                        let child_encoding = child_props.encoding.as_str();
-                        if !has_child_term {
-                            if has_effective_separator {
-                                if !are_encodings_compatible(child_encoding, seq_encoding) {
+                let Some(child_term) = builder.get_term(child_id) else {
+                    continue;
+                };
+                let TermKind::Element(ref child_elem) = child_term.kind else {
+                    continue;
+                };
+                if !matches!(child_elem.type_ir, dfdl_core::schema::ir::CompiledType::Simple(_)) {
+                    continue;
+                }
+                let child_props = &child_term.properties;
+                if child_props.representation == dfdl_core::schema::ir::Representation::Text
+                    && child_props.length_kind == dfdl_core::schema::ir::LengthKind::Delimited
+                    && child_props.input_value_calc.is_none()
+                    && child_props.output_value_calc.is_none()
+                {
+                    let has_child_term = child_props
+                        .terminator
+                        .as_deref()
+                        .is_some_and(|t| !t.is_empty());
+                    let child_encoding = child_props.encoding.as_str();
+                    if !has_child_term {
+                        if has_effective_separator {
+                            let has_next_physical = members
+                                .get(idx.saturating_add(1)..)
+                                .unwrap_or(&[])
+                                .iter()
+                                .any(|&mid| {
+                                    builder
+                                        .get_term_props(mid)
+                                        .map(|p| p.input_value_calc.is_none())
+                                        .unwrap_or(true)
+                                });
+                            let is_array = child_elem.max_occurs != Some(1);
+                            let separator_terminates_child = resolved_props.separator_position
+                                == dfdl_core::schema::ir::SeparatorPosition::Postfix
+                                || has_next_physical
+                                || is_array;
+                            if separator_terminates_child
+                                && !are_encodings_compatible(child_encoding, seq_encoding)
+                            {
+                                return Err(DFDLError::new(
+                                    DFDLErrorKind::SchemaDefinition,
+                                    "Schema Definition Error: encoding of separator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
+                                ));
+                            }
+                        } else {
+                            let next_physical_child = members
+                                .get(idx.saturating_add(1)..)
+                                .unwrap_or(&[])
+                                .iter()
+                                .find_map(|&mid| {
+                                    builder.get_term_props(mid).filter(|p| {
+                                        p.input_value_calc.is_none()
+                                            && p.representation
+                                                == dfdl_core::schema::ir::Representation::Text
+                                    })
+                                });
+                            if let Some(next_props) = next_physical_child {
+                                if !are_encodings_compatible(
+                                    child_encoding,
+                                    next_props.encoding.as_str(),
+                                ) {
                                     return Err(DFDLError::new(
                                         DFDLErrorKind::SchemaDefinition,
-                                        "Schema Definition Error: encoding of separator does not match element encoding: terminating delimiter does not have the same encoding as the content preceding it",
+                                        "Schema Definition Error: terminating delimiter does not have the same encoding as the content preceding it",
                                     ));
-                                }
-                            } else {
-                                let next_physical_child = members
-                                    .get(idx.saturating_add(1)..)
-                                    .unwrap_or(&[])
-                                    .iter()
-                                    .find_map(|&mid| {
-                                        builder.get_term_props(mid).filter(|p| {
-                                            p.input_value_calc.is_none()
-                                                && p.representation
-                                                    == dfdl_core::schema::ir::Representation::Text
-                                        })
-                                    });
-                                if let Some(next_props) = next_physical_child {
-                                    if !are_encodings_compatible(
-                                        child_encoding,
-                                        next_props.encoding.as_str(),
-                                    ) {
-                                        return Err(DFDLError::new(
-                                            DFDLErrorKind::SchemaDefinition,
-                                            "Schema Definition Error: terminating delimiter does not have the same encoding as the content preceding it",
-                                        ));
-                                    }
                                 }
                             }
                         }
