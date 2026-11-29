@@ -871,8 +871,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             && !delimiter.bytes().any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'%' || b == b'\\')
         {
             if let Some(slice) = self.reader.peek_bytes(delimiter.len()) {
-                if slice.len() >= delimiter.len() {
-                    let cand = &slice[..delimiter.len()];
+                if let Some(cand) = slice.get(..delimiter.len()) {
                     let matched = if self.delim_ignore_case {
                         cand.eq_ignore_ascii_case(delimiter.as_bytes())
                     } else {
@@ -950,8 +949,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             && !delimiter.bytes().any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'%' || b == b'\\')
         {
             if let Some(slice) = self.reader.peek_bytes(delimiter.len()) {
-                if slice.len() >= delimiter.len() {
-                    let cand = &slice[..delimiter.len()];
+                if let Some(cand) = slice.get(..delimiter.len()) {
                     if self.delim_ignore_case {
                         return cand.eq_ignore_ascii_case(delimiter.as_bytes());
                     } else {
@@ -979,8 +977,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             && !delimiter.bytes().any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'%' || b == b'\\')
         {
             if let Some(slice) = self.reader.peek_bytes(delimiter.len()) {
-                if slice.len() >= delimiter.len() {
-                    let cand = &slice[..delimiter.len()];
+                if let Some(cand) = slice.get(..delimiter.len()) {
                     let matched = if self.delim_ignore_case {
                         cand.eq_ignore_ascii_case(delimiter.as_bytes())
                     } else {

@@ -11,6 +11,9 @@ use crate::types::InfosetPath;
 /// Maximum evaluation recursion depth to prevent stack overflow.
 pub const MAX_EVAL_DEPTH: usize = 64;
 
+/// Memoization cache mapping `(infoset_elem_ptr, term_id)` to measured content length in bits.
+pub type ContentLengthCache = alloc::collections::BTreeMap<(usize, u32), usize>;
+
 /// Evaluation context containing variables and target document.
 pub struct ExprContext<'a> {
     /// Optional reference to active Infoset document.
@@ -41,6 +44,8 @@ pub struct ExprContext<'a> {
     pub in_scope_namespaces: &'a [(alloc::string::String, alloc::string::String)],
     /// Computed outputValueCalc values for elements during unparsing.
     pub ovc_values: Option<&'a alloc::collections::BTreeMap<alloc::string::String, DfdlValue>>,
+    /// Memoization cache for `measure_element_content_bits` during unparsing.
+    pub content_length_cache: Option<&'a core::cell::RefCell<ContentLengthCache>>,
 }
 
 impl<'a> ExprContext<'a> {
@@ -65,6 +70,7 @@ impl<'a> ExprContext<'a> {
             unqualified_path_step_policy: Default::default(),
             in_scope_namespaces: &[],
             ovc_values: None,
+            content_length_cache: None,
         }
     }
 
@@ -90,7 +96,18 @@ impl<'a> ExprContext<'a> {
             unqualified_path_step_policy: Default::default(),
             in_scope_namespaces: &[],
             ovc_values: None,
+            content_length_cache: None,
         }
+    }
+
+    /// Attaches a memoization cache for unparser content-length measurement.
+    #[must_use]
+    pub fn with_content_length_cache(
+        mut self,
+        cache: Option<&'a core::cell::RefCell<ContentLengthCache>>,
+    ) -> Self {
+        self.content_length_cache = cache;
+        self
     }
 
     /// Attaches precomputed OVC values for unparsing.

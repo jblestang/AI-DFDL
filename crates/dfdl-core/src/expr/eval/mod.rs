@@ -291,7 +291,7 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                         let has_simple_val = ctx
                             .find_element_with_context(&norm, ctx.occurs_index)
                             .or_else(|| {
-                                if path.is_self_only() || (norm.steps().len() == 1 && norm.steps()[0].is_self()) {
+                                if path.is_self_only() || matches!(norm.steps(), [s] if s.is_self()) {
                                     ctx.builder.and_then(|b| b.last_child_element())
                                 } else {
                                     None
@@ -358,7 +358,7 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                         .flatten()
                         .or_else(|| ctx.find_element_with_context(&norm, ctx.occurs_index))
                         .or_else(|| {
-                            if path.is_self_only() || (norm.steps().len() == 1 && norm.steps()[0].is_self()) {
+                            if path.is_self_only() || matches!(norm.steps(), [s] if s.is_self()) {
                                 ctx.builder.and_then(|b| b.last_child_element())
                             } else {
                                 None
@@ -380,12 +380,13 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                         if !elem.children.is_empty() {
                             if let Some(sch) = ctx.schema {
                                 if let Ok(bits) =
-                                    crate::kernel::unparser::measure_element_content_bits(
+                                    crate::kernel::unparser::element::measure_element_content_bits_with_cache(
                                         sch,
                                         ctx.doc,
                                         elem,
                                         &norm,
                                         ctx.variable_map,
+                                        ctx.content_length_cache,
                                     )
                                 {
                                     let res_len = match units.to_lowercase().as_str() {

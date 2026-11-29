@@ -280,7 +280,12 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
         Rule::string_literal => {
             let raw = child.as_str();
             let content = raw.get(1..raw.len().saturating_sub(1)).unwrap_or_default();
-            Ok(ExprAst::Literal(DfdlValue::String(String::from(content))))
+            let unescaped = if raw.starts_with('"') {
+                content.replace("\"\"", "\"")
+            } else {
+                content.replace("''", "'")
+            };
+            Ok(ExprAst::Literal(DfdlValue::String(unescaped)))
         }
         _ => {
             let msg = alloc::format!("Unknown literal rule: {}", child.as_str());

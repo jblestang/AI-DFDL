@@ -44,6 +44,7 @@ pub struct UnparserEngine<'a, S: ByteSink> {
     pub(crate) active_delimiters: Vec<String>,
     pub(crate) current_namespaces: &'a [(alloc::string::String, alloc::string::String)],
     pub(crate) ovc_values: alloc::collections::BTreeMap<alloc::string::String, DfdlValue>,
+    pub(crate) content_length_cache: core::cell::RefCell<crate::expr::eval::context::ContentLengthCache>,
     pub(crate) validation_mode: crate::kernel::ValidationMode,
     pub(crate) validation_errors: Vec<DFDLError>,
     /// Enables verbose debugging trace.
@@ -70,6 +71,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
             active_delimiters: Vec::new(),
             current_namespaces: &[],
             ovc_values: alloc::collections::BTreeMap::new(),
+            content_length_cache: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
             validation_mode: crate::kernel::ValidationMode::Off,
             validation_errors: Vec::new(),
             debug_trace: false,
@@ -440,244 +442,19 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                 let sep_pos = term.properties.separator_position;
                 let mut total_element_count: usize = 0;
 
-                for (m_idx, &member_id) in seq.members.iter().enumerate() {
-                    let needs_trailing_check = sep_opt.is_some()
-                        && matches!(
-                            term.properties.separator_suppression_policy,
-                            crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                                | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
-                        );
-                    let has_subsequent_output = if needs_trailing_check {
-                        seq.members
-                            .get(m_idx.saturating_add(1)..)
-                            .is_some_and(|subsequent| {
-                                subsequent
-                                    .iter()
-                                    .any(|&sub_m| self.sequence_member_has_output(parent_elem, sub_m))
-                            })
-                    } else {
-                        true
-                    };
-                    let (c_start, c_end) = self.find_child_elements_range(parent_elem, member_id);
-                    let children_count = c_end.saturating_sub(c_start);
-                    if children_count == 0 {
-                        let is_optional_empty_elem = if let Some(m_term) = self.schema.get_term(member_id) {
-                            if let TermKind::Element(ref el) = m_term.kind {
-                                el.min_occurs == 0
-                                    && el.default_value.is_none()
-                                    && m_term.properties.output_value_calc.is_none()
-                                    && !m_term.properties.is_hidden
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if is_optional_empty_elem {
-                            let is_trailing = !has_subsequent_output;
-                            let suppress = match term.properties.separator_suppression_policy {
-                                crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
-                                crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => true,
-                                crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                                | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => is_trailing,
-                            };
-                            if suppress && sep_opt.is_some() {
-                                continue;
-                            }
-                        }
-
-                        if let Some(sep) = sep_opt {
-                            if sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                                || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
-                                    && total_element_count > 0)
-                            {
-                                self.write_evaluated_delimiter(sep, &term.properties)?;
-                            }
-                        }
-                        let start_pos = self.writer.position().0;
-                        self.unparse_term(member_id, parent_elem)?;
-                        let bits_written = self.writer.position().0.saturating_sub(start_pos);
-                        if let Some(sep) = sep_opt {
-                            if sep_pos == crate::schema::ir::SeparatorPosition::Postfix {
-                                let suppress = if bits_written == 0 {
-                                    match term.properties.separator_suppression_policy {
-                                        crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
-                                        crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => true,
-                                        crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                                        | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => !has_subsequent_output,
-                                    }
-                                } else {
-                                    false
-                                };
-                                if !suppress {
-                                    self.write_evaluated_delimiter(sep, &term.properties)?;
-                                }
-                            }
-                        }
-                        total_element_count = total_element_count.saturating_add(1);
-                    } else {
-                        if let Some(member_term) = self.schema.get_term(member_id) {
-                            if let TermKind::Element(ref el) = member_term.kind {
-                                if member_term.properties.occurs_count_kind != crate::schema::ir::OccursCountKind::Parsed {
-                                    if member_term.properties.occurs_count_kind
-                                        != crate::schema::ir::OccursCountKind::Expression
-                                    {
-                                        if let Some(max) = el.max_occurs {
-                                            if children_count > max {
-                                                return Err(DFDLError::new(
-                                                    DFDLErrorKind::Unparse,
-                                                    &alloc::format!(
-                                                        "Unparse Error: Expected array end event for '{}', received element start event (found {} occurrences exceeding maxOccurs {})",
-                                                        el.name.local_name,
-                                                        children_count,
-                                                        max
-                                                    ),
-                                                ));
-                                            }
-                                        }
-                                    }
-                                    if children_count < el.min_occurs && el.default_value.is_none() {
-                                        let unexp = parent_elem.children.get(self.child_cursor).map(|node| match node {
-                                            InfosetNode::Element(e) => e.name.clark_notation(),
-                                        });
-                                        let msg = if let Some(found) = unexp {
-                                            alloc::format!(
-                                                "Unparse Error: expected element start for '{}', but received element start '{}'",
-                                                el.name.clark_notation(),
-                                                found
-                                            )
-                                        } else {
-                                            alloc::format!(
-                                                "Unparse Error: expected element start '{}', but found 0 occurrences (at least {} required)",
-                                                el.name.clark_notation(),
-                                                el.min_occurs
-                                            )
-                                        };
-                                        return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
-                                    }
-                                }
-                            }
-                        }
-                        let member_term = self.schema.get_term(member_id);
-                        let is_array = children_count > 1
-                            || member_term.is_some_and(|m_term| match m_term.kind {
-                                TermKind::Element(ref el) => {
-                                    el.max_occurs.is_none()
-                                        || el.max_occurs.is_some_and(|m| m > 1)
-                                        || m_term.properties.occurs_count_kind
-                                            != crate::schema::ir::OccursCountKind::Implicit
-                                }
-                                _ => false,
-                            });
-                        let min_occurs = member_term
-                            .and_then(|m| match m.kind {
-                                TermKind::Element(ref el) => Some(el.min_occurs),
-                                _ => None,
-                            })
-                            .unwrap_or(1);
-
-                        if let Some(children_slice) = parent_elem.children.get(c_start..c_end) {
-                            for (idx, child_node) in children_slice.iter().enumerate() {
-                                let InfosetNode::Element(ref child_elem) = child_node;
-                                let is_required = if is_array {
-                                    idx < min_occurs
-                                } else {
-                                    min_occurs >= 1
-                                };
-
-                                // Per DFDL §14.2.3: Separators can only be suppressed if a separator is defined on the sequence
-                                // and the occurrence is not required. Bypassing empty/trailing checks avoids expensive traversal.
-                                let suppress_sep = if sep_opt.is_some() && !is_required {
-                                    let is_empty = self.is_empty_infoset_element(child_elem, member_id);
-                                    if is_empty {
-                                        match term.properties.separator_suppression_policy {
-                                            crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
-                                            crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => true,
-                                            crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                                            | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
-                                                !has_subsequent_output
-                                                    && children_slice
-                                                        .get(idx.saturating_add(1)..)
-                                                        .is_none_or(|rem| {
-                                                            rem.iter().all(|node| match node {
-                                                                InfosetNode::Element(ref c) => self.is_empty_infoset_element(c, member_id),
-                                                            })
-                                                        })
-                                            }
-                                        }
-                                    } else {
-                                        false
-                                    }
-                                } else {
-                                    false
-                                };
-
-                                let prev_idx = self.current_occurs_index;
-                                let occurs_idx = if is_array {
-                                    let oi = idx.saturating_add(1);
-                                    self.current_occurs_index = oi;
-                                    Some(oi)
-                                } else {
-                                    None
-                                };
-                                if suppress_sep {
-                                    self.current_occurs_index = prev_idx;
-                                    continue;
-                                }
-                                if let Some(sep) = sep_opt {
-                                    if sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                                        || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
-                                            && total_element_count > 0)
-                                    {
-                                        let mta_bits = crate::encoding::encoding_unit_bits(&term.properties.encoding).max(1);
-                                        if mta_bits > 1 {
-                                            let current_pos = self.writer.position().0;
-                                            let rem = current_pos.checked_rem(mta_bits).unwrap_or(0);
-                                            if rem > 0 {
-                                                let pad = mta_bits.saturating_sub(rem);
-                                                let fill = fill_byte_value(&term.properties)?;
-                                                write_fill_padding(self.writer, fill, pad)?;
-                                            }
-                                        }
-                                        self.write_evaluated_delimiter(sep, &term.properties)?;
-                                    }
-                                }
-                                let start_pos = self.writer.position().0;
-                                let elem_res = self.unparse_element_with_index(member_id, child_elem, occurs_idx);
-                                self.current_occurs_index = prev_idx;
-                                let bits_written = self.writer.position().0.saturating_sub(start_pos);
-                                if let Some(sep) = sep_opt {
-                                    if sep_pos == crate::schema::ir::SeparatorPosition::Postfix {
-                                        let suppress_postfix = bits_written == 0
-                                            && match term.properties.separator_suppression_policy {
-                                                crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
-                                                crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => true,
-                                                crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                                                | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
-                                                    idx.saturating_add(1) >= children_count && !has_subsequent_output
-                                                }
-                                            };
-                                        if !suppress_postfix {
-                                            let mta_bits = crate::encoding::encoding_unit_bits(&term.properties.encoding).max(1);
-                                            if mta_bits > 1 {
-                                                let current_pos = self.writer.position().0;
-                                                let rem = current_pos.checked_rem(mta_bits).unwrap_or(0);
-                                                if rem > 0 {
-                                                    let pad = mta_bits.saturating_sub(rem);
-                                                    let fill = fill_byte_value(&term.properties)?;
-                                                    write_fill_padding(self.writer, fill, pad)?;
-                                                }
-                                            }
-                                            self.write_evaluated_delimiter(sep, &term.properties)?;
-                                        }
-                                    }
-                                }
-                                self.current_occurs_index = prev_idx;
-                                elem_res?;
-                                total_element_count = total_element_count.saturating_add(1);
-                            }
-                        }
-                    }
+                let mut collected_segments: Vec<suspensions::DeferredSegment> = Vec::new();
+                self.unparse_sequence_members(
+                    term,
+                    seq,
+                    parent_elem,
+                    0,
+                    sep_opt,
+                    sep_pos,
+                    &mut total_element_count,
+                    &mut collected_segments,
+                )?;
+                if !collected_segments.is_empty() {
+                    self.resolve_and_splice_suspensions(&collected_segments)?;
                 }
                 self.active_delimiters.truncate(saved_delims_len);
                 Ok(())
@@ -1148,7 +925,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                let mut lp = term.properties.clone();
+                let mut lp = term.properties.as_ref().clone();
                 lp.encoding = parsed_kind;
                 lp.encoding_char_bits = lp.encoding.char_bits();
                 lp.encoding_unit_bits = lp.encoding.unit_bits();
@@ -1180,7 +957,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                     let bo = crate::expr::properties::parse_byte_order(&alloc::format!("{}", val))?;
                     let mut lp = match local_props {
                         Some(p) => p,
-                        None => term.properties.clone(),
+                        None => term.properties.as_ref().clone(),
                     };
                     lp.byte_order = bo;
                     local_props = Some(lp);
@@ -1291,7 +1068,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                     crate::schema::ir::DfdlProp::Constant(c) => {
                         let trimmed = c.trim();
                         let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-                            trimmed[1..trimmed.len().saturating_sub(1)].trim()
+                            trimmed.get(1..trimmed.len().saturating_sub(1)).unwrap_or("").trim()
                         } else {
                             trimmed
                         };
@@ -1657,6 +1434,489 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         self.active_delimiters.truncate(saved_delims_len);
         self.path_stack.pop();
         res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn unparse_sequence_members(
+        &mut self,
+        term: &crate::schema::CompiledTerm,
+        seq: &crate::schema::ir::CompiledSequence,
+        parent_elem: &InfosetElement,
+        start_m_idx: usize,
+        sep_opt: Option<&str>,
+        sep_pos: crate::schema::ir::SeparatorPosition,
+        total_element_count: &mut usize,
+        out_segments: &mut Vec<suspensions::DeferredSegment>,
+    ) -> DFDLResult<()> {
+        let Some(member_slice) = seq.members.get(start_m_idx..) else {
+            return Ok(());
+        };
+        for (rel_idx, &member_id) in member_slice.iter().enumerate() {
+            let m_idx = start_m_idx.saturating_add(rel_idx);
+            let needs_trailing_check = sep_opt.is_some()
+                && matches!(
+                    term.properties.separator_suppression_policy,
+                    crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
+                        | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
+                );
+            let has_subsequent_output = if needs_trailing_check {
+                seq.members
+                    .get(m_idx.saturating_add(1)..)
+                    .is_some_and(|subsequent| {
+                        subsequent
+                            .iter()
+                            .any(|&sub_m| self.sequence_member_has_output(parent_elem, sub_m))
+                    })
+            } else {
+                true
+            };
+            let (c_start, c_end) = self.find_child_elements_range(parent_elem, member_id);
+            let children_count = c_end.saturating_sub(c_start);
+            if children_count == 0 {
+                let is_optional_empty_elem = if let Some(m_term) = self.schema.get_term(member_id) {
+                    if let TermKind::Element(ref el) = m_term.kind {
+                        el.min_occurs == 0
+                            && el.default_value.is_none()
+                            && m_term.properties.output_value_calc.is_none()
+                            && !m_term.properties.is_hidden
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if is_optional_empty_elem {
+                    let is_trailing = !has_subsequent_output;
+                    let suppress = match term.properties.separator_suppression_policy {
+                        crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
+                        crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => true,
+                        crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
+                        | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
+                            is_trailing
+                        }
+                    };
+                    if suppress && sep_opt.is_some() {
+                        continue;
+                    }
+                }
+
+                if let Some(sep) = sep_opt {
+                    if sep_pos == crate::schema::ir::SeparatorPosition::Prefix
+                        || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
+                            && *total_element_count > 0)
+                    {
+                        self.write_evaluated_delimiter(sep, &term.properties)?;
+                    }
+                }
+                let start_pos = self.writer.position().0;
+                let has_ovc = self.schema.get_term(member_id).is_some_and(|m| {
+                    m.properties.output_value_calc.is_some()
+                        || m.properties.output_value_calc_prop.is_some()
+                });
+                let term_res = self.unparse_term(member_id, parent_elem);
+                if let Err(err) = term_res {
+                    if has_ovc && self.writer.position().0 == start_pos {
+                        let m_props = self.schema.get_term(member_id).map(|m| &m.properties);
+                        let mut base_path = self.base_path.clone();
+                        for &(seg, idx) in &self.path_stack {
+                            let step = crate::types::PathStep {
+                                axis: crate::types::PathAxis::Child,
+                                target: crate::types::StepTarget::Unprefixed(
+                                    alloc::string::ToString::to_string(seg),
+                                ),
+                                index_predicate: idx,
+                                predicate_expr: None,
+                            };
+                            let _ = base_path.try_push_step(step);
+                        }
+                        let suspended = suspensions::SuspendedOvc {
+                            term_id: member_id,
+                            base_path,
+                            namespaces: self.current_namespaces.to_vec(),
+                            occurs_index: self.current_occurs_index,
+                            bit_order: m_props.map_or(self.writer.bit_order(), |p| p.bit_order),
+                            byte_order: m_props.map_or(self.writer.byte_order(), |p| p.byte_order),
+                            child_elem: None,
+                        };
+                        *total_element_count = total_element_count.saturating_add(1);
+                        let (trailing_bytes, trailing_bits) = self.capture_sequence_tail(
+                            term,
+                            seq,
+                            parent_elem,
+                            m_idx.saturating_add(1),
+                            sep_opt,
+                            sep_pos,
+                            total_element_count,
+                            out_segments,
+                            sep_pos == crate::schema::ir::SeparatorPosition::Postfix,
+                        )?;
+                        out_segments.insert(
+                            0,
+                            suspensions::DeferredSegment {
+                                suspended,
+                                trailing_bytes,
+                                trailing_bits,
+                            },
+                        );
+                        return Ok(());
+                    }
+                    return Err(err);
+                }
+                let bits_written = self.writer.position().0.saturating_sub(start_pos);
+                if let Some(sep) = sep_opt {
+                    if sep_pos == crate::schema::ir::SeparatorPosition::Postfix {
+                        let suppress = if bits_written == 0 {
+                            match term.properties.separator_suppression_policy {
+                                crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
+                                crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => true,
+                                crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
+                                | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
+                                    !has_subsequent_output
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        if !suppress {
+                            self.write_evaluated_delimiter(sep, &term.properties)?;
+                        }
+                    }
+                }
+                *total_element_count = total_element_count.saturating_add(1);
+            } else {
+                if let Some(member_term) = self.schema.get_term(member_id) {
+                    if let TermKind::Element(ref el) = member_term.kind {
+                        if member_term.properties.occurs_count_kind
+                            != crate::schema::ir::OccursCountKind::Parsed
+                        {
+                            if member_term.properties.occurs_count_kind
+                                != crate::schema::ir::OccursCountKind::Expression
+                            {
+                                if let Some(max) = el.max_occurs {
+                                    if children_count > max {
+                                        return Err(DFDLError::new(
+                                            DFDLErrorKind::Unparse,
+                                            &alloc::format!(
+                                                "Unparse Error: Expected array end event for '{}', received element start event (found {} occurrences exceeding maxOccurs {})",
+                                                el.name.local_name,
+                                                children_count,
+                                                max
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                            if children_count < el.min_occurs && el.default_value.is_none() {
+                                let unexp = parent_elem.children.get(self.child_cursor).map(
+                                    |node| match node {
+                                        InfosetNode::Element(e) => e.name.clark_notation(),
+                                    },
+                                );
+                                let msg = if let Some(found) = unexp {
+                                    alloc::format!(
+                                        "Unparse Error: expected element start for '{}', but received element start '{}'",
+                                        el.name.clark_notation(),
+                                        found
+                                    )
+                                } else {
+                                    alloc::format!(
+                                        "Unparse Error: expected element start '{}', but found 0 occurrences (at least {} required)",
+                                        el.name.clark_notation(),
+                                        el.min_occurs
+                                    )
+                                };
+                                return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+                            }
+                        }
+                    }
+                }
+                let member_term = self.schema.get_term(member_id);
+                let is_array = children_count > 1
+                    || member_term.is_some_and(|m_term| match m_term.kind {
+                        TermKind::Element(ref el) => {
+                            el.max_occurs.is_none()
+                                || el.max_occurs.is_some_and(|m| m > 1)
+                                || m_term.properties.occurs_count_kind
+                                    != crate::schema::ir::OccursCountKind::Implicit
+                        }
+                        _ => false,
+                    });
+                let min_occurs = member_term
+                    .and_then(|m| match m.kind {
+                        TermKind::Element(ref el) => Some(el.min_occurs),
+                        _ => None,
+                    })
+                    .unwrap_or(1);
+
+                if let Some(children_slice) = parent_elem.children.get(c_start..c_end) {
+                    for (idx, child_node) in children_slice.iter().enumerate() {
+                        let InfosetNode::Element(ref child_elem) = child_node;
+                        let is_required = if is_array {
+                            idx < min_occurs
+                        } else {
+                            min_occurs >= 1
+                        };
+
+                        let suppress_sep = if sep_opt.is_some() && !is_required {
+                            let is_empty = self.is_empty_infoset_element(child_elem, member_id);
+                            if is_empty {
+                                match term.properties.separator_suppression_policy {
+                                    crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
+                                    crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => true,
+                                    crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
+                                    | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
+                                        !has_subsequent_output
+                                            && children_slice
+                                                .get(idx.saturating_add(1)..)
+                                                .is_none_or(|rem| {
+                                                    rem.iter().all(|node| match node {
+                                                        InfosetNode::Element(ref c) => {
+                                                            self.is_empty_infoset_element(c, member_id)
+                                                        }
+                                                    })
+                                                })
+                                    }
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+
+                        let prev_idx = self.current_occurs_index;
+                        let occurs_idx = if is_array {
+                            let oi = idx.saturating_add(1);
+                            self.current_occurs_index = oi;
+                            Some(oi)
+                        } else {
+                            None
+                        };
+                        if suppress_sep {
+                            self.current_occurs_index = prev_idx;
+                            continue;
+                        }
+                        if let Some(sep) = sep_opt {
+                            if sep_pos == crate::schema::ir::SeparatorPosition::Prefix
+                                || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
+                                    && *total_element_count > 0)
+                            {
+                                let mta_bits =
+                                    crate::encoding::encoding_unit_bits(&term.properties.encoding)
+                                        .max(1);
+                                if mta_bits > 1 {
+                                    let current_pos = self.writer.position().0;
+                                    let rem = current_pos.checked_rem(mta_bits).unwrap_or(0);
+                                    if rem > 0 {
+                                        let pad = mta_bits.saturating_sub(rem);
+                                        let fill = fill_byte_value(&term.properties)?;
+                                        write_fill_padding(self.writer, fill, pad)?;
+                                    }
+                                }
+                                self.write_evaluated_delimiter(sep, &term.properties)?;
+                            }
+                        }
+                        let start_pos = self.writer.position().0;
+                        let elem_res =
+                            self.unparse_element_with_index(member_id, child_elem, occurs_idx);
+                        self.current_occurs_index = prev_idx;
+                        let bits_written = self.writer.position().0.saturating_sub(start_pos);
+                        if let Some(sep) = sep_opt {
+                            if sep_pos == crate::schema::ir::SeparatorPosition::Postfix {
+                                let suppress_postfix = bits_written == 0
+                                    && match term.properties.separator_suppression_policy {
+                                        crate::schema::ir::SeparatorSuppressionPolicy::Never => {
+                                            false
+                                        }
+                                        crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => {
+                                            true
+                                        }
+                                        crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
+                                        | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
+                                            idx.saturating_add(1) >= children_count
+                                                && !has_subsequent_output
+                                        }
+                                    };
+                                if !suppress_postfix {
+                                    let mta_bits = crate::encoding::encoding_unit_bits(
+                                        &term.properties.encoding,
+                                    )
+                                    .max(1);
+                                    if mta_bits > 1 {
+                                        let current_pos = self.writer.position().0;
+                                        let rem = current_pos.checked_rem(mta_bits).unwrap_or(0);
+                                        if rem > 0 {
+                                            let pad = mta_bits.saturating_sub(rem);
+                                            let fill = fill_byte_value(&term.properties)?;
+                                            write_fill_padding(self.writer, fill, pad)?;
+                                        }
+                                    }
+                                    self.write_evaluated_delimiter(sep, &term.properties)?;
+                                }
+                            }
+                        }
+                        self.current_occurs_index = prev_idx;
+                        elem_res?;
+                        *total_element_count = total_element_count.saturating_add(1);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn capture_sequence_tail(
+        &mut self,
+        term: &crate::schema::CompiledTerm,
+        seq: &crate::schema::ir::CompiledSequence,
+        parent_elem: &InfosetElement,
+        next_m_idx: usize,
+        sep_opt: Option<&str>,
+        sep_pos: crate::schema::ir::SeparatorPosition,
+        total_element_count: &mut usize,
+        out_segments: &mut Vec<suspensions::DeferredSegment>,
+        write_leading_postfix: bool,
+    ) -> DFDLResult<(Vec<u8>, usize)> {
+        let mut tail_writer = BitWriter::new(
+            VecByteSink::new(),
+            self.writer.bit_order(),
+            self.writer.byte_order(),
+        );
+        let mut sub_base = self.base_path.clone();
+        for &(seg, idx) in &self.path_stack {
+            let step = crate::types::PathStep {
+                axis: crate::types::PathAxis::Child,
+                target: crate::types::StepTarget::Unprefixed(alloc::string::ToString::to_string(
+                    seg,
+                )),
+                index_predicate: idx,
+                predicate_expr: None,
+            };
+            let _ = sub_base.try_push_step(step);
+        }
+        let local_ns = self.current_namespaces.to_vec();
+        let mut tail_segs = Vec::new();
+        {
+            let mut sub = UnparserEngine::new(self.schema, &mut tail_writer);
+            sub.doc = self.doc;
+            sub.base_path = sub_base;
+            sub.current_namespaces = &local_ns;
+            sub.active_variable_map = self.active_variable_map.clone();
+            sub.ovc_values = self.ovc_values.clone();
+            sub.active_delimiters = self.active_delimiters.clone();
+            sub.child_cursor = self.child_cursor;
+            sub.validation_mode = self.validation_mode;
+            *sub.content_length_cache.borrow_mut() = self.content_length_cache.borrow().clone();
+
+            if write_leading_postfix {
+                if let Some(sep) = sep_opt {
+                    sub.write_evaluated_delimiter(sep, &term.properties)?;
+                }
+            }
+            sub.unparse_sequence_members(
+                term,
+                seq,
+                parent_elem,
+                next_m_idx,
+                sep_opt,
+                sep_pos,
+                total_element_count,
+                &mut tail_segs,
+            )?;
+
+            self.active_variable_map = sub.active_variable_map;
+            self.ovc_values = sub.ovc_values;
+            self.child_cursor = sub.child_cursor;
+            *self.content_length_cache.borrow_mut() = sub.content_length_cache.into_inner();
+            self.validation_errors.extend(sub.validation_errors);
+        }
+        out_segments.extend(tail_segs);
+        let total_bits = tail_writer.position().0;
+        tail_writer.flush()?;
+        Ok((tail_writer.into_sink().into_vec(), total_bits))
+    }
+
+    fn resolve_and_splice_suspensions(
+        &mut self,
+        segments: &[suspensions::DeferredSegment],
+    ) -> DFDLResult<()> {
+        let mut resolved: Vec<Option<(Vec<u8>, usize)>> = alloc::vec![None; segments.len()];
+        let mut remaining = segments.len();
+
+        for _pass in 0..suspensions::MAX_SUSPENSION_PASSES {
+            if remaining == 0 {
+                break;
+            }
+            let mut made_progress = false;
+            for (idx, seg) in segments.iter().enumerate() {
+                if resolved.get(idx).is_some_and(Option::is_some) {
+                    continue;
+                }
+                let ovc = &seg.suspended;
+                let mut seg_writer =
+                    BitWriter::new(VecByteSink::new(), ovc.bit_order, ovc.byte_order);
+                let try_res = {
+                    let mut sub = UnparserEngine::new(self.schema, &mut seg_writer);
+                    sub.doc = self.doc;
+                    sub.base_path = ovc.base_path.clone();
+                    sub.current_namespaces = &ovc.namespaces;
+                    sub.active_variable_map = self.active_variable_map.clone();
+                    sub.ovc_values = self.ovc_values.clone();
+                    sub.active_delimiters = self.active_delimiters.clone();
+                    sub.validation_mode = self.validation_mode;
+                    *sub.content_length_cache.borrow_mut() =
+                        self.content_length_cache.borrow().clone();
+
+                    let res = if let Some(ref ce) = ovc.child_elem {
+                        sub.unparse_element_with_index(ovc.term_id, ce, Some(ovc.occurs_index))
+                    } else {
+                        let empty_parent =
+                            InfosetElement::complex(crate::types::QName::local("parent"));
+                        sub.unparse_term(ovc.term_id, &empty_parent)
+                    };
+                    if res.is_ok() {
+                        for (k, v) in sub.ovc_values {
+                            self.ovc_values.insert(k, v);
+                        }
+                        if let Some(vm) = sub.active_variable_map {
+                            self.active_variable_map = Some(vm);
+                        }
+                        *self.content_length_cache.borrow_mut() =
+                            sub.content_length_cache.into_inner();
+                        self.validation_errors.extend(sub.validation_errors);
+                    }
+                    res
+                };
+                if try_res.is_ok() {
+                    let bits = seg_writer.position().0;
+                    seg_writer.flush()?;
+                    if let Some(slot) = resolved.get_mut(idx) {
+                        *slot = Some((seg_writer.into_sink().into_vec(), bits));
+                    }
+                    remaining = remaining.saturating_sub(1);
+                    made_progress = true;
+                }
+            }
+            if !made_progress {
+                break;
+            }
+        }
+
+        if remaining > 0 {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Unparse,
+                "Unparse Error: Circular or unresolvable suspension deadlock while evaluating outputValueCalc",
+            ));
+        }
+
+        for (idx, seg) in segments.iter().enumerate() {
+            if let Some(Some((ovc_bytes, ovc_bits))) = resolved.get(idx) {
+                suspensions::write_bit_chunk(self.writer, ovc_bytes, *ovc_bits)?;
+            }
+            suspensions::write_bit_chunk(self.writer, &seg.trailing_bytes, seg.trailing_bits)?;
+        }
+        Ok(())
     }
 
 }

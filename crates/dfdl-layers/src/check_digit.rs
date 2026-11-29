@@ -37,6 +37,21 @@ impl Layer for CheckDigitLayer {
             || clean.eq_ignore_ascii_case("checkDigit")
     }
 
+    fn max_input_bytes(&self, variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        let layer_len = variable_map
+            .get_variable("length")
+            .and_then(|v| match v {
+                DfdlValue::Short(s) if *s > 0 => Some(*s as usize),
+                DfdlValue::Int(i) if *i > 0 => Some(*i as usize),
+                DfdlValue::Long(l) if *l > 0 => Some(*l as usize),
+                DfdlValue::UnsignedShort(s) if *s > 0 => Some(*s as usize),
+                DfdlValue::UnsignedInt(i) if *i > 0 => Some(*i as usize),
+                _ => None,
+            })
+            .unwrap_or(10);
+        Some(layer_len)
+    }
+
     fn parse_wrap(
         &self,
         raw_bytes: &[u8],

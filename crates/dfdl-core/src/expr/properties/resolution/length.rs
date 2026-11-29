@@ -1,6 +1,7 @@
 //! DFDL §12.3: Length Calculation Properties (`lengthKind`, `length`, `lengthUnits`, `lengthPattern`, `prefixLengthType`).
 
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::schema::ir::{DfdlProp, LengthKind, LengthUnits, PrefixLengthDescriptor};
@@ -15,6 +16,7 @@ pub(super) struct LengthProps {
     pub length_prop: Option<DfdlProp<usize>>,
     pub length_units: LengthUnits,
     pub length_pattern: Option<String>,
+    pub length_pattern_regex: Option<Arc<crate::pattern::DfdlRegex>>,
     pub prefix_length_type: Option<PrefixLengthDescriptor>,
     pub prefix_includes_prefix_length: bool,
 }
@@ -44,23 +46,35 @@ pub(super) fn resolve_length(
         }
     };
 
+    let length_pattern = store
+        .get_property("lengthPattern")
+        .or_else(|| parent.and_then(|p| p.get_property("lengthPattern")))
+        .map(String::from);
+
+    let mut precompiled_lp: Option<Arc<crate::pattern::DfdlRegex>> = None;
     if length_kind == LengthKind::Pattern {
-        let lp_str = store
-            .get_property("lengthPattern")
-            .or_else(|| parent.and_then(|p| p.get_property("lengthPattern")))
-            .unwrap_or("");
+        let lp_str = length_pattern.as_deref().unwrap_or("");
         if lp_str.is_empty() {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
                 "dfdl:lengthPattern property missing when lengthKind='pattern'",
             ));
         }
-        if let Err(e) = crate::pattern::DfdlRegex::new(lp_str) {
-            let msg = alloc::format!(
-                "Schema Definition Error: InvalidRegex: '{}' is not a valid regular expression: {}",
-                lp_str, e
-            );
-            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        match crate::pattern::DfdlRegex::new(lp_str) {
+            Ok(re) => precompiled_lp = Some(Arc::new(re)),
+            Err(e) => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: InvalidRegex: '{}' is not a valid regular expression: {}",
+                    lp_str, e
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        }
+    } else if let Some(ref lp_str) = length_pattern {
+        if !lp_str.is_empty() {
+            if let Ok(re) = crate::pattern::DfdlRegex::new(lp_str) {
+                precompiled_lp = Some(Arc::new(re));
+            }
         }
     }
 
@@ -97,11 +111,6 @@ pub(super) fn resolve_length(
         "characters" => LengthUnits::Characters,
         _ => LengthUnits::Bytes,
     };
-
-    let length_pattern = store
-        .get_property("lengthPattern")
-        .or_else(|| parent.and_then(|p| p.get_property("lengthPattern")))
-        .map(String::from);
 
     let prefix_length_type = store
         .get_property("prefixLengthType")
@@ -146,6 +155,7 @@ pub(super) fn resolve_length(
         length_prop,
         length_units,
         length_pattern,
+        length_pattern_regex: precompiled_lp,
         prefix_length_type,
         prefix_includes_prefix_length,
     })

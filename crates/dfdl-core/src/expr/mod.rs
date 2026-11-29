@@ -190,6 +190,18 @@ mod tests {
                 right: alloc::boxed::Box::new(ExprAst::Literal(DfdlValue::Long(456))),
             }
         );
+        assert_eq!(
+            parse_expr("{ 'don''t' }").unwrap(),
+            ExprAst::Literal(DfdlValue::String("don't".into()))
+        );
+        assert_eq!(
+            parse_expr(r#"{ "a""b" }"#).unwrap(),
+            ExprAst::Literal(DfdlValue::String("a\"b".into()))
+        );
+        assert_eq!(
+            parse_expr(r"{ 'C:\path\' }").unwrap(),
+            ExprAst::Literal(DfdlValue::String(r"C:\path\".into()))
+        );
     }
 
     #[test]

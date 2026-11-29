@@ -85,6 +85,8 @@ pub struct ParserEngine<'a, S: ByteSource> {
     pub(crate) validation_errors: Vec<DFDLError>,
     /// Cache for direct variable length lookups: (Arc pointer, resolved length).
     pub(crate) cached_var_length: Option<(usize, usize)>,
+    /// Reusable regex VM scratch buffers shared across assertions, discriminators, and `lengthKind="pattern"`.
+    pub(crate) regex_scratch: crate::pattern::RegexScratch,
 }
 
 impl<'a, S: ByteSource> ParserEngine<'a, S> {
@@ -109,6 +111,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             enclosing_complex_elements: Vec::new(),
             validation_errors: Vec::new(),
             cached_var_length: None,
+            regex_scratch: crate::pattern::RegexScratch::new(),
         }
     }
 
@@ -389,10 +392,10 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 .with_namespaces(&term.properties.in_scope_namespaces)
                 .with_enclosing_lengths(&self.enclosing_complex_elements);
                 Some(crate::expr::eval_expr(ast, &mut ctx)?)
-            } else if let Some(ref raw_str) = raw_str_opt {
-                Some(DfdlValue::String(raw_str.clone()))
             } else {
-                None
+                raw_str_opt
+                    .as_ref()
+                    .map(|raw_str| DfdlValue::String(raw_str.clone()))
             };
             self.variable_map_mut()
                 .new_variable_instance(var_name, evaluated)?;
@@ -613,23 +616,69 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 let sep_pos = term.properties.separator_position;
                 let seq_res = if let Some(ref layer_name) = term.properties.layer {
                     if let Some(layer) = crate::kernel::layer::find_layer(layer_name) {
-                        let rem_bytes = self.reader.remaining_bytes();
-                        let cp = self.reader.checkpoint();
-                        let mut raw_bytes = Vec::with_capacity(rem_bytes);
-                        for _ in 0..rem_bytes {
-                            raw_bytes.push(self.reader.read_bits(8)? as u8);
+                        let source_rem = self.reader.remaining_bytes();
+                        let mut rem_bytes = if let Some(limit) = self.reader.bit_limit() {
+                            let rem_bits = limit.saturating_sub(self.reader.position().0);
+                            source_rem.min(rem_bits / 8)
+                        } else {
+                            source_rem
+                        };
+                        let active_vmap = self
+                            .active_variable_map
+                            .as_ref()
+                            .unwrap_or(&self.schema.variable_map);
+                        if let Some(max_b) = layer.max_input_bytes(active_vmap) {
+                            rem_bytes = rem_bytes.min(max_b);
                         }
-                        self.reader.rollback(cp)?;
+                        let max_layer_bytes = crate::limits::ResourceLimits::default().max_schema_bytes;
+                        if rem_bytes > max_layer_bytes {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::ImplementationLimit,
+                                &alloc::format!(
+                                    "Implementation Limit: Layer buffer {} bytes exceeds limit ({} bytes)",
+                                    rem_bytes, max_layer_bytes
+                                ),
+                            ));
+                        }
 
                         let bit_limit = self.reader.bit_limit();
                         let current_position = self.reader.position().0;
-                        let mut ctx = crate::kernel::layer::LayerParseContext {
-                            variable_map: self.variable_map_mut(),
-                            bit_limit,
-                            current_position,
+                        let (layer_input, raw_len) = {
+                            let (vmap_opt, schema, reader) = (
+                                &mut self.active_variable_map,
+                                self.schema,
+                                &mut *self.reader,
+                            );
+                            let vmap = vmap_opt.get_or_insert_with(|| schema.variable_map.clone());
+                            let mut ctx = crate::kernel::layer::LayerParseContext {
+                                variable_map: vmap,
+                                bit_limit,
+                                current_position,
+                            };
+                            if rem_bytes == 0 {
+                                (layer.parse_wrap(&[], &mut ctx)?, 0usize)
+                            } else if let Some(peeked) =
+                                reader.peek_bytes(rem_bytes).filter(|s| s.len() == rem_bytes)
+                            {
+                                // Zero-copy path: borrow aligned contiguous slice directly from BitReader
+                                (layer.parse_wrap(peeked, &mut ctx)?, rem_bytes)
+                            } else {
+                                let mut raw_bytes = Vec::new();
+                                if raw_bytes.try_reserve_exact(rem_bytes).is_err() {
+                                    return Err(DFDLError::new_static(
+                                        DFDLErrorKind::ImplementationLimit,
+                                        "Implementation Limit: Memory allocation failed buffering layer input",
+                                    ));
+                                }
+                                raw_bytes.resize(rem_bytes, 0);
+                                let cp = reader.checkpoint();
+                                reader.read_bytes(&mut raw_bytes)?;
+                                reader.rollback(cp)?;
+                                (layer.parse_wrap(&raw_bytes, &mut ctx)?, raw_bytes.len())
+                            }
                         };
 
-                        match layer.parse_wrap(&raw_bytes, &mut ctx)? {
+                        match layer_input {
                             crate::kernel::layer::LayerParseInput::Transformed {
                                 data,
                                 orig_byte_offsets,
@@ -651,17 +700,17 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                         let orig_consumed = offsets
                                             .get(sub_consumed_bytes)
                                             .copied()
-                                            .unwrap_or(raw_bytes.len());
+                                            .unwrap_or(raw_len);
                                         self.reader.skip_bits(orig_consumed.saturating_mul(8))?;
                                     } else if let Some(consumed) = orig_consumed_bytes {
                                         let skip_bytes = if self.reader.bit_limit().is_some() {
-                                            raw_bytes.len()
+                                            raw_len
                                         } else {
                                             consumed
                                         };
                                         self.reader.skip_bits(skip_bytes.saturating_mul(8))?;
                                     } else {
-                                        self.reader.skip_bits(raw_bytes.len().saturating_mul(8))?;
+                                        self.reader.skip_bits(raw_len.saturating_mul(8))?;
                                     }
                                     let post_bit_limit = self.reader.bit_limit();
                                     let post_pos = self.reader.position().0;
@@ -1157,9 +1206,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             }
             TermKind::GroupRef(target_id) => {
                 if !term.properties.asserts.is_empty() {
-                    if !term.properties.asserts.is_empty() {
-            self.evaluate_pattern_asserts(term, None, builder)?;
-        }
+                    self.evaluate_pattern_asserts(term, None, builder)?;
                 }
                 if term.properties.discriminator.is_some()
                     && term.properties.discriminator_test_kind
@@ -1243,6 +1290,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             enclosing_complex_elements: self.enclosing_complex_elements.clone(),
             validation_errors: self.validation_errors.clone(),
             cached_var_length: self.cached_var_length,
+            regex_scratch: crate::pattern::RegexScratch::new(),
         };
         let res = f(&mut sub_engine);
         if sub_engine.active_variable_map.is_some() {

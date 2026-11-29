@@ -93,6 +93,12 @@ mod tests {
         assert!(reg.is_known_layer("stlOk3"));
         assert!(reg.is_known_layer("stlOk4"));
         assert!(reg.is_known_layer("allTypesLayer"));
+
+        let empty_vars = dfdl_core::expr::variables::VariableMap::new();
+        assert_eq!(reg.get("aisPayloadArmor").unwrap().max_input_bytes(&empty_vars), Some(0));
+        assert_eq!(reg.get("IPv4Checksum").unwrap().max_input_bytes(&empty_vars), Some(20));
+        assert_eq!(reg.get("checkDigit").unwrap().max_input_bytes(&empty_vars), Some(10));
+        assert_eq!(reg.get("gzip").unwrap().max_input_bytes(&empty_vars), None);
         assert!(reg.is_known_layer("parityLayer"));
         assert!(reg.is_known_layer("parityLayerHOW"));
 

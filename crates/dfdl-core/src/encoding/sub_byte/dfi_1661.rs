@@ -104,8 +104,7 @@ impl Encoding for Dfi1661Dui001Encoding {
             Some(0)
         } else {
             let up = ch.to_ascii_uppercase();
-            ('A'..='Z')
-                .contains(&up)
+            up.is_ascii_uppercase()
                 .then(|| (up as u64).saturating_sub('A' as u64).saturating_add(1))
         }
     }

@@ -49,6 +49,10 @@ impl Layer for IPv4ChecksumLayer {
             || clean.eq_ignore_ascii_case("IPv4Checksum")
     }
 
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(20)
+    }
+
     fn parse_wrap(
         &self,
         raw_bytes: &[u8],

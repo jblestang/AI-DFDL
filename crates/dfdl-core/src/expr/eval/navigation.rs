@@ -278,6 +278,9 @@ pub(crate) fn strip_path_namespaces(path: &InfosetPath) -> alloc::string::String
 
 /// Evaluates the `dfdl:outputValueCalc` of the schema element addressed by `norm`, if any.
 pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option<DfdlValue> {
+    if ctx.depth >= super::context::MAX_EVAL_DEPTH {
+        return None;
+    }
     if let Some(ovc_map) = ctx.ovc_values {
         let norm_str = alloc::format!("{}", norm);
         let stripped_norm = strip_path_namespaces(norm);
@@ -321,7 +324,9 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
     )
     .with_occurs_index(ctx.occurs_index)
     .with_schema(schema)
-    .with_namespaces(namespaces);
+    .with_namespaces(namespaces)
+    .with_content_length_cache(ctx.content_length_cache);
+    sub_ctx.depth = ctx.depth.saturating_add(1);
     if let Some(ovc_map) = ctx.ovc_values {
         sub_ctx = sub_ctx.with_ovc_values(Some(ovc_map));
     }
@@ -551,28 +556,29 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
     }
 
     // Fast path: direct sibling or self resolution in active InfosetBuilder
-    if ctx.ovc_values.is_none() && !path.is_absolute() && path.steps().len() == 1 {
-        let step = &path.steps()[0];
-        if step.index_predicate.is_none() && step.predicate_expr.is_none() && !step.is_parent() {
-            if let Some(builder) = ctx.builder {
-                let elem_opt = if step.is_self() {
-                    if let Some(last) = builder.last_child_element() {
-                        let clean_last = last.name.local_name.split(':').next_back().unwrap_or(&last.name.local_name);
-                        let curr_name = ctx.current_path.last_step().map(|s| s.local_name()).unwrap_or("");
-                        if !curr_name.is_empty() && clean_last != curr_name {
-                            None
+    if ctx.ovc_values.is_none() && !path.is_absolute() {
+        if let [step] = path.steps() {
+            if step.index_predicate.is_none() && step.predicate_expr.is_none() && !step.is_parent() {
+                if let Some(builder) = ctx.builder {
+                    let elem_opt = if step.is_self() {
+                        if let Some(last) = builder.last_child_element() {
+                            let clean_last = last.name.local_name.split(':').next_back().unwrap_or(&last.name.local_name);
+                            let curr_name = ctx.current_path.last_step().map(|s| s.local_name()).unwrap_or("");
+                            if !curr_name.is_empty() && clean_last != curr_name {
+                                None
+                            } else {
+                                Some(last)
+                            }
                         } else {
-                            Some(last)
+                            None
                         }
                     } else {
-                        None
-                    }
-                } else {
-                    builder.find_sibling_element(step.local_name())
-                };
-                if let Some(elem) = elem_opt {
-                    if let ElementState::Value(ref val) = elem.state {
-                        return Ok(val.clone());
+                        builder.find_sibling_element(step.local_name())
+                    };
+                    if let Some(elem) = elem_opt {
+                        if let ElementState::Value(ref val) = elem.state {
+                            return Ok(val.clone());
+                        }
                     }
                 }
             }

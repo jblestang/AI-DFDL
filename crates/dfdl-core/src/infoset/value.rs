@@ -130,13 +130,16 @@ impl DfdlSimpleType {
                     },
                     Self::Float => trimmed.parse::<f32>().ok().map(DfdlValue::Float),
                     Self::Double => trimmed.parse::<f64>().ok().map(DfdlValue::Double),
-                    Self::String | Self::HexBinary => {
-                        Some(DfdlValue::String(alloc::string::String::from(trimmed)))
-                    }
-                    Self::DateTime => Some(DfdlValue::DateTime(alloc::string::String::from(trimmed))),
-                    Self::Date => Some(DfdlValue::Date(alloc::string::String::from(trimmed))),
-                    Self::Time => Some(DfdlValue::Time(alloc::string::String::from(trimmed))),
-                    Self::Decimal => Some(DfdlValue::Decimal(alloc::string::String::from(trimmed))),
+                    Self::String => Some(DfdlValue::String(s)),
+                    Self::HexBinary => decode_hex_str(trimmed).map(DfdlValue::HexBinary),
+                    Self::DateTime => is_valid_xsd_datetime(trimmed)
+                        .then(|| DfdlValue::DateTime(alloc::string::String::from(trimmed))),
+                    Self::Date => is_valid_xsd_date(trimmed)
+                        .then(|| DfdlValue::Date(alloc::string::String::from(trimmed))),
+                    Self::Time => is_valid_xsd_time(trimmed)
+                        .then(|| DfdlValue::Time(alloc::string::String::from(trimmed))),
+                    Self::Decimal => is_valid_decimal_lexical(trimmed)
+                        .then(|| DfdlValue::Decimal(alloc::string::String::from(trimmed))),
                 }
             }
         }
@@ -165,6 +168,178 @@ impl DfdlSimpleType {
             Self::Decimal => "decimal",
         }
     }
+}
+
+/// Decodes an even-length ASCII hexadecimal string into raw bytes, rejecting odd or non-hex inputs.
+fn decode_hex_str(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    for &[hi_b, lo_b] in s.as_bytes().as_chunks::<2>().0 {
+        let hi = char::from(hi_b).to_digit(16)? as u8;
+        let lo = char::from(lo_b).to_digit(16)? as u8;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+/// Validates XSD decimal lexical form: optional sign, ASCII digits, at most one `.`, >= 1 digit.
+fn is_valid_decimal_lexical(s: &str) -> bool {
+    let body = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if body.is_empty() {
+        return false;
+    }
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    for b in body.bytes() {
+        if b.is_ascii_digit() {
+            seen_digit = true;
+        } else if b == b'.' && !seen_dot {
+            seen_dot = true;
+        } else {
+            return false;
+        }
+    }
+    seen_digit
+}
+
+/// Parses an exact 2-digit ASCII unsigned field.
+fn parse_two_ascii_digits(s: &str) -> Option<u8> {
+    if s.len() != 2 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u8>().ok()
+}
+
+/// Splits an optional trailing XSD timezone (`Z` or `[+-]HH:MM`) from a date/time lexical value.
+fn split_xsd_tz_suffix(s: &str) -> (&str, &str) {
+    if let Some(core) = s.strip_suffix('Z') {
+        return (core, "Z");
+    }
+    if s.len() >= 6 {
+        let split_idx = s.len().saturating_sub(6);
+        if let (Some(core), Some(tail)) = (s.get(..split_idx), s.get(split_idx..)) {
+            let tail_bytes = tail.as_bytes();
+            if matches!(tail_bytes.first(), Some(b'+' | b'-'))
+                && tail_bytes.get(3) == Some(&b':')
+            {
+                return (core, tail);
+            }
+        }
+    }
+    (s, "")
+}
+
+/// Validates XSD optional timezone suffix: empty, `Z`, or `[+-]HH:MM` (`00:00..=14:00`).
+fn is_valid_xsd_tz(tz: &str) -> bool {
+    if tz.is_empty() || tz == "Z" {
+        return true;
+    }
+    let Some(rest) = tz.strip_prefix(['+', '-']) else {
+        return false;
+    };
+    let Some((hh_s, mm_s)) = rest.split_once(':') else {
+        return false;
+    };
+    let (Some(hh), Some(mm)) = (parse_two_ascii_digits(hh_s), parse_two_ascii_digits(mm_s)) else {
+        return false;
+    };
+    (hh <= 13 && mm <= 59) || (hh == 14 && mm == 0)
+}
+
+/// Validates XSD `date` core `[-]?YYYY+-MM-DD` without timezone suffix.
+fn is_valid_xsd_date_core(s: &str) -> bool {
+    let body = s.strip_prefix('-').unwrap_or(s);
+    let Some((ym, day_s)) = body.rsplit_once('-') else {
+        return false;
+    };
+    let Some((year_s, month_s)) = ym.rsplit_once('-') else {
+        return false;
+    };
+    if year_s.len() < 4 || !year_s.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if year_s.bytes().all(|b| b == b'0') || (year_s.len() > 4 && year_s.starts_with('0')) {
+        return false;
+    }
+    let (Some(month), Some(day)) = (
+        parse_two_ascii_digits(month_s),
+        parse_two_ascii_digits(day_s),
+    ) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) || day < 1 {
+        return false;
+    }
+    // Compute year % 400 directly from decimal digits to avoid overflow on >4-digit years.
+    let mut rem400: u32 = 0;
+    for b in year_s.bytes() {
+        let digit = (b.saturating_sub(b'0')) as u32;
+        rem400 = rem400.saturating_mul(10).saturating_add(digit) % 400;
+    }
+    let is_leap = rem400 == 0 || (rem400.is_multiple_of(4) && !rem400.is_multiple_of(100));
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day <= max_day
+}
+
+/// Validates XSD `time` core `HH:MM:SS[.fff]` without timezone suffix.
+fn is_valid_xsd_time_core(s: &str) -> bool {
+    let (hms, frac) = match s.split_once('.') {
+        Some((h, f)) => {
+            if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+            (h, Some(f))
+        }
+        None => (s, None),
+    };
+    let Some((hh_s, ms)) = hms.split_once(':') else {
+        return false;
+    };
+    let Some((mm_s, ss_s)) = ms.split_once(':') else {
+        return false;
+    };
+    let (Some(hh), Some(mm), Some(ss)) = (
+        parse_two_ascii_digits(hh_s),
+        parse_two_ascii_digits(mm_s),
+        parse_two_ascii_digits(ss_s),
+    ) else {
+        return false;
+    };
+    if hh <= 23 && mm <= 59 && ss <= 59 {
+        return true;
+    }
+    hh == 24
+        && mm == 0
+        && ss == 0
+        && frac.is_none_or(|f| f.bytes().all(|b| b == b'0'))
+}
+
+/// Validates XSD lexical form for `xs:date`.
+fn is_valid_xsd_date(s: &str) -> bool {
+    let (core, tz) = split_xsd_tz_suffix(s);
+    is_valid_xsd_date_core(core) && is_valid_xsd_tz(tz)
+}
+
+/// Validates XSD lexical form for `xs:time`.
+fn is_valid_xsd_time(s: &str) -> bool {
+    let (core, tz) = split_xsd_tz_suffix(s);
+    is_valid_xsd_time_core(core) && is_valid_xsd_tz(tz)
+}
+
+/// Validates XSD lexical form for `xs:dateTime`.
+fn is_valid_xsd_datetime(s: &str) -> bool {
+    let Some((date_part, time_with_tz)) = s.split_once('T') else {
+        return false;
+    };
+    is_valid_xsd_date_core(date_part) && is_valid_xsd_time(time_with_tz)
 }
 
 /// Typed DFDL scalar value representation.
@@ -424,6 +599,80 @@ mod tests {
         assert_eq!(DfdlSimpleType::Boolean.coerce_value(&DfdlValue::String("true".into())), Some(DfdlValue::Boolean(true)));
         assert_eq!(DfdlSimpleType::Boolean.coerce_value(&DfdlValue::String("0".into())), Some(DfdlValue::Boolean(false)));
         assert_eq!(DfdlSimpleType::Boolean.coerce_value(&DfdlValue::String("invalid".into())), None);
+
+        // String coercion preserves whitespace; HexBinary decodes hex pairs; Decimal validates lexical syntax
+        assert_eq!(
+            DfdlSimpleType::String.coerce_value(&DfdlValue::Int(7)),
+            Some(DfdlValue::String("7".into()))
+        );
+        assert_eq!(
+            DfdlSimpleType::String.coerce_value(&DfdlValue::String("  keep  ".into())),
+            Some(DfdlValue::String("  keep  ".into()))
+        );
+        assert_eq!(
+            DfdlSimpleType::HexBinary.coerce_value(&DfdlValue::String("0aFF10".into())),
+            Some(DfdlValue::HexBinary(alloc::vec![0x0A, 0xFF, 0x10]))
+        );
+        assert_eq!(
+            DfdlSimpleType::HexBinary.coerce_value(&DfdlValue::String("ABC".into())),
+            None
+        );
+        assert_eq!(
+            DfdlSimpleType::HexBinary.coerce_value(&DfdlValue::String("ZZ".into())),
+            None
+        );
+        assert_eq!(
+            DfdlSimpleType::Decimal.coerce_value(&DfdlValue::String("-12.50".into())),
+            Some(DfdlValue::Decimal("-12.50".into()))
+        );
+        assert_eq!(
+            DfdlSimpleType::Decimal.coerce_value(&DfdlValue::String("1.2.3".into())),
+            None
+        );
+        assert_eq!(
+            DfdlSimpleType::Decimal.coerce_value(&DfdlValue::String("abc".into())),
+            None
+        );
+        assert_eq!(
+            DfdlSimpleType::Date.coerce_value(&DfdlValue::String("2024-02-29Z".into())),
+            Some(DfdlValue::Date("2024-02-29Z".into()))
+        );
+        assert_eq!(
+            DfdlSimpleType::Date.coerce_value(&DfdlValue::String("-0045-01-15-05:00".into())),
+            Some(DfdlValue::Date("-0045-01-15-05:00".into()))
+        );
+        assert_eq!(
+            DfdlSimpleType::Date.coerce_value(&DfdlValue::String("2025-02-29".into())),
+            None
+        );
+        assert_eq!(
+            DfdlSimpleType::Date.coerce_value(&DfdlValue::String("not-a-date".into())),
+            None
+        );
+        assert_eq!(
+            DfdlSimpleType::Time.coerce_value(&DfdlValue::String("23:59:59.125+14:00".into())),
+            Some(DfdlValue::Time("23:59:59.125+14:00".into()))
+        );
+        assert_eq!(
+            DfdlSimpleType::Time.coerce_value(&DfdlValue::String("24:00:00.000".into())),
+            Some(DfdlValue::Time("24:00:00.000".into()))
+        );
+        assert_eq!(
+            DfdlSimpleType::Time.coerce_value(&DfdlValue::String("24:00:00.1".into())),
+            None
+        );
+        assert_eq!(
+            DfdlSimpleType::Time.coerce_value(&DfdlValue::String("12:00:00+14:01".into())),
+            None
+        );
+        assert_eq!(
+            DfdlSimpleType::DateTime.coerce_value(&DfdlValue::String("2026-11-29T21:30:00Z".into())),
+            Some(DfdlValue::DateTime("2026-11-29T21:30:00Z".into()))
+        );
+        assert_eq!(
+            DfdlSimpleType::DateTime.coerce_value(&DfdlValue::String("2026-11-29 21:30:00".into())),
+            None
+        );
 
         // as_i128 across integer types
         assert_eq!(DfdlValue::Short(10).as_i128(), Some(10));

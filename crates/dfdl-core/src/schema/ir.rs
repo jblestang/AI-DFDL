@@ -6,6 +6,7 @@
 extern crate alloc;
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
@@ -1085,6 +1086,8 @@ pub struct ResolvedProperties {
     pub length_units: LengthUnits,
     /// Optional length pattern regex string if lengthKind="pattern" (`dfdl:lengthPattern`).
     pub length_pattern: Option<String>,
+    /// Pre-compiled regular expression for `dfdl:lengthPattern` (eliminates hot-path recompilation).
+    pub length_pattern_regex: Option<Arc<crate::pattern::DfdlRegex>>,
     /// Optional prefix length type descriptor if lengthKind="prefixed" (`dfdl:prefixLengthType`).
     pub prefix_length_type: Option<PrefixLengthDescriptor>,
     /// Whether prefix length includes prefix length itself (`dfdl:prefixIncludesPrefixLength`).
@@ -1373,7 +1376,7 @@ impl ResolvedProperties {
 }
 
 /// XSD Simple Type Facet Restrictions (§5.2, §15.2).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SimpleTypeFacets {
     /// xs:minInclusive value string.
     pub min_inclusive: Option<String>,
@@ -1385,6 +1388,8 @@ pub struct SimpleTypeFacets {
     pub max_exclusive: Option<String>,
     /// xs:pattern regular expression string.
     pub pattern: Option<String>,
+    /// Pre-compiled XSD `xs:pattern` facet regex for zero-recompile validation.
+    pub compiled_pattern: Option<Arc<crate::pattern::DfdlRegex>>,
     /// xs:enumeration allowed value strings.
     pub enumeration: Vec<String>,
     /// xs:minLength constraint.
@@ -1402,6 +1407,26 @@ pub struct SimpleTypeFacets {
     /// Pre-compiled numeric repValues mapping sorted by wire integer: (wire_integer, logical_value).
     pub rep_values_numeric: Vec<(i64, String)>,
 }
+
+impl PartialEq for SimpleTypeFacets {
+    fn eq(&self, other: &Self) -> bool {
+        self.min_inclusive == other.min_inclusive
+            && self.max_inclusive == other.max_inclusive
+            && self.min_exclusive == other.min_exclusive
+            && self.max_exclusive == other.max_exclusive
+            && self.pattern == other.pattern
+            && self.enumeration == other.enumeration
+            && self.min_length == other.min_length
+            && self.max_length == other.max_length
+            && self.length == other.length
+            && self.total_digits == other.total_digits
+            && self.fraction_digits == other.fraction_digits
+            && self.rep_values == other.rep_values
+            && self.rep_values_numeric == other.rep_values_numeric
+    }
+}
+
+impl Eq for SimpleTypeFacets {}
 
 impl SimpleTypeFacets {
     /// Checks whether `val` satisfies all defined facets.
@@ -1427,23 +1452,29 @@ impl SimpleTypeFacets {
         if let Some(ref pattern) = self.pattern {
             // W3C XML Schema 1.0 Part 2 §4.3.4 (Pattern Facet):
             // Matches the entire literal representation and disallows lookarounds/backreferences.
-            match crate::pattern::DfdlRegex::new_xsd_pattern(pattern) {
-                Ok(re) => {
-                    if !re.is_full_match(str_rep) {
-                        let msg = alloc::format!(
-                            "Validation Error: failed facet checks due to: facet pattern match failed for {}",
-                            pattern
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::Validation, &msg));
-                    }
-                }
-                Err(_) => {
+            let fallback_re;
+            let compiled_re = if let Some(ref cached) = self.compiled_pattern {
+                Some(cached.as_ref())
+            } else if let Ok(re) = crate::pattern::DfdlRegex::new_xsd_pattern(pattern) {
+                fallback_re = re;
+                Some(&fallback_re)
+            } else {
+                None
+            };
+            if let Some(re) = compiled_re {
+                if !re.is_full_match(str_rep) {
                     let msg = alloc::format!(
-                        "Validation Error: failed facet checks due to invalid facet pattern: {}",
+                        "Validation Error: failed facet checks due to: facet pattern match failed for {}",
                         pattern
                     );
                     return Err(DFDLError::new(DFDLErrorKind::Validation, &msg));
                 }
+            } else {
+                let msg = alloc::format!(
+                    "Validation Error: failed facet checks due to invalid facet pattern: {}",
+                    pattern
+                );
+                return Err(DFDLError::new(DFDLErrorKind::Validation, &msg));
             }
         }
 
@@ -1703,6 +1734,7 @@ impl Default for ResolvedProperties {
             length_prop: None,
             length_units: LengthUnits::default(),
             length_pattern: None,
+            length_pattern_regex: None,
             prefix_length_type: None,
             prefix_includes_prefix_length: false,
             // §13.1 Properties Common to All Simple Types
@@ -1872,7 +1904,7 @@ pub enum TermKind {
     GroupRef(NodeId),
 }
 
-/// Executable schema term combining identifier, QName, term kind, and resolved properties.
+/// Executable schema term combining identifier, QName, term kind, and interned resolved properties.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledTerm {
     /// Unique internal node identifier.
@@ -1881,8 +1913,8 @@ pub struct CompiledTerm {
     pub name: QName,
     /// Specific term kind (Element, Sequence, Choice, GroupRef).
     pub kind: TermKind,
-    /// Resolved DFDL property set.
-    pub properties: ResolvedProperties,
+    /// Interned DFDL property set shared across identical property configurations.
+    pub properties: Arc<ResolvedProperties>,
 }
 
 /// Immutable, fully validated compiled DFDL schema intermediate representation.
@@ -2720,7 +2752,7 @@ mod tests {
             id: NodeId(0),
             name: qn,
             kind: TermKind::Element(elem),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
 
         let schema = CompiledSchema {
@@ -2911,7 +2943,7 @@ mod tests {
             id: NodeId(3),
             name: grand_qn,
             kind: TermKind::Element(grand_elem),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
 
         let seq_child = CompiledSequence {
@@ -2921,7 +2953,7 @@ mod tests {
             id: NodeId(2),
             name: QName::local("seqChild"),
             kind: TermKind::Sequence(seq_child),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
 
         let child_elem = CompiledElement {
@@ -2936,7 +2968,7 @@ mod tests {
             id: NodeId(1),
             name: child_qn,
             kind: TermKind::Element(child_elem),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
 
         let root_seq = CompiledSequence {
@@ -2946,7 +2978,7 @@ mod tests {
             id: NodeId(10),
             name: QName::local("rootSeq"),
             kind: TermKind::Sequence(root_seq),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
 
         let mut root_props = ResolvedProperties::default();
@@ -2981,7 +3013,7 @@ mod tests {
             id: NodeId(0),
             name: root_qn,
             kind: TermKind::Element(root_elem),
-            properties: root_props,
+            properties: Arc::new(root_props),
         };
 
         // GroupRef and Choice traversal
@@ -2997,19 +3029,19 @@ mod tests {
             id: NodeId(6),
             name: QName::local("branchElem"),
             kind: TermKind::Element(branch_elem),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
         let choice_term = CompiledTerm {
             id: NodeId(5),
             name: QName::local("choiceBlock"),
             kind: TermKind::Choice(CompiledChoice { branches: alloc::vec![NodeId(6)] }),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
         let grp_term = CompiledTerm {
             id: NodeId(7),
             name: QName::local("grpRef"),
             kind: TermKind::GroupRef(NodeId(5)),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
 
         let mut root_seq_term = root_seq_term;
@@ -3058,7 +3090,7 @@ mod tests {
             id: NodeId(4),
             name: QName::local("arr"),
             kind: TermKind::Element(array_elem),
-            properties: ResolvedProperties::default(),
+            properties: Arc::new(ResolvedProperties::default()),
         };
         let mut schema_with_arr = schema;
         schema_with_arr.terms.push(array_term);

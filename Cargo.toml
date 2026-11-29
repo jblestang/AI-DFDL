@@ -11,6 +11,7 @@ members = [
     "crates/dfdl-dump",
     "crates/dfdl-jit",
     "crates/dfdl-regex",
+    "crates/dfdl-layers",
 ]
 
 [workspace.lints.rust]

@@ -3713,3 +3713,25 @@ fn test_polymorphic_group_multiplicity_ambiguity_rejected() {
     let err = compiler.compile_str(schema_xml).unwrap_err();
     assert!(alloc::format!("{}", err).contains("Path step is ambiguous"));
 }
+
+#[test]
+fn test_circular_define_format_cycle_rejected() {
+    let compiler = SchemaCompiler::new();
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:tns="urn:test:cyc"
+        targetNamespace="urn:test:cyc">
+        <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="text" lengthKind="delimited"/>
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:defineFormat name="f1"><dfdl:format ref="tns:f2"/></dfdl:defineFormat>
+            <dfdl:defineFormat name="f2"><dfdl:format ref="tns:f1"/></dfdl:defineFormat>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="r" type="xs:string"/>
+    </xs:schema>"#;
+    let err = compiler.compile_str(schema_xml).unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+    assert!(
+        alloc::format!("{}", err).to_ascii_lowercase().contains("cycle"),
+        "expected cycle diagnostic, got: {err}"
+    );
+}

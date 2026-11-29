@@ -5,10 +5,11 @@
 //! without hardcoded knowledge of specific layers in the core engine.
 
 extern crate alloc;
-use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::cell::UnsafeCell;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::DFDLResult;
 use crate::expr::variables::VariableMap;
@@ -58,6 +59,13 @@ pub trait Layer: Send + Sync {
     fn matches_name(&self, name: &str) -> bool {
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case(self.name())
+    }
+
+    /// Optional upper bound on raw input bytes needed by [`Layer::parse_wrap`].
+    /// Returning `Some(0)` skips input buffering for layers that operate solely on variables/in-place.
+    fn max_input_bytes(&self, variable_map: &VariableMap) -> Option<usize> {
+        let _ = variable_map;
+        None
     }
 
     /// Pre-parse hook: inspects raw input bytes, sets variables, or transforms input bytes.
@@ -120,59 +128,106 @@ impl LayerRegistry {
     }
 }
 
-static GLOBAL_REGISTRY: AtomicPtr<LayerRegistry> = AtomicPtr::new(core::ptr::null_mut());
-
 type LayerInitFn = fn(&mut LayerRegistry);
-static DEFAULT_INIT_FN: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+struct GlobalRegistryState {
+    registry: Option<Arc<LayerRegistry>>,
+    default_init: Option<LayerInitFn>,
+}
+
+/// Minimal `#![no_std]` spin-mutex synchronizing global layer registry access.
+struct SpinMutex<T> {
+    locked: AtomicBool,
+    data: UnsafeCell<T>,
+}
+
+// Safety: Mutual exclusion is enforced by `locked` acquire/release transitions.
+unsafe impl<T: Send> Sync for SpinMutex<T> {}
+unsafe impl<T: Send> Send for SpinMutex<T> {}
+
+impl<T> SpinMutex<T> {
+    const fn new(val: T) -> Self {
+        Self {
+            locked: AtomicBool::new(false),
+            data: UnsafeCell::new(val),
+        }
+    }
+
+    fn lock(&self) -> SpinGuard<'_, T> {
+        while self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        SpinGuard { mutex: self }
+    }
+}
+
+struct SpinGuard<'a, T> {
+    mutex: &'a SpinMutex<T>,
+}
+
+impl<T> Deref for SpinGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        // Safety: The spin guard holds exclusive access to `data`.
+        unsafe { &*self.mutex.data.get() }
+    }
+}
+
+impl<T> DerefMut for SpinGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        // Safety: The spin guard holds exclusive access to `data`.
+        unsafe { &mut *self.mutex.data.get() }
+    }
+}
+
+impl<T> Drop for SpinGuard<'_, T> {
+    fn drop(&mut self) {
+        self.mutex.locked.store(false, Ordering::Release);
+    }
+}
+
+static GLOBAL_REGISTRY_STATE: SpinMutex<GlobalRegistryState> = SpinMutex::new(GlobalRegistryState {
+    registry: None,
+    default_init: None,
+});
 
 /// Sets a fallback initialization function called when [`get_global_registry`] is first accessed.
 pub fn set_default_layer_init(init_fn: LayerInitFn) {
-    DEFAULT_INIT_FN.store(init_fn as *mut (), Ordering::Release);
+    let mut state = GLOBAL_REGISTRY_STATE.lock();
+    state.default_init = Some(init_fn);
 }
 
 /// Sets the global layer registry used by default by parser, unparser, and compiler.
 pub fn set_global_registry(registry: LayerRegistry) {
-    let boxed = Box::new(registry);
-    let raw = Box::into_raw(boxed);
-    let old = GLOBAL_REGISTRY.swap(raw, Ordering::AcqRel);
-    if !old.is_null() {
-        unsafe {
-            let _ = Box::from_raw(old);
-        }
-    }
+    let arc_reg = Arc::new(registry);
+    let mut state = GLOBAL_REGISTRY_STATE.lock();
+    state.registry = Some(arc_reg);
 }
 
-/// Returns a reference to the global layer registry if initialized.
+/// Returns a shared handle to the global layer registry if initialized.
 #[must_use]
-pub fn get_global_registry() -> Option<&'static LayerRegistry> {
-    let mut ptr = GLOBAL_REGISTRY.load(Ordering::Acquire);
-    if ptr.is_null() {
-        let init_ptr = DEFAULT_INIT_FN.load(Ordering::Acquire);
-        if !init_ptr.is_null() {
-            let init_fn: LayerInitFn = unsafe { core::mem::transmute(init_ptr) };
+pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
+    let mut state = GLOBAL_REGISTRY_STATE.lock();
+    if state.registry.is_none() {
+        if let Some(init_fn) = state.default_init {
             let mut reg = LayerRegistry::new();
             init_fn(&mut reg);
-            set_global_registry(reg);
-            ptr = GLOBAL_REGISTRY.load(Ordering::Acquire);
+            state.registry = Some(Arc::new(reg));
         }
     }
-    if ptr.is_null() {
-        #[cfg(test)]
-        {
-            init_test_layers();
-            ptr = GLOBAL_REGISTRY.load(Ordering::Acquire);
-        }
+    #[cfg(test)]
+    if state.registry.is_none() {
+        state.registry = Some(Arc::new(build_test_layers()));
     }
-    if ptr.is_null() {
-        None
-    } else {
-        unsafe { Some(&*ptr) }
-    }
+    state.registry.clone()
 }
 
 #[cfg(test)]
-/// Initializes test mock layers when running internal dfdl-core tests.
-pub fn init_test_layers() {
+fn build_test_layers() -> LayerRegistry {
     let mut reg = LayerRegistry::new();
     reg.register(Arc::new(test_mocks::MockTwoByteSwap));
     reg.register(Arc::new(test_mocks::MockBombOutLayer));
@@ -182,7 +237,13 @@ pub fn init_test_layers() {
     reg.register(Arc::new(test_mocks::MockGzipLayer));
     reg.register(Arc::new(test_mocks::MockBase64Layer));
     reg.register(Arc::new(test_mocks::MockStlOk1));
-    set_global_registry(reg);
+    reg
+}
+
+#[cfg(test)]
+/// Initializes test mock layers when running internal dfdl-core tests.
+pub fn init_test_layers() {
+    set_global_registry(build_test_layers());
 }
 
 #[cfg(test)]
@@ -369,4 +430,41 @@ pub fn find_layer(name: &str) -> Option<Arc<dyn Layer>> {
 #[must_use]
 pub fn is_known_layer(name: &str) -> bool {
     get_global_registry().is_some_and(|r| r.is_known_layer(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct CustomLayer(&'static str);
+    impl Layer for CustomLayer {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn unparse_transform(
+            &self,
+            _buffer: &mut Vec<u8>,
+            _ctx: &mut LayerUnparseContext<'_>,
+        ) -> DFDLResult<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn held_registry_handle_remains_valid_after_replacement() {
+        let mut first = build_test_layers();
+        first.register(Arc::new(CustomLayer("oldCustomLayer")));
+        set_global_registry(first);
+
+        let held = get_global_registry();
+        assert!(held.as_ref().is_some_and(|r| r.is_known_layer("oldCustomLayer")));
+
+        // Replace global registry with a fresh instance without `oldCustomLayer`.
+        set_global_registry(build_test_layers());
+
+        // Held Arc still safely resolves the old layer; new lookups see the replacement.
+        assert!(held.as_ref().is_some_and(|r| r.is_known_layer("oldCustomLayer")));
+        assert!(!is_known_layer("oldCustomLayer"));
+        assert!(is_known_layer("twoByteSwap"));
+    }
 }

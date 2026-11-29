@@ -3,7 +3,7 @@
 //! Generates native machine code for decoding (wire to host record) and encoding
 //! (host record to wire) structured binary messages at near-native throughput.
 
-use cranelift::codegen::ir::MachMemFlags;
+use cranelift::codegen::ir::{JumpTableData, MachMemFlags};
 use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module};
@@ -12,6 +12,44 @@ use crate::error::{JitError, JitResult};
 use crate::layout::{JitFieldMeta, JitRecordLayout};
 use crate::optimizer::{JitOptimizationLevel, JitOptimizer, OptimizedOp};
 use dfdl_core::io::traits::ByteOrder;
+
+/// Sentinel error base returned by JIT decode/encode on unknown choice tag or discriminant.
+/// Offset below `-1` (`BufferTooShort`) and `-2` (`DestinationTooSmall`) so tag `0`/`1`/`2` never collide.
+const UNKNOWN_BRANCH_ERR_BASE: i64 = -1000;
+
+/// Unaligned, non-trapping Cranelift memory flags for raw byte slice buffers.
+#[inline]
+fn unaligned_mem_flags() -> MachMemFlags {
+    MachMemFlags::new().with_notrap()
+}
+
+mod private {
+    pub trait Sealed {}
+    impl Sealed for u8 {}
+    impl Sealed for i8 {}
+    impl Sealed for u16 {}
+    impl Sealed for i16 {}
+    impl Sealed for u32 {}
+    impl Sealed for i32 {}
+    impl Sealed for u64 {}
+    impl Sealed for i64 {}
+    impl Sealed for f32 {}
+    impl Sealed for f64 {}
+}
+
+/// Sealed trait restricting JIT scalar accessors to primitive integer and float types
+/// without validity-invariant bit-pattern hazards.
+pub trait JitScalar: private::Sealed + Copy {}
+impl JitScalar for u8 {}
+impl JitScalar for i8 {}
+impl JitScalar for u16 {}
+impl JitScalar for i16 {}
+impl JitScalar for u32 {}
+impl JitScalar for i32 {}
+impl JitScalar for u64 {}
+impl JitScalar for i64 {}
+impl JitScalar for f32 {}
+impl JitScalar for f64 {}
 
 /// Compiled JIT decoder executing native machine code.
 pub struct JitDecoder {
@@ -74,6 +112,10 @@ impl JitDecoder {
                 required: self.layout.record_size,
                 actual: dst.len(),
             })
+        } else if ret <= UNKNOWN_BRANCH_ERR_BASE {
+            Err(JitError::UnknownBranch {
+                tag: UNKNOWN_BRANCH_ERR_BASE.saturating_sub(ret) as u64,
+            })
         } else {
             Err(JitError::UnknownBranch {
                 tag: ret.unsigned_abs(),
@@ -134,8 +176,11 @@ impl JitDecoder {
     }
 
     /// Retrieves a typed scalar value from the decoded destination buffer by field name.
+    ///
+    /// Uses unaligned loads because host byte slice buffers only guarantee 1-byte alignment,
+    /// and restricts `T` to primitive [`JitScalar`] types without invalid bit patterns.
     #[must_use]
-    pub fn get_value<T: Copy>(&self, dst: &[u8], field_name: &str) -> Option<T> {
+    pub fn get_value<T: JitScalar>(&self, dst: &[u8], field_name: &str) -> Option<T> {
         let field = self
             .layout
             .fields
@@ -147,8 +192,9 @@ impl JitDecoder {
         }
         let end = field.dst_offset.checked_add(field.dst_size)?;
         let _ = dst.get(field.dst_offset..end)?;
+        // Safety: `end <= dst.len()`, `size_of::<T>() == field.dst_size`, and `T: JitScalar` accepts any bit pattern.
         let ptr = unsafe { dst.as_ptr().add(field.dst_offset).cast::<T>() };
-        Some(unsafe { *ptr })
+        Some(unsafe { core::ptr::read_unaligned(ptr) })
     }
 
     /// Retrieves a byte slice (e.g. string or raw byte array) from the decoded destination buffer.
@@ -226,6 +272,10 @@ impl JitEncoder {
                 required: self.layout.min_wire_bytes,
                 actual: dst.len(),
             })
+        } else if ret <= UNKNOWN_BRANCH_ERR_BASE {
+            Err(JitError::UnknownBranch {
+                tag: UNKNOWN_BRANCH_ERR_BASE.saturating_sub(ret) as u64,
+            })
         } else {
             Err(JitError::UnknownBranch {
                 tag: ret.unsigned_abs(),
@@ -235,8 +285,8 @@ impl JitEncoder {
 
     /// Sets a typed scalar value into the host record buffer by field name.
     ///
-    /// Returns `true` if field was found and value was successfully set.
-    pub fn set_value<T: Copy>(&self, dst: &mut [u8], field_name: &str, val: T) -> bool {
+    /// Returns `true` if field was found and value was successfully written.
+    pub fn set_value<T: JitScalar>(&self, dst: &mut [u8], field_name: &str, val: T) -> bool {
         let field = self
             .layout
             .fields
@@ -249,8 +299,9 @@ impl JitEncoder {
             }
             if let Some(end) = field.dst_offset.checked_add(field.dst_size) {
                 if dst.len() >= end {
+                    // Safety: `end <= dst.len()`, `size_of::<T>() == field.dst_size`, and `write_unaligned` handles arbitrary alignment.
                     let ptr = unsafe { dst.as_mut_ptr().add(field.dst_offset).cast::<T>() };
-                    unsafe { *ptr = val };
+                    unsafe { core::ptr::write_unaligned(ptr, val) };
                     return true;
                 }
             }
@@ -434,26 +485,100 @@ pub fn compile_record_with_options(
                 Some(b) => (b.tag_bit_offset / 8) as i32,
                 None => 0,
             };
-            let tag = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, tag_offset);
+            // Always verify the tag byte itself is within `src_len` before loading it.
+            let load_tag_block = bcx.create_block();
+            let need_tag = bcx.ins().iconst(types::I64, i64::from(tag_offset).saturating_add(1));
+            let is_tag_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, need_tag);
+            bcx.ins()
+                .brif(is_tag_short, fail_short_block, &[], load_tag_block, &[]);
+
+            bcx.switch_to_block(load_tag_block);
+            let tag = bcx.ins().load(types::I8, unaligned_mem_flags(), src, tag_offset);
 
             let fail_tag_block = bcx.create_block();
-            let mut next_check_block = bcx.create_block();
-            bcx.ins().jump(next_check_block, &[]);
+            let mut branch_blocks = Vec::with_capacity(layout.choice_branches.len());
+            for _ in &layout.choice_branches {
+                branch_blocks.push(bcx.create_block());
+            }
 
-            for branch in &layout.choice_branches {
+            let min_tag = layout
+                .choice_branches
+                .iter()
+                .map(|b| b.tag_value)
+                .min()
+                .unwrap_or(0);
+            let max_tag = layout
+                .choice_branches
+                .iter()
+                .map(|b| b.tag_value)
+                .max()
+                .unwrap_or(0);
+            let span = max_tag.saturating_sub(min_tag);
+            let use_jump_table =
+                layout.choice_branches.len() > 4 && max_tag <= 255 && span <= 64;
+
+            if use_jump_table {
+                let tag_u32 = bcx.ins().uextend(types::I32, tag);
+                let min_val = bcx.ins().iconst(types::I32, min_tag as i64);
+                let idx = bcx.ins().isub(tag_u32, min_val);
+                let span_val = bcx.ins().iconst(types::I32, span as i64);
+                let out_of_range = bcx.ins().icmp(IntCC::UnsignedGreaterThan, idx, span_val);
+                let dispatch_block = bcx.create_block();
+                bcx.ins()
+                    .brif(out_of_range, fail_tag_block, &[], dispatch_block, &[]);
+
+                bcx.switch_to_block(dispatch_block);
+                let fail_call = bcx.func.dfg.block_call(fail_tag_block, &[]);
+                let mut targets = vec![fail_call; (span as usize).saturating_add(1)];
+                for (branch, &b_block) in layout.choice_branches.iter().zip(&branch_blocks) {
+                    let slot = (branch.tag_value.saturating_sub(min_tag)) as usize;
+                    let b_call = bcx.func.dfg.block_call(b_block, &[]);
+                    if let Some(entry) = targets.get_mut(slot) {
+                        *entry = b_call;
+                    }
+                }
+                let jt = bcx.create_jump_table(JumpTableData::new(fail_call, &targets));
+                bcx.ins().br_table(idx, jt);
+            } else {
+                let mut next_check_block = bcx.create_block();
+                bcx.ins().jump(next_check_block, &[]);
+
+                for (branch, &branch_body) in layout.choice_branches.iter().zip(&branch_blocks) {
+                    bcx.switch_to_block(next_check_block);
+                    let after_branch = bcx.create_block();
+                    let tag_target = bcx.ins().iconst(types::I8, branch.tag_value as i64);
+                    let matches = bcx.ins().icmp(IntCC::Equal, tag, tag_target);
+                    bcx.ins()
+                        .brif(matches, branch_body, &[], after_branch, &[]);
+                    next_check_block = after_branch;
+                }
+
                 bcx.switch_to_block(next_check_block);
-                let branch_body = bcx.create_block();
-                let after_branch = bcx.create_block();
+                bcx.ins().jump(fail_tag_block, &[]);
+            }
 
-                let tag_target = bcx.ins().iconst(types::I8, branch.tag_value as i64);
-                let matches = bcx.ins().icmp(IntCC::Equal, tag, tag_target);
-                bcx.ins().brif(matches, branch_body, &[], after_branch, &[]);
-
+            for (branch, &branch_body) in layout.choice_branches.iter().zip(&branch_blocks) {
                 bcx.switch_to_block(branch_body);
+
+                // Verify full wire length required by this specific branch before reading branch fields.
+                let branch_decode_block = bcx.create_block();
+                let branch_min_src = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
+                let is_branch_short =
+                    bcx.ins()
+                        .icmp(IntCC::UnsignedLessThan, src_len, branch_min_src);
+                bcx.ins().brif(
+                    is_branch_short,
+                    fail_short_block,
+                    &[],
+                    branch_decode_block,
+                    &[],
+                );
+
+                bcx.switch_to_block(branch_decode_block);
 
                 // Store discriminant tag at dst[0..4]
                 let disc = bcx.ins().iconst(types::I32, branch.discriminant as i64);
-                bcx.ins().store(MachMemFlags::trusted(), disc, dst, 0);
+                bcx.ins().store(unaligned_mem_flags(), disc, dst, 0);
 
                 let plan = JitOptimizer::optimize_fields(
                     &branch.fields,
@@ -466,16 +591,12 @@ pub fn compile_record_with_options(
                 }
                 let branch_consumed = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
                 bcx.ins().return_(&[branch_consumed]);
-
-                next_check_block = after_branch;
             }
-
-            bcx.switch_to_block(next_check_block);
-            bcx.ins().jump(fail_tag_block, &[]);
 
             bcx.switch_to_block(fail_tag_block);
             let tag_ext = bcx.ins().uextend(types::I64, tag);
-            let tag_err = bcx.ins().ineg(tag_ext);
+            let err_base = bcx.ins().iconst(types::I64, UNKNOWN_BRANCH_ERR_BASE);
+            let tag_err = bcx.ins().isub(err_base, tag_ext);
             bcx.ins().return_(&[tag_err]);
         } else {
             // Decode flat fields via optimizer plan
@@ -638,7 +759,7 @@ pub fn compile_encoder_with_options(
         bcx.switch_to_block(encode_body_block);
         if !layout.choice_branches.is_empty() {
             // Read discriminant from src[0..4]
-            let disc = bcx.ins().load(types::I32, MachMemFlags::trusted(), src, 0);
+            let disc = bcx.ins().load(types::I32, unaligned_mem_flags(), src, 0);
 
             let fail_tag_block = bcx.create_block();
             let mut next_check_block = bcx.create_block();
@@ -666,7 +787,7 @@ pub fn compile_encoder_with_options(
                 // Store tag byte to wire buffer dst
                 let tag_offset = (branch.tag_bit_offset / 8) as i32;
                 let tag_val = bcx.ins().iconst(types::I8, branch.tag_value as i64);
-                bcx.ins().store(MachMemFlags::trusted(), tag_val, dst, tag_offset);
+                bcx.ins().store(unaligned_mem_flags(), tag_val, dst, tag_offset);
 
                 let plan = JitOptimizer::optimize_fields(
                     &branch.fields,
@@ -687,7 +808,9 @@ pub fn compile_encoder_with_options(
             bcx.ins().jump(fail_tag_block, &[]);
 
             bcx.switch_to_block(fail_tag_block);
-            let err_branch = bcx.ins().iconst(types::I64, -3);
+            let disc_ext = bcx.ins().uextend(types::I64, disc);
+            let err_base = bcx.ins().iconst(types::I64, UNKNOWN_BRANCH_ERR_BASE);
+            let err_branch = bcx.ins().isub(err_base, disc_ext);
             bcx.ins().return_(&[err_branch]);
         } else {
             // Encode flat fields via optimizer plan
@@ -862,7 +985,7 @@ fn emit_decode_fused_bitfields(
 
     match word_bytes {
         1 => {
-            let byte = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, start_offset);
+            let byte = bcx.ins().load(types::I8, unaligned_mem_flags(), src, start_offset);
             let ext = bcx.ins().uextend(types::I32, byte);
             for field in fields {
                 let bit_in_byte = (field.wire_bit_offset.saturating_sub(start_byte.saturating_mul(8))) as u32;
@@ -876,20 +999,20 @@ fn emit_decode_fused_bitfields(
                 match field.dst_size {
                     1 => {
                         let v = bcx.ins().ireduce(types::I8, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     2 => {
                         let v = bcx.ins().ireduce(types::I16, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     _ => {
-                        bcx.ins().store(MachMemFlags::trusted(), masked, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), masked, dst, dst_offset);
                     }
                 }
             }
         }
         2 => {
-            let mut word = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, start_offset);
+            let mut word = bcx.ins().load(types::I16, unaligned_mem_flags(), src, start_offset);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -906,20 +1029,20 @@ fn emit_decode_fused_bitfields(
                 match field.dst_size {
                     1 => {
                         let v = bcx.ins().ireduce(types::I8, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     2 => {
                         let v = bcx.ins().ireduce(types::I16, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     _ => {
-                        bcx.ins().store(MachMemFlags::trusted(), masked, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), masked, dst, dst_offset);
                     }
                 }
             }
         }
         4 => {
-            let mut word = bcx.ins().load(types::I32, MachMemFlags::trusted(), src, start_offset);
+            let mut word = bcx.ins().load(types::I32, unaligned_mem_flags(), src, start_offset);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -935,20 +1058,20 @@ fn emit_decode_fused_bitfields(
                 match field.dst_size {
                     1 => {
                         let v = bcx.ins().ireduce(types::I8, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     2 => {
                         let v = bcx.ins().ireduce(types::I16, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     _ => {
-                        bcx.ins().store(MachMemFlags::trusted(), masked, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), masked, dst, dst_offset);
                     }
                 }
             }
         }
         _ => {
-            let mut word = bcx.ins().load(types::I64, MachMemFlags::trusted(), src, start_offset);
+            let mut word = bcx.ins().load(types::I64, unaligned_mem_flags(), src, start_offset);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -968,18 +1091,18 @@ fn emit_decode_fused_bitfields(
                 match field.dst_size {
                     1 => {
                         let v = bcx.ins().ireduce(types::I8, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     2 => {
                         let v = bcx.ins().ireduce(types::I16, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     4 => {
                         let v = bcx.ins().ireduce(types::I32, masked);
-                        bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                     }
                     _ => {
-                        bcx.ins().store(MachMemFlags::trusted(), masked, dst, dst_offset);
+                        bcx.ins().store(unaligned_mem_flags(), masked, dst, dst_offset);
                     }
                 }
             }
@@ -1009,7 +1132,7 @@ fn emit_encode_fused_bitfields(
 
     match word_bytes {
         1 => {
-            let existing = bcx.ins().load(types::I8, MachMemFlags::trusted(), dst, start_offset);
+            let existing = bcx.ins().load(types::I8, unaligned_mem_flags(), dst, start_offset);
             let mut acc = bcx.ins().uextend(types::I32, existing);
 
             for field in fields {
@@ -1023,14 +1146,14 @@ fn emit_encode_fused_bitfields(
                 let src_offset = field.dst_offset as i32;
                 let raw_val = match field.dst_size {
                     1 => {
-                        let v = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I32, v)
                     }
                     2 => {
-                        let v = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I32, v)
                     }
-                    _ => bcx.ins().load(types::I32, MachMemFlags::trusted(), src, src_offset),
+                    _ => bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset),
                 };
 
                 let mask_val = bcx.ins().iconst(types::I32, mask as i64);
@@ -1041,10 +1164,10 @@ fn emit_encode_fused_bitfields(
             }
 
             let final_b = bcx.ins().ireduce(types::I8, acc);
-            bcx.ins().store(MachMemFlags::trusted(), final_b, dst, start_offset);
+            bcx.ins().store(unaligned_mem_flags(), final_b, dst, start_offset);
         }
         2 => {
-            let mut existing = bcx.ins().load(types::I16, MachMemFlags::trusted(), dst, start_offset);
+            let mut existing = bcx.ins().load(types::I16, unaligned_mem_flags(), dst, start_offset);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1061,14 +1184,14 @@ fn emit_encode_fused_bitfields(
                 let src_offset = field.dst_offset as i32;
                 let raw_val = match field.dst_size {
                     1 => {
-                        let v = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I32, v)
                     }
                     2 => {
-                        let v = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I32, v)
                     }
-                    _ => bcx.ins().load(types::I32, MachMemFlags::trusted(), src, src_offset),
+                    _ => bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset),
                 };
 
                 let mask_val = bcx.ins().iconst(types::I32, mask as i64);
@@ -1082,10 +1205,10 @@ fn emit_encode_fused_bitfields(
             if needs_bswap {
                 final_w = bcx.ins().bswap(final_w);
             }
-            bcx.ins().store(MachMemFlags::trusted(), final_w, dst, start_offset);
+            bcx.ins().store(unaligned_mem_flags(), final_w, dst, start_offset);
         }
         4 => {
-            let mut existing = bcx.ins().load(types::I32, MachMemFlags::trusted(), dst, start_offset);
+            let mut existing = bcx.ins().load(types::I32, unaligned_mem_flags(), dst, start_offset);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1102,14 +1225,14 @@ fn emit_encode_fused_bitfields(
                 let src_offset = field.dst_offset as i32;
                 let raw_val = match field.dst_size {
                     1 => {
-                        let v = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I32, v)
                     }
                     2 => {
-                        let v = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I32, v)
                     }
-                    _ => bcx.ins().load(types::I32, MachMemFlags::trusted(), src, src_offset),
+                    _ => bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset),
                 };
 
                 let mask_val = bcx.ins().iconst(types::I32, mask as i64);
@@ -1122,10 +1245,10 @@ fn emit_encode_fused_bitfields(
             if needs_bswap {
                 acc = bcx.ins().bswap(acc);
             }
-            bcx.ins().store(MachMemFlags::trusted(), acc, dst, start_offset);
+            bcx.ins().store(unaligned_mem_flags(), acc, dst, start_offset);
         }
         _ => {
-            let mut existing = bcx.ins().load(types::I64, MachMemFlags::trusted(), dst, start_offset);
+            let mut existing = bcx.ins().load(types::I64, unaligned_mem_flags(), dst, start_offset);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1146,18 +1269,18 @@ fn emit_encode_fused_bitfields(
                 let src_offset = field.dst_offset as i32;
                 let raw_val = match field.dst_size {
                     1 => {
-                        let v = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I64, v)
                     }
                     2 => {
-                        let v = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I64, v)
                     }
                     4 => {
-                        let v = bcx.ins().load(types::I32, MachMemFlags::trusted(), src, src_offset);
+                        let v = bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset);
                         bcx.ins().uextend(types::I64, v)
                     }
-                    _ => bcx.ins().load(types::I64, MachMemFlags::trusted(), src, src_offset),
+                    _ => bcx.ins().load(types::I64, unaligned_mem_flags(), src, src_offset),
                 };
 
                 let mask_val = bcx.ins().iconst(types::I64, mask as i64);
@@ -1170,7 +1293,7 @@ fn emit_encode_fused_bitfields(
             if needs_bswap {
                 acc = bcx.ins().bswap(acc);
             }
-            bcx.ins().store(MachMemFlags::trusted(), acc, dst, start_offset);
+            bcx.ins().store(unaligned_mem_flags(), acc, dst, start_offset);
         }
     }
 }
@@ -1194,29 +1317,29 @@ fn emit_decode_field(
 
         match byte_len {
             1 => {
-                let val = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, byte_offset);
-                bcx.ins().store(MachMemFlags::trusted(), val, dst, dst_offset);
+                let val = bcx.ins().load(types::I8, unaligned_mem_flags(), src, byte_offset);
+                bcx.ins().store(unaligned_mem_flags(), val, dst, dst_offset);
             }
             2 => {
-                let mut val = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, byte_offset);
+                let mut val = bcx.ins().load(types::I16, unaligned_mem_flags(), src, byte_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(MachMemFlags::trusted(), val, dst, dst_offset);
+                bcx.ins().store(unaligned_mem_flags(), val, dst, dst_offset);
             }
             4 => {
-                let mut val = bcx.ins().load(types::I32, MachMemFlags::trusted(), src, byte_offset);
+                let mut val = bcx.ins().load(types::I32, unaligned_mem_flags(), src, byte_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(MachMemFlags::trusted(), val, dst, dst_offset);
+                bcx.ins().store(unaligned_mem_flags(), val, dst, dst_offset);
             }
             8 => {
-                let mut val = bcx.ins().load(types::I64, MachMemFlags::trusted(), src, byte_offset);
+                let mut val = bcx.ins().load(types::I64, unaligned_mem_flags(), src, byte_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(MachMemFlags::trusted(), val, dst, dst_offset);
+                bcx.ins().store(unaligned_mem_flags(), val, dst, dst_offset);
             }
             other => {
                 // Chunked multi-byte transfer (64-bit, 32-bit, 16-bit, 8-bit unaligned words)
@@ -1230,7 +1353,7 @@ fn emit_decode_field(
         let dst_offset = field.dst_offset as i32;
 
         if bit_in_byte.saturating_add(wire_bit_length as u32) <= 8 {
-            let byte = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, start_byte);
+            let byte = bcx.ins().load(types::I8, unaligned_mem_flags(), src, start_byte);
             let ext = bcx.ins().uextend(types::I32, byte);
             let shift = 8u32.saturating_sub(bit_in_byte.saturating_add(wire_bit_length as u32));
             let shift_val = bcx.ins().iconst(types::I32, shift as i64);
@@ -1242,18 +1365,18 @@ fn emit_decode_field(
             match field.dst_size {
                 1 => {
                     let v = bcx.ins().ireduce(types::I8, masked);
-                    bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                 }
                 2 => {
                     let v = bcx.ins().ireduce(types::I16, masked);
-                    bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                 }
                 _ => {
-                    bcx.ins().store(MachMemFlags::trusted(), masked, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), masked, dst, dst_offset);
                 }
             }
         } else if bit_in_byte.saturating_add(wire_bit_length as u32) <= 16 {
-            let mut word = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, start_byte);
+            let mut word = bcx.ins().load(types::I16, unaligned_mem_flags(), src, start_byte);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -1268,19 +1391,19 @@ fn emit_decode_field(
             match field.dst_size {
                 1 => {
                     let v = bcx.ins().ireduce(types::I8, masked);
-                    bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                 }
                 2 => {
                     let v = bcx.ins().ireduce(types::I16, masked);
-                    bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                 }
                 _ => {
-                    bcx.ins().store(MachMemFlags::trusted(), masked, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), masked, dst, dst_offset);
                 }
             }
         } else if wire_bit_length <= 32 {
             // Load 32-bit word enclosing the bitfield
-            let mut word = bcx.ins().load(types::I32, MachMemFlags::trusted(), src, start_byte);
+            let mut word = bcx.ins().load(types::I32, unaligned_mem_flags(), src, start_byte);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -1294,19 +1417,19 @@ fn emit_decode_field(
             match field.dst_size {
                 1 => {
                     let v = bcx.ins().ireduce(types::I8, masked);
-                    bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                 }
                 2 => {
                     let v = bcx.ins().ireduce(types::I16, masked);
-                    bcx.ins().store(MachMemFlags::trusted(), v, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), v, dst, dst_offset);
                 }
                 _ => {
-                    bcx.ins().store(MachMemFlags::trusted(), masked, dst, dst_offset);
+                    bcx.ins().store(unaligned_mem_flags(), masked, dst, dst_offset);
                 }
             }
         } else {
             // 64-bit enclosing word
-            let mut word = bcx.ins().load(types::I64, MachMemFlags::trusted(), src, start_byte);
+            let mut word = bcx.ins().load(types::I64, unaligned_mem_flags(), src, start_byte);
             if needs_bswap {
                 word = bcx.ins().bswap(word);
             }
@@ -1320,7 +1443,7 @@ fn emit_decode_field(
             };
             let mask_val = bcx.ins().iconst(types::I64, mask as i64);
             let masked = bcx.ins().band(shifted, mask_val);
-            bcx.ins().store(MachMemFlags::trusted(), masked, dst, dst_offset);
+            bcx.ins().store(unaligned_mem_flags(), masked, dst, dst_offset);
         }
     }
 }
@@ -1344,29 +1467,29 @@ fn emit_encode_field(
 
         match byte_len {
             1 => {
-                let val = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, src_offset);
-                bcx.ins().store(MachMemFlags::trusted(), val, dst, byte_offset);
+                let val = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
+                bcx.ins().store(unaligned_mem_flags(), val, dst, byte_offset);
             }
             2 => {
-                let mut val = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, src_offset);
+                let mut val = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(MachMemFlags::trusted(), val, dst, byte_offset);
+                bcx.ins().store(unaligned_mem_flags(), val, dst, byte_offset);
             }
             4 => {
-                let mut val = bcx.ins().load(types::I32, MachMemFlags::trusted(), src, src_offset);
+                let mut val = bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(MachMemFlags::trusted(), val, dst, byte_offset);
+                bcx.ins().store(unaligned_mem_flags(), val, dst, byte_offset);
             }
             8 => {
-                let mut val = bcx.ins().load(types::I64, MachMemFlags::trusted(), src, src_offset);
+                let mut val = bcx.ins().load(types::I64, unaligned_mem_flags(), src, src_offset);
                 if needs_bswap {
                     val = bcx.ins().bswap(val);
                 }
-                bcx.ins().store(MachMemFlags::trusted(), val, dst, byte_offset);
+                bcx.ins().store(unaligned_mem_flags(), val, dst, byte_offset);
             }
             other => {
                 // Chunked multi-byte transfer (64-bit, 32-bit, 16-bit, 8-bit unaligned words)
@@ -1380,7 +1503,7 @@ fn emit_encode_field(
         let src_offset = field.dst_offset as i32;
 
         if bit_in_byte.saturating_add(wire_bit_length as u32) <= 8 {
-            let existing = bcx.ins().load(types::I8, MachMemFlags::trusted(), dst, start_byte);
+            let existing = bcx.ins().load(types::I8, unaligned_mem_flags(), dst, start_byte);
             let ext_existing = bcx.ins().uextend(types::I32, existing);
             let shift = 8u32.saturating_sub(bit_in_byte.saturating_add(wire_bit_length as u32));
             let mask = (1u32 << wire_bit_length).saturating_sub(1);
@@ -1390,14 +1513,14 @@ fn emit_encode_field(
 
             let raw_val = match field.dst_size {
                 1 => {
-                    let v = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, src_offset);
+                    let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
                     bcx.ins().uextend(types::I32, v)
                 }
                 2 => {
-                    let v = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, src_offset);
+                    let v = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
                     bcx.ins().uextend(types::I32, v)
                 }
-                _ => bcx.ins().load(types::I32, MachMemFlags::trusted(), src, src_offset),
+                _ => bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset),
             };
 
             let mask_val = bcx.ins().iconst(types::I32, mask as i64);
@@ -1406,9 +1529,9 @@ fn emit_encode_field(
             let shifted = bcx.ins().ishl(masked, shift_val);
             let combined = bcx.ins().bor(cleared, shifted);
             let final_b = bcx.ins().ireduce(types::I8, combined);
-            bcx.ins().store(MachMemFlags::trusted(), final_b, dst, start_byte);
+            bcx.ins().store(unaligned_mem_flags(), final_b, dst, start_byte);
         } else if bit_in_byte.saturating_add(wire_bit_length as u32) <= 16 {
-            let mut existing = bcx.ins().load(types::I16, MachMemFlags::trusted(), dst, start_byte);
+            let mut existing = bcx.ins().load(types::I16, unaligned_mem_flags(), dst, start_byte);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1421,14 +1544,14 @@ fn emit_encode_field(
 
             let raw_val = match field.dst_size {
                 1 => {
-                    let v = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, src_offset);
+                    let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
                     bcx.ins().uextend(types::I32, v)
                 }
                 2 => {
-                    let v = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, src_offset);
+                    let v = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
                     bcx.ins().uextend(types::I32, v)
                 }
-                _ => bcx.ins().load(types::I32, MachMemFlags::trusted(), src, src_offset),
+                _ => bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset),
             };
 
             let mask_val = bcx.ins().iconst(types::I32, mask as i64);
@@ -1440,9 +1563,9 @@ fn emit_encode_field(
             if needs_bswap {
                 final_w = bcx.ins().bswap(final_w);
             }
-            bcx.ins().store(MachMemFlags::trusted(), final_w, dst, start_byte);
+            bcx.ins().store(unaligned_mem_flags(), final_w, dst, start_byte);
         } else if wire_bit_length <= 32 {
-            let mut existing = bcx.ins().load(types::I32, MachMemFlags::trusted(), dst, start_byte);
+            let mut existing = bcx.ins().load(types::I32, unaligned_mem_flags(), dst, start_byte);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1454,14 +1577,14 @@ fn emit_encode_field(
 
             let raw_val = match field.dst_size {
                 1 => {
-                    let v = bcx.ins().load(types::I8, MachMemFlags::trusted(), src, src_offset);
+                    let v = bcx.ins().load(types::I8, unaligned_mem_flags(), src, src_offset);
                     bcx.ins().uextend(types::I32, v)
                 }
                 2 => {
-                    let v = bcx.ins().load(types::I16, MachMemFlags::trusted(), src, src_offset);
+                    let v = bcx.ins().load(types::I16, unaligned_mem_flags(), src, src_offset);
                     bcx.ins().uextend(types::I32, v)
                 }
-                _ => bcx.ins().load(types::I32, MachMemFlags::trusted(), src, src_offset),
+                _ => bcx.ins().load(types::I32, unaligned_mem_flags(), src, src_offset),
             };
 
             let mask_val = bcx.ins().iconst(types::I32, mask as i64);
@@ -1472,9 +1595,9 @@ fn emit_encode_field(
             if needs_bswap {
                 combined = bcx.ins().bswap(combined);
             }
-            bcx.ins().store(MachMemFlags::trusted(), combined, dst, start_byte);
+            bcx.ins().store(unaligned_mem_flags(), combined, dst, start_byte);
         } else {
-            let mut existing = bcx.ins().load(types::I64, MachMemFlags::trusted(), dst, start_byte);
+            let mut existing = bcx.ins().load(types::I64, unaligned_mem_flags(), dst, start_byte);
             if needs_bswap {
                 existing = bcx.ins().bswap(existing);
             }
@@ -1488,7 +1611,7 @@ fn emit_encode_field(
             let clear_val = bcx.ins().iconst(types::I64, clear_mask as i64);
             let cleared = bcx.ins().band(existing, clear_val);
 
-            let raw_val = bcx.ins().load(types::I64, MachMemFlags::trusted(), src, src_offset);
+            let raw_val = bcx.ins().load(types::I64, unaligned_mem_flags(), src, src_offset);
             let mask_val = bcx.ins().iconst(types::I64, mask as i64);
             let masked = bcx.ins().band(raw_val, mask_val);
             let shift_val = bcx.ins().iconst(types::I64, shift as i64);
@@ -1497,7 +1620,7 @@ fn emit_encode_field(
             if needs_bswap {
                 combined = bcx.ins().bswap(combined);
             }
-            bcx.ins().store(MachMemFlags::trusted(), combined, dst, start_byte);
+            bcx.ins().store(unaligned_mem_flags(), combined, dst, start_byte);
         }
     }
 }
@@ -1527,12 +1650,12 @@ fn emit_chunked_copy(
     while rem >= 8 {
         let val = bcx.ins().load(
             types::I64,
-            MachMemFlags::trusted(),
+            unaligned_mem_flags(),
             src,
             src_base.saturating_add(offset),
         );
         bcx.ins().store(
-            MachMemFlags::trusted(),
+            unaligned_mem_flags(),
             val,
             dst,
             dst_base.saturating_add(offset),
@@ -1545,12 +1668,12 @@ fn emit_chunked_copy(
     if rem >= 4 {
         let val = bcx.ins().load(
             types::I32,
-            MachMemFlags::trusted(),
+            unaligned_mem_flags(),
             src,
             src_base.saturating_add(offset),
         );
         bcx.ins().store(
-            MachMemFlags::trusted(),
+            unaligned_mem_flags(),
             val,
             dst,
             dst_base.saturating_add(offset),
@@ -1563,12 +1686,12 @@ fn emit_chunked_copy(
     if rem >= 2 {
         let val = bcx.ins().load(
             types::I16,
-            MachMemFlags::trusted(),
+            unaligned_mem_flags(),
             src,
             src_base.saturating_add(offset),
         );
         bcx.ins().store(
-            MachMemFlags::trusted(),
+            unaligned_mem_flags(),
             val,
             dst,
             dst_base.saturating_add(offset),
@@ -1581,12 +1704,12 @@ fn emit_chunked_copy(
     if rem == 1 {
         let val = bcx.ins().load(
             types::I8,
-            MachMemFlags::trusted(),
+            unaligned_mem_flags(),
             src,
             src_base.saturating_add(offset),
         );
         bcx.ins().store(
-            MachMemFlags::trusted(),
+            unaligned_mem_flags(),
             val,
             dst,
             dst_base.saturating_add(offset),

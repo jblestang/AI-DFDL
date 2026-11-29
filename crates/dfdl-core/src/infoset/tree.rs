@@ -288,8 +288,8 @@ pub(crate) fn find_element_in_tree<'a>(
         let child_elements = curr
             .children
             .iter()
-            .filter_map(|node| match node {
-                InfosetNode::Element(ref elem) => Some(elem),
+            .map(|node| match node {
+                InfosetNode::Element(ref elem) => elem,
             })
             .chain(active_child);
 
@@ -754,14 +754,17 @@ impl InfosetBuilder {
         }
         for (i, elem) in self.stack.iter().enumerate() {
             let prev_count = if i > 0 {
-                let parent = &self.stack[i.saturating_sub(1)];
-                parent
-                    .children
-                    .iter()
-                    .filter(|child| match child {
-                        InfosetNode::Element(c) => c.name.local_name == elem.name.local_name,
-                    })
-                    .count()
+                if let Some(parent) = self.stack.get(i.saturating_sub(1)) {
+                    parent
+                        .children
+                        .iter()
+                        .filter(|child| match child {
+                            InfosetNode::Element(c) => c.name.local_name == elem.name.local_name,
+                        })
+                        .count()
+                } else {
+                    0
+                }
             } else {
                 0
             };
@@ -1036,17 +1039,14 @@ impl InfosetBuilder {
     }
 
     /// Returns the most recently parsed child element of the active parent (or root if stack is empty).
-    pub fn last_child_element<'a>(&'a self) -> Option<&'a InfosetElement> {
+    pub fn last_child_element(&self) -> Option<&InfosetElement> {
         if let Some(parent) = self.stack.last() {
-            for node in parent.children.iter().rev() {
-                let InfosetNode::Element(ref elem) = node;
-                return Some(elem);
-            }
-            None
-        } else if let Some(ref root) = self.doc.root {
-            Some(root)
+            parent
+                .children
+                .last()
+                .map(|InfosetNode::Element(ref elem)| elem)
         } else {
-            None
+            self.doc.root.as_ref()
         }
     }
 }

@@ -381,7 +381,7 @@ use alloc::boxed::Box;
                 default_value: None,
                 is_nillable: false,
             }),
-            properties: props,
+            properties: alloc::sync::Arc::new(props),
         };
 
         let schema = crate::schema::ir::CompiledSchema {
@@ -4358,6 +4358,23 @@ use alloc::boxed::Box;
         let ast_str_short = crate::expr::parse_expr("dfdl:valueLength(xs:short(1234))").unwrap();
         assert_eq!(
             eval_expr(&ast_str_short, &mut ctx).unwrap(),
+            DfdlValue::Long(2)
+        );
+        let ast_str_ushort =
+            crate::expr::parse_expr("dfdl:valueLength(xs:unsignedShort(1234))").unwrap();
+        assert_eq!(
+            eval_expr(&ast_str_ushort, &mut ctx).unwrap(),
+            DfdlValue::Long(2)
+        );
+        let ast_str_float = crate::expr::parse_expr("dfdl:valueLength(xs:float(1.5))").unwrap();
+        assert_eq!(
+            eval_expr(&ast_str_float, &mut ctx).unwrap(),
+            DfdlValue::Long(4)
+        );
+        let ast_str_chars =
+            crate::expr::parse_expr("dfdl:valueLength('café', 'characters')").unwrap();
+        assert_eq!(
+            eval_expr(&ast_str_chars, &mut ctx).unwrap(),
             DfdlValue::Long(4)
         );
 

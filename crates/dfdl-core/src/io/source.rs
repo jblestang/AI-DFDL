@@ -79,6 +79,12 @@ impl<'a> ByteSource for SliceByteSource<'a> {
         let len = rem.len().min(max_bytes);
         rem.get(..len)
     }
+
+    fn peek_slice_at(&self, byte_offset: usize, max_bytes: usize) -> Option<&[u8]> {
+        let rem = self.data.get(byte_offset..)?;
+        let len = rem.len().min(max_bytes);
+        rem.get(..len)
+    }
 }
 
 /// Wraps an underlying [`ByteSource`] with a strict maximum byte boundary.
@@ -221,6 +227,13 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
         let rem = self.remaining_bytes();
         let allowed = max_bytes.min(rem);
         self.inner.peek_slice(allowed)
+    }
+
+    fn peek_slice_at(&self, byte_offset: usize, max_bytes: usize) -> Option<&[u8]> {
+        let elapsed = byte_offset.checked_sub(self.start_pos)?;
+        let rem = self.max_bytes.saturating_sub(elapsed);
+        let allowed = max_bytes.min(rem);
+        self.inner.peek_slice_at(byte_offset, allowed)
     }
 }
 

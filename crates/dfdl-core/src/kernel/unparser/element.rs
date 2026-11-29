@@ -821,17 +821,40 @@ pub fn measure_element_content_bits(
     path: &crate::types::InfosetPath,
     vmap: Option<&crate::expr::variables::VariableMap>,
 ) -> DFDLResult<usize> {
+    measure_element_content_bits_with_cache(schema, doc, elem, path, vmap, None)
+}
+
+/// Memoized version of [`measure_element_content_bits`] that avoids quadratic re-measurement
+/// on nested length-prefixed containers.
+pub fn measure_element_content_bits_with_cache(
+    schema: &CompiledSchema,
+    doc: Option<&InfosetDocument>,
+    elem: &InfosetElement,
+    path: &crate::types::InfosetPath,
+    vmap: Option<&crate::expr::variables::VariableMap>,
+    cache: Option<&core::cell::RefCell<crate::expr::eval::context::ContentLengthCache>>,
+) -> DFDLResult<usize> {
     let term = schema.find_term_by_path(path).or_else(|| {
         schema.find_term_by_name(&elem.name.local_name).and_then(|id| schema.get_term(id))
     }).ok_or_else(|| {
         DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "Term not found for measurement")
     })?;
 
+    let cache_key = (elem as *const InfosetElement as usize, term.id.0);
+    if let Some(c) = cache {
+        if let Some(&bits) = c.borrow().get(&cache_key) {
+            return Ok(bits);
+        }
+    }
+
     let sink = VecByteSink::new();
     let mut writer = BitWriter::new(sink, term.properties.bit_order, term.properties.byte_order);
     let mut unparser = UnparserEngine::new(schema, &mut writer);
     if let Some(vm) = vmap {
         unparser.active_variable_map = Some(vm.clone());
+    }
+    if let Some(c) = cache {
+        *unparser.content_length_cache.borrow_mut() = c.borrow().clone();
     }
     unparser.doc = doc;
     unparser.base_path = path.clone();
@@ -849,7 +872,18 @@ pub fn measure_element_content_bits(
             }
         }
     }
-    Ok(writer.position().0)
+    if let Some(c) = cache {
+        let mut guard = c.borrow_mut();
+        for (&k, &v) in unparser.content_length_cache.borrow().iter() {
+            guard.insert(k, v);
+        }
+    }
+    drop(unparser);
+    let measured = writer.position().0;
+    if let Some(c) = cache {
+        c.borrow_mut().insert(cache_key, measured);
+    }
+    Ok(measured)
 }
 
 impl<'a, S: ByteSink> UnparserEngine<'a, S> {
@@ -1573,15 +1607,17 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
             | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed => {
                 let mut stack_digits = [0u8; 64];
                 let heap_digits: Vec<u8>;
-                let digits: &[u8] = if props.calendar_pattern.as_ref().map_or(true, |p| p.is_empty()) {
+                let digits: &[u8] = if props.calendar_pattern.as_deref().is_none_or(str::is_empty) {
                     let mut n = 0;
                     for b in s_val.bytes() {
-                        if b.is_ascii_digit() && n < 64 {
-                            stack_digits[n] = b.saturating_sub(b'0');
-                            n = n.saturating_add(1);
+                        if b.is_ascii_digit() {
+                            if let Some(slot) = stack_digits.get_mut(n) {
+                                *slot = b.saturating_sub(b'0');
+                                n = n.saturating_add(1);
+                            }
                         }
                     }
-                    &stack_digits[..n]
+                    stack_digits.get(..n).unwrap_or(&[])
                 } else {
                     let pat = props.calendar_pattern.as_deref().unwrap_or("");
                     let dyn_lang;
@@ -1616,13 +1652,17 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                         && s_val.as_bytes().get(5) == Some(&b':')
                     {
                         let mut n = 0;
-                        for &b in &s_val.as_bytes()[..8] {
-                            if b.is_ascii_digit() && n < 64 {
-                                stack_digits[n] = b.saturating_sub(b'0');
-                                n = n.saturating_add(1);
+                        if let Some(prefix) = s_val.as_bytes().get(..8) {
+                            for &b in prefix {
+                                if b.is_ascii_digit() {
+                                    if let Some(slot) = stack_digits.get_mut(n) {
+                                        *slot = b.saturating_sub(b'0');
+                                        n = n.saturating_add(1);
+                                    }
+                                }
                             }
                         }
-                        &stack_digits[..n]
+                        stack_digits.get(..n).unwrap_or(&[])
                     } else {
                         let formatted = crate::kernel::parser::calendar::format_calendar_with_pattern(
                             s_val,
@@ -1632,13 +1672,15 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                         )?;
                         let mut n = 0;
                         for b in formatted.bytes() {
-                            if b.is_ascii_digit() && n < 64 {
-                                stack_digits[n] = b.saturating_sub(b'0');
-                                n = n.saturating_add(1);
+                            if b.is_ascii_digit() {
+                                if let Some(slot) = stack_digits.get_mut(n) {
+                                    *slot = b.saturating_sub(b'0');
+                                    n = n.saturating_add(1);
+                                }
                             }
                         }
                         if n <= 64 && formatted.bytes().filter(|b| b.is_ascii_digit()).count() <= 64 {
-                            &stack_digits[..n]
+                            stack_digits.get(..n).unwrap_or(&[])
                         } else {
                             heap_digits = formatted
                                 .bytes()
@@ -1672,28 +1714,32 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                     };
                     let high = get_digit(chunk_idx);
                     let low = get_digit(chunk_idx.saturating_add(1));
-                    if byte_count < packed_bytes.len() {
-                        packed_bytes[byte_count] = (high << 4) | (low & 0x0F);
+                    if let Some(slot) = packed_bytes.get_mut(byte_count) {
+                        *slot = (high << 4) | (low & 0x0F);
                         byte_count = byte_count.saturating_add(1);
                     }
                 }
-                self.writer.write_bytes(&packed_bytes[..byte_count])?;
+                self.writer.write_bytes(packed_bytes.get(..byte_count).unwrap_or(&[]))?;
                 Ok(())
             }
             crate::schema::ir::BinaryCalendarRep::Packed => {
                 let mut stack_digits = [0u8; 64];
                 let heap_digits: Vec<u8>;
-                let digits: &[u8] = if props.calendar_pattern.as_ref().map_or(true, |p| p.is_empty()) {
+                let digits: &[u8] = if props.calendar_pattern.as_deref().is_none_or(str::is_empty) {
                     let mut n = 0;
                     for b in s_val.bytes() {
                         if b.is_ascii_digit() && n < 63 {
-                            stack_digits[n] = b.saturating_sub(b'0');
-                            n = n.saturating_add(1);
+                            if let Some(slot) = stack_digits.get_mut(n) {
+                                *slot = b.saturating_sub(b'0');
+                                n = n.saturating_add(1);
+                            }
                         }
                     }
-                    stack_digits[n] = 0x0C;
-                    n = n.saturating_add(1);
-                    &stack_digits[..n]
+                    if let Some(slot) = stack_digits.get_mut(n) {
+                        *slot = 0x0C;
+                        n = n.saturating_add(1);
+                    }
+                    stack_digits.get(..n).unwrap_or(&[])
                 } else {
                     let pat = props.calendar_pattern.as_deref().unwrap_or("");
                     let lang = props.calendar_language.as_deref();
@@ -1707,14 +1753,18 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                     let mut n = 0;
                     for b in formatted.bytes() {
                         if b.is_ascii_digit() && n < 63 {
-                            stack_digits[n] = b.saturating_sub(b'0');
-                            n = n.saturating_add(1);
+                            if let Some(slot) = stack_digits.get_mut(n) {
+                                *slot = b.saturating_sub(b'0');
+                                n = n.saturating_add(1);
+                            }
                         }
                     }
                     if n < 63 && formatted.bytes().filter(|b| b.is_ascii_digit()).count() <= 63 {
-                        stack_digits[n] = 0x0C;
-                        n = n.saturating_add(1);
-                        &stack_digits[..n]
+                        if let Some(slot) = stack_digits.get_mut(n) {
+                            *slot = 0x0C;
+                            n = n.saturating_add(1);
+                        }
+                        stack_digits.get(..n).unwrap_or(&[])
                     } else {
                         let mut d: Vec<u8> = formatted
                             .bytes()

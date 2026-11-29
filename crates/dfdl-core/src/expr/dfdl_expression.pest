@@ -36,8 +36,8 @@ int_literal = @{ ("+" | "-")? ~ ASCII_DIGIT+ }
 bool_literal = { "true" | "false" }
 
 string_literal = { double_quoted_string | single_quoted_string }
-double_quoted_string = @{ "\"" ~ ( "\"\"" | "\\" ~ ANY | !"\"" ~ ANY )* ~ "\"" }
-single_quoted_string = @{ "'" ~ ( "''" | "\\" ~ ANY | !"'" ~ ANY )* ~ "'" }
+double_quoted_string = @{ "\"" ~ ( "\"\"" | !"\"" ~ ANY )* ~ "\"" }
+single_quoted_string = @{ "'" ~ ( "''" | !"'" ~ ANY )* ~ "'" }
 
 var_ref = ${ "$" ~ (qname_ident ~ ":")? ~ qname_ident }
 

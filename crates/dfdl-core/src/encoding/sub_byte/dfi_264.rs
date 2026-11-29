@@ -107,8 +107,7 @@ impl Encoding for Dfi264Dui001Encoding {
             ' ' => Some(10),
             _ => {
                 let up = ch.to_ascii_uppercase();
-                ('A'..='Z')
-                    .contains(&up)
+                up.is_ascii_uppercase()
                     .then(|| (up as u64).saturating_sub('A' as u64).saturating_add(11))
             }
         }

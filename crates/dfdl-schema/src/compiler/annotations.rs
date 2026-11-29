@@ -898,10 +898,9 @@ impl SchemaCompiler {
         &self,
         store: &mut PropertyStore,
         defined_formats: &[(QName, PropertyStore)],
-        visited_refs: &mut Vec<String>,
+        visited_indices: &mut Vec<usize>,
     ) -> DFDLResult<()> {
-        let mut current_ref = store.get_property("ref").map(String::from);
-        while let Some(ref_name) = current_ref {
+        if let Some(ref_name) = store.get_property("ref").map(String::from) {
             let (target_ns_or_prefix, clean_ref) = if let Some(stripped) = ref_name.strip_prefix('{') {
                 if let Some((ns, local)) = stripped.split_once('}') {
                     (Some(ns), local)
@@ -913,13 +912,9 @@ impl SchemaCompiler {
             } else {
                 (None, ref_name.as_str())
             };
-            if visited_refs.iter().any(|r| r == &ref_name) {
-                break;
-            }
-            visited_refs.push(ref_name.clone());
             let fmt_opt = if let Some(p) = target_ns_or_prefix {
                 if p.is_empty() {
-                    defined_formats.iter().find(|(n, _)| {
+                    defined_formats.iter().enumerate().find(|(_, (n, _))| {
                         n.local_name == clean_ref
                             && (n.namespace.is_none() || n.namespace.as_ref().map(|ns| ns.as_str()) == Some(""))
                     })
@@ -929,7 +924,7 @@ impl SchemaCompiler {
                         .iter()
                         .find(|(pfx, _)| pfx == p)
                         .map(|(_, uri)| uri.as_str());
-                    defined_formats.iter().find(|(n, _)| {
+                    defined_formats.iter().enumerate().find(|(_, (n, _))| {
                         n.local_name == clean_ref
                             && (n.prefix.as_deref() == Some(p)
                                 || n.namespace.as_ref().map(|ns| ns.as_str() == p).unwrap_or(false)
@@ -942,7 +937,7 @@ impl SchemaCompiler {
                     .iter()
                     .find(|(pfx, _)| pfx.is_empty())
                     .map(|(_, uri)| uri.as_str());
-                defined_formats.iter().find(|(n, _)| {
+                defined_formats.iter().enumerate().find(|(_, (n, _))| {
                     n.local_name == clean_ref
                         && match default_ns {
                             Some(def_uri) => n.namespace.as_ref().map(|ns| ns.as_str()) == Some(def_uri),
@@ -950,11 +945,21 @@ impl SchemaCompiler {
                         }
                 })
             };
-            if let Some((_, fmt_store)) = fmt_opt {
+            if let Some((idx, (_, fmt_store))) = fmt_opt {
+                if visited_indices.contains(&idx) {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &alloc::format!(
+                            "Schema Definition Error: Circular dfdl:defineFormat reference cycle involving '{}'",
+                            ref_name
+                        ),
+                    ));
+                }
+                visited_indices.push(idx);
                 let mut resolved_fmt = fmt_store.clone();
-                self.resolve_ref_formats_bounded(&mut resolved_fmt, defined_formats, visited_refs)?;
+                self.resolve_ref_formats_bounded(&mut resolved_fmt, defined_formats, visited_indices)?;
+                visited_indices.pop();
                 store.extend(&resolved_fmt);
-                current_ref = fmt_store.get_property("ref").map(String::from);
             } else {
                 let ns_display = if let Some(p) = target_ns_or_prefix {
                     if let Some((_, uri)) = store.in_scope_namespaces().iter().find(|(pfx, _)| pfx == p) {

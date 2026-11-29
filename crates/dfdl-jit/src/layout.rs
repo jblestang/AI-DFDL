@@ -1,10 +1,11 @@
 //! Layout computation and field extraction from DFDL schema IR.
 
+use dfdl_core::encoding::EncodingKind;
 use dfdl_core::infoset::DfdlSimpleType;
-use dfdl_core::io::traits::ByteOrder;
+use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::schema::ir::{
-    AlignmentUnits, CompiledElement, CompiledSchema, CompiledTerm, CompiledType,
-    LengthKind, LengthUnits, NodeId, Representation, TermKind,
+    AlignmentUnits, BinaryNumberRep, CompiledElement, CompiledSchema, CompiledTerm, CompiledType,
+    LengthKind, LengthUnits, NodeId, Representation, ResolvedProperties, TermKind,
 };
 
 use crate::error::{JitError, JitResult};
@@ -113,6 +114,8 @@ impl JitRecordLayout {
             }
         };
 
+        Self::check_common_unsupported_props(&root_elem.name.local_name, &root_term.properties, false)?;
+
         let mut fields = Vec::new();
         let mut branches = Vec::new();
         let mut wire_bit_cursor = 0usize;
@@ -125,6 +128,7 @@ impl JitRecordLayout {
             &mut branches,
             &mut wire_bit_cursor,
             &mut dst_byte_cursor,
+            false,
         )?;
 
         let (min_wire_bytes, record_size) = if branches.is_empty() {
@@ -152,6 +156,66 @@ impl JitRecordLayout {
         })
     }
 
+    fn check_common_unsupported_props(
+        label: &str,
+        props: &ResolvedProperties,
+        allow_framing: bool,
+    ) -> JitResult<()> {
+        if props.layer.is_some() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses dfdlx:layer transform (requires interpreter)"
+            )));
+        }
+        if !props.asserts.is_empty() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' defines dfdl:assert statements (requires interpreter)"
+            )));
+        }
+        if props.discriminator.is_some() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' defines dfdl:discriminator (requires interpreter)"
+            )));
+        }
+        if props.escape_scheme.is_some() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses dfdl:escapeSchemeRef (requires interpreter)"
+            )));
+        }
+        if !props.set_variables.is_empty() || !props.new_variable_instances.is_empty() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' mutates DFDL variables (requires interpreter)"
+            )));
+        }
+        if props.trailing_skip > 0 {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses trailingSkip (requires interpreter)"
+            )));
+        }
+        if props.terminator.as_deref().is_some_and(|t| !t.is_empty()) {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses terminator framing (requires interpreter)"
+            )));
+        }
+        if !allow_framing {
+            if props.separator.as_deref().is_some_and(|s| !s.is_empty()) {
+                return Err(JitError::UnsupportedSchema(format!(
+                    "term '{label}' uses separator framing (requires interpreter)"
+                )));
+            }
+            if props.initiator.as_deref().is_some_and(|i| !i.is_empty()) {
+                return Err(JitError::UnsupportedSchema(format!(
+                    "term '{label}' uses initiator framing (requires interpreter)"
+                )));
+            }
+            if props.leading_skip > 0 {
+                return Err(JitError::UnsupportedSchema(format!(
+                    "term '{label}' uses leadingSkip (requires interpreter)"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn flatten_term(
         schema: &CompiledSchema,
         node_id: NodeId,
@@ -159,6 +223,7 @@ impl JitRecordLayout {
         branches: &mut Vec<JitBranchLayout>,
         wire_bit_cursor: &mut usize,
         dst_byte_cursor: &mut usize,
+        is_choice_branch_root: bool,
     ) -> JitResult<()> {
         let term = schema.get_term(node_id).ok_or_else(|| {
             JitError::UnsupportedSchema(format!("node {node_id:?} not found in schema graph"))
@@ -166,6 +231,7 @@ impl JitRecordLayout {
 
         match &term.kind {
             TermKind::Sequence(seq) => {
+                Self::check_common_unsupported_props("sequence", &term.properties, false)?;
                 for &member_id in &seq.members {
                     Self::flatten_term(
                         schema,
@@ -174,16 +240,84 @@ impl JitRecordLayout {
                         branches,
                         wire_bit_cursor,
                         dst_byte_cursor,
+                        false,
                     )?;
                 }
                 Ok(())
             }
             TermKind::Element(elem) => {
+                Self::check_common_unsupported_props(&elem.name.local_name, &term.properties, true)?;
+                if elem.min_occurs != 1 || elem.max_occurs != Some(1) {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "element '{}' uses variable occurrences/arrays (requires interpreter)",
+                        elem.name.local_name
+                    )));
+                }
+                if elem.is_nillable {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "element '{}' is nillable (requires interpreter)",
+                        elem.name.local_name
+                    )));
+                }
+                if term.properties.bit_order != BitOrder::MostSignificantBitFirst {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "element '{}' uses non-MSBF bitOrder (requires interpreter)",
+                        elem.name.local_name
+                    )));
+                }
+                if term.properties.input_value_calc.is_some()
+                    || term.properties.output_value_calc.is_some()
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "element '{}' uses calculated values (requires interpreter)",
+                        elem.name.local_name
+                    )));
+                }
+                if !matches!(
+                    term.properties.length_kind,
+                    LengthKind::Explicit | LengthKind::Implicit
+                ) {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "element '{}' uses non-fixed lengthKind {:?} (requires interpreter)",
+                        elem.name.local_name, term.properties.length_kind
+                    )));
+                }
+                if term
+                    .properties
+                    .initiator
+                    .as_deref()
+                    .is_some_and(|init| !init.is_empty() && (!is_choice_branch_root || init.len() != 1))
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "element '{}' uses initiator framing (requires interpreter)",
+                        elem.name.local_name
+                    )));
+                }
                 if term.properties.representation != Representation::Binary
                     && !matches!(elem.type_ir, CompiledType::Simple(DfdlSimpleType::String))
                 {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' has non-binary representation (text formats require interpreter)",
+                        elem.name.local_name
+                    )));
+                }
+                if matches!(elem.type_ir, CompiledType::Simple(DfdlSimpleType::String))
+                    && (term.properties.encoding_char_bits.is_some()
+                        || !matches!(
+                            term.properties.encoding,
+                            EncodingKind::Utf8 | EncodingKind::Ascii | EncodingKind::Iso8859_1
+                        ))
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "string element '{}' uses multi-byte/sub-byte encoding {:?} (requires interpreter)",
+                        elem.name.local_name, term.properties.encoding
+                    )));
+                }
+                if matches!(elem.type_ir, CompiledType::Simple(st) if st.is_numeric())
+                    && term.properties.binary_number_rep != BinaryNumberRep::Binary
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "element '{}' uses non-binary numeric encoding (requires interpreter)",
                         elem.name.local_name
                     )));
                 }
@@ -248,26 +382,35 @@ impl JitRecordLayout {
                         branches,
                         wire_bit_cursor,
                         dst_byte_cursor,
+                        false,
                     ),
                 }
             }
             TermKind::Choice(choice) => {
-                // Top-level choice branch layout
+                Self::check_common_unsupported_props("choice", &term.properties, false)?;
+                // Top-level choice branch layout: skip individual un-JITtable branches so fixed branches
+                // still compile and unsupported branches fail closed with `UnknownBranch` at runtime.
                 let mut discriminant_counter = 0u32;
+                let mut last_err: Option<JitError> = None;
                 for &branch_id in &choice.branches {
                     let mut branch_fields = Vec::new();
                     let mut dummy_branches = Vec::new();
                     let mut branch_wire_cursor = *wire_bit_cursor;
                     let mut branch_dst_cursor = *dst_byte_cursor;
 
-                    Self::flatten_term(
+                    if let Err(err) = Self::flatten_term(
                         schema,
                         branch_id,
                         &mut branch_fields,
                         &mut dummy_branches,
                         &mut branch_wire_cursor,
                         &mut branch_dst_cursor,
-                    )?;
+                        true,
+                    ) {
+                        last_err = Some(err);
+                        discriminant_counter = discriminant_counter.saturating_add(1);
+                        continue;
+                    }
 
                     let b_term = schema.get_term(branch_id).ok_or_else(|| {
                         JitError::UnsupportedSchema("choice branch term missing".to_string())
@@ -309,6 +452,13 @@ impl JitRecordLayout {
 
                     discriminant_counter = discriminant_counter.saturating_add(1);
                 }
+                if branches.is_empty() {
+                    return Err(last_err.unwrap_or_else(|| {
+                        JitError::UnsupportedSchema(
+                            "choice has no JIT-compatible branches".to_string(),
+                        )
+                    }));
+                }
                 Ok(())
             }
             TermKind::GroupRef(target_id) => Self::flatten_term(
@@ -318,6 +468,7 @@ impl JitRecordLayout {
                 branches,
                 wire_bit_cursor,
                 dst_byte_cursor,
+                is_choice_branch_root,
             ),
         }
     }

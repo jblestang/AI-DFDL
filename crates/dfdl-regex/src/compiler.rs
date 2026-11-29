@@ -16,6 +16,38 @@ use crate::error::RegexError;
 /// expressed via huge explicit quantifiers, preventing combinatorial candidate scans.
 const MAX_LOOKBEHIND_CHARS: usize = 65_536;
 
+/// Start-character prefilter derived from compiled VM instructions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartPrefilter {
+    /// No prefilter available (zero-width start, non-ASCII class, or complex branch).
+    None,
+    /// Pattern must begin with a specific Unicode scalar value.
+    SingleChar(char),
+    /// Pattern must begin with an ASCII byte whose bit is set in the 256-bit bitmap.
+    AsciiBitmap([u64; 4]),
+}
+
+impl StartPrefilter {
+    /// Returns `true` if `ch` is permitted as the first character of a match.
+    #[inline]
+    #[must_use]
+    pub fn matches_char(&self, ch: char) -> bool {
+        match self {
+            Self::None => true,
+            Self::SingleChar(req) => ch == *req,
+            Self::AsciiBitmap(bits) => {
+                if !ch.is_ascii() {
+                    return false;
+                }
+                let b = ch as u8;
+                let word = (b / 64) as usize;
+                let bit = b % 64;
+                bits.get(word).is_some_and(|&w| (w & (1u64 << bit)) != 0)
+            }
+        }
+    }
+}
+
 /// Bytecode program executed by [`crate::vm`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -27,6 +59,8 @@ pub struct Program {
     pub counter_count: usize,
     /// Number of zero-width progress guards allocated during execution.
     pub guard_count: usize,
+    /// Start-character prefilter for accelerated unanchored search.
+    pub start_prefilter: StartPrefilter,
 }
 
 /// Single instruction in the DFDL Section 19 backtracking VM.
@@ -307,12 +341,147 @@ pub fn compile_vm(root: &AstNode, capture_count: usize) -> Result<Program, Regex
     compiler.instructions.push(Instruction::SaveSlot(1));
     compiler.instructions.push(Instruction::Match);
 
+    let start_prefilter = detect_start_prefilter(&compiler.instructions);
+
     Ok(Program {
         instructions: compiler.instructions,
         capture_count,
         counter_count: compiler.counter_count,
         guard_count: compiler.guard_count,
+        start_prefilter,
     })
+}
+
+/// Sets a single ASCII byte bit inside a 256-bit prefilter bitmap.
+#[inline]
+fn set_ascii_bit(bitmap: &mut [u64; 4], b: u8) {
+    let word = (b / 64) as usize;
+    let bit = b % 64;
+    if let Some(slot) = bitmap.get_mut(word) {
+        *slot |= 1u64 << bit;
+    }
+}
+
+/// Collects leading ASCII start bytes across up to 8 nested alternation/branch hops.
+fn collect_ascii_bitmap(
+    instructions: &[Instruction],
+    mut pc: usize,
+    depth: u8,
+    bitmap: &mut [u64; 4],
+) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    loop {
+        match instructions.get(pc) {
+            Some(
+                Instruction::SaveSlot(_)
+                | Instruction::AtomicPush
+                | Instruction::CounterInit(_)
+                | Instruction::ZeroWidthGuardStart { .. },
+            ) => {
+                pc = pc.saturating_add(1);
+            }
+            Some(Instruction::CounterBranch { min, body_pc, .. }) if *min >= 1 => {
+                return collect_ascii_bitmap(
+                    instructions,
+                    *body_pc,
+                    depth.saturating_add(1),
+                    bitmap,
+                );
+            }
+            Some(Instruction::Jump(target)) => {
+                return collect_ascii_bitmap(
+                    instructions,
+                    *target,
+                    depth.saturating_add(1),
+                    bitmap,
+                );
+            }
+            Some(Instruction::Split { first, second }) => {
+                return collect_ascii_bitmap(
+                    instructions,
+                    *first,
+                    depth.saturating_add(1),
+                    bitmap,
+                ) && collect_ascii_bitmap(
+                    instructions,
+                    *second,
+                    depth.saturating_add(1),
+                    bitmap,
+                );
+            }
+            Some(Instruction::Char {
+                ch,
+                case_insensitive,
+            }) => {
+                if !ch.is_ascii() {
+                    return false;
+                }
+                let b = *ch as u8;
+                if *case_insensitive {
+                    set_ascii_bit(bitmap, b.to_ascii_lowercase());
+                    set_ascii_bit(bitmap, b.to_ascii_uppercase());
+                } else {
+                    set_ascii_bit(bitmap, b);
+                }
+                return true;
+            }
+            Some(Instruction::Class(cls)) => {
+                let ranges = cls.ranges();
+                if ranges.is_empty() || ranges.iter().any(|r| r.end() > '\x7F') {
+                    return false;
+                }
+                for r in ranges {
+                    let start = r.start() as u8;
+                    let end = r.end() as u8;
+                    for b in start..=end {
+                        set_ascii_bit(bitmap, b);
+                    }
+                }
+                return true;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Extracts a fast start-character or ASCII-bitmap prefilter when unconditionally sound.
+fn detect_start_prefilter(instructions: &[Instruction]) -> StartPrefilter {
+    let mut pc = 0usize;
+    loop {
+        match instructions.get(pc) {
+            Some(
+                Instruction::SaveSlot(_)
+                | Instruction::AtomicPush
+                | Instruction::CounterInit(_)
+                | Instruction::ZeroWidthGuardStart { .. },
+            ) => {
+                pc = pc.saturating_add(1);
+            }
+            Some(Instruction::CounterBranch { min, body_pc, .. }) if *min >= 1 => {
+                pc = *body_pc;
+            }
+            _ => break,
+        }
+    }
+    match instructions.get(pc) {
+        Some(Instruction::Char {
+            ch,
+            case_insensitive: false,
+        }) => StartPrefilter::SingleChar(*ch),
+        Some(
+            Instruction::Char { .. } | Instruction::Class(_) | Instruction::Split { .. },
+        ) => {
+            let mut bitmap = [0u64; 4];
+            if collect_ascii_bitmap(instructions, pc, 0, &mut bitmap) {
+                StartPrefilter::AsciiBitmap(bitmap)
+            } else {
+                StartPrefilter::None
+            }
+        }
+        _ => StartPrefilter::None,
+    }
 }
 
 /// Sub-program compiler state tracking emitted instructions and allocated registers.
@@ -550,10 +719,12 @@ fn compile_sub_program(sub: &AstNode) -> Result<Program, RegexError> {
     };
     compiler.emit_node(sub)?;
     compiler.instructions.push(Instruction::Match);
+    let start_prefilter = detect_start_prefilter(&compiler.instructions);
     Ok(Program {
         instructions: compiler.instructions,
         capture_count: 0,
         counter_count: compiler.counter_count,
         guard_count: compiler.guard_count,
+        start_prefilter,
     })
 }

@@ -6975,5 +6975,74 @@ mod tests {
     fn test_dfdlschema_gif() {
         run_external_suite("GIF", "GIF/src/test/resources/com/mitre/gif/gif.tdml");
     }
+
+    #[test]
+    fn test_arbitrary_precision_integer_and_non_negative_integer_above_64_bits() {
+        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"
+                 binaryNumberRep="binary" textNumberRep="standard"
+                 textStandardDecimalSeparator="." textStandardGroupingSeparator=","
+                 textStandardInfinityRep="Inf" textStandardNaNRep="NaN"
+                 textStandardExponentRep="E"/>
+    <xs:element name="BigInts">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="binSigned" type="xs:integer" dfdl:length="16"/>
+                <xs:element name="binUnsigned" type="xs:nonNegativeInteger" dfdl:length="16"/>
+                <xs:element name="txtSigned" type="xs:integer"
+                            dfdl:representation="text" dfdl:lengthKind="delimited" dfdl:terminator=","/>
+                <xs:element name="txtUnsigned" type="xs:nonNegativeInteger"
+                            dfdl:representation="text" dfdl:lengthKind="delimited" dfdl:terminator=";"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+
+        let compiler = dfdl_schema::SchemaCompiler::new();
+        let schema = compiler.compile_str(xsd).expect("schema compile");
+
+        let mut payload = Vec::new();
+        // -1 as 128-bit two's complement big-endian signed integer
+        payload.extend_from_slice(&[0xFFu8; 16]);
+        // 2^128 - 1 as 128-bit big-endian unsigned integer = 340282366920938463463374607431768211455
+        payload.extend_from_slice(&[0xFFu8; 16]);
+        payload.extend_from_slice(b"-123456789012345678901234567890,");
+        payload.extend_from_slice(b"987654321098765432109876543210;");
+
+        let mut reader = dfdl_core::io::bitstream::BitReader::new(
+            dfdl_core::io::source::SliceByteSource::new(&payload),
+            dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
+            dfdl_core::io::traits::ByteOrder::BigEndian,
+        );
+        let mut parser = dfdl_core::kernel::ParserEngine::new(&schema, &mut reader);
+        let doc = parser.parse_document().expect("parse BigInts");
+        let root = doc.root.expect("root");
+        let get_val = |name: &str| {
+            root.children
+                .iter()
+                .find_map(|n| match n {
+                    dfdl_core::infoset::tree::InfosetNode::Element(e)
+                        if e.name.local_name == name =>
+                    {
+                        Some(format!("{}", match &e.state {
+                            dfdl_core::infoset::state::ElementState::Value(v) => v,
+                            other => panic!("unexpected state for {}: {:?}", name, other),
+                        }))
+                    }
+                    _ => None,
+                })
+                .expect(name)
+        };
+        assert_eq!(get_val("binSigned"), "-1");
+        assert_eq!(
+            get_val("binUnsigned"),
+            "340282366920938463463374607431768211455"
+        );
+        assert_eq!(get_val("txtSigned"), "-123456789012345678901234567890");
+        assert_eq!(get_val("txtUnsigned"), "987654321098765432109876543210");
+    }
 }
 

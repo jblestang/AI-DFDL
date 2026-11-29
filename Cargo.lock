@@ -238,7 +238,6 @@ version = "0.1.0"
 dependencies = [
  "dfdl-layers",
  "dfdl-regex",
- "miniz_oxide",
  "pest",
  "pest_derive",
  "xmlparser",

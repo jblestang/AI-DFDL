@@ -15,7 +15,6 @@ dfdl-regex = { path = "../dfdl-regex" }
 pest = { version = "2.7", default-features = false }
 pest_derive = { version = "2.7", default-features = false }
 xmlparser = { version = "0.13", default-features = false }
-miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 
 [dev-dependencies]

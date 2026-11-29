@@ -236,10 +236,12 @@ pub(crate) fn parse_calendar_with_pattern(
     let pat_chars: &[char] = if pattern.len() <= 64 {
         let mut n = 0;
         for c in pattern.chars() {
-            stack_chars[n] = c;
-            n = n.saturating_add(1);
+            if let Some(slot) = stack_chars.get_mut(n) {
+                *slot = c;
+                n = n.saturating_add(1);
+            }
         }
-        &stack_chars[..n]
+        stack_chars.get(..n).unwrap_or(&[])
     } else {
         heap_chars = pattern.chars().collect();
         &heap_chars[..]
@@ -1517,9 +1519,9 @@ pub(crate) fn format_calendar_with_pattern(
     let min = minute.unwrap_or(0);
     let sec = second.unwrap_or(0);
 
-    let is_german = lang_opt.map_or(false, |l| l.get(..2).map_or(false, |s| s.eq_ignore_ascii_case("de")));
-    let is_spanish = lang_opt.map_or(false, |l| l.get(..2).map_or(false, |s| s.eq_ignore_ascii_case("es")));
-    let is_russian = lang_opt.map_or(false, |l| l.get(..2).map_or(false, |s| s.eq_ignore_ascii_case("ru")));
+    let is_german = lang_opt.is_some_and(|l| l.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("de")));
+    let is_spanish = lang_opt.is_some_and(|l| l.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("es")));
+    let is_russian = lang_opt.is_some_and(|l| l.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("ru")));
 
     let mut result = String::with_capacity(32);
     let mut stack_chars = ['\0'; 64];
@@ -1527,10 +1529,12 @@ pub(crate) fn format_calendar_with_pattern(
     let chars: &[char] = if pattern.len() <= 64 {
         let mut n = 0;
         for c in pattern.chars() {
-            stack_chars[n] = c;
-            n = n.saturating_add(1);
+            if let Some(slot) = stack_chars.get_mut(n) {
+                *slot = c;
+                n = n.saturating_add(1);
+            }
         }
-        &stack_chars[..n]
+        stack_chars.get(..n).unwrap_or(&[])
     } else {
         heap_chars = pattern.chars().collect();
         &heap_chars[..]

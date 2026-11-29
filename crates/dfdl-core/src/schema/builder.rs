@@ -4,18 +4,35 @@
 //! and [`validate_schema_ir`] to detect invalid references, property conflicts, and cycle loops.
 
 extern crate alloc;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use crate::schema::ir::{CompiledSchema, CompiledTerm, LengthKind, NodeId, TermKind};
+use crate::schema::ir::{
+    CompiledSchema, CompiledTerm, LengthKind, NodeId, ResolvedProperties, TermKind,
+};
 use crate::types::QName;
 use crate::util::try_push;
+
+#[inline]
+fn strip_expr_braces(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
+        trimmed
+            .get(1..trimmed.len().saturating_sub(1))
+            .unwrap_or("")
+            .trim()
+    } else {
+        trimmed
+    }
+}
 
 /// Programmatic builder for [`CompiledSchema`] intermediate representations.
 #[derive(Debug, Default)]
 pub struct SchemaBuilder {
     next_id: u32,
     terms: Vec<CompiledTerm>,
+    interned_props: Vec<Arc<ResolvedProperties>>,
     root_id: Option<NodeId>,
     /// Schema variable map.
     pub variable_map: crate::expr::variables::VariableMap,
@@ -35,6 +52,7 @@ impl SchemaBuilder {
         Self {
             next_id: 0,
             terms: Vec::new(),
+            interned_props: Vec::new(),
             root_id: None,
             variable_map: crate::expr::variables::VariableMap::new(),
             unqualified_path_step_policy: Default::default(),
@@ -73,14 +91,25 @@ impl SchemaBuilder {
         id
     }
 
+    /// Interns resolved properties so identical property configurations share one `Arc`.
+    fn intern_props(&mut self, props: ResolvedProperties) -> DFDLResult<Arc<ResolvedProperties>> {
+        if let Some(existing) = self.interned_props.iter().find(|p| ***p == props) {
+            return Ok(Arc::clone(existing));
+        }
+        let arc = Arc::new(props);
+        try_push(&mut self.interned_props, Arc::clone(&arc))?;
+        Ok(arc)
+    }
+
     /// Adds a compiled term to the schema graph builder.
     pub fn add_term(&mut self, name: QName, kind: TermKind) -> DFDLResult<NodeId> {
         let id = self.alloc_id();
+        let properties = self.intern_props(ResolvedProperties::default())?;
         let term = CompiledTerm {
             id,
             name,
             kind,
-            properties: Default::default(),
+            properties,
         };
 
         if self.root_id.is_none() {
@@ -229,15 +258,15 @@ impl SchemaBuilder {
                 }
             }
         }
-        if properties.input_value_calc_prop.is_none() {
+        if let Some(crate::schema::ir::DfdlProp::Constant(ref c)) = properties.input_value_calc_prop {
+            let inner = strip_expr_braces(c);
+            if let Ok(ast) = crate::expr::parse_expr(inner) {
+                properties.input_value_calc_prop = Some(crate::schema::ir::DfdlProp::expression(c.clone(), ast));
+            }
+        } else if properties.input_value_calc_prop.is_none() {
             if let Some(ref ivc) = properties.input_value_calc {
                 if !ivc.is_empty() {
-                    let trimmed = ivc.trim();
-                    let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-                        trimmed[1..trimmed.len().saturating_sub(1)].trim()
-                    } else {
-                        trimmed
-                    };
+                    let inner = strip_expr_braces(ivc);
                     let ast = crate::expr::parse_expr(inner).map_err(|e| {
                         if e.kind == crate::error::DFDLErrorKind::SchemaDefinition {
                             e
@@ -252,15 +281,15 @@ impl SchemaBuilder {
                 }
             }
         }
-        if properties.output_value_calc_prop.is_none() {
+        if let Some(crate::schema::ir::DfdlProp::Constant(ref c)) = properties.output_value_calc_prop {
+            let inner = strip_expr_braces(c);
+            if let Ok(ast) = crate::expr::parse_expr(inner) {
+                properties.output_value_calc_prop = Some(crate::schema::ir::DfdlProp::expression(c.clone(), ast));
+            }
+        } else if properties.output_value_calc_prop.is_none() {
             if let Some(ref ovc) = properties.output_value_calc {
                 if !ovc.is_empty() {
-                    let trimmed = ovc.trim();
-                    let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-                        trimmed[1..trimmed.len().saturating_sub(1)].trim()
-                    } else {
-                        trimmed
-                    };
+                    let inner = strip_expr_braces(ovc);
                     let ast = crate::expr::parse_expr(inner).map_err(|e| {
                         if e.kind == crate::error::DFDLErrorKind::SchemaDefinition {
                             e
@@ -315,12 +344,76 @@ impl SchemaBuilder {
                 })
                 .collect();
         }
+        if properties.length_pattern_regex.is_none() {
+            if let Some(ref lp) = properties.length_pattern {
+                if !lp.is_empty() {
+                    if let Ok(re) = crate::pattern::DfdlRegex::new(lp) {
+                        properties.length_pattern_regex = Some(Arc::new(re));
+                    }
+                }
+            }
+        }
+        if properties.facets.compiled_pattern.is_none() {
+            if let Some(ref pat) = properties.facets.pattern {
+                if let Ok(re) = crate::pattern::DfdlRegex::new_xsd_pattern(pat) {
+                    properties.facets.compiled_pattern = Some(Arc::new(re));
+                }
+            }
+        }
+        for assert_item in &mut properties.asserts {
+            match assert_item.test_kind {
+                crate::schema::ir::TestKind::Pattern => {
+                    if assert_item.compiled_regex.is_none() {
+                        if let Ok(re) = crate::pattern::DfdlRegex::new(assert_item.test_expr.trim()) {
+                            assert_item.compiled_regex = Some(re);
+                        }
+                    }
+                }
+                crate::schema::ir::TestKind::Expression => {
+                    if assert_item.test_ast.is_none() && !assert_item.test_expr.trim().is_empty() {
+                        if let Ok(ast) = crate::expr::parse_expr(strip_expr_braces(&assert_item.test_expr)) {
+                            assert_item.test_ast = Some(ast);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ref disc) = properties.discriminator {
+            if !disc.trim().is_empty() {
+                match properties.discriminator_test_kind {
+                    crate::schema::ir::TestKind::Pattern => {
+                        if properties.discriminator_regex.is_none() {
+                            if let Ok(re) = crate::pattern::DfdlRegex::new(disc.trim()) {
+                                properties.discriminator_regex = Some(re);
+                            }
+                        }
+                    }
+                    crate::schema::ir::TestKind::Expression => {
+                        if properties.discriminator_ast.is_none() {
+                            if let Ok(ast) = crate::expr::parse_expr(strip_expr_braces(disc)) {
+                                properties.discriminator_ast = Some(ast);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if properties.choice_dispatch_key_ast.is_none() {
+            if let Some(ref key_expr) = properties.choice_dispatch_key {
+                if !key_expr.trim().is_empty() {
+                    if let Ok(ast) = crate::expr::parse_expr(strip_expr_braces(key_expr)) {
+                        properties.choice_dispatch_key_ast = Some(ast);
+                    }
+                }
+            }
+        }
         let id = self.alloc_id();
+        let interned = self.intern_props(properties)?;
         let term = CompiledTerm {
             id,
             name,
             kind,
-            properties,
+            properties: interned,
         };
 
         if self.root_id.is_none() {
@@ -337,7 +430,7 @@ impl SchemaBuilder {
         self.terms
             .iter()
             .find(|t| t.id == id)
-            .map(|t| &t.properties)
+            .map(|t| t.properties.as_ref())
     }
 
     /// Returns a reference to a compiled term by ID.
@@ -694,5 +787,111 @@ mod tests {
         let _s2_id = b_cycle.add_term(QName::local("s2"), TermKind::Sequence(CompiledSequence { members: alloc::vec![s1_id] })).unwrap();
         b_cycle.set_root(s1_id);
         assert!(b_cycle.build().is_err());
+
+        // Test Arc<ResolvedProperties> interning and compact CompiledTerm footprint
+        assert!(core::mem::size_of::<CompiledTerm>() <= 160);
+        let mut b_intern = SchemaBuilder::new();
+        let p1 = ResolvedProperties {
+            length: Some(4),
+            ..Default::default()
+        };
+        let p2 = ResolvedProperties {
+            length: Some(4),
+            ..Default::default()
+        };
+        let e1 = b_intern
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                p1,
+            )
+            .unwrap();
+        let e2 = b_intern
+            .add_term_with_props(
+                QName::local("b"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("b"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                p2,
+            )
+            .unwrap();
+        let seq = b_intern
+            .add_term(
+                QName::local("s"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![e1, e2],
+                }),
+            )
+            .unwrap();
+        b_intern.set_root(seq);
+        let built = b_intern.build().unwrap();
+        assert!(Arc::ptr_eq(
+            &built.get_term(e1).unwrap().properties,
+            &built.get_term(e2).unwrap().properties
+        ));
+
+        // Verify builder precompilation populates all remaining regex/AST/DfdlProp fields
+        let mut b_pre = SchemaBuilder::new();
+        let p_pre = ResolvedProperties {
+            separator: Some(",".into()),
+            length_expr: Some("{ 4 }".into()),
+            occurs_count_expr: Some("{ 2 }".into()),
+            input_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("{ 1 + 2 }".into())),
+            output_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("{ ../a }".into())),
+            discriminator: Some("{ fn:true() }".into()),
+            discriminator_test_kind: crate::schema::ir::TestKind::Expression,
+            choice_dispatch_key: Some("{ 'A' }".into()),
+            asserts: alloc::vec![crate::schema::ir::CompiledAssert {
+                test_expr: "[0-9]+".into(),
+                test_ast: None,
+                compiled_regex: None,
+                test_kind: crate::schema::ir::TestKind::Pattern,
+                failure_type: crate::schema::ir::FailureType::ProcessingError,
+                message: None,
+            }],
+            facets: crate::schema::ir::SimpleTypeFacets {
+                pattern: Some("[a-z]+".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ep = b_pre
+            .add_term_with_props(
+                QName::local("pre"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("pre"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                p_pre,
+            )
+            .unwrap();
+        b_pre.set_root(ep);
+        let built_pre = b_pre.build().unwrap();
+        let tp = &built_pre.get_term(ep).unwrap().properties;
+        assert!(tp.separator_prop.is_some());
+        assert!(tp.length_prop.is_some());
+        assert!(tp.occurs_count_prop.is_some());
+        assert!(tp.input_value_calc_prop.as_ref().is_some_and(|p| p.is_expression()));
+        assert!(tp.output_value_calc_prop.as_ref().is_some_and(|p| p.is_expression()));
+        assert!(tp.discriminator_ast.is_some());
+        assert!(tp.choice_dispatch_key_ast.is_some());
+        assert!(tp.asserts.first().is_some_and(|a| a.compiled_regex.is_some()));
+        assert!(tp.facets.compiled_pattern.is_some());
     }
 }

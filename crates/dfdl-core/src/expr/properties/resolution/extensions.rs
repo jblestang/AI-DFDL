@@ -32,6 +32,9 @@ pub(super) fn resolve_extensions(
         min_exclusive: store.get_property("minExclusive").map(String::from),
         max_exclusive: store.get_property("maxExclusive").map(String::from),
         pattern: store.get_property("pattern").map(String::from),
+        compiled_pattern: store
+            .get_property("pattern")
+            .and_then(|pat| crate::pattern::DfdlRegex::new_xsd_pattern(pat).ok().map(alloc::sync::Arc::new)),
         enumeration: store
             .bindings
             .iter()

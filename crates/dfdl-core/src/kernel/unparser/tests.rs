@@ -2058,3 +2058,279 @@ use crate::schema::ir::{LengthKind, Representation, ResolvedProperties, TermKind
         writer.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer.into_sink().as_slice()).unwrap(), "99");
     }
+
+    #[test]
+    fn test_unparse_forward_and_chained_ovc_suspensions() {
+        let mut b = crate::schema::builder::SchemaBuilder::new();
+        b.define_variable(
+            crate::types::QName::local("v_late"),
+            crate::infoset::DfdlSimpleType::Int,
+            None,
+        );
+
+        let hdr_a_props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: crate::schema::ir::LengthKind::Explicit,
+            length: Some(1),
+            output_value_calc: Some(String::from("{ ./../hdr_b + 1 }")),
+            ..Default::default()
+        };
+        let hdr_a_id = b
+            .add_term_with_props(
+                crate::types::QName::local("hdr_a"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("hdr_a"),
+                    type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                hdr_a_props,
+            )
+            .unwrap();
+
+        let hdr_b_props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: crate::schema::ir::LengthKind::Explicit,
+            length: Some(1),
+            output_value_calc: Some(String::from("{ $v_late * 2 }")),
+            ..Default::default()
+        };
+        let hdr_b_id = b
+            .add_term_with_props(
+                crate::types::QName::local("hdr_b"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("hdr_b"),
+                    type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                hdr_b_props,
+            )
+            .unwrap();
+
+        let tail_props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: crate::schema::ir::LengthKind::Explicit,
+            length: Some(1),
+            set_variables: alloc::vec![(crate::types::QName::local("v_late"), String::from("{ . }"))],
+            ..Default::default()
+        };
+        let tail_id = b
+            .add_term_with_props(
+                crate::types::QName::local("tail"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("tail"),
+                    type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                tail_props,
+            )
+            .unwrap();
+
+        let seq_id = b
+            .add_term(
+                crate::types::QName::local("seq"),
+                TermKind::Sequence(crate::schema::ir::CompiledSequence {
+                    members: alloc::vec![hdr_a_id, hdr_b_id, tail_id],
+                }),
+            )
+            .unwrap();
+        let root_id = b
+            .add_term(
+                crate::types::QName::local("root"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("root"),
+                    type_ir: crate::schema::ir::CompiledType::Complex(seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b.set_root(root_id);
+        let schema = b.build().unwrap();
+
+        let mut root_elem = crate::infoset::tree::InfosetElement::complex(crate::types::QName::local("root"));
+        root_elem
+            .try_add_child(crate::infoset::tree::InfosetNode::Element(
+                crate::infoset::tree::InfosetElement::simple(
+                    crate::types::QName::local("tail"),
+                    crate::infoset::state::ElementState::Value(DfdlValue::UnsignedByte(10)),
+                ),
+            ))
+            .unwrap();
+        let doc = crate::infoset::InfosetDocument::with_root(root_elem);
+
+        let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
+        unparser.unparse_document(&doc).unwrap();
+        writer.flush().unwrap();
+        assert_eq!(writer.into_sink().as_slice(), &[21, 20, 10]);
+    }
+
+    #[test]
+    fn test_unparse_circular_ovc_suspension_reports_deadlock() {
+        let mut b = crate::schema::builder::SchemaBuilder::new();
+        let a_props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: crate::schema::ir::LengthKind::Explicit,
+            length: Some(1),
+            output_value_calc: Some(String::from("{ ./../b + 1 }")),
+            ..Default::default()
+        };
+        let b_props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: crate::schema::ir::LengthKind::Explicit,
+            length: Some(1),
+            output_value_calc: Some(String::from("{ ./../a + 1 }")),
+            ..Default::default()
+        };
+        let a_id = b
+            .add_term_with_props(
+                crate::types::QName::local("a"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("a"),
+                    type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                a_props,
+            )
+            .unwrap();
+        let b_id = b
+            .add_term_with_props(
+                crate::types::QName::local("b"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("b"),
+                    type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                b_props,
+            )
+            .unwrap();
+        let seq_id = b
+            .add_term(
+                crate::types::QName::local("seq"),
+                TermKind::Sequence(crate::schema::ir::CompiledSequence {
+                    members: alloc::vec![a_id, b_id],
+                }),
+            )
+            .unwrap();
+        let root_id = b
+            .add_term(
+                crate::types::QName::local("root"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("root"),
+                    type_ir: crate::schema::ir::CompiledType::Complex(seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b.set_root(root_id);
+        let schema = b.build().unwrap();
+
+        let root_elem = crate::infoset::tree::InfosetElement::complex(crate::types::QName::local("root"));
+        let doc = crate::infoset::InfosetDocument::with_root(root_elem);
+        let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
+        let err = unparser.unparse_document(&doc).unwrap_err();
+        assert_eq!(err.kind, DFDLErrorKind::Unparse);
+    }
+
+    #[test]
+    fn test_measure_element_content_bits_with_cache_memoizes() {
+        let mut b = crate::schema::builder::SchemaBuilder::new();
+        let child_props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: crate::schema::ir::LengthKind::Explicit,
+            length: Some(2),
+            ..Default::default()
+        };
+        let child_id = b
+            .add_term_with_props(
+                crate::types::QName::local("c"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("c"),
+                    type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::UnsignedShort),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                child_props,
+            )
+            .unwrap();
+        let seq_id = b
+            .add_term(
+                crate::types::QName::local("s"),
+                TermKind::Sequence(crate::schema::ir::CompiledSequence {
+                    members: alloc::vec![child_id],
+                }),
+            )
+            .unwrap();
+        let root_id = b
+            .add_term(
+                crate::types::QName::local("root"),
+                TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("root"),
+                    type_ir: crate::schema::ir::CompiledType::Complex(seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b.set_root(root_id);
+        let schema = b.build().unwrap();
+
+        let mut root_elem = crate::infoset::tree::InfosetElement::complex(crate::types::QName::local("root"));
+        root_elem
+            .try_add_child(crate::infoset::tree::InfosetNode::Element(
+                crate::infoset::tree::InfosetElement::simple(
+                    crate::types::QName::local("c"),
+                    crate::infoset::state::ElementState::Value(DfdlValue::UnsignedShort(42)),
+                ),
+            ))
+            .unwrap();
+        let doc = crate::infoset::InfosetDocument::with_root(root_elem.clone());
+        let path = crate::types::InfosetPath::parse("/root");
+        let cache = core::cell::RefCell::new(crate::expr::eval::context::ContentLengthCache::new());
+        let b1 = crate::kernel::unparser::element::measure_element_content_bits_with_cache(
+            &schema,
+            Some(&doc),
+            &root_elem,
+            &path,
+            None,
+            Some(&cache),
+        )
+        .unwrap();
+        let b2 = crate::kernel::unparser::element::measure_element_content_bits_with_cache(
+            &schema,
+            Some(&doc),
+            &root_elem,
+            &path,
+            None,
+            Some(&cache),
+        )
+        .unwrap();
+        assert_eq!(b1, 16);
+        assert_eq!(b2, 16);
+        assert_eq!(cache.borrow().len(), 1);
+    }

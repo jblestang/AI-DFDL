@@ -34,7 +34,22 @@ pub use error::{MatchError, RegexError, RegexErrorKind, RegexWarning};
 
 use compiler::{compile_ast, validate_xsd_pattern, Program};
 use parser::parse;
-use vm::{vm_match_anchored, vm_search_from, VmSlots};
+use vm::{
+    vm_match_anchored, vm_match_anchored_with_scratch, vm_search_from,
+    vm_search_from_with_scratch, VmScratch, VmSlots,
+};
+
+/// Reusable VM scratch buffer context shared across pattern evaluations.
+#[derive(Debug, Clone, Default)]
+pub struct RegexScratch(VmScratch);
+
+impl RegexScratch {
+    /// Creates an empty [`RegexScratch`] reusable across any sequence of [`DfdlRegex`] evaluations.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(VmScratch::new())
+    }
+}
 
 /// Default maximum parenthesis and character-class nesting depth allowed during parsing.
 pub const DEFAULT_MAX_NESTING_DEPTH: usize = 64;
@@ -299,6 +314,51 @@ impl DfdlRegex {
         self.try_find_at(text, start).ok().flatten()
     }
 
+    /// Allocates reusable VM scratch buffers sized for this compiled pattern.
+    #[must_use]
+    pub fn create_scratch(&self) -> RegexScratch {
+        RegexScratch(VmScratch::for_program(&self.program))
+    }
+
+    /// Searches for the first match starting from `start` while reusing `scratch`.
+    ///
+    /// # Errors
+    /// Returns [`MatchError::StepLimitExceeded`] if VM execution exhausts `options.max_steps`.
+    pub fn try_find_with_scratch(
+        &self,
+        text: &str,
+        start: usize,
+        scratch: &mut RegexScratch,
+    ) -> Result<Option<Match>, MatchError> {
+        if start > text.len() {
+            return Ok(None);
+        }
+        let Some(slots) = vm_search_from_with_scratch(
+            &self.program,
+            text,
+            start,
+            self.options.max_steps,
+            &mut scratch.0,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(slots_to_match(&slots))
+    }
+
+    /// Convenience wrapper for [`Self::try_find_with_scratch`] returning `None` on step overflow.
+    #[must_use]
+    pub fn find_with_scratch(
+        &self,
+        text: &str,
+        start: usize,
+        scratch: &mut RegexScratch,
+    ) -> Option<Match> {
+        self.try_find_with_scratch(text, start, scratch)
+            .ok()
+            .flatten()
+    }
+
     /// Searches for the first match anywhere in `text`.
     ///
     /// # Errors
@@ -332,6 +392,95 @@ impl DfdlRegex {
     #[must_use]
     pub fn match_prefix_len(&self, text: &str) -> Option<usize> {
         self.try_match_prefix_len(text).ok().flatten()
+    }
+
+    /// Anchored prefix match at offset `0` reusing caller-supplied `scratch`.
+    ///
+    /// # Errors
+    /// Returns [`MatchError::StepLimitExceeded`] if VM execution exhausts `options.max_steps`.
+    pub fn try_match_prefix_len_with_scratch(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+    ) -> Result<Option<usize>, MatchError> {
+        let Some(slots) = vm_match_anchored_with_scratch(
+            &self.program,
+            text,
+            0,
+            None,
+            self.options.max_steps,
+            &mut scratch.0,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(slots_to_match(&slots).map(|m| m.end()))
+    }
+
+    /// Convenience wrapper for [`Self::try_match_prefix_len_with_scratch`] returning `None` on step overflow.
+    #[must_use]
+    pub fn match_prefix_len_with_scratch(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+    ) -> Option<usize> {
+        self.try_match_prefix_len_with_scratch(text, scratch)
+            .ok()
+            .flatten()
+    }
+
+    /// Anchored check at offset `0` reusing caller-supplied `scratch`.
+    ///
+    /// # Errors
+    /// Returns [`MatchError::StepLimitExceeded`] if VM execution exhausts `options.max_steps`.
+    pub fn try_is_match_at_start_with_scratch(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+    ) -> Result<bool, MatchError> {
+        Ok(self.try_match_prefix_len_with_scratch(text, scratch)?.is_some())
+    }
+
+    /// Convenience wrapper for [`Self::try_is_match_at_start_with_scratch`] returning `false` on step overflow.
+    #[must_use]
+    pub fn is_match_at_start_with_scratch(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+    ) -> bool {
+        self.try_is_match_at_start_with_scratch(text, scratch)
+            .unwrap_or(false)
+    }
+
+    /// Full-string match check reusing caller-supplied `scratch`.
+    ///
+    /// # Errors
+    /// Returns [`MatchError::StepLimitExceeded`] if VM execution exhausts `options.max_steps`.
+    pub fn try_is_full_match_with_scratch(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+    ) -> Result<bool, MatchError> {
+        Ok(vm_match_anchored_with_scratch(
+            &self.program,
+            text,
+            0,
+            Some(text.len()),
+            self.options.max_steps,
+            &mut scratch.0,
+        )?
+        .is_some())
+    }
+
+    /// Convenience wrapper for [`Self::try_is_full_match_with_scratch`] returning `false` on step overflow.
+    #[must_use]
+    pub fn is_full_match_with_scratch(
+        &self,
+        text: &str,
+        scratch: &mut RegexScratch,
+    ) -> bool {
+        self.try_is_full_match_with_scratch(text, scratch)
+            .unwrap_or(false)
     }
 
     /// Searches from `start` and returns full capture group spans if matched.
@@ -737,5 +886,77 @@ mod tests {
             DfdlRegex::new_xsd_pattern(r"[.A-Za-z0-9!#$%&'*+\-/=?\^_`{|}~]+").unwrap();
         assert!(dfdl708.is_full_match("john.doe"));
         assert!(!dfdl708.is_full_match("john:doe"));
+    }
+
+    #[test]
+    fn start_literal_prefilter_preserves_unicode_and_find_at_semantics() {
+        let re = DfdlRegex::new(r"é\d+").unwrap();
+        let hay = "zzz café12 thé345";
+        let m1 = re.find(hay).unwrap();
+        assert_eq!(hay.get(m1.start()..m1.end()), Some("é12"));
+        let m2 = re.find_at(hay, m1.end()).unwrap();
+        assert_eq!(hay.get(m2.start()..m2.end()), Some("é345"));
+        assert_eq!(re.find_at(hay, m2.end()), None);
+
+        let re_empty_ok = DfdlRegex::new(r"a*").unwrap();
+        let me = re_empty_ok.find("xyz").unwrap();
+        assert_eq!((me.start(), me.end()), (0, 0));
+    }
+
+    #[test]
+    fn ascii_bitmap_prefilter_and_scratch_reuse_cover_classes_alternations_and_unicode() {
+        let re_hex = DfdlRegex::new(r"[a-f]+").unwrap();
+        assert!(matches!(
+            re_hex.program.start_prefilter,
+            crate::compiler::StartPrefilter::AsciiBitmap(_)
+        ));
+        let mut scratch = re_hex.create_scratch();
+        assert_eq!(
+            re_hex
+                .find_with_scratch("0123dead45beef", 0, &mut scratch)
+                .map(|m| (m.start(), m.end())),
+            Some((4, 8))
+        );
+        assert_eq!(
+            re_hex
+                .find_with_scratch("0123dead45beef", 8, &mut scratch)
+                .map(|m| (m.start(), m.end())),
+            Some((10, 14))
+        );
+
+        let re_ci = DfdlRegex::new(r"(?i)abc").unwrap();
+        assert!(matches!(
+            re_ci.program.start_prefilter,
+            crate::compiler::StartPrefilter::AsciiBitmap(_)
+        ));
+        assert_eq!(re_ci.find("xxAbCyy").map(|m| (m.start(), m.end())), Some((2, 5)));
+
+        let re_alt = DfdlRegex::new(r"foo|bar").unwrap();
+        assert!(matches!(
+            re_alt.program.start_prefilter,
+            crate::compiler::StartPrefilter::AsciiBitmap(_)
+        ));
+        assert_eq!(re_alt.find("zzz bar").map(|m| (m.start(), m.end())), Some((4, 7)));
+
+        let re_digit = DfdlRegex::new(r"\d+").unwrap();
+        assert_eq!(re_digit.find("id=42").map(|m| (m.start(), m.end())), Some((3, 5)));
+
+        let re_unicode = DfdlRegex::new(r"\p{L}+").unwrap();
+        assert_eq!(re_unicode.find("123café4").map(|m| (m.start(), m.end())), Some((3, 8)));
+
+        // Single RegexScratch::new() reused across multiple distinct patterns with differing capture/counter counts
+        let mut shared = RegexScratch::new();
+        let re_cap = DfdlRegex::new(r"(a{2,3})(b)").unwrap();
+        let re_simple = DfdlRegex::new(r"[0-9]+").unwrap();
+        assert_eq!(
+            re_cap
+                .find_with_scratch("xxaab", 0, &mut shared)
+                .map(|m| (m.start(), m.end())),
+            Some((2, 5))
+        );
+        assert_eq!(re_simple.match_prefix_len_with_scratch("123abc", &mut shared), Some(3));
+        assert!(re_cap.is_match_at_start_with_scratch("aaab", &mut shared));
+        assert!(re_simple.is_full_match_with_scratch("9876", &mut shared));
+        assert!(!re_simple.is_full_match_with_scratch("98a", &mut shared));
     }
 }

@@ -26,6 +26,10 @@ impl Layer for StlBombOutLayer {
             || clean.eq_ignore_ascii_case("stlBombOutLayer")
     }
 
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
+    }
+
     fn parse_wrap(
         &self,
         _raw_bytes: &[u8],
@@ -131,6 +135,10 @@ impl Layer for StlOk1Layer {
         "stlOk1"
     }
 
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
+    }
+
     fn unparse_transform(
         &self,
         _buffer: &mut Vec<u8>,
@@ -147,6 +155,10 @@ pub struct StlOk2Layer;
 impl Layer for StlOk2Layer {
     fn name(&self) -> &'static str {
         "stlOk2"
+    }
+
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
     }
 
     fn parse_wrap(
@@ -188,6 +200,10 @@ impl Layer for StlOk3Layer {
         "stlOk3"
     }
 
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
+    }
+
     fn parse_wrap(
         &self,
         _raw_bytes: &[u8],
@@ -222,6 +238,10 @@ impl Layer for StlOk4Layer {
         "stlOk4"
     }
 
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
+    }
+
     fn parse_wrap(
         &self,
         _raw_bytes: &[u8],
@@ -254,6 +274,10 @@ pub struct AllTypesLayer;
 impl Layer for AllTypesLayer {
     fn name(&self) -> &'static str {
         "allTypesLayer"
+    }
+
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
     }
 
     fn parse_wrap(

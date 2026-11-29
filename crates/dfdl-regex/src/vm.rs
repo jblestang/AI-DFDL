@@ -7,11 +7,10 @@
 //! - Accurate Java 7 / ICU boundary anchors (`^`, `$`, `\A`, `\Z`, `\z`, `\G`, `\b`, `\B`)
 //! - Zero-width infinite-loop protection and configurable step budgets against ReDoS
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ast::{AnchorKind, LookaroundKind};
-use crate::compiler::{Instruction, Program};
+use crate::compiler::{Instruction, Program, StartPrefilter};
 use crate::error::MatchError;
 use crate::unicode::{
     chars_equal_case_insensitive, class_contains, is_line_terminator, is_unicode_word_char,
@@ -45,7 +44,8 @@ struct BacktrackFrame {
 }
 
 /// Reusable working buffers for iterative backtracking VM invocations.
-struct VmScratch {
+#[derive(Debug, Clone, Default)]
+pub(crate) struct VmScratch {
     slots: Vec<Option<usize>>,
     counters: Vec<u32>,
     guards: Vec<Option<usize>>,
@@ -55,23 +55,37 @@ struct VmScratch {
 }
 
 impl VmScratch {
-    /// Allocates empty scratch buffers sized for `program`.
-    fn for_program(program: &Program) -> Self {
-        let slot_len = program.capture_count.saturating_add(1).saturating_mul(2);
+    /// Creates an empty [`VmScratch`] with zero initial heap allocations.
+    pub(crate) const fn new() -> Self {
         Self {
-            slots: vec![None; slot_len],
-            counters: vec![0u32; program.counter_count],
-            guards: vec![None; program.guard_count],
+            slots: Vec::new(),
+            counters: Vec::new(),
+            guards: Vec::new(),
             undo_log: Vec::new(),
             atomic_stack: Vec::new(),
             backtrack_stack: Vec::new(),
         }
     }
 
-    /// Resets scratch registers in place without deallocating buffer capacity.
-    fn reset(&mut self, initial_slots: &[Option<usize>], program: &Program) {
+    /// Allocates empty scratch buffers sized for `program`.
+    pub(crate) fn for_program(program: &Program) -> Self {
+        let mut s = Self::new();
+        s.prepare_for(program, None);
+        s
+    }
+
+    /// Resets scratch registers for `program` in place without deallocating buffer capacity.
+    pub(crate) fn prepare_for(&mut self, program: &Program, initial_slots: Option<&[Option<usize>]>) {
+        let slot_len = program.capture_count.saturating_add(1).saturating_mul(2);
         self.slots.clear();
-        self.slots.extend_from_slice(initial_slots);
+        if let Some(init) = initial_slots {
+            self.slots.extend_from_slice(init);
+            if self.slots.len() < slot_len {
+                self.slots.resize(slot_len, None);
+            }
+        } else {
+            self.slots.resize(slot_len, None);
+        }
         self.counters.clear();
         self.counters.resize(program.counter_count, 0);
         self.guards.clear();
@@ -82,9 +96,54 @@ impl VmScratch {
     }
 }
 
+/// Searches `text` starting at UTF-8 offsets `start..=text.len()` until first match,
+/// reusing caller-supplied `scratch` buffers to avoid heap allocations across matches.
+///
+/// # Errors
+/// Returns [`MatchError::StepLimitExceeded`] if total steps exceed `max_steps`.
+pub(crate) fn vm_search_from_with_scratch(
+    program: &Program,
+    text: &str,
+    min_start: usize,
+    max_steps: usize,
+    scratch: &mut VmScratch,
+) -> Result<Option<VmSlots>, MatchError> {
+    let mut steps_remaining = max_steps;
+
+    let mut pos = min_start.min(text.len());
+    while pos <= text.len() {
+        let next_ch = text.get(pos..).and_then(|s| s.chars().next());
+        let prefix_ok = match &program.start_prefilter {
+            StartPrefilter::None => true,
+            prefilter => next_ch.is_some_and(|ch| prefilter.matches_char(ch)),
+        };
+        if prefix_ok && text.is_char_boundary(pos) {
+            if let Some(matched) = run_vm_at(
+                program,
+                text,
+                pos,
+                min_start,
+                None,
+                None,
+                scratch,
+                &mut steps_remaining,
+                max_steps,
+            )? {
+                return Ok(Some(matched));
+            }
+        }
+        let Some(ch) = next_ch else {
+            break;
+        };
+        pos = pos.saturating_add(ch.len_utf8());
+    }
+
+    Ok(None)
+}
+
 /// Searches `text` starting at UTF-8 offsets `start..=text.len()` until first match.
 ///
-/// Reuses scratch buffers across candidate start offsets to avoid per-character allocations.
+/// Reuses internal scratch buffers across candidate start offsets.
 ///
 /// # Errors
 /// Returns [`MatchError::StepLimitExceeded`] if total steps exceed `max_steps`.
@@ -94,34 +153,35 @@ pub fn vm_search_from(
     min_start: usize,
     max_steps: usize,
 ) -> Result<Option<VmSlots>, MatchError> {
-    let mut steps_remaining = max_steps;
-    let initial_slots = vec![None; program.capture_count.saturating_add(1).saturating_mul(2)];
     let mut scratch = VmScratch::for_program(program);
+    vm_search_from_with_scratch(program, text, min_start, max_steps, &mut scratch)
+}
 
-    let mut pos = min_start.min(text.len());
-    while pos <= text.len() {
-        if text.is_char_boundary(pos) {
-            if let Some(matched) = run_vm_at(
-                program,
-                text,
-                pos,
-                min_start,
-                None,
-                &initial_slots,
-                &mut scratch,
-                &mut steps_remaining,
-                max_steps,
-            )? {
-                return Ok(Some(matched));
-            }
-        }
-        let Some(ch) = text.get(pos..).and_then(|s| s.chars().next()) else {
-            break;
-        };
-        pos = pos.saturating_add(ch.len_utf8());
-    }
-
-    Ok(None)
+/// Matches `program` anchored strictly at byte offset `start` in `text`,
+/// reusing caller-supplied `scratch` buffers.
+///
+/// # Errors
+/// Returns [`MatchError::StepLimitExceeded`] if step budget `max_steps` is exhausted.
+pub(crate) fn vm_match_anchored_with_scratch(
+    program: &Program,
+    text: &str,
+    start: usize,
+    required_end: Option<usize>,
+    max_steps: usize,
+    scratch: &mut VmScratch,
+) -> Result<Option<VmSlots>, MatchError> {
+    let mut steps_remaining = max_steps;
+    run_vm_at(
+        program,
+        text,
+        start,
+        start,
+        required_end,
+        None,
+        scratch,
+        &mut steps_remaining,
+        max_steps,
+    )
 }
 
 /// Matches `program` anchored strictly at byte offset `start` in `text`.
@@ -138,20 +198,8 @@ pub fn vm_match_anchored(
     required_end: Option<usize>,
     max_steps: usize,
 ) -> Result<Option<VmSlots>, MatchError> {
-    let mut steps_remaining = max_steps;
-    let initial_slots = vec![None; program.capture_count.saturating_add(1).saturating_mul(2)];
     let mut scratch = VmScratch::for_program(program);
-    run_vm_at(
-        program,
-        text,
-        start,
-        start,
-        required_end,
-        &initial_slots,
-        &mut scratch,
-        &mut steps_remaining,
-        max_steps,
-    )
+    vm_match_anchored_with_scratch(program, text, start, required_end, max_steps, &mut scratch)
 }
 
 /// Core iterative backtracking VM loop executing `program` at `start_pos` using `scratch`.
@@ -162,12 +210,12 @@ fn run_vm_at(
     start_pos: usize,
     anchor_g_pos: usize,
     required_end: Option<usize>,
-    initial_slots: &[Option<usize>],
+    initial_slots: Option<&[Option<usize>]>,
     scratch: &mut VmScratch,
     steps_remaining: &mut usize,
     step_limit: usize,
 ) -> Result<Option<VmSlots>, MatchError> {
-    scratch.reset(initial_slots, program);
+    scratch.prepare_for(program, initial_slots);
     let slots = &mut scratch.slots;
     let counters = &mut scratch.counters;
     let guards = &mut scratch.guards;
@@ -542,7 +590,7 @@ fn eval_lookaround(
                 pos,
                 anchor_g_pos,
                 None,
-                slots,
+                Some(slots),
                 &mut sub_scratch,
                 steps_remaining,
                 step_limit,
@@ -561,7 +609,7 @@ fn eval_lookaround(
                 pos,
                 anchor_g_pos,
                 None,
-                slots,
+                Some(slots),
                 &mut sub_scratch,
                 steps_remaining,
                 step_limit,
@@ -578,7 +626,7 @@ fn eval_lookaround(
                     start_pos,
                     anchor_g_pos,
                     Some(pos),
-                    slots,
+                    Some(slots),
                     &mut sub_scratch,
                     steps_remaining,
                     step_limit,
@@ -599,7 +647,7 @@ fn eval_lookaround(
                     start_pos,
                     anchor_g_pos,
                     Some(pos),
-                    slots,
+                    Some(slots),
                     &mut sub_scratch,
                     steps_remaining,
                     step_limit,

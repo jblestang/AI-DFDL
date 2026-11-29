@@ -102,12 +102,19 @@ pub(crate) fn eval_fn_call(name: &QName, args: &[DfdlValue], ctx: &ExprContext) 
                 .get(1)
                 .map(|u| format!("{}", u))
                 .unwrap_or_else(|| String::from("bytes"));
+            let is_chars = units.eq_ignore_ascii_case("characters");
+            if is_chars {
+                if let DfdlValue::String(s) = val {
+                    return Ok(DfdlValue::Long(s.chars().count() as i64));
+                }
+            }
             let byte_len = match val {
                 DfdlValue::String(s) => s.len(),
                 DfdlValue::HexBinary(b) => b.len(),
-                DfdlValue::Int(_) | DfdlValue::Short(_) => 4,
-                DfdlValue::Long(_) | DfdlValue::Double(_) => 8,
-                DfdlValue::Byte(_) => 1,
+                DfdlValue::Byte(_) | DfdlValue::UnsignedByte(_) | DfdlValue::Boolean(_) => 1,
+                DfdlValue::Short(_) | DfdlValue::UnsignedShort(_) => 2,
+                DfdlValue::Int(_) | DfdlValue::UnsignedInt(_) | DfdlValue::Float(_) => 4,
+                DfdlValue::Long(_) | DfdlValue::UnsignedLong(_) | DfdlValue::Double(_) => 8,
                 _ => format!("{}", val).len(),
             };
             match units.to_lowercase().as_str() {

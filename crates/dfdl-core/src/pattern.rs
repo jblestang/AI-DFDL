@@ -7,7 +7,7 @@
 
 pub use dfdl_regex::{
     is_valid_dfdl_regex, Captures, CompileOptions, DfdlRegex, Match, MatchError, RegexError,
-    RegexErrorKind, RegexWarning,
+    RegexErrorKind, RegexScratch, RegexWarning,
 };
 
 #[cfg(test)]

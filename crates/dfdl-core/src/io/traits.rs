@@ -56,6 +56,12 @@ pub trait ByteSource {
         let _ = max_bytes;
         None
     }
+
+    /// Peeks up to `max_bytes` starting at an absolute `byte_offset`, if supported by the source.
+    fn peek_slice_at(&self, byte_offset: usize, max_bytes: usize) -> Option<&[u8]> {
+        let _ = (byte_offset, max_bytes);
+        None
+    }
 }
 
 /// Abstract trait for byte-oriented data sinks.

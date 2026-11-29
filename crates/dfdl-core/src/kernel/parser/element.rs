@@ -2378,9 +2378,16 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                 .rep_values_numeric
                                 .binary_search_by_key(&num, |(n, _)| *n)
                             {
-                                Ok(DfdlValue::String(
-                                    term.properties.facets.rep_values_numeric[idx].1.clone(),
-                                ))
+                                if let Some((_, enum_val)) =
+                                    term.properties.facets.rep_values_numeric.get(idx)
+                                {
+                                    Ok(DfdlValue::String(enum_val.clone()))
+                                } else {
+                                    Err(DFDLError::new_static(
+                                        DFDLErrorKind::Parse,
+                                        "Enumeration representation lookup out of bounds",
+                                    ))
+                                }
                             } else {
                                 let mut stack_buf = [0u8; 40];
                                 let wire_str = crate::util::format_i64_stack(num, &mut stack_buf);
@@ -2746,9 +2753,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             };
 
             let is_true = if let Some(ref re) = assert_item.compiled_regex {
-                re.is_match_at_start(&raw_text_peek)
+                re.is_match_at_start_with_scratch(&raw_text_peek, &mut self.regex_scratch)
             } else if let Ok(re) = crate::pattern::DfdlRegex::new(pat_trimmed) {
-                re.is_match_at_start(&raw_text_peek)
+                re.is_match_at_start_with_scratch(&raw_text_peek, &mut self.regex_scratch)
             } else {
                 false
             };
@@ -2788,7 +2795,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             } else {
                 None
             };
-            let needs_doc = ast_opt.map_or(false, |a| a.needs_full_current_path());
+            let needs_doc = ast_opt.is_some_and(|a| a.needs_full_current_path());
             let current_path = if needs_doc {
                 let mut path = builder.current_path();
                 if let Some(name) = elem_name {
@@ -2937,11 +2944,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                 .unwrap_or_default();
 
                         if let Some(ref re) = term.properties.discriminator_regex {
-                            re.is_match_at_start(&raw_text_peek)
-                                || (!text_to_match.is_empty() && re.is_match_at_start(&text_to_match))
+                            re.is_match_at_start_with_scratch(&raw_text_peek, &mut self.regex_scratch)
+                                || (!text_to_match.is_empty()
+                                    && re.is_match_at_start_with_scratch(&text_to_match, &mut self.regex_scratch))
                         } else if let Ok(re) = crate::pattern::DfdlRegex::new(disc_trimmed) {
-                            re.is_match_at_start(&raw_text_peek)
-                                || (!text_to_match.is_empty() && re.is_match_at_start(&text_to_match))
+                            re.is_match_at_start_with_scratch(&raw_text_peek, &mut self.regex_scratch)
+                                || (!text_to_match.is_empty()
+                                    && re.is_match_at_start_with_scratch(&text_to_match, &mut self.regex_scratch))
                         } else {
                             false
                         }
@@ -3214,8 +3223,17 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 } else {
                     crate::encoding::decode_text_bytes_with_offsets(&bytes, &props.encoding)
                 };
-                if let Ok(re) = crate::pattern::DfdlRegex::new(lp_str) {
-                    if let Some(m_end) = re.match_prefix_len(&text_peek) {
+                let fallback_re;
+                let compiled_re = if let Some(ref cached) = props.length_pattern_regex {
+                    Some(cached.as_ref())
+                } else if let Ok(re) = crate::pattern::DfdlRegex::new(lp_str) {
+                    fallback_re = re;
+                    Some(&fallback_re)
+                } else {
+                    None
+                };
+                if let Some(re) = compiled_re {
+                    if let Some(m_end) = re.match_prefix_len_with_scratch(&text_peek, &mut self.regex_scratch) {
                         let chars = text_peek.get(..m_end).map_or(0, |t| t.chars().count());
                         let result_len = match sub_byte_bits {
                             // Sub-byte text (e.g. 5-bit, 6-bit, 7-bit): length is in bits, characters, or rounded bytes.

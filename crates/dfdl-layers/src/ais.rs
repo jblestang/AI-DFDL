@@ -26,6 +26,10 @@ impl Layer for AisPayloadArmorLayer {
             || clean.eq_ignore_ascii_case("aisPayloadArmoring")
     }
 
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
+    }
+
     fn parse_wrap(
         &self,
         _raw_bytes: &[u8],

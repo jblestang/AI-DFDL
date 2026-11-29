@@ -145,10 +145,13 @@ impl ExprAst {
             Self::Literal(_) | Self::Variable(_) => true,
             Self::Path(path) => {
                 !path.is_absolute()
-                    && path.steps().len() == 1
-                    && path.steps()[0].index_predicate.is_none()
-                    && path.steps()[0].predicate_expr.is_none()
-                    && !path.steps()[0].is_parent()
+                    && matches!(
+                        path.steps(),
+                        [step]
+                            if step.index_predicate.is_none()
+                                && step.predicate_expr.is_none()
+                                && !step.is_parent()
+                    )
             }
             Self::IfThenElse {
                 cond,

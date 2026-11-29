@@ -12,7 +12,7 @@ pub mod optimizer;
 
 pub use compiler::{
     compile_encoder, compile_encoder_with_options, compile_record, compile_record_with_options,
-    JitDecoder, JitEncoder,
+    JitDecoder, JitEncoder, JitScalar,
 };
 pub use error::{JitError, JitResult};
 pub use layout::{JitBranchLayout, JitFieldMeta, JitRecordLayout};
@@ -556,6 +556,208 @@ mod tests {
             let e2 = encoder.encode(&rec2, &mut wire2).expect("encode cycle 2");
             assert_eq!(e2, 3);
             assert_eq!(wire2, wire1, "Bitfield cycle 2 wire mismatch for {:?}", opt_level);
+        }
+    }
+
+    #[test]
+    fn test_choice_bounds_and_unknown_tag_codes_and_br_table() {
+        // 5 dense branches (tags 0..=4) triggers Cranelift `br_table` dispatch and tests
+        // heterogeneous branch lengths (branch 0 = 2 bytes, branch 4 = 9 bytes).
+        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="ChoiceMsg">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="body">
+                    <xs:complexType>
+                        <xs:choice>
+                            <xs:element name="b0" dfdl:choiceBranchKey="0">
+                                <xs:complexType>
+                                    <xs:sequence>
+                                        <xs:element name="tag" type="xs:unsignedByte" dfdl:length="1"/>
+                                        <xs:element name="v0" type="xs:unsignedByte" dfdl:length="1"/>
+                                    </xs:sequence>
+                                </xs:complexType>
+                            </xs:element>
+                            <xs:element name="b1" dfdl:choiceBranchKey="1">
+                                <xs:complexType>
+                                    <xs:sequence>
+                                        <xs:element name="tag1" type="xs:unsignedByte" dfdl:length="1"/>
+                                        <xs:element name="v1" type="xs:unsignedShort" dfdl:length="2"/>
+                                    </xs:sequence>
+                                </xs:complexType>
+                            </xs:element>
+                            <xs:element name="b2" dfdl:choiceBranchKey="2">
+                                <xs:complexType>
+                                    <xs:sequence>
+                                        <xs:element name="tag2" type="xs:unsignedByte" dfdl:length="1"/>
+                                        <xs:element name="v2" type="xs:unsignedInt" dfdl:length="4"/>
+                                    </xs:sequence>
+                                </xs:complexType>
+                            </xs:element>
+                            <xs:element name="b3" dfdl:choiceBranchKey="3">
+                                <xs:complexType>
+                                    <xs:sequence>
+                                        <xs:element name="tag3" type="xs:unsignedByte" dfdl:length="1"/>
+                                        <xs:element name="v3" type="xs:unsignedInt" dfdl:length="4"/>
+                                    </xs:sequence>
+                                </xs:complexType>
+                            </xs:element>
+                            <xs:element name="b4" dfdl:choiceBranchKey="4">
+                                <xs:complexType>
+                                    <xs:sequence>
+                                        <xs:element name="tag4" type="xs:unsignedByte" dfdl:length="1"/>
+                                        <xs:element name="v4" type="xs:unsignedLong" dfdl:length="8"/>
+                                    </xs:sequence>
+                                </xs:complexType>
+                            </xs:element>
+                        </xs:choice>
+                    </xs:complexType>
+                </xs:element>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+
+        let compiler = SchemaCompiler::new();
+        let schema = compiler.compile_str(xsd).expect("schema compile");
+
+        for opt in [JitOptimizationLevel::Standard, JitOptimizationLevel::Aggressive] {
+            let dec = JitCompiler::compile_with_options(&schema, None, opt).expect("dec");
+            let enc = JitCompiler::compile_encoder_with_options(&schema, None, opt).expect("enc");
+
+            // Short buffer matching long branch (tag=4 requires 9 bytes, supply 3 bytes): must error, no OOB read.
+            let mut dst = vec![0u8; dec.record_size()];
+            assert!(matches!(
+                dec.decode(&[4, 0x11, 0x22], &mut dst),
+                Err(JitError::BufferTooShort { .. })
+            ));
+
+            // Unknown tags (5, 255) return exact tag code without colliding with 0/-1/-2.
+            assert_eq!(dec.decode(&[5, 0x00], &mut dst), Err(JitError::UnknownBranch { tag: 5 }));
+            assert_eq!(dec.decode(&[0xFF, 0x00], &mut dst), Err(JitError::UnknownBranch { tag: 255 }));
+
+            // Valid long branch roundtrip through br_table dispatch
+            let wire_b4 = [4u8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
+            assert_eq!(dec.decode(&wire_b4, &mut dst).expect("decode b4"), 9);
+            assert_eq!(dec.get_value::<u64>(&dst, "v4"), Some(0x0102_0304_0506_0708));
+
+            // Unaligned destination slice offset test (&mut buf[1..])
+            let mut raw = vec![0xAAu8; dec.record_size() + 3];
+            let unaligned_dst = &mut raw[1..1 + dec.record_size()];
+            assert_eq!(dec.decode(&wire_b4, unaligned_dst).expect("unaligned decode"), 9);
+            assert_eq!(dec.get_value::<u64>(unaligned_dst, "v4"), Some(0x0102_0304_0506_0708));
+            assert!(enc.set_value::<u64>(unaligned_dst, "v4", 0x1122_3344_5566_7788));
+            let mut out_wire = vec![0u8; 9];
+            assert_eq!(enc.encode(unaligned_dst, &mut out_wire).expect("encode b4"), 9);
+            assert_eq!(out_wire, [4, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+        }
+
+        // Also verify 2-branch non-zero tags (linear dispatch) do not collide with tag 0/1/2 on error
+        let xsd_nonzero = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="TagCheck">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:choice>
+                    <xs:element name="a" type="xs:unsignedShort" dfdl:length="2" dfdl:choiceBranchKey="10"/>
+                    <xs:element name="b" type="xs:unsignedShort" dfdl:length="2" dfdl:choiceBranchKey="20"/>
+                </xs:choice>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_nz = compiler.compile_str(xsd_nonzero).expect("schema nz");
+        let dec_nz = JitCompiler::compile(&schema_nz, None).expect("dec nz");
+        let enc_nz = JitCompiler::compile_encoder(&schema_nz, None).expect("enc nz");
+        let mut dst_nz = vec![0u8; dec_nz.record_size()];
+        for bad_tag in [0u8, 1u8, 2u8] {
+            assert_eq!(
+                dec_nz.decode(&[bad_tag, 0], &mut dst_nz),
+                Err(JitError::UnknownBranch { tag: u64::from(bad_tag) })
+            );
+        }
+        // Bad discriminant in encoder (e.g., 99) also reports exact UnknownBranch without colliding
+        dst_nz[..4].copy_from_slice(&99u32.to_ne_bytes());
+        let mut wire_nz = vec![0u8; 2];
+        assert_eq!(
+            enc_nz.encode(&dst_nz, &mut wire_nz),
+            Err(JitError::UnknownBranch { tag: 99 })
+        );
+    }
+
+    #[test]
+    fn test_jit_rejects_unsupported_dfdl_properties_fail_closed() {
+        let compiler = SchemaCompiler::new();
+        let rejected_schemas = [
+            // Assert statement on sequence member
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="R"><xs:complexType><xs:sequence>
+        <xs:element name="x" type="xs:unsignedInt" dfdl:length="4">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:assert>{ . gt 0 }</dfdl:assert></xs:appinfo></xs:annotation>
+        </xs:element>
+    </xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#,
+            // Discriminator on element
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="R"><xs:complexType><xs:sequence>
+        <xs:element name="x" type="xs:unsignedInt" dfdl:length="4">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:discriminator testKind="expression">{ . gt 0 }</dfdl:discriminator></xs:appinfo></xs:annotation>
+        </xs:element>
+    </xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#,
+            // Sequence separator
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="R"><xs:complexType><xs:sequence dfdl:separator=",">
+        <xs:element name="x" type="xs:unsignedInt" dfdl:length="4"/>
+    </xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#,
+            // Non-choice-branch initiator framing
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="R"><xs:complexType><xs:sequence>
+        <xs:element name="x" type="xs:unsignedInt" dfdl:length="4" dfdl:initiator="H"/>
+    </xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#,
+            // Delimited lengthKind
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="R"><xs:complexType><xs:sequence>
+        <xs:element name="s" type="xs:string" dfdl:lengthKind="delimited"/>
+    </xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#,
+            // Multi-byte UTF-16 string encoding
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" lengthUnits="bytes" encoding="UTF-16BE" lengthKind="explicit"/>
+    <xs:element name="R"><xs:complexType><xs:sequence>
+        <xs:element name="s" type="xs:string" dfdl:length="4"/>
+    </xs:sequence></xs:complexType></xs:element>
+</xs:schema>"#,
+        ];
+
+        for (idx, xsd) in rejected_schemas.iter().enumerate() {
+            let schema = compiler.compile_str(xsd).expect("schema should compile");
+            let dec_res = JitCompiler::compile(&schema, None);
+            assert!(
+                matches!(dec_res, Err(JitError::UnsupportedSchema(_))),
+                "schema #{idx} unexpectedly accepted by JIT: {:?}",
+                dec_res.err()
+            );
         }
     }
 }

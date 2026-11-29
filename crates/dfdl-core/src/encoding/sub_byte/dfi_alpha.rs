@@ -96,8 +96,7 @@ impl Encoding for DfiAlphaEncoding {
     #[inline]
     fn strict_sub_byte_code(&self, ch: char) -> Option<u64> {
         let up = ch.to_ascii_uppercase();
-        ('A'..='Z')
-            .contains(&up)
+        up.is_ascii_uppercase()
             .then(|| (up as u64).saturating_sub('A' as u64))
     }
 

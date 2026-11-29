@@ -54,7 +54,7 @@ impl SchemaCompiler {
                 "Schema Definition Error: inputValueCalc/outputValueCalc is not allowed in dfdl:format",
             ));
         }
-        for (_, fmt) in &schema.defined_formats {
+        for (idx, (_, fmt)) in schema.defined_formats.iter().enumerate() {
             if fmt.get_property("inputValueCalc").is_some()
                 || fmt.get_property("outputValueCalc").is_some()
             {
@@ -63,6 +63,9 @@ impl SchemaCompiler {
                     "Schema Definition Error: inputValueCalc/outputValueCalc is not allowed in dfdl:format",
                 ));
             }
+            let mut probe = fmt.clone();
+            let mut visited = alloc::vec![idx];
+            self.resolve_ref_formats_bounded(&mut probe, &schema.defined_formats, &mut visited)?;
         }
         schema.global_format.validate_property_entities()?;
 

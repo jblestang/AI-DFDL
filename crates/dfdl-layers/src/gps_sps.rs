@@ -23,6 +23,10 @@ impl Layer for GpsSpsParityLayer {
             || clean.eq_ignore_ascii_case("parityLayer")
     }
 
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
+    }
+
     fn parse_wrap(
         &self,
         _raw_bytes: &[u8],
@@ -56,6 +60,10 @@ impl Layer for GpsSpsParityHowLayer {
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("paritylayerhow")
             || clean.eq_ignore_ascii_case("parityLayerHOW")
+    }
+
+    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
+        Some(0)
     }
 
     fn parse_wrap(

@@ -115,6 +115,7 @@ impl PropertyStore {
             length_prop: l.length_prop,
             length_units: l.length_units,
             length_pattern: l.length_pattern,
+            length_pattern_regex: l.length_pattern_regex,
             prefix_length_type: l.prefix_length_type,
             prefix_includes_prefix_length: l.prefix_includes_prefix_length,
             // §13.1 Properties Common to All Simple Types

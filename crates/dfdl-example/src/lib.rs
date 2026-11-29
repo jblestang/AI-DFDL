@@ -682,9 +682,10 @@ impl AdexpMessageView {
     /// Returns a map of occurrence counts for all tags present in this message.
     #[must_use]
     pub fn tag_occurrence_counts(&self) -> std::collections::HashMap<String, usize> {
-        let mut counts = std::collections::HashMap::new();
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (tag, _) in &self.fields {
-            *counts.entry(tag.to_ascii_uppercase()).or_insert(0) += 1;
+            let entry = counts.entry(tag.to_ascii_uppercase()).or_insert(0);
+            *entry = (*entry).saturating_add(1);
         }
         counts
     }
@@ -884,23 +885,23 @@ impl AdexpMessageView {
 
         let tokens: Vec<&str> = val.split_whitespace().collect();
         let mut i = 0;
-        while i < tokens.len() {
-            let tok = tokens[i];
+        while let Some(&tok) = tokens.get(i) {
             if let Some(subtag) = tok.strip_prefix('-') {
-                if i + 1 < tokens.len() && !tokens[i + 1].starts_with('-') {
-                    let subval = tokens[i + 1];
-                    match subtag {
-                        "PTID" => ptid = Some(subval.to_string()),
-                        "FL" => fl = Some(subval.to_string()),
-                        "ETO" => eto = Some(subval.to_string()),
-                        "TO" => to = Some(subval.to_string()),
-                        _ => {}
+                if let Some(&subval) = tokens.get(i.saturating_add(1)) {
+                    if !subval.starts_with('-') {
+                        match subtag {
+                            "PTID" => ptid = Some(subval.to_string()),
+                            "FL" => fl = Some(subval.to_string()),
+                            "ETO" => eto = Some(subval.to_string()),
+                            "TO" => to = Some(subval.to_string()),
+                            _ => {}
+                        }
+                        i = i.saturating_add(2);
+                        continue;
                     }
-                    i += 2;
-                    continue;
                 }
             }
-            i += 1;
+            i = i.saturating_add(1);
         }
 
         let ptid = ptid.ok_or_else(|| AdexpStructureError::MissingSubfield {
