@@ -130,6 +130,9 @@ impl ExprAst {
                     || name.local_name == "empty"
                     || name.local_name == "valueLength"
                     || name.local_name == "contentLength"
+                    || name.local_name == "namespace-uri"
+                    || name.local_name == "local-name"
+                    || name.local_name == "nilled"
                 {
                     return true;
                 }
@@ -151,6 +154,7 @@ impl ExprAst {
                             if step.index_predicate.is_none()
                                 && step.predicate_expr.is_none()
                                 && !step.is_parent()
+                                && !step.is_self()
                     )
             }
             Self::IfThenElse {
@@ -173,6 +177,9 @@ impl ExprAst {
                     || name.local_name == "empty"
                     || name.local_name == "valueLength"
                     || name.local_name == "contentLength"
+                    || name.local_name == "namespace-uri"
+                    || name.local_name == "local-name"
+                    || name.local_name == "nilled"
                 {
                     return false;
                 }
@@ -239,8 +246,8 @@ mod tests {
     #[test]
     fn test_is_pure_local_or_self() {
         let self_node = ExprAst::Path(InfosetPath::parse("."));
-        assert!(self_node.is_pure_local_or_self());
-        assert!(!self_node.needs_full_current_path());
+        assert!(!self_node.is_pure_local_or_self());
+        assert!(self_node.needs_full_current_path());
 
         let sibling = ExprAst::Path(InfosetPath::parse("fieldA"));
         assert!(sibling.is_pure_local_or_self());

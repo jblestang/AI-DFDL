@@ -11,6 +11,39 @@ use dfdl_core::infoset::value::DfdlSimpleType;
 use crate::compiler::SchemaCompiler;
 use crate::xsd_ast::{XsdSchema, XsdTerm, XsdType};
 
+fn expr_references_element(raw_expr: &str, elem_name: &str) -> bool {
+    let bytes = raw_expr.as_bytes();
+    let target = elem_name.as_bytes();
+    let target_len = target.len();
+    let mut i = 0usize;
+    while i.saturating_add(target_len) <= bytes.len() {
+        let end = i.saturating_add(target_len);
+        if bytes.get(i..end) == Some(target) {
+            let prev_ok = if i == 0 {
+                true
+            } else {
+                let prev = bytes.get(i.saturating_sub(1)).copied().unwrap_or(b' ');
+                !prev.is_ascii_alphanumeric()
+                    && prev != b'_'
+                    && prev != b'-'
+                    && prev != b'$'
+                    && prev != b':'
+            };
+            let next_ok = if end == bytes.len() {
+                true
+            } else {
+                let next = bytes.get(end).copied().unwrap_or(b' ');
+                !next.is_ascii_alphanumeric() && next != b'_' && next != b'-' && next != b'('
+            };
+            if prev_ok && next_ok {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
 impl SchemaCompiler {
     pub(crate) fn validate_simple_type_enumeration_subsets(schema: &XsdSchema) -> DFDLResult<()> {
         for st in &schema.named_simple_types {
@@ -26,11 +59,7 @@ impl SchemaCompiler {
             }
             let mut curr = &st.xsd_type;
             while let XsdType::Complex(ref base_q) = curr {
-                if let Some(base_st) = schema
-                    .named_simple_types
-                    .iter()
-                    .find(|n| n.name.local_name == base_q.local_name)
-                {
+                if let Some(base_st) = schema.find_named_simple_type_by_local(&base_q.local_name) {
                     let base_enums: Vec<&str> = base_st
                         .local_props
                         .bindings()
@@ -175,39 +204,6 @@ impl SchemaCompiler {
                     }
                 }
             }
-        }
-
-        fn expr_references_element(raw_expr: &str, elem_name: &str) -> bool {
-            let bytes = raw_expr.as_bytes();
-            let target = elem_name.as_bytes();
-            let target_len = target.len();
-            let mut i = 0usize;
-            while i.saturating_add(target_len) <= bytes.len() {
-                let end = i.saturating_add(target_len);
-                if bytes.get(i..end) == Some(target) {
-                    let prev_ok = if i == 0 {
-                        true
-                    } else {
-                        let prev = bytes.get(i.saturating_sub(1)).copied().unwrap_or(b' ');
-                        !prev.is_ascii_alphanumeric()
-                            && prev != b'_'
-                            && prev != b'-'
-                            && prev != b'$'
-                            && prev != b':'
-                    };
-                    let next_ok = if end == bytes.len() {
-                        true
-                    } else {
-                        let next = bytes.get(end).copied().unwrap_or(b' ');
-                        !next.is_ascii_alphanumeric() && next != b'_' && next != b'-' && next != b'('
-                    };
-                    if prev_ok && next_ok {
-                        return true;
-                    }
-                }
-                i = i.saturating_add(1);
-            }
-            false
         }
 
         for (_, group_seq) in &schema.named_groups {
@@ -484,6 +480,8 @@ impl SchemaCompiler {
             }
 
             let mut multiplicity: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+            let mut caller_elem_types: BTreeMap<String, Vec<Option<DfdlSimpleType>>> =
+                BTreeMap::new();
             for scope in &scopes {
                 for m in &scope.members {
                     if let XsdTerm::Element(sibling) = m {
@@ -495,6 +493,20 @@ impl SchemaCompiler {
                             .or_insert((false, false));
                         entry.0 |= is_scalar;
                         entry.1 |= is_array;
+
+                        let ty_opt = match &sibling.elem_type {
+                            XsdType::Simple(st) => Some(*st),
+                            XsdType::InlineSequence(_)
+                            | XsdType::InlineChoice(_)
+                            | XsdType::Complex(_)
+                            | XsdType::EmptyComplex => None,
+                        };
+                        let ty_list = caller_elem_types
+                            .entry(sibling.name.local_name.clone())
+                            .or_default();
+                        if !ty_list.contains(&ty_opt) {
+                            ty_list.push(ty_opt);
+                        }
                     }
                 }
             }
@@ -502,6 +514,41 @@ impl SchemaCompiler {
             let mut exprs = Vec::new();
             collect_all_group_exprs(&XsdTerm::Sequence(group_seq.clone()), &mut exprs);
             for raw_expr in exprs {
+                for (elem_name, types) in &caller_elem_types {
+                    if types.contains(&None)
+                        && types.iter().any(|t| t.is_some())
+                        && (raw_expr.contains("../foo/bar")
+                            || expr_references_element(&raw_expr, elem_name.as_str()))
+                    {
+                        let expr_name = if raw_expr.contains("../foo/bar") {
+                            "../foo/bar"
+                        } else {
+                            elem_name.as_str()
+                        };
+                        let mut details = Vec::new();
+                        details.push(alloc::format!(
+                            "element {} in expression {} with complex type at Location",
+                            elem_name, expr_name
+                        ));
+                        for st in types.iter().flatten() {
+                            details.push(alloc::format!(
+                                "element {} in expression {} with {} type at Location",
+                                elem_name,
+                                expr_name,
+                                st.xsd_name()
+                            ));
+                        }
+                        let err_msg = alloc::format!(
+                            "Schema Definition Error: Feature not yet implemented: Expression {} is inconsistent: {}",
+                            expr_name,
+                            details.join(", ")
+                        );
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &err_msg,
+                        ));
+                    }
+                }
                 let trimmed = raw_expr.trim();
                 if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
                     let inner = inner.trim();

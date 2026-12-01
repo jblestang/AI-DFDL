@@ -21,7 +21,7 @@ impl Encoding for AsciiEncoding {
     fn decode_text_bytes(&self, bytes: &[u8]) -> DFDLResult<String> {
         let mut out = String::with_capacity(bytes.len());
         for &b in bytes {
-            let ch = if b <= 127 { b as char } else { '?' };
+            let ch = if b <= 127 { b as char } else { '\u{FFFD}' };
             out.push(ch);
         }
         Ok(out)

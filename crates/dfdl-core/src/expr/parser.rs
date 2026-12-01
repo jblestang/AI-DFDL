@@ -38,6 +38,12 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
     }
 
     let mut pairs = DfdlPestParser::parse(Rule::expression, trimmed).map_err(|e| {
+        if trimmed.contains("/text()") || trimmed == "text()" {
+            return DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Use of text() is unsupported",
+            );
+        }
         let msg = alloc::format!("Pest parse error: {}", e);
         DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
     })?;
@@ -270,8 +276,18 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
             }
         }
         Rule::float_literal => {
-            let val = f64::from_str(child.as_str()).unwrap_or(0.0);
-            Ok(ExprAst::Literal(DfdlValue::Double(val)))
+            let s = child.as_str();
+            // Preserve exact digits for decimal literals without exponents exceeding f64 precision.
+            if !s.contains(['e', 'E'])
+                && s.chars().filter(char::is_ascii_digit).count() > 15
+            {
+                Ok(ExprAst::Literal(DfdlValue::Decimal(
+                    alloc::string::ToString::to_string(s),
+                )))
+            } else {
+                let val = f64::from_str(s).unwrap_or(0.0);
+                Ok(ExprAst::Literal(DfdlValue::Double(val)))
+            }
         }
         Rule::bool_literal => {
             let val = child.as_str() == "true";
@@ -899,6 +915,15 @@ mod tests {
 
         let ast_path_rel = parse_expr("../sibling").unwrap();
         assert!(matches!(ast_path_rel, ExprAst::Path(_)));
+
+        // 13. High-precision decimal literal without exponent preserves Decimal precision
+        let ast_dec = parse_expr("1098491072963113850.743607693961454047").unwrap();
+        assert_eq!(
+            ast_dec,
+            ExprAst::Literal(DfdlValue::Decimal(String::from(
+                "1098491072963113850.743607693961454047"
+            )))
+        );
     }
 }
 

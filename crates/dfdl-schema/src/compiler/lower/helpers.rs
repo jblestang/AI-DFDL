@@ -156,7 +156,12 @@ pub(crate) fn parse_default_value(
         return None;
     }
 
-    let fallback_val = DfdlValue::String(String::from(trimmed));
+    let unescaped = if let Some(rest) = trimmed.strip_prefix("{{") {
+        alloc::format!("{{{rest}")
+    } else {
+        String::from(trimmed)
+    };
+    let fallback_val = DfdlValue::String(unescaped);
     coerce_dfdl_value(&fallback_val, simple_type)
 }
 

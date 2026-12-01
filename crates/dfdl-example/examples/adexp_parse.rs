@@ -93,7 +93,11 @@ fn main() -> Result<(), ExampleError> {
 -ADES LMML"#;
     println!("Message with invalid duplicate -ARCID tag:\n{}", duplicate_arcid_msg);
     match parse_and_validate_adexp_message(&schema, duplicate_arcid_msg.as_bytes()) {
-        Ok(_) => panic!("Expected unexpected multiple occurrence error, but message passed!"),
+        Ok(_) => {
+            return Err(ExampleError::Message(String::from(
+                "Expected unexpected multiple occurrence error, but message passed!",
+            )));
+        }
         Err(e) => println!("  Caught expected occurrence violation: {}\n", e),
     }
 

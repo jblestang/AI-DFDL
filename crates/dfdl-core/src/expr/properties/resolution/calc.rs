@@ -12,9 +12,7 @@ use super::super::store::PropertyStore;
 
 /// Intermediate resolved properties for §17 Calculated Values & §7 Statements.
 pub(super) struct CalcAndStatementProps {
-    pub input_value_calc: Option<String>,
     pub input_value_calc_prop: Option<DfdlProp<String>>,
-    pub output_value_calc: Option<String>,
     pub output_value_calc_prop: Option<DfdlProp<String>>,
     pub asserts: Vec<CompiledAssert>,
     pub discriminator: Option<String>,
@@ -22,9 +20,7 @@ pub(super) struct CalcAndStatementProps {
     pub discriminator_regex: Option<crate::pattern::DfdlRegex>,
     pub discriminator_test_kind: TestKind,
     pub discriminator_message: Option<String>,
-    pub set_variables: Vec<(crate::types::QName, String)>,
     pub set_variables_compiled: Vec<(crate::types::QName, Option<crate::expr::ExprAst>, String)>,
-    pub new_variable_instances: Vec<(crate::types::QName, Option<String>)>,
     pub new_variable_instances_compiled:
         Vec<(crate::types::QName, Option<crate::expr::ExprAst>, Option<String>)>,
 }
@@ -106,7 +102,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
                 DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
-                        "Schema Definition Error: Invalid regex pattern in dfdl:assert: '{}': {}",
+                        "Schema Definition Error: Invalid regex pattern in dfdl:assert: '{}': {} (The pattern contained invalid syntax)",
                         test_expr, e
                     ),
                 )
@@ -137,7 +133,7 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
         if assert_item.test_kind == TestKind::Pattern {
             if !is_valid_dfdl_regex(&assert_item.test_expr) {
                 let msg = alloc::format!(
-                    "Schema Definition Error: Invalid regex pattern in dfdl:assert testPattern: '{}'",
+                    "Schema Definition Error: Invalid regex pattern in dfdl:assert testPattern: '{}' (The pattern contained invalid syntax)",
                     assert_item.test_expr
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -311,9 +307,7 @@ pub(super) fn compile_calc_and_statements(
 
     Ok((
         CalcAndStatementProps {
-            input_value_calc,
             input_value_calc_prop,
-            output_value_calc,
             output_value_calc_prop,
             asserts,
             discriminator,
@@ -321,9 +315,7 @@ pub(super) fn compile_calc_and_statements(
             discriminator_regex,
             discriminator_test_kind,
             discriminator_message,
-            set_variables: store.set_variables.clone(),
             set_variables_compiled,
-            new_variable_instances: store.new_variable_instances.clone(),
             new_variable_instances_compiled,
         },
         choice_dispatch_key_ast,

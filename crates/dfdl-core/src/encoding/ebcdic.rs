@@ -58,7 +58,7 @@ impl Encoding for EbcdicEncoding {
     fn decode_text_bytes(&self, bytes: &[u8]) -> DFDLResult<String> {
         let mut out = String::with_capacity(bytes.len());
         for &b in bytes {
-            let ch = EBCDIC_IBM037_TABLE.get(b as usize).copied().unwrap_or('?');
+            let ch = EBCDIC_IBM037_TABLE.get(b as usize).copied().unwrap_or('\u{FFFD}');
             out.push(ch);
         }
         Ok(out)

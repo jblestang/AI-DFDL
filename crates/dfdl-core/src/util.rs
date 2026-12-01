@@ -126,7 +126,7 @@ pub fn decode_packed_decimal_with_signs(
     if bytes.is_empty() {
         return Err(DFDLError::new(
             DFDLErrorKind::Parse,
-            "Cannot decode empty packed decimal bytes",
+            "Parse Error: Length in bits 0 out of range (Cannot decode empty packed decimal bytes)",
         ));
     }
 
@@ -307,7 +307,7 @@ pub fn decode_ibm4690_packed(bytes: &[u8]) -> DFDLResult<i64> {
     if bytes.is_empty() {
         return Err(DFDLError::new(
             DFDLErrorKind::Parse,
-            "Insufficient binary data for IBM 4690 packed decimal",
+            "Parse Error: Length in bits 0 out of range (Insufficient binary data for IBM 4690 packed decimal)",
         ));
     }
 
@@ -410,6 +410,10 @@ pub fn remap_raw_chars_to_pua(text: &str) -> alloc::string::String {
         if (u <= 0x1F && u != 0x09 && u != 0x0A && u != 0x0D) || (0x80..=0x9F).contains(&u) {
             let mapped = core::char::from_u32(u.saturating_add(0xE000)).unwrap_or(c);
             out.push(mapped);
+        } else if u == 0xFFFE {
+            out.push('\u{F0FE}');
+        } else if u == 0xFFFF {
+            out.push('\u{F0FF}');
         } else {
             out.push(c);
         }
@@ -428,6 +432,10 @@ pub fn remap_pua_to_raw_chars(text: &str) -> alloc::string::String {
             out.push(mapped);
         } else if u == 0xE07F {
             out.push('\x7F');
+        } else if u == 0xF0FE {
+            out.push('\u{FFFE}');
+        } else if u == 0xF0FF {
+            out.push('\u{FFFF}');
         } else {
             out.push(c);
         }
@@ -464,21 +472,51 @@ pub fn remap_pua_to_raw_chars(text: &str) -> alloc::string::String {
 /// ```
 #[inline]
 pub fn order_integer_bytes(val: u64, bits: usize, byte_order: crate::io::ByteOrder) -> u64 {
-    if byte_order == crate::io::ByteOrder::BigEndian || bits <= 8 {
+    if byte_order == crate::io::ByteOrder::BigEndian || bits <= 8 || bits > 64 {
         return val;
     }
-    let num_bytes = bits / 8;
-    if num_bytes <= 1 {
+    let full_bytes = bits / 8;
+    let rem = bits % 8;
+    let swap_bytes = |v: u64, n_bytes: usize| -> u64 {
+        let mut result = 0u64;
+        for i in 0..n_bytes {
+            let shift = (n_bytes.saturating_sub(1).saturating_sub(i)).saturating_mul(8);
+            let byte = (v >> shift) & 0xFF;
+            let dest_shift = i.saturating_mul(8);
+            result |= byte << dest_shift;
+        }
+        result
+    };
+    if rem == 0 {
+        return swap_bytes(val, full_bytes);
+    }
+    let mask = 1u64.checked_shl(rem as u32).unwrap_or(0).saturating_sub(1);
+    let partial = val & mask;
+    let full_val = val >> rem;
+    let reversed_full = swap_bytes(full_val, full_bytes);
+    (partial << full_bytes.saturating_mul(8)) | reversed_full
+}
+
+/// Reorders integer bytes during unparsing from host value order to DFDL wire order
+/// (exact inverse of [`order_integer_bytes`]).
+#[inline]
+pub fn order_integer_bytes_unparse(val: u64, bits: usize, byte_order: crate::io::ByteOrder) -> u64 {
+    if byte_order == crate::io::ByteOrder::BigEndian || bits <= 8 || bits > 64 {
         return val;
     }
-    let mut result = 0u64;
-    for i in 0..num_bytes {
-        let shift = (num_bytes.saturating_sub(1).saturating_sub(i)).saturating_mul(8);
-        let byte = (val >> shift) & 0xFF;
-        let dest_shift = i.saturating_mul(8);
-        result |= byte << dest_shift;
+    let full_bytes = bits / 8;
+    let rem = bits % 8;
+    if rem == 0 {
+        return order_integer_bytes(val, bits, byte_order);
     }
-    result
+    let full_bits = full_bytes.saturating_mul(8);
+    let partial = val >> full_bits;
+    let full_mask = 1u64
+        .checked_shl(full_bits as u32)
+        .unwrap_or(0)
+        .saturating_sub(1);
+    let reversed_full = order_integer_bytes(val & full_mask, full_bits, byte_order);
+    (reversed_full << rem) | partial
 }
 
 /// Formats an unsigned 64-bit integer into a stack buffer without heap allocation.
@@ -703,6 +741,12 @@ mod tests {
 
         // 64-bit (8-byte) reversal: 0x123456789ABCDEF0 -> 0xF0DEBC9A78563412
         assert_eq!(order_integer_bytes(0x123456789ABCDEF0, 64, ByteOrder::LittleEndian), 0xF0DEBC9A78563412);
+
+        // Non-byte-multiple LittleEndian MSBF integers and unparse inverse roundtrips
+        assert_eq!(order_integer_bytes(0x101, 9, ByteOrder::LittleEndian), 384);
+        assert_eq!(order_integer_bytes_unparse(384, 9, ByteOrder::LittleEndian), 0x101);
+        assert_eq!(order_integer_bytes(0x201, 10, ByteOrder::LittleEndian), 384);
+        assert_eq!(order_integer_bytes_unparse(384, 10, ByteOrder::LittleEndian), 0x201);
     }
 
     /// Verifies checked arithmetic overflow, try_extend_from_slice, and decimal error branches.
@@ -822,5 +866,9 @@ mod tests {
         // Verifies standard ASCII characters pass through unchanged in PUA remapping.
         assert_eq!(remap_raw_chars_to_pua("Hello, World!"), "Hello, World!");
         assert_eq!(remap_pua_to_raw_chars("Hello, World!"), "Hello, World!");
+
+        // Verifies XML-illegal U+FFFE and U+FFFF round-trip via U+F0FE and U+F0FF.
+        assert_eq!(remap_raw_chars_to_pua("\u{FFFE}\u{FFFF}"), "\u{F0FE}\u{F0FF}");
+        assert_eq!(remap_pua_to_raw_chars("\u{F0FE}\u{F0FF}"), "\u{FFFE}\u{FFFF}");
     }
 }

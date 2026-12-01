@@ -1,11 +1,19 @@
 //! Integration tests for NATO STANAG 5602 (SIMPLE) protocol DFDL parsing.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
 use dfdl_example::{
     compile_control_schema, compile_link16_schema, compile_simple_schema, infoset_to_xml,
     parse_simple_packet,
 };
 
-fn create_sample_packet_full(
+struct SimplePacketHeader {
     seq: u16,
     src_node: u8,
     src_subnode: u8,
@@ -13,22 +21,23 @@ fn create_sample_packet_full(
     dst_subnode: u8,
     packet_type: u8,
     transit_time: u16,
-    payload: &[u8],
-) -> Vec<u8> {
+}
+
+fn create_sample_packet_full(hdr: SimplePacketHeader, payload: &[u8]) -> Vec<u8> {
     let total_len = (16 + payload.len()) as u16;
     let packet_size = (((8 + payload.len()) / 2) as u8).max(4);
     let mut buf = Vec::with_capacity(total_len as usize);
     buf.push(0x49); // Sync 1 (0x49 = 'I', 73)
     buf.push(0x36); // Sync 2 (0x36 = '6', 54)
     buf.extend_from_slice(&total_len.to_le_bytes()); // Frame Length LE
-    buf.extend_from_slice(&seq.to_le_bytes()); // Sequence Number LE
-    buf.push(src_node); // Source Node ID
-    buf.push(src_subnode); // Source Subnode ID
-    buf.push(dst_node); // Destination Node ID
-    buf.push(dst_subnode); // Destination Subnode ID
+    buf.extend_from_slice(&hdr.seq.to_le_bytes()); // Sequence Number LE
+    buf.push(hdr.src_node); // Source Node ID
+    buf.push(hdr.src_subnode); // Source Subnode ID
+    buf.push(hdr.dst_node); // Destination Node ID
+    buf.push(hdr.dst_subnode); // Destination Subnode ID
     buf.push(packet_size); // Packet Size in 16-bit words
-    buf.push(packet_type); // Packet Type (1 = Link 16, 61 = Control)
-    buf.extend_from_slice(&transit_time.to_le_bytes()); // Transit Time LE
+    buf.push(hdr.packet_type); // Packet Type (1 = Link 16, 61 = Control)
+    buf.extend_from_slice(&hdr.transit_time.to_le_bytes()); // Transit Time LE
     buf.extend_from_slice(payload); // Encapsulated TDL Payload
     let mut csum: u16 = 0;
     for &b in &buf {
@@ -40,7 +49,18 @@ fn create_sample_packet_full(
 
 fn create_sample_packet(seq: u16, packet_type: u8, payload: &[u8]) -> Vec<u8> {
     let subnode = if packet_type == 1 { 206 } else { 6 };
-    create_sample_packet_full(seq, 1, subnode, 129, 0, packet_type, 10, payload)
+    create_sample_packet_full(
+        SimplePacketHeader {
+            seq,
+            src_node: 1,
+            src_subnode: subnode,
+            dst_node: 129,
+            dst_subnode: 0,
+            packet_type,
+            transit_time: 10,
+        },
+        payload,
+    )
 }
 
 fn create_sample_status_payload() -> Vec<u8> {
@@ -149,7 +169,18 @@ fn test_parse_stanag5602_simple_control_status_packet() {
 
     let status_payload = create_sample_status_payload();
     // packetType = 61 (SIMPLE Control), subnode = 6 (Status)
-    let packet = create_sample_packet_full(1001, 1, 6, 129, 0, 61, 5, &status_payload);
+    let packet = create_sample_packet_full(
+        SimplePacketHeader {
+            seq: 1001,
+            src_node: 1,
+            src_subnode: 6,
+            dst_node: 129,
+            dst_subnode: 0,
+            packet_type: 61,
+            transit_time: 5,
+        },
+        &status_payload,
+    );
 
     let doc = parse_simple_packet(&schema, &packet).expect("parse simple control status");
     let xml = infoset_to_xml(&doc);
@@ -179,7 +210,18 @@ fn test_parse_stanag5602_simple_control_timesync_packet() {
 
     let time_sync_payload = create_sample_time_sync_payload();
     // packetType = 61 (SIMPLE Control), subnode = 7 (TimeSync)
-    let packet = create_sample_packet_full(1002, 1, 7, 129, 0, 61, 5, &time_sync_payload);
+    let packet = create_sample_packet_full(
+        SimplePacketHeader {
+            seq: 1002,
+            src_node: 1,
+            src_subnode: 7,
+            dst_node: 129,
+            dst_subnode: 0,
+            packet_type: 61,
+            transit_time: 5,
+        },
+        &time_sync_payload,
+    );
 
     let doc = parse_simple_packet(&schema, &packet).expect("parse simple control time sync");
     let xml = infoset_to_xml(&doc);
@@ -198,9 +240,31 @@ fn test_stanag5602_simple_stream_parsing() {
     let schema = compile_simple_schema(Some("SimpleStream")).expect("compile stream schema");
 
     // Packet 1: SIMPLE Native Status Keep-Alive (packetType = 61, subnode = 6)
-    let p1 = create_sample_packet_full(1, 1, 6, 129, 0, 61, 5, &create_sample_status_payload());
+    let p1 = create_sample_packet_full(
+        SimplePacketHeader {
+            seq: 1,
+            src_node: 1,
+            src_subnode: 6,
+            dst_node: 129,
+            dst_subnode: 0,
+            packet_type: 61,
+            transit_time: 5,
+        },
+        &create_sample_status_payload(),
+    );
     // Packet 2: Link 16 J3.2 Track message (packetType = 1, subnode = 206)
-    let p2 = create_sample_packet_full(2, 1, 206, 129, 0, 1, 10, dfdl_benchmark::data::TEST_MSG_01_DAT);
+    let p2 = create_sample_packet_full(
+        SimplePacketHeader {
+            seq: 2,
+            src_node: 1,
+            src_subnode: 206,
+            dst_node: 129,
+            dst_subnode: 0,
+            packet_type: 1,
+            transit_time: 10,
+        },
+        dfdl_benchmark::data::TEST_MSG_01_DAT,
+    );
 
     let mut stream_bytes = Vec::new();
     stream_bytes.extend_from_slice(&p1);

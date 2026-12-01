@@ -55,7 +55,7 @@ impl RegexScratch {
 pub const DEFAULT_MAX_NESTING_DEPTH: usize = 64;
 
 /// Default maximum VM execution steps permitted per match attempt (ReDoS guard).
-pub const DEFAULT_MAX_STEPS: usize = 1_000_000;
+pub const DEFAULT_MAX_STEPS: usize = 32_000_000;
 
 /// Configuration limits controlling pattern compilation and backtracking execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -958,5 +958,28 @@ mod tests {
         assert!(re_cap.is_match_at_start_with_scratch("aaab", &mut shared));
         assert!(re_simple.is_full_match_with_scratch("9876", &mut shared));
         assert!(!re_simple.is_full_match_with_scratch("98a", &mut shared));
+    }
+
+    #[test]
+    fn nested_lookaround_depth_limit_prevents_stack_overflow() {
+        let mut pat = String::new();
+        for _ in 0..34 {
+            pat.push_str("(?=");
+        }
+        pat.push('a');
+        for _ in 0..34 {
+            pat.push(')');
+        }
+        pat.push('a');
+        let re = DfdlRegex::with_options(
+            &pat,
+            CompileOptions {
+                max_nesting_depth: 128,
+                max_steps: 100_000,
+            },
+        )
+        .unwrap();
+        let err = re.try_is_match("a").unwrap_err();
+        assert_eq!(err, MatchError::LookaroundDepthExceeded { limit: 32 });
     }
 }

@@ -31,12 +31,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         if bits == 0 {
             return Ok(0);
         }
-        self.reader.read_bits(bits.min(64)).map_err(|_| {
-            DFDLError::new_static(
-                DFDLErrorKind::Parse,
-                "Insufficient binary data for primitive scalar",
-            )
-        })
+        self.reader.read_bits(bits.min(64))
     }
 
     /// Converts an unsigned big-endian byte slice into a base-10 decimal string.
@@ -188,6 +183,25 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => (1, 64),
                     _ => (0, 0),
                 };
+                if simple_type == DfdlSimpleType::Decimal {
+                    if !props.decimal_signed && bits == 0 {
+                        let msg = alloc::format!(
+                            "Parse Error: unsigned binary number: minimum length is 1 bit(s), but {} out of range",
+                            bits
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                    }
+                    if props.decimal_signed
+                        && bits < 2
+                        && (bits == 0 || self.schema.disallow_signed_integer_length_1bit)
+                    {
+                        let msg = alloc::format!(
+                            "Parse Error: signed binary number: minimum length is 2 bit(s), but {} out of range",
+                            bits
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                    }
+                }
                 if max_bits > 0 && (bits < min_bits || bits > max_bits) {
                     let msg = alloc::format!(
                         "Schema Definition Error: Length in bits {} out of range. Expected between {} and {} for {:?}",
@@ -209,10 +223,34 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             | crate::schema::ir::BinaryNumberRep::Ibm4690Packed => {
                 let mut bytes = Vec::new();
                 if let Some(l) = dynamic_len {
+                    if props.length_units == crate::schema::ir::LengthUnits::Bits
+                        && !l.is_multiple_of(4)
+                        && matches!(
+                            props.binary_calendar_rep(),
+                            crate::schema::ir::BinaryCalendarRep::Packed
+                                | crate::schema::ir::BinaryCalendarRep::Bcd
+                                | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                        )
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
+                                l
+                            ),
+                        ));
+                    }
                     let len_bytes = match props.length_units {
                         crate::schema::ir::LengthUnits::Bits => l.saturating_add(7) / 8,
                         _ => l,
                     };
+                    let needed_bits = match props.length_units {
+                        crate::schema::ir::LengthUnits::Bits => l,
+                        _ => len_bytes.saturating_mul(8),
+                    };
+                    if self.reader.available_bits() < needed_bits {
+                        return Err(self.reader.insufficient_bits_err(needed_bits));
+                    }
                     for _ in 0..len_bytes {
                         let b = self.read_binary_bits(8)? as u8;
                         try_push(&mut bytes, b)?;
@@ -220,7 +258,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 } else {
                     loop {
                         let mut matched_in_scope = false;
-                        if let Some(ref term) = props.terminator {
+                        if let Some(term) = props.terminator_str() {
                             if !term.is_empty() && self.peek_literal_delimiter(term) {
                                 matched_in_scope = true;
                             }
@@ -243,7 +281,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     }
                     _ => crate::util::decode_packed_decimal_with_signs(
                         &bytes,
-                        props.binary_packed_sign_codes.as_deref(),
+                        props.binary_packed_sign_codes(),
                     )?,
                 };
                 if val_i64 < 0 && !props.decimal_signed {
@@ -257,7 +295,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if !(i32::MIN as i64..=i32::MAX as i64).contains(&val_i64) {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
-                                &alloc::format!("Parse Error: Value {} out of range for type xs:int", val_i64),
+                                &alloc::format!("Parse Error: Error in packed data: Value {} out of range for type xs:int", val_i64),
                             ));
                         }
                         Ok(DfdlValue::Int(val_i64 as i32))
@@ -266,7 +304,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if !(i16::MIN as i64..=i16::MAX as i64).contains(&val_i64) {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
-                                &alloc::format!("Parse Error: Value {} out of range for type xs:short", val_i64),
+                                &alloc::format!("Parse Error: Error in packed data: Value {} out of range for type xs:short", val_i64),
                             ));
                         }
                         Ok(DfdlValue::Short(val_i64 as i16))
@@ -275,7 +313,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if !(i8::MIN as i64..=i8::MAX as i64).contains(&val_i64) {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
-                                &alloc::format!("Parse Error: Value {} out of range for type xs:byte", val_i64),
+                                &alloc::format!("Parse Error: Error in packed data: Value {} out of range for type xs:byte", val_i64),
                             ));
                         }
                         Ok(DfdlValue::Byte(val_i64 as i8))
@@ -284,7 +322,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if val_i64 < 0 {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
-                                &alloc::format!("Parse Error: Value {} is negative, out of range for type xs:unsignedLong", val_i64),
+                                &alloc::format!("Parse Error: Error in packed data: Value {} is negative, out of range for type xs:unsignedLong", val_i64),
                             ));
                         }
                         Ok(DfdlValue::UnsignedLong(val_i64 as u64))
@@ -293,7 +331,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if !(0..=u32::MAX as i64).contains(&val_i64) {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
-                                &alloc::format!("Parse Error: Value {} out of range for type xs:unsignedInt", val_i64),
+                                &alloc::format!("Parse Error: Error in packed data: Value {} out of range for type xs:unsignedInt", val_i64),
                             ));
                         }
                         Ok(DfdlValue::UnsignedInt(val_i64 as u32))
@@ -302,7 +340,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if !(0..=u16::MAX as i64).contains(&val_i64) {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
-                                &alloc::format!("Parse Error: Value {} out of range for type xs:unsignedShort", val_i64),
+                                &alloc::format!("Parse Error: Error in packed data: Value {} out of range for type xs:unsignedShort", val_i64),
                             ));
                         }
                         Ok(DfdlValue::UnsignedShort(val_i64 as u16))
@@ -311,7 +349,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if !(0..=u8::MAX as i64).contains(&val_i64) {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
-                                &alloc::format!("Parse Error: Value {} out of range for type xs:unsignedByte", val_i64),
+                                &alloc::format!("Parse Error: Error in packed data: Value {} out of range for type xs:unsignedByte", val_i64),
                             ));
                         }
                         Ok(DfdlValue::UnsignedByte(val_i64 as u8))
@@ -329,10 +367,34 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             crate::schema::ir::BinaryNumberRep::Bcd => {
                 let mut bytes = Vec::new();
                 if let Some(l) = dynamic_len {
+                    if props.length_units == crate::schema::ir::LengthUnits::Bits
+                        && !l.is_multiple_of(4)
+                        && matches!(
+                            props.binary_calendar_rep(),
+                            crate::schema::ir::BinaryCalendarRep::Packed
+                                | crate::schema::ir::BinaryCalendarRep::Bcd
+                                | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                        )
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
+                                l
+                            ),
+                        ));
+                    }
                     let len_bytes = match props.length_units {
                         crate::schema::ir::LengthUnits::Bits => l.saturating_add(7) / 8,
                         _ => l,
                     };
+                    let needed_bits = match props.length_units {
+                        crate::schema::ir::LengthUnits::Bits => l,
+                        _ => len_bytes.saturating_mul(8),
+                    };
+                    if self.reader.available_bits() < needed_bits {
+                        return Err(self.reader.insufficient_bits_err(needed_bits));
+                    }
                     for _ in 0..len_bytes {
                         let b = self.read_binary_bits(8)? as u8;
                         try_push(&mut bytes, b)?;
@@ -348,9 +410,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     let high = (b >> 4) & 0x0F;
                     let low = b & 0x0F;
                     if high > 9 || low > 9 {
-                        return Err(DFDLError::new_static(
+                        let bad = if high > 9 { high } else { low };
+                        return Err(DFDLError::new(
                             DFDLErrorKind::Parse,
-                            "not an allowed type for bcd",
+                            &alloc::format!(
+                                "Parse Error: Invalid BCD digit '{}' (must be 0-9)",
+                                bad
+                            ),
                         ));
                     }
                     val = val
@@ -429,25 +495,39 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             crate::schema::ir::BinaryNumberRep::Binary => {}
         }
 
+        let eff_byte_order = self.eff_byte_order(props);
+        let int_byte_order = if eff_byte_order == ByteOrder::LittleEndian
+            && self.reader.bit_order() == BitOrder::LeastSignificantBitFirst
+        {
+            // BitReader::read_bits already assembles LSBF bit streams in little-endian byte order.
+            ByteOrder::BigEndian
+        } else {
+            eff_byte_order
+        };
+        let eff_char_bits = self.eff_encoding_char_bits(props);
+        let (is_utf8_enc, default_char_bits) = {
+            let enc = self.eff_encoding_ref(props);
+            (*enc == crate::encoding::EncodingKind::Utf8, enc.char_bits())
+        };
         match simple_type {
             DfdlSimpleType::Int => {
                 let bits = calc_bits(32);
                 let val_u64 = self.read_binary_bits(bits)?;
-                let ordered = crate::util::order_integer_bytes(val_u64, bits, props.byte_order);
+                let ordered = crate::util::order_integer_bytes(val_u64, bits, int_byte_order);
                 let val_i32 = sign_extend(ordered, bits) as i32;
                 Ok(DfdlValue::Int(val_i32))
             }
             DfdlSimpleType::Long => {
                 let bits = calc_bits(64);
                 let val_u64 = self.read_binary_bits(bits)?;
-                let ordered = crate::util::order_integer_bytes(val_u64, bits, props.byte_order);
+                let ordered = crate::util::order_integer_bytes(val_u64, bits, int_byte_order);
                 let val_i64 = sign_extend(ordered, bits);
                 Ok(DfdlValue::Long(val_i64))
             }
             DfdlSimpleType::Short => {
                 let bits = calc_bits(16);
                 let val_u64 = self.read_binary_bits(bits)?;
-                let ordered = crate::util::order_integer_bytes(val_u64, bits, props.byte_order);
+                let ordered = crate::util::order_integer_bytes(val_u64, bits, int_byte_order);
                 let val_i16 = sign_extend(ordered, bits) as i16;
                 Ok(DfdlValue::Short(val_i16))
             }
@@ -460,19 +540,19 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             DfdlSimpleType::UnsignedInt => {
                 let bits = calc_bits(32);
                 let val_u64 = self.read_binary_bits(bits)?;
-                let ordered = crate::util::order_integer_bytes(val_u64, bits, props.byte_order);
+                let ordered = crate::util::order_integer_bytes(val_u64, bits, int_byte_order);
                 Ok(DfdlValue::UnsignedInt(ordered as u32))
             }
             DfdlSimpleType::UnsignedLong => {
                 let bits = calc_bits(64);
                 let val_u64 = self.read_binary_bits(bits)?;
-                let ordered = crate::util::order_integer_bytes(val_u64, bits, props.byte_order);
+                let ordered = crate::util::order_integer_bytes(val_u64, bits, int_byte_order);
                 Ok(DfdlValue::UnsignedLong(ordered))
             }
             DfdlSimpleType::UnsignedShort => {
                 let bits = calc_bits(16);
                 let val_u64 = self.read_binary_bits(bits)?;
-                let ordered = crate::util::order_integer_bytes(val_u64, bits, props.byte_order);
+                let ordered = crate::util::order_integer_bytes(val_u64, bits, int_byte_order);
                 Ok(DfdlValue::UnsignedShort(ordered as u16))
             }
             DfdlSimpleType::UnsignedByte => {
@@ -484,15 +564,15 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 let bits = calc_bits(32);
                 let raw_u64 = self.read_binary_bits(bits)?;
                 let ordered = match bits {
-                    16 => match props.byte_order {
+                    16 => match int_byte_order {
                         ByteOrder::BigEndian => (raw_u64 as u16) as u64,
                         ByteOrder::LittleEndian => (raw_u64 as u16).swap_bytes() as u64,
                     },
-                    32 => match props.byte_order {
+                    32 => match int_byte_order {
                         ByteOrder::BigEndian => (raw_u64 as u32) as u64,
                         ByteOrder::LittleEndian => (raw_u64 as u32).swap_bytes() as u64,
                     },
-                    64 => match props.byte_order {
+                    64 => match int_byte_order {
                         ByteOrder::BigEndian => raw_u64,
                         ByteOrder::LittleEndian => raw_u64.swap_bytes(),
                     },
@@ -510,7 +590,10 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         ordered == ((rep as i128) as u64 & mask)
                     }
                 };
-                let is_true = match (props.binary_boolean_true_rep, props.binary_boolean_false_rep) {
+                let is_true = match (
+                    props.binary_boolean_true_rep(),
+                    props.binary_boolean_false_rep(),
+                ) {
                     (crate::schema::ir::BinaryBooleanRep::Value(t), crate::schema::ir::BinaryBooleanRep::Value(f)) => {
                         if matches_rep(t) {
                             true
@@ -520,7 +603,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,
                                 &alloc::format!(
-                                    "Parse Error: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
+                                    "Parse Error: Unable to parse xs:boolean: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
                                     ordered, t, f
                                 ),
                             ));
@@ -540,7 +623,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 let bits = calc_bits(32);
                 let val_u64 = self.read_binary_bits(bits)?;
                 let val_u32 = val_u64 as u32;
-                let ordered = match props.byte_order {
+                let ordered = match int_byte_order {
                     ByteOrder::BigEndian => val_u32,
                     ByteOrder::LittleEndian => val_u32.swap_bytes(),
                 };
@@ -549,13 +632,36 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             DfdlSimpleType::Double => {
                 let bits = calc_bits(64);
                 let val_u64 = self.read_binary_bits(bits)?;
-                let ordered = match props.byte_order {
+                let ordered = match int_byte_order {
                     ByteOrder::BigEndian => val_u64,
                     ByteOrder::LittleEndian => val_u64.swap_bytes(),
                 };
                 Ok(DfdlValue::Double(f64::from_bits(ordered)))
             }
             DfdlSimpleType::HexBinary => {
+                if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes {
+                    let expected_bytes = if props.length_units == crate::schema::ir::LengthUnits::Bits {
+                        dynamic_len.map(|l| l.div_ceil(8))
+                    } else {
+                        dynamic_len
+                    }
+                    .or_else(|| {
+                        if props.length_kind == crate::schema::ir::LengthKind::Implicit {
+                            props.facets.max_length.or(props.facets.length)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(exp_len) = expected_bytes {
+                        if exp_len > max_len {
+                            let msg = alloc::format!(
+                                "Parse Error: xs:hexBinary length ({}) exceeds maximum allowed length of {} bytes",
+                                exp_len, max_len
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                        }
+                    }
+                }
                 let mut bytes = Vec::new();
                 if props.length_units == crate::schema::ir::LengthUnits::Bits {
                     if let Some(mut bits_left) = dynamic_len {
@@ -573,6 +679,17 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             try_push(&mut bytes, byte_val)?;
                             bits_left = bits_left.saturating_sub(chunk);
                         }
+                    } else if props.length_kind == crate::schema::ir::LengthKind::Implicit {
+                        if let Some(imp_len) = props.facets.max_length.or(props.facets.length) {
+                            for _ in 0..imp_len {
+                                let b = self.read_binary_bits(8)? as u8;
+                                try_push(&mut bytes, b)?;
+                            }
+                        } else {
+                            while let Ok(b) = self.read_binary_bits(8) {
+                                try_push(&mut bytes, b as u8)?;
+                            }
+                        }
                     } else {
                         while let Ok(b) = self.read_binary_bits(8) {
                             try_push(&mut bytes, b as u8)?;
@@ -582,6 +699,18 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     for _ in 0..len {
                         let b = self.read_binary_bits(8)? as u8;
                         try_push(&mut bytes, b)?;
+                    }
+                } else if props.length_kind == crate::schema::ir::LengthKind::Implicit {
+                    if let Some(imp_len) = props.facets.max_length.or(props.facets.length) {
+                        for _ in 0..imp_len {
+                            let b = self.read_binary_bits(8)? as u8;
+                            try_push(&mut bytes, b)?;
+                        }
+                    } else {
+                        while !self.reader.is_eof() && !self.peek_any_in_scope_delimiter() {
+                            let Ok(b) = self.read_binary_bits(8) else { break };
+                            try_push(&mut bytes, b as u8)?;
+                        }
                     }
                 } else {
                     while !self.reader.is_eof() && !self.peek_any_in_scope_delimiter() {
@@ -601,7 +730,8 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 Ok(DfdlValue::HexBinary(bytes))
             }
             DfdlSimpleType::String => {
-                if let Some(char_bits) = props.encoding_char_bits.or_else(|| props.encoding.char_bits()) {
+                if let Some(char_bits) = eff_char_bits.or(default_char_bits) {
+                    let sub_byte_enc = self.eff_encoding(props);
                     let mut s = String::new();
                     if let Some(l) = dynamic_len {
                         let num_chars = match props.length_units {
@@ -612,13 +742,13 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         };
                         for _ in 0..num_chars {
                             let val = self.read_binary_bits(char_bits)?;
-                            let ch = crate::encoding::decode_sub_byte_char(val, &props.encoding);
+                            let ch = crate::encoding::decode_sub_byte_char(val, &sub_byte_enc);
                             s.push(ch);
                         }
                     } else {
                         while !self.reader.is_eof() {
                             if let Ok(val) = self.read_binary_bits(char_bits) {
-                                let ch = crate::encoding::decode_sub_byte_char(val, &props.encoding);
+                                let ch = crate::encoding::decode_sub_byte_char(val, &sub_byte_enc);
                                 s.push(ch);
                             } else {
                                 break;
@@ -629,7 +759,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 } else {
                     let mut bytes = Vec::new();
                     if props.length_units == crate::schema::ir::LengthUnits::Characters
-                        && props.encoding == crate::encoding::EncodingKind::Utf8
+                        && is_utf8_enc
                     {
                         for _ in 0..explicit_len {
                             let lead = self.read_binary_bits(8)? as u8;
@@ -668,7 +798,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             try_push(&mut bytes, b)?;
                         }
                     }
-                    let s = crate::encoding::decode_text_bytes(&bytes, &props.encoding)?;
+                    let s = crate::encoding::decode_text_bytes(&bytes, self.eff_encoding_ref(props))?;
                     Ok(DfdlValue::String(s))
                 }
             }
@@ -676,7 +806,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 let bits = calc_bits(32);
                 if bits <= 64 {
                     let val_u64 = self.read_binary_bits(bits)?;
-                    let ordered = match props.byte_order {
+                    let ordered = match int_byte_order {
                         ByteOrder::BigEndian => val_u64,
                         ByteOrder::LittleEndian => match bits {
                             16 => (val_u64 as u16).swap_bytes() as u64,
@@ -691,27 +821,14 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             _ => val_u64,
                         },
                     };
-                    if props.binary_decimal_virtual_point == 0 {
-                        if !props.decimal_signed {
-                            if bits <= 32 {
-                                return Ok(DfdlValue::UnsignedInt(ordered as u32));
-                            } else {
-                                return Ok(DfdlValue::UnsignedLong(ordered));
-                            }
-                        } else {
-                            let sval = sign_extend(ordered, bits);
-                            if bits <= 32 {
-                                return Ok(DfdlValue::Int(sval as i32));
-                            } else {
-                                return Ok(DfdlValue::Long(sval));
-                            }
-                        }
-                    }
                     let val_str = if props.decimal_signed {
                         alloc::format!("{}", sign_extend(ordered, bits))
                     } else {
                         alloc::format!("{}", ordered)
                     };
+                    if props.binary_decimal_virtual_point == 0 {
+                        return Ok(DfdlValue::Decimal(val_str));
+                    }
                     let formatted = Self::format_virtual_decimal_str(
                         &val_str,
                         props.binary_decimal_virtual_point,
@@ -737,7 +854,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         try_push(&mut raw_bytes, b)?;
                     }
 
-                    if props.byte_order == ByteOrder::LittleEndian {
+                    if eff_byte_order == ByteOrder::LittleEndian {
                         raw_bytes.reverse();
                     }
 
@@ -785,10 +902,34 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             DfdlSimpleType::DateTime | DfdlSimpleType::Date | DfdlSimpleType::Time => {
                 let mut bytes = Vec::new();
                 if let Some(l) = dynamic_len {
+                    if props.length_units == crate::schema::ir::LengthUnits::Bits
+                        && !l.is_multiple_of(4)
+                        && matches!(
+                            props.binary_calendar_rep(),
+                            crate::schema::ir::BinaryCalendarRep::Packed
+                                | crate::schema::ir::BinaryCalendarRep::Bcd
+                                | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                        )
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: The given length ({} bits) must be a multiple of 4 when using packed binary formats",
+                                l
+                            ),
+                        ));
+                    }
                     let len_bytes = match props.length_units {
                         crate::schema::ir::LengthUnits::Bits => l.saturating_add(7) / 8,
                         _ => l,
                     };
+                    let needed_bits = match props.length_units {
+                        crate::schema::ir::LengthUnits::Bits => l,
+                        _ => len_bytes.saturating_mul(8),
+                    };
+                    if self.reader.available_bits() < needed_bits {
+                        return Err(self.reader.insufficient_bits_err(needed_bits));
+                    }
                     for _ in 0..len_bytes {
                         let b = self.read_binary_bits(8)? as u8;
                         try_push(&mut bytes, b)?;
@@ -796,7 +937,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 } else {
                     loop {
                         let mut matched_in_scope = false;
-                        if let Some(ref term) = props.terminator {
+                        if let Some(term) = props.terminator_str() {
                             if !term.is_empty() && self.peek_literal_delimiter(term) {
                                 matched_in_scope = true;
                             }
@@ -813,7 +954,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         try_push(&mut bytes, b as u8)?;
                     }
                 }
-                let s = match props.binary_calendar_rep {
+                let s = match props.binary_calendar_rep() {
                     crate::schema::ir::BinaryCalendarRep::Packed => {
                         let mut digits = String::new();
                         for (i, &b) in bytes.iter().enumerate() {
@@ -844,11 +985,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                 }
                             }
                         }
-                        Self::parse_calendar_from_digits(
-                            &digits,
-                            props.calendar_pattern.as_deref(),
-                            simple_type,
-                        )?
+                        Self::parse_calendar_from_digits(&digits, props, simple_type)?
                     }
                     crate::schema::ir::BinaryCalendarRep::Bcd
                     | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed => {
@@ -857,10 +994,16 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             let high = (b >> 4) & 0x0F;
                             let low = b & 0x0F;
                             if high > 9 {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::Parse,
-                                    "Parse Error: Invalid high nibble",
-                                ));
+                                let type_name = match simple_type {
+                                    DfdlSimpleType::DateTime => "xs:dateTime",
+                                    DfdlSimpleType::Date => "xs:date",
+                                    _ => "xs:time",
+                                };
+                                let msg = alloc::format!(
+                                    "Parse Error: Unable to parse {} from packed data: Invalid high nibble",
+                                    type_name
+                                );
+                                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                             }
                             if low > 9 {
                                 return Err(DFDLError::new_static(
@@ -871,11 +1014,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                             digits.push(core::char::from_digit(high as u32, 10).unwrap_or('0'));
                             digits.push(core::char::from_digit(low as u32, 10).unwrap_or('0'));
                         }
-                        Self::parse_calendar_from_digits(
-                            &digits,
-                            props.calendar_pattern.as_deref(),
-                            simple_type,
-                        )?
+                        Self::parse_calendar_from_digits(&digits, props, simple_type)?
                     }
                     crate::schema::ir::BinaryCalendarRep::BinarySeconds
                     | crate::schema::ir::BinaryCalendarRep::BinaryMilliseconds => {

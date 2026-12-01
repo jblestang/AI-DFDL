@@ -33,7 +33,7 @@ USAGE:
 OPTIONS:
     --schema <PATH>            Path to DFDL schema XML file (.dfdl.xsd or .xsd).
                                If omitted, defaults to built-in NATO STANAG 5602 SIMPLE schema.
-    --root <NAME>              Root element name in schema (e.g. SimplePacket, SimpleControlPayload).
+    --root <NAME>              Root element name in schema (e.g. SimplePacket, SimpleTerminalStatus).
     --output, -o <PATH>        Output PCAP capture file path (default: capture.pcap).
     --mode <MODE>              Payload generation mode:
                                  valid       - Exclusively valid packets (default)

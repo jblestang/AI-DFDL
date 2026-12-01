@@ -151,6 +151,11 @@ pub enum MatchError {
         /// Maximum step budget allowed by [`crate::CompileOptions::max_steps`].
         limit: usize,
     },
+    /// Nested lookaround assertions exceeded [`MAX_LOOKAROUND_DEPTH`].
+    LookaroundDepthExceeded {
+        /// Maximum nested lookaround depth allowed during VM matching.
+        limit: usize,
+    },
 }
 
 impl fmt::Display for MatchError {
@@ -159,6 +164,10 @@ impl fmt::Display for MatchError {
             Self::StepLimitExceeded { limit } => write!(
                 f,
                 "Regular expression evaluation exceeded step budget of {limit} steps"
+            ),
+            Self::LookaroundDepthExceeded { limit } => write!(
+                f,
+                "Regular expression lookaround nesting exceeded maximum depth of {limit}"
             ),
         }
     }

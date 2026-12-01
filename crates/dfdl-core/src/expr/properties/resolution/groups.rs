@@ -14,7 +14,6 @@ use super::super::store::PropertyStore;
 pub(super) struct GroupProps {
     // §14 Sequence Groups
     pub sequence_kind: SequenceKind,
-    pub separator: Option<String>,
     pub separator_prop: Option<DfdlProp<String>>,
     pub separator_position: SeparatorPosition,
     pub separator_suppression_policy: SeparatorSuppressionPolicy,
@@ -29,8 +28,8 @@ pub(super) struct GroupProps {
     pub choice_branch_key_ranges: Option<String>,
     // §16 Arrays and Optional Elements
     pub occurs_count_kind: OccursCountKind,
-    pub occurs_count_expr: Option<String>,
     pub occurs_count_prop: Option<DfdlProp<usize>>,
+    pub raw_occurs_count_expr_unparsed: Option<String>,
 }
 
 /// Resolves §14 sequence, §15 choice, and §16 array occurrence properties (excluding `choiceDispatchKey` AST compilation).
@@ -46,10 +45,8 @@ pub(super) fn resolve_groups(
         ));
     }
 
-    let separator = store.get_property("separator").map(String::from);
-    let separator_prop = separator
-        .as_deref()
-        .and_then(|s| if s.is_empty() { None } else { DfdlProp::parse_str(s).ok() });
+    let separator_raw = store.get_property("separator");
+    let separator_prop = super::parse_optional_prop_str(separator_raw);
 
     let sep_pos_str = store.resolve_property(parent, "separatorPosition", "infix");
     let separator_position = match sep_pos_str {
@@ -145,9 +142,14 @@ pub(super) fn resolve_groups(
     let choice_branch_key = store.get_property("choiceBranchKey").map(String::from);
     let choice_branch_key_ranges = store.get_property("choiceBranchKeyRanges").map(String::from);
 
+    let raw_occurs_count_expr_unparsed = if occurs_count_prop.is_none() {
+        occurs_count_expr
+    } else {
+        None
+    };
+
     Ok(GroupProps {
         sequence_kind,
-        separator,
         separator_prop,
         separator_position,
         separator_suppression_policy,
@@ -160,7 +162,7 @@ pub(super) fn resolve_groups(
         choice_branch_key,
         choice_branch_key_ranges,
         occurs_count_kind,
-        occurs_count_expr,
         occurs_count_prop,
+        raw_occurs_count_expr_unparsed,
     })
 }

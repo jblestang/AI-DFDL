@@ -9,7 +9,9 @@ use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
-use crate::annotation::{extract_dfdl_attributes, extract_dfdl_attributes_for_element};
+use crate::annotation::{
+    extract_dfdl_attributes, extract_dfdl_attributes_collecting,
+};
 use crate::xsd_ast::{XsdElement, XsdSequence, XsdType};
 use super::*;
 
@@ -29,21 +31,81 @@ pub(crate) fn validate_simple_type_facets(
         );
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
+    let xsd_type_lower = match st {
+        DfdlSimpleType::String => "string",
+        DfdlSimpleType::Int => "int",
+        DfdlSimpleType::Long => "long",
+        DfdlSimpleType::Short => "short",
+        DfdlSimpleType::Byte => "byte",
+        DfdlSimpleType::UnsignedInt => "unsignedInt",
+        DfdlSimpleType::UnsignedLong => "unsignedLong",
+        DfdlSimpleType::UnsignedShort => "unsignedShort",
+        DfdlSimpleType::UnsignedByte => "unsignedByte",
+        DfdlSimpleType::Decimal => "decimal",
+        DfdlSimpleType::Float => "float",
+        DfdlSimpleType::Double => "double",
+        DfdlSimpleType::Boolean => "boolean",
+        DfdlSimpleType::HexBinary => "hexBinary",
+        DfdlSimpleType::Date => "date",
+        DfdlSimpleType::Time => "time",
+        DfdlSimpleType::DateTime => "dateTime",
+    };
+
+    // Validate lexical totalDigits/fractionDigits values before type-applicability checks.
+    if let Some(td_str) = props.get_property("totalDigits") {
+        match td_str.trim().parse::<i64>() {
+            Ok(v) if v > 0 => {}
+            Ok(_) => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '1' for type 'positiveInteger' (totalDigits facet must be a positive integer greater than 0) on element '{}'",
+                    td_str, elem_name
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+            Err(_) => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '1' for type 'positiveInteger' (totalDigits facet value '{}' is not a valid positive integer) on element '{}'",
+                    td_str, td_str, elem_name
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        }
+    }
+    if let Some(fd_str) = props.get_property("fractionDigits") {
+        match fd_str.trim().parse::<i64>() {
+            Ok(v) if v >= 0 => {}
+            Ok(_) => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '0' for type 'nonNegativeInteger' (fractionDigits) on element '{}'",
+                    fd_str, elem_name
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+            Err(_) => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: '{}' is not a valid value for 'integer' (fractionDigits) on element '{}'",
+                    fd_str, elem_name
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        }
+    }
+
     // 1. Facet applicability:
     // minLength, maxLength are ONLY applicable to xs:string and xs:hexBinary.
     // XSD Part 2 §4.3.2, §4.3.3. (Note: 'length' is a DFDL format property).
     if !matches!(st, DfdlSimpleType::String | DfdlSimpleType::HexBinary) {
         if props.get_property("minLength").is_some() {
             let msg = alloc::format!(
-                "Schema Definition Error: Facet 'minLength' is not valid for type '{:?}' on element '{}'",
-                st, elem_name
+                "Schema Definition Error: Facet 'minLength' is not valid for type '{:?}' (facets minLength and maxLength are not allowed on type derived from {}) on element '{}'",
+                st, xsd_type_lower, elem_name
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
         if props.get_property("maxLength").is_some() {
             let msg = alloc::format!(
-                "Schema Definition Error: Facet 'maxLength' is not valid for type '{:?}' on element '{}'",
-                st, elem_name
+                "Schema Definition Error: Facet 'maxLength' is not valid for type '{:?}' (facets minLength and maxLength are not allowed on type derived from {}) on element '{}'",
+                st, xsd_type_lower, elem_name
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
@@ -79,7 +141,7 @@ pub(crate) fn validate_simple_type_facets(
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
 
-    // 4. totalDigits value must be positive integer (> 0).
+    // 4. totalDigits vs fractionDigits relationship.
     if let Some(td_str) = props.get_property("totalDigits") {
         match td_str.parse::<u32>() {
             Ok(0) => {
@@ -101,7 +163,7 @@ pub(crate) fn validate_simple_type_facets(
                     if let Ok(fd) = fd_str.parse::<u32>() {
                         if fd > td {
                             let msg = alloc::format!(
-                                "Schema Definition Error: fractionDigits ({}) cannot exceed totalDigits ({}) on element '{}'",
+                                "Schema Definition Error: FractionDigits facet must not exceed TotalDigits ({} > {}) on element '{}'",
                                 fd, td, elem_name
                             );
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -113,6 +175,25 @@ pub(crate) fn validate_simple_type_facets(
     }
 
     // 5. minLength and maxLength consistency:
+    for facet_key in &["minLength", "maxLength", "xsdLength"] {
+        if let Some(raw_l) = props.get_property(facet_key) {
+            if let Ok(signed_l) = raw_l.trim().parse::<i64>() {
+                if signed_l < 0 {
+                    let msg = alloc::format!(
+                        "Schema Definition Error: Value '{}' is not facet-valid with respect to minInclusive '0' for type 'nonNegativeInteger' ({}) on element '{}'",
+                        raw_l, facet_key, elem_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+            } else {
+                let msg = alloc::format!(
+                    "Schema Definition Error: '{}' is not a valid value for 'integer' ({}) on element '{}'",
+                    raw_l, facet_key, elem_name
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        }
+    }
     if let (Some(min_l_str), Some(max_l_str)) = (
         props.get_property("minLength"),
         props.get_property("maxLength"),
@@ -120,12 +201,23 @@ pub(crate) fn validate_simple_type_facets(
         if let (Ok(min_l), Ok(max_l)) = (min_l_str.parse::<usize>(), max_l_str.parse::<usize>()) {
             if min_l > max_l {
                 let msg = alloc::format!(
-                    "Schema Definition Error: minLength ({}) cannot be greater than maxLength ({}) on element '{}'",
+                    "Schema Definition Error: MinLength facet ({}) must be less than or equal to maxLength facet ({}) on element '{}'",
                     min_l, max_l, elem_name
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
         }
+    }
+
+    // 5b. length and minLength/maxLength cannot both be specified in the same restriction chain (XSD §4.3.1.4).
+    if props.get_property("xsdLength").is_some()
+        && (props.get_property("minLength").is_some() || props.get_property("maxLength").is_some())
+    {
+        let msg = alloc::format!(
+            "Schema Definition Error: Facet restriction invalid due to length-minLength-maxLength: base or current restriction must not have a minLength facet if the current restriction has the minLength facet and the current restriction or base has the length facet on element '{}'",
+            elem_name
+        );
+        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
 
     // 6. Range facets cannot have value "NaN".
@@ -157,15 +249,45 @@ pub(crate) fn validate_simple_type_facets(
     ] {
         if let Some(val_str) = props.get_property(facet_name) {
             let val_clean = val_str.trim();
+            let fractional_in_bounds = |min_f: f64, max_f: f64| -> bool {
+                val_clean.contains('.')
+                    && val_clean
+                        .parse::<f64>()
+                        .is_ok_and(|v| v.is_finite() && v >= min_f && v <= max_f)
+            };
             let fits = match st {
-                DfdlSimpleType::Byte => val_clean.parse::<i8>().is_ok(),
-                DfdlSimpleType::Short => val_clean.parse::<i16>().is_ok(),
-                DfdlSimpleType::Int => val_clean.parse::<i32>().is_ok(),
-                DfdlSimpleType::Long => val_clean.parse::<i64>().is_ok(),
-                DfdlSimpleType::UnsignedByte => val_clean.parse::<u8>().is_ok(),
-                DfdlSimpleType::UnsignedShort => val_clean.parse::<u16>().is_ok(),
-                DfdlSimpleType::UnsignedInt => val_clean.parse::<u32>().is_ok(),
-                DfdlSimpleType::UnsignedLong => val_clean.parse::<u64>().is_ok(),
+                DfdlSimpleType::Byte => {
+                    val_clean.parse::<i8>().is_ok()
+                        || fractional_in_bounds(i8::MIN as f64, i8::MAX as f64)
+                }
+                DfdlSimpleType::Short => {
+                    val_clean.parse::<i16>().is_ok()
+                        || fractional_in_bounds(i16::MIN as f64, i16::MAX as f64)
+                }
+                DfdlSimpleType::Int => {
+                    val_clean.parse::<i32>().is_ok()
+                        || fractional_in_bounds(i32::MIN as f64, i32::MAX as f64)
+                }
+                DfdlSimpleType::Long => {
+                    val_clean.parse::<i64>().is_ok()
+                        || fractional_in_bounds(i64::MIN as f64, i64::MAX as f64)
+                }
+                DfdlSimpleType::UnsignedByte => {
+                    val_clean.parse::<u8>().is_ok()
+                        || fractional_in_bounds(0.0, u8::MAX as f64)
+                }
+                DfdlSimpleType::UnsignedShort => {
+                    val_clean.parse::<u16>().is_ok()
+                        || fractional_in_bounds(0.0, u16::MAX as f64)
+                }
+                DfdlSimpleType::UnsignedInt => {
+                    val_clean.parse::<u32>().is_ok()
+                        || fractional_in_bounds(0.0, u32::MAX as f64)
+                }
+                DfdlSimpleType::UnsignedLong => {
+                    val_clean.parse::<u64>().is_ok()
+                        || fractional_in_bounds(0.0, u64::MAX as f64)
+                }
                 _ => true,
             };
             if !fits {
@@ -244,17 +366,20 @@ pub(crate) fn validate_simple_type_facets(
 
 
 impl SchemaCompiler {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_element_node(
         &self,
         reader: &mut XmlReader,
         elem_qname: &QName,
         attributes: &[Attribute],
-        xsd_prefixes: &[String],
-        target_namespace: Option<&str>,
-        element_form_default: bool,
+        elem_location: dfdl_core::types::SourceLocation,
+        ctx: super::ParseNodeContext<'_>,
         is_top_level: bool,
     ) -> DFDLResult<XsdElement> {
+        let super::ParseNodeContext {
+            xsd_prefixes,
+            target_namespace,
+            element_form_default,
+        } = ctx;
         let mut name_opt = None;
         let mut ref_opt = None;
         let mut type_opt = None;
@@ -264,6 +389,10 @@ impl SchemaCompiler {
         let mut nillable = false;
         let mut default_val = None;
         let mut local_props = PropertyStore::new();
+        let (src_line, src_col) = reader.line_col_at(elem_location.byte_offset);
+        let _ = local_props.set_property("__dfdl_source_line", &alloc::format!("{}", src_line));
+        let _ = local_props.set_property("__dfdl_source_col", &alloc::format!("{}", src_col));
+        let mut elem_val_errs: Vec<String> = Vec::new();
 
         for attr in attributes {
             if attr.name.prefix.is_some() {
@@ -300,8 +429,27 @@ impl SchemaCompiler {
             }
         }
 
-        extract_dfdl_attributes_for_element(attributes, &mut local_props, Some("xs:element"))?;
+        extract_dfdl_attributes_collecting(
+            attributes,
+            &mut local_props,
+            Some("xs:element"),
+            &mut elem_val_errs,
+            is_top_level,
+        )?;
         local_props.add_namespaces(&reader.in_scope_namespace_bindings());
+
+        if let Some(ref raw_name) = name_opt {
+            if is_top_level
+                && raw_name
+                    .split_once(':')
+                    .is_some_and(|(pfx, _)| reader.resolve_prefix(pfx).is_none())
+            {
+                elem_val_errs.push(alloc::format!(
+                    "Schema Definition Error: Value '{}' is not facet-valid with respect to pattern for type 'NCName'",
+                    raw_name
+                ));
+            }
+        }
 
         if let Some(ref r) = ref_opt {
             let _ = local_props.set_property("__dfdl_element_ref", r);
@@ -370,19 +518,7 @@ impl SchemaCompiler {
                     let local = name.local_name.as_str();
                     if local == "sequence" {
                         if in_complex_type {
-                            let seq = self.parse_sequence_node(
-                                reader,
-                                attributes,
-                                xsd_prefixes,
-                                target_namespace,
-                                element_form_default,
-                            )?;
-                            if seq.properties.get_property("hiddenGroupRef").is_some() {
-                                return Err(DFDLError::new_static(
-                                    DFDLErrorKind::SchemaDefinition,
-                                    "Schema Definition Error: A complex type cannot have a sequence with a hiddenGroupRef as its model group",
-                                ));
-                            }
+                            let seq = self.parse_sequence_node(reader, attributes, ctx)?;
                             inline_type = Some(XsdType::InlineSequence(seq));
                             complex_type_has_model_group = true;
                         } else {
@@ -427,31 +563,40 @@ impl SchemaCompiler {
                         let mut dummy_defs = Vec::new();
                         let mut dummy_fmts = Vec::new();
                         let mut dummy_schemes = Vec::new();
+                        let mut dummy_val_errs = Vec::new();
                         if in_complex_type {
+                            let _ = local_props
+                                .set_property("__dfdl_complex_type_annotation_warn", "true");
                             let mut dummy_props = PropertyStore::new();
+                            let mut targets = super::AnnotationParseTargets {
+                                store: &mut dummy_props,
+                                defined_vars: &mut dummy_defs,
+                                defined_formats: &mut dummy_fmts,
+                                defined_escape_schemes: &mut dummy_schemes,
+                                validation_errors: &mut dummy_val_errs,
+                            };
                             self.parse_annotation_container(
                                 reader,
                                 local,
-                                &mut dummy_props,
-                                &mut dummy_defs,
-                                &mut dummy_fmts,
-                                &mut dummy_schemes,
+                                &mut targets,
                                 Some("xs:complexType"),
-                                xsd_prefixes,
-                                target_namespace,
+                                ctx,
                             )?;
                         } else {
                             extract_dfdl_attributes(attributes, &mut local_props)?;
+                            let mut targets = super::AnnotationParseTargets {
+                                store: &mut local_props,
+                                defined_vars: &mut dummy_defs,
+                                defined_formats: &mut dummy_fmts,
+                                defined_escape_schemes: &mut dummy_schemes,
+                                validation_errors: &mut dummy_val_errs,
+                            };
                             self.parse_annotation_container(
                                 reader,
                                 local,
-                                &mut local_props,
-                                &mut dummy_defs,
-                                &mut dummy_fmts,
-                                &mut dummy_schemes,
+                                &mut targets,
                                 Some("xs:element"),
-                                xsd_prefixes,
-                                target_namespace,
+                                ctx,
                             )?;
                         }
                     } else if local == "assert" {
@@ -598,6 +743,52 @@ impl SchemaCompiler {
                                 let _ = local_props.set_property(prop_name, val);
                             }
                         }
+                    } else if is_top_level
+                        && !in_complex_type
+                        && name
+                            .prefix
+                            .as_deref()
+                            .is_some_and(|p| xsd_prefixes.iter().any(|xp| xp == p))
+                        && !matches!(local, "unique" | "key" | "keyref" | "union" | "list")
+                    {
+                        let qtag = if let Some(ref p) = name.prefix {
+                            alloc::format!("{}:{}", p, local)
+                        } else {
+                            alloc::string::ToString::to_string(local)
+                        };
+                        elem_val_errs.push(alloc::format!(
+                            "Schema Definition Error: Invalid element '{}' inside 'xs:element'",
+                            qtag
+                        ));
+                        let mut sub_depth: usize = 1;
+                        while sub_depth > 0 {
+                            match reader.next_event()? {
+                                Some(XmlEvent::StartElement { .. }) => {
+                                    sub_depth = sub_depth.saturating_add(1);
+                                }
+                                Some(XmlEvent::EndElement { .. }) => {
+                                    sub_depth = sub_depth.saturating_sub(1);
+                                }
+                                None => break,
+                                _ => {}
+                            }
+                        }
+                    } else if in_complex_type
+                        && matches!(local, "attribute" | "attributeGroup" | "anyAttribute")
+                    {
+                        let mut sub_depth: usize = 1;
+                        while sub_depth > 0 {
+                            match reader.next_event()? {
+                                Some(XmlEvent::StartElement { .. }) => {
+                                    sub_depth = sub_depth.saturating_add(1);
+                                }
+                                Some(XmlEvent::EndElement { .. }) => {
+                                    sub_depth = sub_depth.saturating_sub(1);
+                                }
+                                None => break,
+                                _ => {}
+                            }
+                        }
                     } else {
                         reader.push_back(event);
                         break;
@@ -660,10 +851,17 @@ impl SchemaCompiler {
                 None => false,
             };
             if is_xsd && matches!(parsed, XsdType::Complex(_)) {
-                let msg = alloc::format!(
-                    "Schema Definition Error: Unknown type '{}' on element '{}'",
-                    type_name, name_str
-                );
+                let msg = if type_name.matches(':').count() > 1 {
+                    alloc::format!(
+                        "Schema Definition Error: Error loading schema: '{}' is not a valid value for 'QName' (Unknown type '{}' on element '{}')",
+                        type_name, type_name, name_str
+                    )
+                } else {
+                    alloc::format!(
+                        "Schema Definition Error: Unknown type '{}' on element '{}'",
+                        type_name, name_str
+                    )
+                };
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
             parsed
@@ -674,13 +872,17 @@ impl SchemaCompiler {
         let effective_type_name = type_opt.clone().or_else(|| inline_base_type_name.clone());
 
         if !in_complex_type {
-            let elem_rep_type = local_props.get_property("repType");
-            if let Some(rep_type_name) = elem_rep_type {
+            let elem_rep_type = local_props.get_property("repType").map(String::from);
+            if let Some(ref rep_type_name) = elem_rep_type {
                 if inline_base_type_name.is_some() && seen_rep_items.is_empty() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: A type with dfdlx:repType must define at least one enumeration.",
-                    ));
+                    let has_enums = local_props.bindings().iter().any(|b| b.key == "enumeration");
+                    if !has_enums {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            "Schema Definition Error: A type with dfdlx:repType must define at least one enumeration.",
+                        ));
+                    }
+                    let _ = local_props.set_property("__dfdl_needs_rep_values", rep_type_name);
                 }
                 if type_opt.is_some() && inline_base_type_name.is_none() {
                     let msg = alloc::format!(
@@ -702,6 +904,10 @@ impl SchemaCompiler {
 
         if is_top_level && ref_opt.is_none() {
             let _ = local_props.set_property("__dfdl_is_top_level", "true");
+        }
+        for (idx, err_msg) in elem_val_errs.into_iter().enumerate() {
+            let key = alloc::format!("__dfdl_val_err_{}", idx);
+            let _ = local_props.set_property(&key, &err_msg);
         }
         Ok(XsdElement {
             name: qname,
@@ -847,7 +1053,9 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
             && a.name.local_name == "repValues"
     });
     if let Some(attr) = values_attr {
+        let mut has_token = false;
         for tok in attr.value.split_whitespace() {
+            has_token = true;
             let v: i64 = tok.parse().map_err(|_| {
                 DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
@@ -877,6 +1085,12 @@ pub(crate) fn parse_and_validate_enumeration_rep_attributes(
                 }
             }
             seen_rep_items.push((String::from(val), RepRangeOrVal::Single(v, String::from(tok))));
+        }
+        if !has_token {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: '' is not a valid value for 'NonEmptyListofDFDLStringLiteralOrNonEmptyListOfInteger'",
+            ));
         }
     }
 

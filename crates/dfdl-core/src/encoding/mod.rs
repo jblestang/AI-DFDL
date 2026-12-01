@@ -30,7 +30,7 @@ pub use iso8859_1::Iso8859_1Encoding;
 pub use iso8859_13::Iso8859_13Encoding;
 pub use sub_byte::{
     Base4Encoding, BitsEncoding, Dfi1661Dui001Encoding, Dfi264Dui001Encoding, DfiAlphaEncoding,
-    HexEncoding, IcaoEncoding, OctalEncoding, Packed5BitEncoding, Packed6BitEncoding,
+    DfiTable, HexEncoding, IcaoEncoding, OctalEncoding, Packed5BitEncoding, Packed6BitEncoding,
     Packed7BitEncoding, Packed8BitEncoding, Packed8BitReverseEncoding, SubByteEncoding,
     SubByteVariant, PACKED_5BIT_CHARS,
 };
@@ -108,6 +108,8 @@ pub enum EncodingKind {
     Packed5Bit,
     /// 6-bit packed ASCII character encoding.
     Packed6Bit,
+    /// 6-bit packed ASCII character encoding (inherently MSB-first).
+    Packed6BitMsbf,
     /// 6-bit ICAO character encoding.
     Icao,
     /// 7-bit packed ASCII character encoding.
@@ -116,10 +118,12 @@ pub enum EncodingKind {
     Packed8Bit,
     /// 8-bit packed reverse (bitwise inverted) character encoding.
     Packed8BitReverse,
-    /// DFI 746/747/336/769 aviation field character encoding.
+    /// DFI 746/747/336 aviation field character encoding.
     DfiAlpha {
         /// Number of bits per code unit.
         bit_width: usize,
+        /// Lookup table variant.
+        table: DfiTable,
     },
     /// DFI-264-DUI-001 aviation field character encoding.
     Dfi264Dui001 {
@@ -239,12 +243,28 @@ impl EncodingKind {
             6
         };
 
-        if contains_ascii_ci(enc, "DFI-746")
-            || contains_ascii_ci(enc, "DFI-747")
-            || contains_ascii_ci(enc, "DFI-336")
-            || contains_ascii_ci(enc, "DFI-769")
-        {
-            return Self::DfiAlpha { bit_width };
+        if contains_ascii_ci(enc, "DFI-769") {
+            return Self::Packed5Bit;
+        }
+        if contains_ascii_ci(enc, "DFI-746") {
+            let table = if bit_width == 4 {
+                DfiTable::Dfi746Bit4
+            } else {
+                DfiTable::Alpha
+            };
+            return Self::DfiAlpha { bit_width, table };
+        }
+        if contains_ascii_ci(enc, "DFI-747") {
+            return Self::DfiAlpha {
+                bit_width,
+                table: DfiTable::Dfi747Dui001,
+            };
+        }
+        if contains_ascii_ci(enc, "DFI-336") {
+            return Self::DfiAlpha {
+                bit_width,
+                table: DfiTable::Dfi336Dui001,
+            };
         }
         if contains_ascii_ci(enc, "DFI-264-DUI-001") || contains_ascii_ci(enc, "DFI-264.2") {
             return Self::Dfi264Dui001 { bit_width };
@@ -257,6 +277,9 @@ impl EncodingKind {
             return Self::Icao;
         }
         if contains_ascii_ci(enc, "6-BIT") || contains_ascii_ci(enc, "6BIT") {
+            if contains_ascii_ci(enc, "MSB-FIRST") || contains_ascii_ci(enc, "MSBF") {
+                return Self::Packed6BitMsbf;
+            }
             return Self::Packed6Bit;
         }
         if contains_ascii_ci(enc, "5-BIT") {
@@ -296,15 +319,28 @@ impl EncodingKind {
             Self::Hex => "X-DFDL-HEX",
             Self::Packed5Bit => "X-DFDL-5-BIT-PACKED",
             Self::Packed6Bit => "X-DFDL-US-ASCII-6-BIT-PACKED",
+            Self::Packed6BitMsbf => "X-DFDL-US-ASCII-6-BIT-PACKED-MSB-FIRST",
             Self::Icao => "X-DFDL-ICAO-6-BIT",
             Self::Packed7Bit => "X-DFDL-US-ASCII-7-BIT-PACKED",
             Self::Packed8Bit => "X-DFDL-8-BIT-PACKED",
             Self::Packed8BitReverse => "X-DFDL-ISO-8859-1-8-BIT-PACKED-LSB-FIRST-REVERSE",
-            Self::DfiAlpha { .. } => "X-DFDL-6-BIT-DFI-746",
+            Self::DfiAlpha { table, .. } => match table {
+                DfiTable::Alpha => "X-DFDL-6-BIT-DFI-746",
+                DfiTable::Dfi746Bit4 => "X-DFDL-4-BIT-DFI-746-DUI-002",
+                DfiTable::Dfi747Dui001 => "X-DFDL-3-BIT-DFI-747-DUI-001",
+                DfiTable::Dfi336Dui001 => "X-DFDL-3-BIT-DFI-336-DUI-001",
+            },
             Self::Dfi264Dui001 { .. } => "X-DFDL-6-BIT-DFI-264-DUI-001",
             Self::Dfi1661Dui001 { .. } => "X-DFDL-5-BIT-DFI-1661-DUI-001",
             Self::Custom(s) => s.as_str(),
         }
+    }
+
+    /// Returns `true` if this encoding is inherently MSB-first regardless of `dfdl:bitOrder`.
+    #[inline]
+    #[must_use]
+    pub const fn is_inherently_msbf(&self) -> bool {
+        matches!(self, Self::Icao | Self::Packed6BitMsbf)
     }
 
     /// Returns the fixed character width in bits, or `None` for variable-width encodings.
@@ -422,12 +458,12 @@ impl Encoding for EncodingKind {
             Self::Octal => SubByteEncoding::OCTAL.decode_text_bytes(bytes),
             Self::Hex => SubByteEncoding::HEX.decode_text_bytes(bytes),
             Self::Packed5Bit => SubByteEncoding::PACKED_5BIT.decode_text_bytes(bytes),
-            Self::Packed6Bit => SubByteEncoding::PACKED_6BIT.decode_text_bytes(bytes),
+            Self::Packed6Bit | Self::Packed6BitMsbf => SubByteEncoding::PACKED_6BIT.decode_text_bytes(bytes),
             Self::Icao => SubByteEncoding::ICAO.decode_text_bytes(bytes),
             Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.decode_text_bytes(bytes),
             Self::Packed8Bit => SubByteEncoding::PACKED_8BIT.decode_text_bytes(bytes),
             Self::Packed8BitReverse => SubByteEncoding::PACKED_8BIT_REVERSE.decode_text_bytes(bytes),
-            Self::DfiAlpha { bit_width } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width } }.decode_text_bytes(bytes),
+            Self::DfiAlpha { bit_width, table } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width, table: *table } }.decode_text_bytes(bytes),
             Self::Dfi264Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi264Dui001 { bit_width: *bit_width } }.decode_text_bytes(bytes),
             Self::Dfi1661Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi1661Dui001 { bit_width: *bit_width } }.decode_text_bytes(bytes),
             Self::Custom(name) => CustomEncoding::new(name.clone()).decode_text_bytes(bytes),
@@ -451,12 +487,12 @@ impl Encoding for EncodingKind {
             Self::Octal => SubByteEncoding::OCTAL.decode_text_bytes_with_offsets(bytes),
             Self::Hex => SubByteEncoding::HEX.decode_text_bytes_with_offsets(bytes),
             Self::Packed5Bit => SubByteEncoding::PACKED_5BIT.decode_text_bytes_with_offsets(bytes),
-            Self::Packed6Bit => SubByteEncoding::PACKED_6BIT.decode_text_bytes_with_offsets(bytes),
+            Self::Packed6Bit | Self::Packed6BitMsbf => SubByteEncoding::PACKED_6BIT.decode_text_bytes_with_offsets(bytes),
             Self::Icao => SubByteEncoding::ICAO.decode_text_bytes_with_offsets(bytes),
             Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.decode_text_bytes_with_offsets(bytes),
             Self::Packed8Bit => SubByteEncoding::PACKED_8BIT.decode_text_bytes_with_offsets(bytes),
             Self::Packed8BitReverse => SubByteEncoding::PACKED_8BIT_REVERSE.decode_text_bytes_with_offsets(bytes),
-            Self::DfiAlpha { bit_width } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width } }.decode_text_bytes_with_offsets(bytes),
+            Self::DfiAlpha { bit_width, table } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width, table: *table } }.decode_text_bytes_with_offsets(bytes),
             Self::Dfi264Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi264Dui001 { bit_width: *bit_width } }.decode_text_bytes_with_offsets(bytes),
             Self::Dfi1661Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi1661Dui001 { bit_width: *bit_width } }.decode_text_bytes_with_offsets(bytes),
             Self::Custom(name) => CustomEncoding::new(name.clone()).decode_text_bytes_with_offsets(bytes),
@@ -480,12 +516,12 @@ impl Encoding for EncodingKind {
             Self::Octal => SubByteEncoding::OCTAL.encode_text_string(text),
             Self::Hex => SubByteEncoding::HEX.encode_text_string(text),
             Self::Packed5Bit => SubByteEncoding::PACKED_5BIT.encode_text_string(text),
-            Self::Packed6Bit => SubByteEncoding::PACKED_6BIT.encode_text_string(text),
+            Self::Packed6Bit | Self::Packed6BitMsbf => SubByteEncoding::PACKED_6BIT.encode_text_string(text),
             Self::Icao => SubByteEncoding::ICAO.encode_text_string(text),
             Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.encode_text_string(text),
             Self::Packed8Bit => SubByteEncoding::PACKED_8BIT.encode_text_string(text),
             Self::Packed8BitReverse => SubByteEncoding::PACKED_8BIT_REVERSE.encode_text_string(text),
-            Self::DfiAlpha { bit_width } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width } }.encode_text_string(text),
+            Self::DfiAlpha { bit_width, table } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width, table: *table } }.encode_text_string(text),
             Self::Dfi264Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi264Dui001 { bit_width: *bit_width } }.encode_text_string(text),
             Self::Dfi1661Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi1661Dui001 { bit_width: *bit_width } }.encode_text_string(text),
             Self::Custom(name) => CustomEncoding::new(name.clone()).encode_text_string(text),
@@ -509,12 +545,12 @@ impl Encoding for EncodingKind {
             Self::Octal => SubByteEncoding::OCTAL.find_unmappable_char(text),
             Self::Hex => SubByteEncoding::HEX.find_unmappable_char(text),
             Self::Packed5Bit => SubByteEncoding::PACKED_5BIT.find_unmappable_char(text),
-            Self::Packed6Bit => SubByteEncoding::PACKED_6BIT.find_unmappable_char(text),
+            Self::Packed6Bit | Self::Packed6BitMsbf => SubByteEncoding::PACKED_6BIT.find_unmappable_char(text),
             Self::Icao => SubByteEncoding::ICAO.find_unmappable_char(text),
             Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.find_unmappable_char(text),
             Self::Packed8Bit => SubByteEncoding::PACKED_8BIT.find_unmappable_char(text),
             Self::Packed8BitReverse => SubByteEncoding::PACKED_8BIT_REVERSE.find_unmappable_char(text),
-            Self::DfiAlpha { bit_width } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width } }.find_unmappable_char(text),
+            Self::DfiAlpha { bit_width, table } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width, table: *table } }.find_unmappable_char(text),
             Self::Dfi264Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi264Dui001 { bit_width: *bit_width } }.find_unmappable_char(text),
             Self::Dfi1661Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi1661Dui001 { bit_width: *bit_width } }.find_unmappable_char(text),
             Self::Custom(name) => CustomEncoding::new(name.clone()).find_unmappable_char(text),
@@ -537,8 +573,8 @@ impl Encoding for EncodingKind {
             Self::Octal => Some(3),
             Self::Hex => Some(4),
             Self::Packed5Bit => Some(5),
-            Self::Packed6Bit | Self::Icao => Some(6),
-            Self::DfiAlpha { bit_width }
+            Self::Packed6Bit | Self::Packed6BitMsbf | Self::Icao => Some(6),
+            Self::DfiAlpha { bit_width, .. }
             | Self::Dfi264Dui001 { bit_width }
             | Self::Dfi1661Dui001 { bit_width } => Some(*bit_width),
             Self::Packed7Bit => Some(7),
@@ -558,6 +594,7 @@ impl Encoding for EncodingKind {
             | Self::Hex
             | Self::Packed5Bit
             | Self::Packed6Bit
+            | Self::Packed6BitMsbf
             | Self::Icao
             | Self::Packed7Bit
             | Self::Packed8Bit
@@ -578,6 +615,7 @@ impl Encoding for EncodingKind {
             | Self::Hex
             | Self::Packed5Bit
             | Self::Packed6Bit
+            | Self::Packed6BitMsbf
             | Self::Icao
             | Self::Packed7Bit
             | Self::Packed8Bit
@@ -613,12 +651,12 @@ impl Encoding for EncodingKind {
             Self::Octal => SubByteEncoding::OCTAL.decode_sub_byte_char(code),
             Self::Hex => SubByteEncoding::HEX.decode_sub_byte_char(code),
             Self::Packed5Bit => SubByteEncoding::PACKED_5BIT.decode_sub_byte_char(code),
-            Self::Packed6Bit => SubByteEncoding::PACKED_6BIT.decode_sub_byte_char(code),
+            Self::Packed6Bit | Self::Packed6BitMsbf => SubByteEncoding::PACKED_6BIT.decode_sub_byte_char(code),
             Self::Icao => SubByteEncoding::ICAO.decode_sub_byte_char(code),
             Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.decode_sub_byte_char(code),
             Self::Packed8Bit => SubByteEncoding::PACKED_8BIT.decode_sub_byte_char(code),
             Self::Packed8BitReverse => SubByteEncoding::PACKED_8BIT_REVERSE.decode_sub_byte_char(code),
-            Self::DfiAlpha { bit_width } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width } }.decode_sub_byte_char(code),
+            Self::DfiAlpha { bit_width, table } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width, table: *table } }.decode_sub_byte_char(code),
             Self::Dfi264Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi264Dui001 { bit_width: *bit_width } }.decode_sub_byte_char(code),
             Self::Dfi1661Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi1661Dui001 { bit_width: *bit_width } }.decode_sub_byte_char(code),
             _ => core::char::from_u32(code as u32).unwrap_or('?'),
@@ -633,12 +671,12 @@ impl Encoding for EncodingKind {
             Self::Octal => SubByteEncoding::OCTAL.strict_sub_byte_code(ch),
             Self::Hex => SubByteEncoding::HEX.strict_sub_byte_code(ch),
             Self::Packed5Bit => SubByteEncoding::PACKED_5BIT.strict_sub_byte_code(ch),
-            Self::Packed6Bit => SubByteEncoding::PACKED_6BIT.strict_sub_byte_code(ch),
+            Self::Packed6Bit | Self::Packed6BitMsbf => SubByteEncoding::PACKED_6BIT.strict_sub_byte_code(ch),
             Self::Icao => SubByteEncoding::ICAO.strict_sub_byte_code(ch),
             Self::Packed7Bit => SubByteEncoding::PACKED_7BIT.strict_sub_byte_code(ch),
             Self::Packed8Bit => SubByteEncoding::PACKED_8BIT.strict_sub_byte_code(ch),
             Self::Packed8BitReverse => SubByteEncoding::PACKED_8BIT_REVERSE.strict_sub_byte_code(ch),
-            Self::DfiAlpha { bit_width } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width } }.strict_sub_byte_code(ch),
+            Self::DfiAlpha { bit_width, table } => SubByteEncoding { variant: SubByteVariant::DfiAlpha { bit_width: *bit_width, table: *table } }.strict_sub_byte_code(ch),
             Self::Dfi264Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi264Dui001 { bit_width: *bit_width } }.strict_sub_byte_code(ch),
             Self::Dfi1661Dui001 { bit_width } => SubByteEncoding { variant: SubByteVariant::Dfi1661Dui001 { bit_width: *bit_width } }.strict_sub_byte_code(ch),
             _ => self.char_bits().map(|_| ch as u64),
@@ -650,7 +688,7 @@ impl Encoding for EncodingKind {
         match self {
             Self::Packed5Bit => 29,
             Self::Icao => 32,
-            Self::Packed6Bit => 0x1F,
+            Self::Packed6Bit | Self::Packed6BitMsbf => 0x1F,
             Self::Packed7Bit => 0x3F,
             _ => 0,
         }

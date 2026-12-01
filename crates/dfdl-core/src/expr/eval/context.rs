@@ -46,6 +46,8 @@ pub struct ExprContext<'a> {
     pub ovc_values: Option<&'a alloc::collections::BTreeMap<alloc::string::String, DfdlValue>>,
     /// Memoization cache for `measure_element_content_bits` during unparsing.
     pub content_length_cache: Option<&'a core::cell::RefCell<ContentLengthCache>>,
+    /// Current 0-based reader bit position during parsing for `dfdlx:currentPosition()`.
+    pub current_bit_pos: Option<usize>,
 }
 
 impl<'a> ExprContext<'a> {
@@ -71,6 +73,7 @@ impl<'a> ExprContext<'a> {
             in_scope_namespaces: &[],
             ovc_values: None,
             content_length_cache: None,
+            current_bit_pos: None,
         }
     }
 
@@ -97,6 +100,7 @@ impl<'a> ExprContext<'a> {
             in_scope_namespaces: &[],
             ovc_values: None,
             content_length_cache: None,
+            current_bit_pos: None,
         }
     }
 
@@ -189,6 +193,13 @@ impl<'a> ExprContext<'a> {
         self
     }
 
+    /// Attaches the parser's current 0-based bit position for `dfdlx:currentPosition()`.
+    #[must_use]
+    pub fn with_current_bit_pos(mut self, bit_pos: usize) -> Self {
+        self.current_bit_pos = Some(bit_pos);
+        self
+    }
+
     /// Resolves an element in the active document or builder respecting policy and namespaces.
     #[inline]
     #[must_use]
@@ -244,6 +255,26 @@ impl<'a> ExprContext<'a> {
             )
         } else {
             Ok(None)
+        }
+    }
+
+    /// Resolves all matching elements at `path` (including in-progress open elements and array items)
+    /// without raising query-style ambiguity errors on the final step.
+    pub fn find_elements_sequence(&self, path: &InfosetPath) -> DFDLResult<alloc::vec::Vec<&'a InfosetElement>> {
+        if let Some(doc) = self.doc {
+            doc.find_elements_sequence(
+                path,
+                self.unqualified_path_step_policy,
+                self.in_scope_namespaces,
+            )
+        } else if let Some(builder) = self.builder {
+            builder.find_elements_sequence(
+                path,
+                self.unqualified_path_step_policy,
+                self.in_scope_namespaces,
+            )
+        } else {
+            Ok(alloc::vec::Vec::new())
         }
     }
 

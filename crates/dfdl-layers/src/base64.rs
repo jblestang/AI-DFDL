@@ -6,38 +6,144 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::DFDLResult;
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
+
+/// Maximum decoded output size permitted from a single MIME Base64 layer (64 MiB).
+pub const MAX_BASE64_DECODED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Decodes a MIME Base64-encoded byte slice according to RFC 2045 section 6.8 with validation,
+/// padding termination, output-size bounds, and consumed-byte tracking.
+///
+/// Returns `(decoded_bytes, consumed_input_bytes)`.
+pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<(Vec<u8>, usize)> {
+    let cap = (input.len().saturating_mul(3) / 4).saturating_add(3);
+    let mut decoded = Vec::new();
+    let _ = decoded.try_reserve(cap.min(max_bytes));
+
+    let mut quantum = [0u8; 4];
+    let mut q_len = 0usize;
+    let mut consumed = 0usize;
+
+    let mut i = 0usize;
+    while i < input.len() {
+        let b = input.get(i).copied().unwrap_or(0);
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            i = i.saturating_add(1);
+            continue;
+        }
+        if b == b'=' {
+            if q_len < 2 {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Invalid Base64 padding '=' at start of quantum",
+                ));
+            }
+            if let Some(slot) = quantum.get_mut(q_len) {
+                *slot = 0xFE;
+            }
+            q_len = q_len.saturating_add(1);
+            if q_len == 3 {
+                // Consume optional MIME whitespace before second '='
+                let mut j = i.saturating_add(1);
+                while j < input.len() {
+                    let nb = input.get(j).copied().unwrap_or(0);
+                    if matches!(nb, b' ' | b'\t' | b'\r' | b'\n') {
+                        j = j.saturating_add(1);
+                        continue;
+                    }
+                    if nb == b'=' {
+                        if let Some(slot) = quantum.get_mut(3) {
+                            *slot = 0xFE;
+                        }
+                        q_len = 4;
+                        consumed = j.saturating_add(1);
+                    }
+                    break;
+                }
+                if q_len != 4 {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Incomplete Base64 padding (expected '==')",
+                    ));
+                }
+            } else {
+                consumed = i.saturating_add(1);
+            }
+
+            let d0 = quantum.first().copied().unwrap_or(0) as u32;
+            let d1 = quantum.get(1).copied().unwrap_or(0) as u32;
+            let out_len = if quantum.get(2).copied() == Some(0xFE) { 1 } else { 2 };
+            if decoded.len().saturating_add(out_len) > max_bytes {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Base64 decoded output exceeded maximum limit",
+                ));
+            }
+            decoded.push(((d0 << 2) | (d1 >> 4)) as u8);
+            if out_len == 2 {
+                let d2 = quantum.get(2).copied().unwrap_or(0) as u32;
+                decoded.push((((d1 & 0x0f) << 4) | (d2 >> 2)) as u8);
+            }
+            return Ok((decoded, consumed));
+        }
+
+        let val = match b {
+            b'A'..=b'Z' => b.saturating_sub(b'A'),
+            b'a'..=b'z' => b.saturating_sub(b'a').saturating_add(26),
+            b'0'..=b'9' => b.saturating_sub(b'0').saturating_add(52),
+            b'+' => 62,
+            b'/' => 63,
+            _ => {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Invalid non-Base64 character in base64_MIME layer",
+                ));
+            }
+        };
+
+        if let Some(slot) = quantum.get_mut(q_len) {
+            *slot = val;
+        }
+        q_len = q_len.saturating_add(1);
+        i = i.saturating_add(1);
+        consumed = i;
+
+        if q_len == 4 {
+            if decoded.len().saturating_add(3) > max_bytes {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit: Base64 decoded output exceeded maximum limit",
+                ));
+            }
+            let d0 = quantum.first().copied().unwrap_or(0) as u32;
+            let d1 = quantum.get(1).copied().unwrap_or(0) as u32;
+            let d2 = quantum.get(2).copied().unwrap_or(0) as u32;
+            let d3 = quantum.get(3).copied().unwrap_or(0) as u32;
+            let n = (d0 << 18) | (d1 << 12) | (d2 << 6) | d3;
+            decoded.push(((n >> 16) & 0xff) as u8);
+            decoded.push(((n >> 8) & 0xff) as u8);
+            decoded.push((n & 0xff) as u8);
+            q_len = 0;
+        }
+    }
+
+    if q_len != 0 {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Parse Error: Truncated incomplete quantum in base64_MIME layer",
+        ));
+    }
+
+    Ok((decoded, consumed))
+}
 
 /// Decodes a MIME Base64-encoded byte slice according to RFC 2045 section 6.8.
 #[must_use]
 pub fn decode_base64_mime(input: &[u8]) -> Vec<u8> {
-    let mut decoded = Vec::with_capacity(input.len());
-    let mut buf: u32 = 0;
-    let mut bits: u32 = 0;
-
-    for &b in input {
-        let val = match b {
-            b'A'..=b'Z' => (b.saturating_sub(b'A')) as u32,
-            b'a'..=b'z' => (b.saturating_sub(b'a').saturating_add(26)) as u32,
-            b'0'..=b'9' => (b.saturating_sub(b'0').saturating_add(52)) as u32,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => continue,
-            _ => continue,
-        };
-
-        buf = (buf << 6) | val;
-        bits = bits.saturating_add(6);
-
-        if bits >= 8 {
-            bits = bits.saturating_sub(8);
-            let byte = ((buf >> bits) & 0xff) as u8;
-            decoded.push(byte);
-        }
-    }
-
-    decoded
+    decode_base64_mime_checked(input, MAX_BASE64_DECODED_BYTES)
+        .map(|(v, _)| v)
+        .unwrap_or_default()
 }
 
 /// Encodes raw bytes into MIME Base64 according to RFC 2045 section 6.8.
@@ -121,7 +227,6 @@ impl Layer for Base64MimeLayer {
     fn matches_name(&self, name: &str) -> bool {
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("base64_mime")
-            || clean.eq_ignore_ascii_case("base64_MIME")
     }
 
     fn parse_wrap(
@@ -129,11 +234,11 @@ impl Layer for Base64MimeLayer {
         raw_bytes: &[u8],
         _ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let decoded = decode_base64_mime(raw_bytes);
+        let (decoded, consumed) = decode_base64_mime_checked(raw_bytes, MAX_BASE64_DECODED_BYTES)?;
         Ok(LayerParseInput::Transformed {
             data: decoded,
             orig_byte_offsets: None,
-            orig_consumed_bytes: None,
+            orig_consumed_bytes: Some(consumed),
         })
     }
 

@@ -1160,6 +1160,18 @@ impl<'a> Parser<'a> {
                     break;
                 }
 
+                // XML Schema character class subtraction `-[...]` (Appendix F).
+                if ch == '-' && self.starts_with("-[") {
+                    if let Some((start_ch, _)) = pending_range_start.take() {
+                        self.push_class_char(&mut current, start_ch, flags)?;
+                    }
+                    let _ = self.next_char(); // consume '-'
+                    let sub_cls = self.parse_class_inner(flags)?;
+                    current.difference(&sub_cls);
+                    is_first_item = false;
+                    continue;
+                }
+
                 // Intersection operator `&&` has lower precedence than union.
                 if ch == '&' && self.starts_with("&&") {
                     if let Some((start_ch, _)) = pending_range_start.take() {

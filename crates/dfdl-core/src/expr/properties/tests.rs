@@ -637,3 +637,77 @@ use super::store::*;
         assert_eq!(materialized.get_property_key(PropertyKey::ByteOrder), Some("littleEndian"));
         assert_eq!(materialized.get_property_key(PropertyKey::Initiator), None);
     }
+
+    #[test]
+    fn test_property_store_resolves_arbitrary_namespace_prefixes_on_variables() {
+        let mut store = PropertyStore::new();
+        store.add_namespaces(&[
+            (String::from("p1"), String::from("urn:ns1")),
+            (String::from("p2"), String::from("urn:ns2")),
+        ]);
+        store.add_set_variable("p1:sharedName", "10");
+        store.add_set_variable("p2:sharedName", "20");
+        store.add_new_variable_instance("p1:instVar", Some("1"));
+        store.add_new_variable_instance("p2:instVar", Some("2"));
+
+        assert_eq!(store.set_variables().len(), 2);
+        assert_eq!(store.set_variables()[0].0.namespace.as_deref(), Some("urn:ns1"));
+        assert_eq!(store.set_variables()[0].0.local_name, "sharedName");
+        assert_eq!(store.set_variables()[1].0.namespace.as_deref(), Some("urn:ns2"));
+        assert_eq!(store.set_variables()[1].0.local_name, "sharedName");
+
+        assert_eq!(store.new_variable_instances().len(), 2);
+        assert_eq!(
+            store.new_variable_instances()[0].0.namespace.as_deref(),
+            Some("urn:ns1")
+        );
+        assert_eq!(
+            store.new_variable_instances()[1].0.namespace.as_deref(),
+            Some("urn:ns2")
+        );
+    }
+
+    #[test]
+    fn test_property_store_btree_index_consistency() {
+        let mut store = PropertyStore::new();
+        store.set_property("lengthKind", "explicit").unwrap();
+        store.set_property_key(PropertyKey::Length, "8").unwrap();
+        store.set_property("customKey", "v1").unwrap();
+        store.add_enumeration("A").unwrap();
+        store.add_enumeration("B").unwrap();
+        store.add_enumeration_rep("A", "1");
+
+        assert_eq!(store.get_property("lengthKind"), Some("explicit"));
+        assert_eq!(store.get_property_key(PropertyKey::Length), Some("8"));
+        assert_eq!(store.get_property("customKey"), Some("v1"));
+        assert_eq!(store.get_property("enumeration"), Some("A"));
+        assert_eq!(store.get_property("repValue:A"), Some("1"));
+
+        // Removing earlier binding rebuilds index so subsequent keys still resolve
+        store.remove_property("lengthKind");
+        assert_eq!(store.get_property("lengthKind"), None);
+        assert_eq!(store.get_property_key(PropertyKey::Length), Some("8"));
+        assert_eq!(store.get_property("customKey"), Some("v1"));
+        assert_eq!(store.get_property("repValue:A"), Some("1"));
+
+        // Removing middle key by PropertyKey rebuilds index accurately
+        store.remove_property_key(PropertyKey::Length);
+        assert_eq!(store.get_property_key(PropertyKey::Length), None);
+        assert_eq!(store.get_property("customKey"), Some("v1"));
+
+        // extend & override_with maintain index coherence
+        let mut other = PropertyStore::new();
+        other.set_property("customKey", "v2").unwrap();
+        other.set_property("byteOrder", "littleEndian").unwrap();
+        store.extend(&other);
+        assert_eq!(store.get_property("customKey"), Some("v1"));
+        assert_eq!(store.get_property("byteOrder"), Some("littleEndian"));
+
+        store.override_with(&other);
+        assert_eq!(store.get_property("customKey"), Some("v2"));
+    }
+
+    #[test]
+    fn test_encode_dfdl_entities_spaces() {
+        assert_eq!(encode_dfdl_character_entities("  %  "), "%SP;%SP;%%%SP;%SP;");
+    }

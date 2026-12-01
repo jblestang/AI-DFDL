@@ -369,10 +369,10 @@ impl SchemaAnalysis {
             enumerations: term.properties.facets.enumeration.clone(),
             default_value: elem.default_value.clone(),
             length: term.properties.length,
-            length_expr: term.properties.length_expr.clone(),
+            length_expr: term.properties.length_expr_str().map(str::to_owned),
             length_kind: term.properties.length_kind,
-            initiator: term.properties.initiator.clone(),
-            terminator: term.properties.terminator.clone(),
+            initiator: term.properties.initiator_str().map(str::to_owned),
+            terminator: term.properties.terminator_str().map(str::to_owned),
             estimated_offset,
             estimated_width,
         }

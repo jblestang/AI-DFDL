@@ -27,7 +27,18 @@ pub fn utf8_lossy_with_offsets(bytes: &[u8]) -> (String, Vec<usize>) {
                 let valid_len = e.valid_up_to();
                 let valid = core::str::from_utf8(rest.get(..valid_len).unwrap_or_default())
                     .unwrap_or_default();
-                (valid, e.error_len().unwrap_or(rest.len().saturating_sub(valid_len)))
+                let mut bad = e.error_len().unwrap_or(rest.len().saturating_sub(valid_len));
+                // Collapse overlong 2-byte sequences (0xC0..=0xC1 + continuation byte) into one U+FFFD.
+                if bad == 1 {
+                    let rem = rest.get(valid_len..).unwrap_or_default();
+                    if rem.len() >= 2
+                        && matches!(rem.first().copied(), Some(0xC0 | 0xC1))
+                        && rem.get(1).copied().is_some_and(|b| (b & 0xC0) == 0x80)
+                    {
+                        bad = 2;
+                    }
+                }
+                (valid, bad)
             }
         };
         for (i, c) in valid.char_indices() {
@@ -93,5 +104,17 @@ impl Encoding for Utf8Encoding {
     #[inline]
     fn mandatory_alignment_bits(&self) -> usize {
         8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_utf8_overlong_two_byte_single_replacement() {
+        let (text, offsets) = utf8_lossy_with_offsets(&[0xC0, 0xA0, b'b']);
+        assert_eq!(text, "\u{FFFD}b");
+        assert_eq!(offsets, alloc::vec![0, 2, 3]);
     }
 }

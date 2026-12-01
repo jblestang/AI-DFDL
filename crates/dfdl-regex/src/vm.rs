@@ -43,39 +43,23 @@ struct BacktrackFrame {
     atomic_len: usize,
 }
 
-/// Reusable working buffers for iterative backtracking VM invocations.
+/// Maximum lookaround nesting depth permitted during VM execution.
+const MAX_LOOKAROUND_DEPTH: usize = 32;
+
+/// Reusable per-depth VM register buffers.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct VmScratch {
+struct VmScratchFrame {
     slots: Vec<Option<usize>>,
     counters: Vec<u32>,
     guards: Vec<Option<usize>>,
     undo_log: Vec<UndoEntry>,
     atomic_stack: Vec<usize>,
     backtrack_stack: Vec<BacktrackFrame>,
+    lookbehind_starts: Vec<usize>,
 }
 
-impl VmScratch {
-    /// Creates an empty [`VmScratch`] with zero initial heap allocations.
-    pub(crate) const fn new() -> Self {
-        Self {
-            slots: Vec::new(),
-            counters: Vec::new(),
-            guards: Vec::new(),
-            undo_log: Vec::new(),
-            atomic_stack: Vec::new(),
-            backtrack_stack: Vec::new(),
-        }
-    }
-
-    /// Allocates empty scratch buffers sized for `program`.
-    pub(crate) fn for_program(program: &Program) -> Self {
-        let mut s = Self::new();
-        s.prepare_for(program, None);
-        s
-    }
-
-    /// Resets scratch registers for `program` in place without deallocating buffer capacity.
-    pub(crate) fn prepare_for(&mut self, program: &Program, initial_slots: Option<&[Option<usize>]>) {
+impl VmScratchFrame {
+    fn prepare_for(&mut self, program: &Program, initial_slots: Option<&[Option<usize>]>) {
         let slot_len = program.capture_count.saturating_add(1).saturating_mul(2);
         self.slots.clear();
         if let Some(init) = initial_slots {
@@ -96,11 +80,66 @@ impl VmScratch {
     }
 }
 
+/// Reusable working buffers for iterative backtracking VM invocations and nested lookarounds.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct VmScratch {
+    frames: Vec<VmScratchFrame>,
+    lookbehind_rev: Vec<usize>,
+}
+
+impl VmScratch {
+    /// Creates an empty [`VmScratch`] with zero initial heap allocations.
+    pub(crate) const fn new() -> Self {
+        Self {
+            frames: Vec::new(),
+            lookbehind_rev: Vec::new(),
+        }
+    }
+
+    /// Allocates empty scratch buffers sized for `program`.
+    pub(crate) fn for_program(program: &Program) -> Self {
+        let mut s = Self::new();
+        s.prepare_for(program, None);
+        s
+    }
+
+    /// Resets depth-0 scratch registers for `program` in place without deallocating buffer capacity.
+    pub(crate) fn prepare_for(&mut self, program: &Program, initial_slots: Option<&[Option<usize>]>) {
+        if self.frames.is_empty() {
+            self.frames.push(VmScratchFrame::default());
+        }
+        if let Some(frame0) = self.frames.first_mut() {
+            frame0.prepare_for(program, initial_slots);
+        }
+    }
+}
+
+/// Immutable execution environment shared across backtracking frames for a single match attempt.
+struct VmRunEnv<'a> {
+    program: &'a Program,
+    text: &'a str,
+    anchor_g_pos: usize,
+    step_limit: usize,
+}
+
+/// Lookaround sub-program specification passed to [`eval_lookaround`].
+struct LookaroundCall<'a> {
+    kind: LookaroundKind,
+    sub_program: &'a Program,
+    min_chars: usize,
+    max_chars: usize,
+    text: &'a str,
+    pos: usize,
+    anchor_g_pos: usize,
+    step_limit: usize,
+}
+
 /// Searches `text` starting at UTF-8 offsets `start..=text.len()` until first match,
 /// reusing caller-supplied `scratch` buffers to avoid heap allocations across matches.
 ///
 /// # Errors
-/// Returns [`MatchError::StepLimitExceeded`] if total steps exceed `max_steps`.
+/// Returns [`MatchError::StepLimitExceeded`] if total steps exceed `max_steps`, or
+/// [`MatchError::LookaroundDepthExceeded`] if nested lookarounds exceed `MAX_LOOKAROUND_DEPTH`.
 pub(crate) fn vm_search_from_with_scratch(
     program: &Program,
     text: &str,
@@ -109,6 +148,12 @@ pub(crate) fn vm_search_from_with_scratch(
     scratch: &mut VmScratch,
 ) -> Result<Option<VmSlots>, MatchError> {
     let mut steps_remaining = max_steps;
+    let env = VmRunEnv {
+        program,
+        text,
+        anchor_g_pos: min_start,
+        step_limit: max_steps,
+    };
 
     let mut pos = min_start.min(text.len());
     while pos <= text.len() {
@@ -118,18 +163,9 @@ pub(crate) fn vm_search_from_with_scratch(
             prefilter => next_ch.is_some_and(|ch| prefilter.matches_char(ch)),
         };
         if prefix_ok && text.is_char_boundary(pos) {
-            if let Some(matched) = run_vm_at(
-                program,
-                text,
-                pos,
-                min_start,
-                None,
-                None,
-                scratch,
-                &mut steps_remaining,
-                max_steps,
-            )? {
-                return Ok(Some(matched));
+            scratch.prepare_for(program, None);
+            if run_vm_at(&env, pos, None, 0, scratch, &mut steps_remaining)? {
+                return Ok(scratch.frames.first().map(|f| f.slots.clone()));
             }
         }
         let Some(ch) = next_ch else {
@@ -171,17 +207,18 @@ pub(crate) fn vm_match_anchored_with_scratch(
     scratch: &mut VmScratch,
 ) -> Result<Option<VmSlots>, MatchError> {
     let mut steps_remaining = max_steps;
-    run_vm_at(
+    let env = VmRunEnv {
         program,
         text,
-        start,
-        start,
-        required_end,
-        None,
-        scratch,
-        &mut steps_remaining,
-        max_steps,
-    )
+        anchor_g_pos: start,
+        step_limit: max_steps,
+    };
+    scratch.prepare_for(program, None);
+    if run_vm_at(&env, start, required_end, 0, scratch, &mut steps_remaining)? {
+        Ok(scratch.frames.first().map(|f| f.slots.clone()))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Matches `program` anchored strictly at byte offset `start` in `text`.
@@ -202,252 +239,267 @@ pub fn vm_match_anchored(
     vm_match_anchored_with_scratch(program, text, start, required_end, max_steps, &mut scratch)
 }
 
-/// Core iterative backtracking VM loop executing `program` at `start_pos` using `scratch`.
-#[allow(clippy::too_many_arguments)]
+/// Pops one backtrack frame from `frame`, reverting slot/counter/guard edits via `undo_log`.
+fn backtrack_frame(frame: &mut VmScratchFrame) -> Option<(usize, usize)> {
+    let bt = frame.backtrack_stack.pop()?;
+    while frame.undo_log.len() > bt.undo_len {
+        if let Some(entry) = frame.undo_log.pop() {
+            match entry {
+                UndoEntry::Slot { slot, prev } => {
+                    if let Some(s) = frame.slots.get_mut(slot) {
+                        *s = prev;
+                    }
+                }
+                UndoEntry::Counter { cid, prev } => {
+                    if let Some(c) = frame.counters.get_mut(cid) {
+                        *c = prev;
+                    }
+                }
+                UndoEntry::Guard { gid, prev } => {
+                    if let Some(g) = frame.guards.get_mut(gid) {
+                        *g = prev;
+                    }
+                }
+            }
+        }
+    }
+    if frame.atomic_stack.len() > bt.atomic_len {
+        frame.atomic_stack.truncate(bt.atomic_len);
+    }
+    Some((bt.pc, bt.pos))
+}
+
+/// Core iterative backtracking VM loop executing `env.program` at `start_pos` using `scratch.frames[depth]`.
 fn run_vm_at(
-    program: &Program,
-    text: &str,
+    env: &VmRunEnv<'_>,
     start_pos: usize,
-    anchor_g_pos: usize,
     required_end: Option<usize>,
-    initial_slots: Option<&[Option<usize>]>,
+    depth: usize,
     scratch: &mut VmScratch,
     steps_remaining: &mut usize,
-    step_limit: usize,
-) -> Result<Option<VmSlots>, MatchError> {
-    scratch.prepare_for(program, initial_slots);
-    let slots = &mut scratch.slots;
-    let counters = &mut scratch.counters;
-    let guards = &mut scratch.guards;
-    let undo_log = &mut scratch.undo_log;
-    let atomic_stack = &mut scratch.atomic_stack;
-    let backtrack_stack = &mut scratch.backtrack_stack;
-
+) -> Result<bool, MatchError> {
     let mut pc: usize = 0;
     let mut pos: usize = start_pos;
 
     loop {
         if *steps_remaining == 0 {
-            return Err(MatchError::StepLimitExceeded { limit: step_limit });
+            return Err(MatchError::StepLimitExceeded {
+                limit: env.step_limit,
+            });
         }
         *steps_remaining = steps_remaining.saturating_sub(1);
 
-        let instr = program.instructions.get(pc);
+        let instr = env.program.instructions.get(pc);
         let mut failed = false;
+        let mut lookaround_req: Option<(LookaroundKind, &Program, usize, usize)> = None;
 
-        match instr {
-            Some(Instruction::Match) => {
-                if required_end.is_none_or(|req| req == pos) {
-                    return Ok(Some(slots.clone()));
+        {
+            let Some(frame) = scratch.frames.get_mut(depth) else {
+                return Ok(false);
+            };
+            let slots = &mut frame.slots;
+            let counters = &mut frame.counters;
+            let guards = &mut frame.guards;
+            let undo_log = &mut frame.undo_log;
+            let atomic_stack = &mut frame.atomic_stack;
+            let backtrack_stack = &mut frame.backtrack_stack;
+
+            match instr {
+                Some(Instruction::Match) => {
+                    if required_end.is_none_or(|req| req == pos) {
+                        return Ok(true);
+                    }
+                    failed = true;
                 }
-                failed = true;
-            }
-            Some(Instruction::Char {
-                ch,
-                case_insensitive,
-            }) => {
-                let next_ch = text.get(pos..).and_then(|s| s.chars().next());
-                match next_ch {
-                    Some(actual)
-                        if (*case_insensitive && chars_equal_case_insensitive(*ch, actual))
-                            || (!*case_insensitive && *ch == actual) =>
+                Some(Instruction::Char {
+                    ch,
+                    case_insensitive,
+                }) => {
+                    let next_ch = env.text.get(pos..).and_then(|s| s.chars().next());
+                    match next_ch {
+                        Some(actual)
+                            if (*case_insensitive && chars_equal_case_insensitive(*ch, actual))
+                                || (!*case_insensitive && *ch == actual) =>
+                        {
+                            pos = pos.saturating_add(actual.len_utf8());
+                            pc = pc.saturating_add(1);
+                        }
+                        _ => failed = true,
+                    }
+                }
+                Some(Instruction::Class(cls)) => {
+                    let next_ch = env.text.get(pos..).and_then(|s| s.chars().next());
+                    match next_ch {
+                        Some(actual) if class_contains(cls, actual) => {
+                            pos = pos.saturating_add(actual.len_utf8());
+                            pc = pc.saturating_add(1);
+                        }
+                        _ => failed = true,
+                    }
+                }
+                Some(Instruction::Anchor(kind)) => {
+                    if eval_anchor(*kind, env.text, pos, env.anchor_g_pos) {
+                        pc = pc.saturating_add(1);
+                    } else {
+                        failed = true;
+                    }
+                }
+                Some(Instruction::Jump(target)) => {
+                    pc = *target;
+                }
+                Some(Instruction::Split { first, second }) => {
+                    backtrack_stack.push(BacktrackFrame {
+                        pc: *second,
+                        pos,
+                        undo_len: undo_log.len(),
+                        atomic_len: atomic_stack.len(),
+                    });
+                    pc = *first;
+                }
+                Some(Instruction::SaveSlot(slot_idx)) => {
+                    if let Some(slot) = slots.get_mut(*slot_idx) {
+                        undo_log.push(UndoEntry::Slot {
+                            slot: *slot_idx,
+                            prev: *slot,
+                        });
+                        *slot = Some(pos);
+                    }
+                    pc = pc.saturating_add(1);
+                }
+                Some(Instruction::Backref {
+                    index,
+                    case_insensitive,
+                }) => {
+                    if let Some(new_pos) =
+                        eval_backref(slots, *index, *case_insensitive, env.text, pos)
                     {
-                        pos = pos.saturating_add(actual.len_utf8());
+                        pos = new_pos;
+                        pc = pc.saturating_add(1);
+                    } else {
+                        failed = true;
+                    }
+                }
+                Some(Instruction::AtomicPush) => {
+                    atomic_stack.push(backtrack_stack.len());
+                    pc = pc.saturating_add(1);
+                }
+                Some(Instruction::AtomicPop) => {
+                    if let Some(barrier_len) = atomic_stack.pop() {
+                        if backtrack_stack.len() > barrier_len {
+                            backtrack_stack.truncate(barrier_len);
+                        }
+                    }
+                    pc = pc.saturating_add(1);
+                }
+                Some(Instruction::CounterInit(cid)) => {
+                    if let Some(counter) = counters.get_mut(*cid) {
+                        undo_log.push(UndoEntry::Counter {
+                            cid: *cid,
+                            prev: *counter,
+                        });
+                        *counter = 0;
+                    }
+                    pc = pc.saturating_add(1);
+                }
+                Some(Instruction::CounterBranch {
+                    cid,
+                    min,
+                    max,
+                    reluctant,
+                    body_pc,
+                    next_pc,
+                }) => {
+                    let count = counters.get(*cid).copied().unwrap_or(0);
+                    if count < *min {
+                        pc = *body_pc;
+                    } else if max.is_some_and(|m| count >= m) {
+                        pc = *next_pc;
+                    } else if *reluctant {
+                        backtrack_stack.push(BacktrackFrame {
+                            pc: *body_pc,
+                            pos,
+                            undo_len: undo_log.len(),
+                            atomic_len: atomic_stack.len(),
+                        });
+                        pc = *next_pc;
+                    } else {
+                        backtrack_stack.push(BacktrackFrame {
+                            pc: *next_pc,
+                            pos,
+                            undo_len: undo_log.len(),
+                            atomic_len: atomic_stack.len(),
+                        });
+                        pc = *body_pc;
+                    }
+                }
+                Some(Instruction::ZeroWidthGuardStart { gid }) => {
+                    if let Some(guard) = guards.get_mut(*gid) {
+                        undo_log.push(UndoEntry::Guard {
+                            gid: *gid,
+                            prev: *guard,
+                        });
+                        *guard = Some(pos);
+                    }
+                    pc = pc.saturating_add(1);
+                }
+                Some(Instruction::ZeroWidthGuardCheck { gid, cid, min }) => {
+                    let count = counters.get(*cid).copied().unwrap_or(0);
+                    let prev_pos = guards.get(*gid).and_then(|g| *g);
+                    if count >= *min && prev_pos == Some(pos) {
+                        failed = true;
+                    } else {
                         pc = pc.saturating_add(1);
                     }
-                    _ => failed = true,
                 }
-            }
-            Some(Instruction::Class(cls)) => {
-                let next_ch = text.get(pos..).and_then(|s| s.chars().next());
-                match next_ch {
-                    Some(actual) if class_contains(cls, actual) => {
-                        pos = pos.saturating_add(actual.len_utf8());
-                        pc = pc.saturating_add(1);
+                Some(Instruction::CounterIncJump { cid, loop_head_pc }) => {
+                    if let Some(counter) = counters.get_mut(*cid) {
+                        undo_log.push(UndoEntry::Counter {
+                            cid: *cid,
+                            prev: *counter,
+                        });
+                        *counter = counter.saturating_add(1);
                     }
-                    _ => failed = true,
+                    pc = *loop_head_pc;
                 }
-            }
-            Some(Instruction::Anchor(kind)) => {
-                if eval_anchor(*kind, text, pos, anchor_g_pos) {
-                    pc = pc.saturating_add(1);
-                } else {
-                    failed = true;
+                Some(Instruction::Lookaround {
+                    kind,
+                    sub_program,
+                    min_chars,
+                    max_chars,
+                }) => {
+                    lookaround_req = Some((*kind, sub_program, *min_chars, *max_chars));
                 }
+                None => failed = true,
             }
-            Some(Instruction::Jump(target)) => {
-                pc = *target;
-            }
-            Some(Instruction::Split { first, second }) => {
-                backtrack_stack.push(BacktrackFrame {
-                    pc: *second,
-                    pos,
-                    undo_len: undo_log.len(),
-                    atomic_len: atomic_stack.len(),
-                });
-                pc = *first;
-            }
-            Some(Instruction::SaveSlot(slot_idx)) => {
-                if let Some(slot) = slots.get_mut(*slot_idx) {
-                    undo_log.push(UndoEntry::Slot {
-                        slot: *slot_idx,
-                        prev: *slot,
-                    });
-                    *slot = Some(pos);
-                }
-                pc = pc.saturating_add(1);
-            }
-            Some(Instruction::Backref {
-                index,
-                case_insensitive,
-            }) => {
-                if let Some(new_pos) = eval_backref(slots, *index, *case_insensitive, text, pos) {
-                    pos = new_pos;
-                    pc = pc.saturating_add(1);
-                } else {
-                    failed = true;
-                }
-            }
-            Some(Instruction::AtomicPush) => {
-                atomic_stack.push(backtrack_stack.len());
-                pc = pc.saturating_add(1);
-            }
-            Some(Instruction::AtomicPop) => {
-                if let Some(barrier_len) = atomic_stack.pop() {
-                    if backtrack_stack.len() > barrier_len {
-                        backtrack_stack.truncate(barrier_len);
-                    }
-                }
-                pc = pc.saturating_add(1);
-            }
-            Some(Instruction::CounterInit(cid)) => {
-                if let Some(counter) = counters.get_mut(*cid) {
-                    undo_log.push(UndoEntry::Counter {
-                        cid: *cid,
-                        prev: *counter,
-                    });
-                    *counter = 0;
-                }
-                pc = pc.saturating_add(1);
-            }
-            Some(Instruction::CounterBranch {
-                cid,
-                min,
-                max,
-                reluctant,
-                body_pc,
-                next_pc,
-            }) => {
-                let count = counters.get(*cid).copied().unwrap_or(0);
-                if count < *min {
-                    pc = *body_pc;
-                } else if max.is_some_and(|m| count >= m) {
-                    pc = *next_pc;
-                } else if *reluctant {
-                    backtrack_stack.push(BacktrackFrame {
-                        pc: *body_pc,
-                        pos,
-                        undo_len: undo_log.len(),
-                        atomic_len: atomic_stack.len(),
-                    });
-                    pc = *next_pc;
-                } else {
-                    backtrack_stack.push(BacktrackFrame {
-                        pc: *next_pc,
-                        pos,
-                        undo_len: undo_log.len(),
-                        atomic_len: atomic_stack.len(),
-                    });
-                    pc = *body_pc;
-                }
-            }
-            Some(Instruction::ZeroWidthGuardStart { gid }) => {
-                if let Some(guard) = guards.get_mut(*gid) {
-                    undo_log.push(UndoEntry::Guard {
-                        gid: *gid,
-                        prev: *guard,
-                    });
-                    *guard = Some(pos);
-                }
-                pc = pc.saturating_add(1);
-            }
-            Some(Instruction::ZeroWidthGuardCheck { gid, cid, min }) => {
-                let count = counters.get(*cid).copied().unwrap_or(0);
-                let prev_pos = guards.get(*gid).and_then(|g| *g);
-                if count >= *min && prev_pos == Some(pos) {
-                    failed = true;
-                } else {
-                    pc = pc.saturating_add(1);
-                }
-            }
-            Some(Instruction::CounterIncJump { cid, loop_head_pc }) => {
-                if let Some(counter) = counters.get_mut(*cid) {
-                    undo_log.push(UndoEntry::Counter {
-                        cid: *cid,
-                        prev: *counter,
-                    });
-                    *counter = counter.saturating_add(1);
-                }
-                pc = *loop_head_pc;
-            }
-            Some(Instruction::Lookaround {
+        }
+
+        if let Some((kind, sub_program, min_chars, max_chars)) = lookaround_req {
+            let call = LookaroundCall {
                 kind,
                 sub_program,
                 min_chars,
                 max_chars,
-            }) => {
-                let ok = eval_lookaround(
-                    *kind,
-                    sub_program,
-                    *min_chars,
-                    *max_chars,
-                    text,
-                    pos,
-                    anchor_g_pos,
-                    slots,
-                    undo_log,
-                    steps_remaining,
-                    step_limit,
-                )?;
-                if ok {
-                    pc = pc.saturating_add(1);
-                } else {
-                    failed = true;
-                }
+                text: env.text,
+                pos,
+                anchor_g_pos: env.anchor_g_pos,
+                step_limit: env.step_limit,
+            };
+            if eval_lookaround(&call, depth, scratch, steps_remaining)? {
+                pc = pc.saturating_add(1);
+            } else {
+                failed = true;
             }
-            None => failed = true,
         }
 
         if failed {
-            let Some(frame) = backtrack_stack.pop() else {
-                return Ok(None);
+            let Some(frame) = scratch.frames.get_mut(depth) else {
+                return Ok(false);
             };
-            while undo_log.len() > frame.undo_len {
-                if let Some(entry) = undo_log.pop() {
-                    match entry {
-                        UndoEntry::Slot { slot, prev } => {
-                            if let Some(s) = slots.get_mut(slot) {
-                                *s = prev;
-                            }
-                        }
-                        UndoEntry::Counter { cid, prev } => {
-                            if let Some(c) = counters.get_mut(cid) {
-                                *c = prev;
-                            }
-                        }
-                        UndoEntry::Guard { gid, prev } => {
-                            if let Some(g) = guards.get_mut(gid) {
-                                *g = prev;
-                            }
-                        }
-                    }
-                }
-            }
-            if atomic_stack.len() > frame.atomic_len {
-                atomic_stack.truncate(frame.atomic_len);
-            }
-            pc = frame.pc;
-            pos = frame.pos;
+            let Some((next_pc, next_pos)) = backtrack_frame(frame) else {
+                return Ok(false);
+            };
+            pc = next_pc;
+            pos = next_pos;
         }
     }
 }
@@ -567,97 +619,100 @@ fn eval_backref(
 }
 
 /// Evaluates positive/negative lookahead and bounded lookbehind sub-programs.
-#[allow(clippy::too_many_arguments)]
 fn eval_lookaround(
-    kind: LookaroundKind,
-    sub_program: &Program,
-    min_chars: usize,
-    max_chars: usize,
-    text: &str,
-    pos: usize,
-    anchor_g_pos: usize,
-    slots: &mut [Option<usize>],
-    undo_log: &mut Vec<UndoEntry>,
+    call: &LookaroundCall<'_>,
+    depth: usize,
+    scratch: &mut VmScratch,
     steps_remaining: &mut usize,
-    step_limit: usize,
 ) -> Result<bool, MatchError> {
-    match kind {
+    let child_depth = depth.saturating_add(1);
+    if child_depth > MAX_LOOKAROUND_DEPTH {
+        return Err(MatchError::LookaroundDepthExceeded {
+            limit: MAX_LOOKAROUND_DEPTH,
+        });
+    }
+    while scratch.frames.len() <= child_depth {
+        scratch.frames.push(VmScratchFrame::default());
+    }
+
+    let prepare_child = |scratch: &mut VmScratch| {
+        let (left, right) = scratch.frames.split_at_mut(child_depth);
+        if let (Some(parent), Some(child)) = (left.last(), right.first_mut()) {
+            child.prepare_for(call.sub_program, Some(&parent.slots));
+        }
+    };
+    let propagate_child_slots = |scratch: &mut VmScratch| {
+        let (left, right) = scratch.frames.split_at_mut(child_depth);
+        if let (Some(parent), Some(child)) = (left.last_mut(), right.first()) {
+            apply_slot_updates(&mut parent.slots, &child.slots, &mut parent.undo_log);
+        }
+    };
+
+    let sub_env = VmRunEnv {
+        program: call.sub_program,
+        text: call.text,
+        anchor_g_pos: call.anchor_g_pos,
+        step_limit: call.step_limit,
+    };
+
+    match call.kind {
         LookaroundKind::PositiveLookahead => {
-            let mut sub_scratch = VmScratch::for_program(sub_program);
-            if let Some(new_slots) = run_vm_at(
-                sub_program,
-                text,
-                pos,
-                anchor_g_pos,
-                None,
-                Some(slots),
-                &mut sub_scratch,
-                steps_remaining,
-                step_limit,
-            )? {
-                apply_slot_updates(slots, &new_slots, undo_log);
+            prepare_child(scratch);
+            if run_vm_at(&sub_env, call.pos, None, child_depth, scratch, steps_remaining)? {
+                propagate_child_slots(scratch);
                 Ok(true)
             } else {
                 Ok(false)
             }
         }
         LookaroundKind::NegativeLookahead => {
-            let mut sub_scratch = VmScratch::for_program(sub_program);
-            let matched = run_vm_at(
-                sub_program,
-                text,
-                pos,
-                anchor_g_pos,
-                None,
-                Some(slots),
-                &mut sub_scratch,
-                steps_remaining,
-                step_limit,
-            )?;
-            Ok(matched.is_none())
+            prepare_child(scratch);
+            let matched =
+                run_vm_at(&sub_env, call.pos, None, child_depth, scratch, steps_remaining)?;
+            Ok(!matched)
         }
-        LookaroundKind::PositiveLookbehind => {
-            let candidates = collect_lookbehind_starts(text, pos, min_chars, max_chars);
-            let mut sub_scratch = VmScratch::for_program(sub_program);
-            for start_pos in candidates {
-                if let Some(new_slots) = run_vm_at(
-                    sub_program,
-                    text,
-                    start_pos,
-                    anchor_g_pos,
-                    Some(pos),
-                    Some(slots),
-                    &mut sub_scratch,
-                    steps_remaining,
-                    step_limit,
-                )? {
-                    apply_slot_updates(slots, &new_slots, undo_log);
-                    return Ok(true);
-                }
+        LookaroundKind::PositiveLookbehind | LookaroundKind::NegativeLookbehind => {
+            if let Some(frame) = scratch.frames.get_mut(depth) {
+                collect_lookbehind_starts(
+                    call.text,
+                    call.pos,
+                    call.min_chars,
+                    call.max_chars,
+                    &mut scratch.lookbehind_rev,
+                    &mut frame.lookbehind_starts,
+                );
             }
-            Ok(false)
-        }
-        LookaroundKind::NegativeLookbehind => {
-            let candidates = collect_lookbehind_starts(text, pos, min_chars, max_chars);
-            let mut sub_scratch = VmScratch::for_program(sub_program);
-            for start_pos in candidates {
+            let num_starts = scratch
+                .frames
+                .get(depth)
+                .map_or(0, |f| f.lookbehind_starts.len());
+            let is_positive = matches!(call.kind, LookaroundKind::PositiveLookbehind);
+
+            for idx in 0..num_starts {
+                let Some(start_pos) = scratch
+                    .frames
+                    .get(depth)
+                    .and_then(|f| f.lookbehind_starts.get(idx).copied())
+                else {
+                    break;
+                };
+                prepare_child(scratch);
                 if run_vm_at(
-                    sub_program,
-                    text,
+                    &sub_env,
                     start_pos,
-                    anchor_g_pos,
-                    Some(pos),
-                    Some(slots),
-                    &mut sub_scratch,
+                    Some(call.pos),
+                    child_depth,
+                    scratch,
                     steps_remaining,
-                    step_limit,
-                )?
-                .is_some()
-                {
+                )? {
+                    if is_positive {
+                        propagate_child_slots(scratch);
+                        return Ok(true);
+                    }
                     return Ok(false);
                 }
             }
-            Ok(true)
+            Ok(!is_positive)
         }
     }
 }
@@ -679,17 +734,21 @@ fn apply_slot_updates(
     }
 }
 
-/// Collects candidate start byte offsets ending at `pos` for char counts `min_chars..=max_chars`.
+/// Collects candidate start byte offsets ending at `pos` for char counts `min_chars..=max_chars`
+/// into reusable buffers without intermediate allocations.
 fn collect_lookbehind_starts(
     text: &str,
     pos: usize,
     min_chars: usize,
     max_chars: usize,
-) -> Vec<usize> {
+    rev_offsets: &mut Vec<usize>,
+    out: &mut Vec<usize>,
+) {
+    rev_offsets.clear();
+    out.clear();
     let Some(prefix) = text.get(..pos) else {
-        return Vec::new();
+        return;
     };
-    let mut rev_offsets = Vec::new();
     rev_offsets.push(pos);
     for (byte_off, _) in prefix.char_indices().rev() {
         rev_offsets.push(byte_off);
@@ -698,7 +757,6 @@ fn collect_lookbehind_starts(
         }
     }
 
-    let mut out = Vec::new();
     let max_idx = max_chars.min(rev_offsets.len().saturating_sub(1));
     let mut k = min_chars;
     while k <= max_idx {
@@ -707,5 +765,4 @@ fn collect_lookbehind_starts(
         }
         k = k.saturating_add(1);
     }
-    out
 }

@@ -15,11 +15,8 @@ use super::text::parse_justification;
 /// Intermediate resolved properties for §13.11–§13.13 Calendar.
 pub(super) struct CalendarProps {
     // §13.11 Properties Specific to Calendar with Text or Binary Representation
-    pub calendar_pattern: Option<String>,
     pub calendar_pattern_prop: Option<DfdlProp<String>>,
-    pub calendar_language: Option<String>,
     pub calendar_language_prop: Option<DfdlProp<String>>,
-    pub calendar_time_zone: Option<String>,
     pub calendar_time_zone_prop: Option<DfdlProp<String>>,
     pub calendar_check_policy: CalendarCheckPolicy,
     pub calendar_first_day_of_week: CalendarFirstDayOfWeek,
@@ -29,6 +26,8 @@ pub(super) struct CalendarProps {
     // §13.13 Properties Specific to Calendar with Binary Representation
     pub binary_calendar_rep: BinaryCalendarRep,
     pub binary_calendar_epoch: Option<String>,
+    pub calendar_days_in_first_week: u8,
+    pub calendar_century_start: u8,
 }
 
 /// Resolves §13.11–§13.13 calendar properties (common, text, and binary).
@@ -79,25 +78,29 @@ pub(super) fn resolve_calendar(
         .map(String::from);
     if let Some(ref epoch_str) = binary_calendar_epoch {
         if !is_valid_xs_date_time(epoch_str) {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
-                &alloc::format!(
-                    "Schema Definition Error: Invalid binaryCalendarEpoch '{}'; must be a valid xs:dateTime",
+            let day_out_of_range = epoch_str
+                .split_once('T')
+                .and_then(|(d, _)| d.split('-').nth(2))
+                .and_then(|day_s| day_s.parse::<u32>().ok())
+                .filter(|&d| d == 0 || d > 31);
+            let msg = if let Some(bad_day) = day_out_of_range {
+                alloc::format!(
+                    "Schema Definition Error: Failed to parse binaryCalendarEpoch: DAY_OF_MONTH={}, valid range=1..31 (Invalid binaryCalendarEpoch '{}'; must be a valid xs:dateTime)",
+                    bad_day, epoch_str
+                )
+            } else {
+                alloc::format!(
+                    "Schema Definition Error: Failed to parse binaryCalendarEpoch - Format must match the pattern 'uuuu-MM-dd'T'HH:mm:ss' or 'uuuu-MM-dd'T'HH:mm:ssZZZZ' (Invalid binaryCalendarEpoch '{}'; must be a valid xs:dateTime)",
                     epoch_str
-                ),
-            ));
+                )
+            };
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     }
 
-    let calendar_pattern_prop = calendar_pattern
-        .as_deref()
-        .and_then(|s| if s.is_empty() { None } else { DfdlProp::parse_str(s).ok() });
-    let calendar_language_prop = calendar_language
-        .as_deref()
-        .and_then(|s| if s.is_empty() { None } else { DfdlProp::parse_str(s).ok() });
-    let calendar_time_zone_prop = calendar_time_zone
-        .as_deref()
-        .and_then(|s| if s.is_empty() { None } else { DfdlProp::parse_str(s).ok() });
+    let calendar_pattern_prop = super::parse_optional_prop_str(calendar_pattern.as_deref());
+    let calendar_language_prop = super::parse_optional_prop_str(calendar_language.as_deref());
+    let calendar_time_zone_prop = super::parse_optional_prop_str(calendar_time_zone.as_deref());
 
     let calendar_check_policy = match store.resolve_property(parent, "calendarCheckPolicy", "lax") {
         "strict" => CalendarCheckPolicy::Strict,
@@ -120,12 +123,25 @@ pub(super) fn resolve_calendar(
         .or_else(|| parent.and_then(|p| p.get_property("textCalendarPadCharacter")))
         .map(decode_dfdl_character_entities);
 
+    let calendar_days_in_first_week = store
+        .resolve_property(parent, "calendarDaysInFirstWeek", "1")
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|v| (1..=7).contains(v))
+        .unwrap_or(1);
+
+    let calendar_century_start = store
+        .resolve_property(parent, "calendarCenturyStart", "53")
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|v| *v <= 99)
+        .unwrap_or(53);
+
     Ok(CalendarProps {
-        calendar_pattern,
         calendar_pattern_prop,
-        calendar_language,
         calendar_language_prop,
-        calendar_time_zone,
         calendar_time_zone_prop,
         calendar_check_policy,
         calendar_first_day_of_week,
@@ -133,6 +149,8 @@ pub(super) fn resolve_calendar(
         text_calendar_pad_character,
         binary_calendar_rep,
         binary_calendar_epoch,
+        calendar_days_in_first_week,
+        calendar_century_start,
     })
 }
 

@@ -268,6 +268,232 @@ pub(crate) fn xpath_round_half_to_even_f64(num: f64, precision: i32) -> f64 {
     rounded / factor
 }
 
+/// Exact base-10 half-to-even rounding for XPath `fn:round-half-to-even` on decimal strings (`#![no_std]`).
+pub(crate) fn round_decimal_str_half_to_even(raw: &str, precision: i32) -> alloc::string::String {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("nan") {
+        return String::from("NaN");
+    }
+    if trimmed.eq_ignore_ascii_case("inf") || trimmed.eq_ignore_ascii_case("+inf") || trimmed.eq_ignore_ascii_case("infinity") {
+        return String::from("INF");
+    }
+    if trimmed.eq_ignore_ascii_case("-inf") || trimmed.eq_ignore_ascii_case("-infinity") {
+        return String::from("-INF");
+    }
+
+    let (neg, body) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
+
+    let (mantissa, exp) = match body.split_once(['e', 'E']) {
+        Some((m, e_str)) => (m, e_str.trim().parse::<isize>().unwrap_or(0)),
+        None => (body, 0isize),
+    };
+    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+
+    let mut raw_digits: Vec<u8> = Vec::with_capacity(int_part.len().saturating_add(frac_part.len()));
+    for b in int_part.bytes().chain(frac_part.bytes()) {
+        if b.is_ascii_digit() {
+            raw_digits.push(b.saturating_sub(b'0'));
+        }
+    }
+    if raw_digits.is_empty() || raw_digits.iter().all(|&d| d == 0) {
+        return if neg { String::from("-0") } else { String::from("0") };
+    }
+
+    // Effective number of integer digits before the decimal point.
+    let mut int_len = (int_part.len() as isize).saturating_add(exp);
+    while raw_digits.first() == Some(&0) {
+        let _ = raw_digits.remove(0);
+        int_len = int_len.saturating_sub(1);
+    }
+    while raw_digits.last() == Some(&0) {
+        let _ = raw_digits.pop();
+    }
+
+    // Pad with leading zeros if value < 1 (int_len <= 0) so digits start at integer index 0.
+    let mut digits: Vec<u8> = Vec::new();
+    let eff_int_len: usize = if int_len <= 0 {
+        digits.resize(1usize.saturating_add(int_len.saturating_neg() as usize), 0);
+        digits.extend_from_slice(&raw_digits);
+        1
+    } else {
+        digits.extend_from_slice(&raw_digits);
+        if (digits.len() as isize) < int_len {
+            digits.resize(int_len as usize, 0);
+        }
+        int_len as usize
+    };
+
+    let cut = (eff_int_len as isize).saturating_add(precision as isize);
+    if cut < 0 {
+        return String::from("0");
+    }
+
+    let mut out_int_len = eff_int_len;
+    let cut_u = cut as usize;
+    let kept: Vec<u8> = if cut_u == 0 {
+        let first = digits.first().copied().unwrap_or(0);
+        let has_tail = digits.get(1..).is_some_and(|s| s.iter().any(|&d| d != 0));
+        if first > 5 || (first == 5 && has_tail) {
+            out_int_len = eff_int_len.saturating_add(1);
+            alloc::vec![1]
+        } else {
+            return String::from("0");
+        }
+    } else if cut_u >= digits.len() {
+        digits
+    } else {
+        let next = digits.get(cut_u).copied().unwrap_or(0);
+        let has_tail = digits
+            .get(cut_u.saturating_add(1)..)
+            .is_some_and(|s| s.iter().any(|&d| d != 0));
+        let prev = digits.get(cut_u.saturating_sub(1)).copied().unwrap_or(0);
+        let round_up = next > 5 || (next == 5 && (has_tail || (prev & 1) == 1));
+        let mut prefix = digits.get(..cut_u).unwrap_or(&[]).to_vec();
+        if round_up {
+            let mut carry = 1u8;
+            for d in prefix.iter_mut().rev() {
+                let s = d.saturating_add(carry);
+                if s >= 10 {
+                    *d = s.saturating_sub(10);
+                    carry = 1;
+                } else {
+                    *d = s;
+                    carry = 0;
+                    break;
+                }
+            }
+            if carry > 0 {
+                prefix.insert(0, 1);
+                out_int_len = out_int_len.saturating_add(1);
+            }
+        }
+        prefix
+    };
+
+    if kept.iter().all(|&d| d == 0) {
+        return String::from("0");
+    }
+
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    let int_present = kept.len().min(out_int_len);
+    for &d in kept.get(..int_present).unwrap_or(&[]) {
+        out.push((b'0'.saturating_add(d)) as char);
+    }
+    for _ in int_present..out_int_len {
+        out.push('0');
+    }
+    if let Some(frac) = kept.get(out_int_len..) {
+        let trimmed_len = frac
+            .iter()
+            .rposition(|&d| d != 0)
+            .map_or(0, |idx| idx.saturating_add(1));
+        if trimmed_len > 0 {
+            out.push('.');
+            for &d in frac.get(..trimmed_len).unwrap_or(&[]) {
+                out.push((b'0'.saturating_add(d)) as char);
+            }
+        }
+    }
+    out
+}
+
+/// Validates `[+-]?(\d+(\.\d*)?|\.\d+)` and splits optional sign + digits around `'.'`.
+pub(crate) fn parse_decimal_lexical(s: &str) -> Option<(bool, &str, &str)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (neg, body) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
+    let (int_part, frac_part) = body.split_once('.').unwrap_or((body, ""));
+    if body.contains('.') {
+        if (int_part.is_empty() && frac_part.is_empty())
+            || !int_part.bytes().all(|b| b.is_ascii_digit())
+            || !frac_part.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+    } else if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((neg, int_part, frac_part))
+}
+
+/// Converts a non-negative integer decimal string to minimal big-endian bytes with a leading sign bit `0`.
+pub(crate) fn decimal_int_to_twos_comp_be_bytes(raw: &str) -> Option<alloc::vec::Vec<u8>> {
+    use alloc::vec::Vec;
+    let (neg, int_part, frac_part) = parse_decimal_lexical(raw)?;
+    if !frac_part.bytes().all(|b| b == b'0') {
+        return None;
+    }
+    let trimmed_int = int_part.trim_start_matches('0');
+    if trimmed_int.is_empty() {
+        return Some(alloc::vec![0]);
+    }
+    if let Ok(val) = raw.trim().parse::<i128>() {
+        let full = val.to_be_bytes();
+        let mut start = 0usize;
+        if val >= 0 {
+            while start.saturating_add(1) < full.len()
+                && full.get(start) == Some(&0x00)
+                && full.get(start.saturating_add(1)).is_some_and(|&b| b < 0x80)
+            {
+                start = start.saturating_add(1);
+            }
+        } else {
+            while start.saturating_add(1) < full.len()
+                && full.get(start) == Some(&0xFF)
+                && full.get(start.saturating_add(1)).is_some_and(|&b| b >= 0x80)
+            {
+                start = start.saturating_add(1);
+            }
+        }
+        return Some(full.get(start..).unwrap_or(&full).to_vec());
+    }
+    if neg {
+        return None;
+    }
+    // Arbitrary-precision positive base-10 -> base-256 conversion via repeated divmod by 256.
+    let mut dec_digits: Vec<u8> = trimmed_int.bytes().map(|b| b.saturating_sub(b'0')).collect();
+    let mut be_rev: Vec<u8> = Vec::new();
+    while !dec_digits.is_empty() {
+        let mut rem: u32 = 0;
+        let mut next: Vec<u8> = Vec::with_capacity(dec_digits.len());
+        for &d in &dec_digits {
+            let cur = rem.saturating_mul(10).saturating_add(d as u32);
+            let q = (cur / 256) as u8;
+            rem = cur % 256;
+            if !next.is_empty() || q != 0 {
+                next.push(q);
+            }
+        }
+        be_rev.push(rem as u8);
+        dec_digits = next;
+    }
+    if be_rev.last().is_some_and(|&b| b >= 0x80) {
+        be_rev.push(0);
+    }
+    be_rev.reverse();
+    Some(be_rev)
+}
+
 pub(crate) fn parse_date_components(s: &str) -> Option<(i64, i64, i64)> {
     let s = s.trim();
     let (is_neg, rest) = if let Some(stripped) = s.strip_prefix('-') {

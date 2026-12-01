@@ -53,7 +53,8 @@ pub(super) fn resolve_text_common(
         "none" => TextTrimKind::None,
         "head" => TextTrimKind::Head,
         "tail" => TextTrimKind::Tail,
-        "both" | "padChar" => TextTrimKind::Both,
+        "both" => TextTrimKind::Both,
+        "padChar" => TextTrimKind::PadChar,
         _ => {
             let msg = alloc::format!("Invalid textTrimKind property: {}", ttk_str);
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));

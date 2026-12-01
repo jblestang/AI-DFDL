@@ -12,8 +12,7 @@ use std::time::Instant;
 use dfdl_core::error::DFDLResult;
 use dfdl_example::{compile_simple_schema, infoset_to_xml, parse_simple_packet};
 
-/// Builds a binary STANAG 5602 SIMPLE packet given header fields and payload.
-fn build_simple_packet(
+struct SimplePacketHeader {
     seq: u16,
     src_node: u8,
     src_subnode: u8,
@@ -21,10 +20,12 @@ fn build_simple_packet(
     dst_subnode: u8,
     packet_type: u8,
     transit_time: u16,
-    payload: &[u8],
-) -> Vec<u8> {
-    let total_len = (16 + payload.len()) as u16;
-    let packet_size = (((8 + payload.len()) / 2) as u8).max(4);
+}
+
+/// Builds a binary STANAG 5602 SIMPLE packet given header fields and payload.
+fn build_simple_packet(hdr: SimplePacketHeader, payload: &[u8]) -> Vec<u8> {
+    let total_len = 16usize.saturating_add(payload.len()) as u16;
+    let packet_size = ((8usize.saturating_add(payload.len()).checked_div(2).unwrap_or(0)) as u8).max(4);
     let mut buf = Vec::with_capacity(total_len as usize);
     // 0. Synchronization Header (2 bytes: 0x49 = 'I', 0x36 = '6')
     buf.push(0x49);
@@ -32,18 +33,18 @@ fn build_simple_packet(
     // 1. Frame Length (2 bytes LE)
     buf.extend_from_slice(&total_len.to_le_bytes());
     // 2. Sequence Number (2 bytes LE)
-    buf.extend_from_slice(&seq.to_le_bytes());
+    buf.extend_from_slice(&hdr.seq.to_le_bytes());
     // 3. Source and Destination Nodes/Subnodes (4 bytes)
-    buf.push(src_node);
-    buf.push(src_subnode);
-    buf.push(dst_node);
-    buf.push(dst_subnode);
+    buf.push(hdr.src_node);
+    buf.push(hdr.src_subnode);
+    buf.push(hdr.dst_node);
+    buf.push(hdr.dst_subnode);
     // 4. Packet Size in 16-bit words (1 byte)
     buf.push(packet_size);
     // 5. Packet Type (1 byte: 1=Link 16, 61=Control/Status)
-    buf.push(packet_type);
+    buf.push(hdr.packet_type);
     // 6. Transit Time (2 bytes LE)
-    buf.extend_from_slice(&transit_time.to_le_bytes());
+    buf.extend_from_slice(&hdr.transit_time.to_le_bytes());
     // 7. Encapsulated TDL Payload Data
     buf.extend_from_slice(payload);
     // 8. Frame Checksum (2 bytes LE)
@@ -76,13 +77,15 @@ fn main() -> DFDLResult<()> {
     // Sample A: Link 16 J3.2 Air Track message encapsulated in STANAG 5602 (packetType = 1)
     let link16_j32_air_track_payload = dfdl_benchmark::data::TEST_MSG_01_DAT;
     let packet_air_track = build_simple_packet(
-        1001,                             // Sequence #1001
-        1,                                // Source Node: C2 Frigate
-        206,                              // Source Subnode: Link 16 standard
-        129,                              // Destination: Broadcast
-        0,                                // Destination Subnode
-        1,                                // Packet Type: Link 16 (STANAG 5516 / FakeTDL)
-        10,                               // Transit Time: 10 ms
+        SimplePacketHeader {
+            seq: 1001,            // Sequence #1001
+            src_node: 1,          // Source Node: C2 Frigate
+            src_subnode: 206,     // Source Subnode: Link 16 standard
+            dst_node: 129,        // Destination: Broadcast
+            dst_subnode: 0,       // Destination Subnode
+            packet_type: 1,       // Packet Type: Link 16 (STANAG 5516 / FakeTDL)
+            transit_time: 10,     // Transit Time: 10 ms
+        },
         link16_j32_air_track_payload,
     );
     println!("      Packet A: Link 16 J3.2 Air Track         (packetType = 1, {} bytes)", packet_air_track.len());
@@ -99,26 +102,30 @@ fn main() -> DFDLResult<()> {
     status_payload.extend_from_slice(&1200.0f32.to_be_bytes()); // altitudeMeters = 1200.0
     status_payload.extend_from_slice(&0u32.to_be_bytes());     // biteStatus = 0 (Operational)
     let packet_status = build_simple_packet(
-        1002,
-        1,
-        6,                                // Subnode: Status (6)
-        129,
-        0,
-        61,                               // Packet Type: Native SIMPLE Control (61)
-        5,
+        SimplePacketHeader {
+            seq: 1002,
+            src_node: 1,
+            src_subnode: 6,       // Subnode: Status (6)
+            dst_node: 129,
+            dst_subnode: 0,
+            packet_type: 61,      // Packet Type: Native SIMPLE Control (61)
+            transit_time: 5,
+        },
         &status_payload,
     );
     println!("      Packet B: Native SIMPLE Terminal Status (packetType = 61, {} bytes)", packet_status.len());
 
     // Sample C: Unsupported Frame (packetType = 99) -> Must be rejected cleanly
     let packet_invalid_tdl = build_simple_packet(
-        1003,
-        1,
-        0,
-        129,
-        0,
-        99,                               // Packet Type: Unsupported
-        5,
+        SimplePacketHeader {
+            seq: 1003,
+            src_node: 1,
+            src_subnode: 0,
+            dst_node: 129,
+            dst_subnode: 0,
+            packet_type: 99,      // Packet Type: Unsupported
+            transit_time: 5,
+        },
         &[0xAA, 0xBB, 0xCC, 0xDD],
     );
     println!("      Packet C: Unsupported Frame              (packetType = 99, {} bytes)", packet_invalid_tdl.len());
@@ -136,7 +143,12 @@ fn main() -> DFDLResult<()> {
     // Verify rejection of Packet C
     println!("      Testing rejection of Packet C (tdlType = 1)...");
     match parse_simple_packet(&schema, &packet_invalid_tdl) {
-        Ok(_) => panic!("Packet C should have been rejected!"),
+        Ok(_) => {
+            return Err(dfdl_core::error::DFDLError::new_static(
+                dfdl_core::error::DFDLErrorKind::Parse,
+                "Packet C should have been rejected",
+            ));
+        }
         Err(e) => println!("      [EXPECTED REJECTION] Packet C rejected cleanly: {}", e),
     }
 

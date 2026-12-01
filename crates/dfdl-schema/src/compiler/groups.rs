@@ -25,6 +25,7 @@ impl SchemaCompiler {
             properties: PropertyStore::new(),
         };
         let mut depth: usize = 1;
+        let mut has_group_decl_annotation = false;
         while let Some(event) = reader.next_event()? {
             match event {
                 XmlEvent::StartElement {
@@ -33,14 +34,30 @@ impl SchemaCompiler {
                     let local = name.local_name.as_str();
                     if local == "group" {
                         depth = depth.saturating_add(1);
+                    } else if local == "annotation" && depth == 1 {
+                        has_group_decl_annotation = true;
+                        let mut ann_depth: usize = 1;
+                        while let Some(ann_ev) = reader.next_event()? {
+                            match ann_ev {
+                                XmlEvent::StartElement { .. } => {
+                                    ann_depth = ann_depth.saturating_add(1);
+                                }
+                                XmlEvent::EndElement { name: end_n, .. } if ann_depth > 0 => {
+                                    ann_depth = ann_depth.saturating_sub(1);
+                                    if ann_depth == 0 && end_n.local_name == "annotation" {
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                     } else if local == "sequence" {
-                        let seq = self.parse_sequence_node(
-                            reader,
-                            &attributes,
+                        let node_ctx = super::ParseNodeContext {
                             xsd_prefixes,
                             target_namespace,
                             element_form_default,
-                        )?;
+                        };
+                        let seq = self.parse_sequence_node(reader, &attributes, node_ctx)?;
                         if seq.properties.get_property("hiddenGroupRef").is_some() {
                             return Err(DFDLError::new_static(
                                 DFDLErrorKind::SchemaDefinition,
@@ -68,18 +85,25 @@ impl SchemaCompiler {
                 _ => {}
             }
         }
+        if has_group_decl_annotation {
+            let _ = group_seq
+                .properties
+                .set_property("__dfdl_group_decl_annotation_warn", "true");
+        }
         Ok(group_seq)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_sequence_node(
         &self,
         reader: &mut XmlReader,
         attributes: &[Attribute],
-        xsd_prefixes: &[String],
-        target_namespace: Option<&str>,
-        element_form_default: bool,
+        ctx: super::ParseNodeContext<'_>,
     ) -> DFDLResult<XsdSequence> {
+        let super::ParseNodeContext {
+            xsd_prefixes,
+            target_namespace,
+            element_form_default,
+        } = ctx;
         let mut seq_props = PropertyStore::new();
         extract_dfdl_attributes_for_element(attributes, &mut seq_props, Some("xs:sequence"))?;
         seq_props.add_namespaces(&reader.in_scope_namespace_bindings());
@@ -110,12 +134,15 @@ impl SchemaCompiler {
             let _ = hg_props.set_property("is_hidden_group", "true");
             members.push(XsdTerm::GroupRef(g_qname, hg_props));
             let _ = seq_props.set_property("hiddenGroupRef", &parsed.local_name);
+            let _ = seq_props.set_property("__dfdl_hidden_group_ref_attr", "true");
         }
 
         while let Some(event) = reader.next_event()? {
             match event {
                 XmlEvent::StartElement {
-                    name, attributes, ..
+                    name,
+                    attributes,
+                    location,
                 } => {
                     let local = name.local_name.as_str();
                     if local == "element" {
@@ -123,20 +150,13 @@ impl SchemaCompiler {
                             reader,
                             &name,
                             &attributes,
-                            xsd_prefixes,
-                            target_namespace,
-                            element_form_default,
+                            location,
+                            ctx,
                             false,
                         )?;
                         members.push(XsdTerm::Element(elem));
                     } else if local == "sequence" {
-                        let seq = self.parse_sequence_node(
-                            reader,
-                            &attributes,
-                            xsd_prefixes,
-                            target_namespace,
-                            element_form_default,
-                        )?;
+                        let seq = self.parse_sequence_node(reader, &attributes, ctx)?;
                         members.push(XsdTerm::Sequence(seq));
                     } else if local == "choice" {
                         let choice = self.parse_choice_node(
@@ -156,16 +176,20 @@ impl SchemaCompiler {
                         let mut dummy_defs = Vec::new();
                         let mut dummy_fmts = Vec::new();
                         let mut dummy_schemes = Vec::new();
+                        let mut dummy_val_errs = Vec::new();
+                        let mut targets = super::AnnotationParseTargets {
+                            store: &mut seq_props,
+                            defined_vars: &mut dummy_defs,
+                            defined_formats: &mut dummy_fmts,
+                            defined_escape_schemes: &mut dummy_schemes,
+                            validation_errors: &mut dummy_val_errs,
+                        };
                         self.parse_annotation_container(
                             reader,
                             local,
-                            &mut seq_props,
-                            &mut dummy_defs,
-                            &mut dummy_fmts,
-                            &mut dummy_schemes,
+                            &mut targets,
                             Some("xs:sequence"),
-                            xsd_prefixes,
-                            target_namespace,
+                            ctx,
                         )?;
                     }
                 }
@@ -203,6 +227,11 @@ impl SchemaCompiler {
         element_form_default: bool,
     ) -> DFDLResult<XsdChoice> {
         let mut choice_props = PropertyStore::new();
+        for attr in attributes {
+            if matches!(attr.name.local_name, "minOccurs" | "maxOccurs") {
+                let _ = choice_props.set_property("__dfdl_choice_bad_occurs", attr.name.local_name);
+            }
+        }
         extract_dfdl_attributes_for_element(attributes, &mut choice_props, Some("xs:choice"))?;
         choice_props.add_namespaces(&reader.in_scope_namespace_bindings());
         let mut options = Vec::new();
@@ -210,28 +239,28 @@ impl SchemaCompiler {
         while let Some(event) = reader.next_event()? {
             match event {
                 XmlEvent::StartElement {
-                    name, attributes, ..
+                    name,
+                    attributes,
+                    location,
                 } => {
                     let local = name.local_name.as_str();
+                    let node_ctx = super::ParseNodeContext {
+                        xsd_prefixes,
+                        target_namespace,
+                        element_form_default,
+                    };
                     if local == "element" {
                         let elem = self.parse_element_node(
                             reader,
                             &name,
                             &attributes,
-                            xsd_prefixes,
-                            target_namespace,
-                            element_form_default,
+                            location,
+                            node_ctx,
                             false,
                         )?;
                         options.push(XsdTerm::Element(elem));
                     } else if local == "sequence" {
-                        let seq = self.parse_sequence_node(
-                            reader,
-                            &attributes,
-                            xsd_prefixes,
-                            target_namespace,
-                            element_form_default,
-                        )?;
+                        let seq = self.parse_sequence_node(reader, &attributes, node_ctx)?;
                         options.push(XsdTerm::Sequence(seq));
                     } else if local == "choice" {
                         let choice = self.parse_choice_node(
@@ -251,16 +280,20 @@ impl SchemaCompiler {
                         let mut dummy_defs = Vec::new();
                         let mut dummy_fmts = Vec::new();
                         let mut dummy_schemes = Vec::new();
+                        let mut dummy_val_errs = Vec::new();
+                        let mut targets = super::AnnotationParseTargets {
+                            store: &mut choice_props,
+                            defined_vars: &mut dummy_defs,
+                            defined_formats: &mut dummy_fmts,
+                            defined_escape_schemes: &mut dummy_schemes,
+                            validation_errors: &mut dummy_val_errs,
+                        };
                         self.parse_annotation_container(
                             reader,
                             local,
-                            &mut choice_props,
-                            &mut dummy_defs,
-                            &mut dummy_fmts,
-                            &mut dummy_schemes,
+                            &mut targets,
                             Some("xs:choice"),
-                            xsd_prefixes,
-                            target_namespace,
+                            node_ctx,
                         )?;
                     }
                 }
@@ -374,16 +407,25 @@ impl SchemaCompiler {
                         let mut dummy_defs = Vec::new();
                         let mut dummy_fmts = Vec::new();
                         let mut dummy_schemes = Vec::new();
+                        let mut dummy_val_errs = Vec::new();
+                        let mut targets = super::AnnotationParseTargets {
+                            store: &mut group_props,
+                            defined_vars: &mut dummy_defs,
+                            defined_formats: &mut dummy_fmts,
+                            defined_escape_schemes: &mut dummy_schemes,
+                            validation_errors: &mut dummy_val_errs,
+                        };
+                        let node_ctx = super::ParseNodeContext {
+                            xsd_prefixes,
+                            target_namespace: None,
+                            element_form_default: false,
+                        };
                         self.parse_annotation_container(
                             reader,
                             local,
-                            &mut group_props,
-                            &mut dummy_defs,
-                            &mut dummy_fmts,
-                            &mut dummy_schemes,
+                            &mut targets,
                             Some("xs:group"),
-                            xsd_prefixes,
-                            None,
+                            node_ctx,
                         )?;
                     }
                 }
@@ -454,11 +496,7 @@ impl SchemaCompiler {
                         )
                     }),
                     XsdType::Complex(qname) => {
-                        if let Some((_, ct)) = schema
-                            .named_complex_types
-                            .iter()
-                            .find(|(n, _)| n.local_name == qname.local_name)
-                        {
+                        if let Some((_, ct)) = schema.find_named_complex_type_by_local(&qname.local_name) {
                             match ct {
                                 XsdType::InlineSequence(seq) => seq.members.iter().all(|m| {
                                     Self::can_term_produce_output_without_infoset(
@@ -490,11 +528,7 @@ impl SchemaCompiler {
                 Self::can_term_produce_output_without_infoset(o, schema, depth.saturating_add(1))
             }),
             XsdTerm::GroupRef(g_qname, _) => {
-                if let Some((_, g_seq)) = schema
-                    .named_groups
-                    .iter()
-                    .find(|(n, _)| n.local_name == g_qname.local_name)
-                {
+                if let Some((_, g_seq)) = schema.find_named_group_by_local(&g_qname.local_name) {
                     g_seq.members.iter().all(|m| {
                         Self::can_term_produce_output_without_infoset(
                             m,
@@ -507,6 +541,77 @@ impl SchemaCompiler {
                 }
             }
         }
+    }
+
+    /// Detects circular `hiddenGroupRef` group dependencies before element defaultability checks run.
+    pub(crate) fn check_hidden_group_cycles(
+        members: &[XsdTerm],
+        schema: &XsdSchema,
+        visiting: &mut Vec<String>,
+    ) -> DFDLResult<()> {
+        for member in members {
+            match member {
+                XsdTerm::Element(elem) => match &elem.elem_type {
+                    XsdType::InlineSequence(seq) => {
+                        Self::check_hidden_group_cycles(&seq.members, schema, visiting)?;
+                    }
+                    XsdType::InlineChoice(choice) => {
+                        Self::check_hidden_group_cycles(&choice.options, schema, visiting)?;
+                    }
+                    XsdType::Complex(qname) => {
+                        if let Some((_, ct)) =
+                            schema.find_named_complex_type_by_local(&qname.local_name)
+                        {
+                            match ct {
+                                XsdType::InlineSequence(seq) => {
+                                    Self::check_hidden_group_cycles(
+                                        &seq.members,
+                                        schema,
+                                        visiting,
+                                    )?;
+                                }
+                                XsdType::InlineChoice(choice) => {
+                                    Self::check_hidden_group_cycles(
+                                        &choice.options,
+                                        schema,
+                                        visiting,
+                                    )?;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    XsdType::Simple(_) | XsdType::EmptyComplex => {}
+                },
+                XsdTerm::Sequence(seq) => {
+                    Self::check_hidden_group_cycles(&seq.members, schema, visiting)?;
+                }
+                XsdTerm::Choice(choice) => {
+                    Self::check_hidden_group_cycles(&choice.options, schema, visiting)?;
+                }
+                XsdTerm::GroupRef(g_qname, props) => {
+                    if props.get_property("is_hidden_group").is_some()
+                        || !visiting.is_empty()
+                    {
+                        if visiting.iter().any(|g| g == &g_qname.local_name) {
+                            let msg = alloc::format!(
+                                "Schema Definition Error: Hidden group circular reference detected on group '{}'",
+                                g_qname.local_name
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        }
+                        if let Some((_, g_seq)) =
+                            schema.find_named_group_by_local(&g_qname.local_name)
+                        {
+                            visiting.push(g_qname.local_name.clone());
+                            Self::check_hidden_group_cycles(&g_seq.members, schema, visiting)?;
+                            let _ = visiting.pop();
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_hidden_group_elements(
@@ -555,11 +660,7 @@ impl SchemaCompiler {
                             }
                         }
                         XsdType::Complex(qname) => {
-                            if let Some((_, ct)) = schema
-                                .named_complex_types
-                                .iter()
-                                .find(|(n, _)| n.local_name == qname.local_name)
-                            {
+                            if let Some((_, ct)) = schema.find_named_complex_type_by_local(&qname.local_name) {
                                 match ct {
                                     XsdType::InlineSequence(seq) => {
                                         Self::validate_hidden_group_elements(
@@ -610,7 +711,7 @@ impl SchemaCompiler {
                             if elem.min_occurs > 0 && !has_ovc && !is_defaultable {
                                 let group_kind = if in_choice { "hidden choice" } else { "hidden group" };
                                 let msg = alloc::format!(
-                                    "Schema Definition Error: Element '{}' in {} must be defaultable or define dfdl:outputValueCalc (cannot be optional without dfdl:outputValueCalc)",
+                                    "Schema Definition Error: Element(s) of hidden group must define dfdl:outputValueCalc, be defaultable, or be optional (Element '{}' in {} must be defaultable or define dfdl:outputValueCalc)",
                                     elem.name.local_name, group_kind
                                 );
                                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -651,11 +752,7 @@ impl SchemaCompiler {
                     }
                 }
                 XsdTerm::GroupRef(g_qname, _) => {
-                    if let Some((_, g_seq)) = schema
-                        .named_groups
-                        .iter()
-                        .find(|(n, _)| n.local_name == g_qname.local_name)
-                    {
+                    if let Some((_, g_seq)) = schema.find_named_group_by_local(&g_qname.local_name) {
                         Self::validate_hidden_group_elements(
                             &g_seq.members,
                             schema,

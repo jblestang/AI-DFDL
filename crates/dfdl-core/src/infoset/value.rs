@@ -47,6 +47,54 @@ pub enum DfdlSimpleType {
 }
 
 impl DfdlSimpleType {
+    /// Returns the XSD lexical type name (e.g. `"xs:string"`, `"xs:int"`).
+    #[must_use]
+    pub const fn xsd_name(&self) -> &'static str {
+        match self {
+            Self::String => "xs:string",
+            Self::Int => "xs:int",
+            Self::Long => "xs:long",
+            Self::Short => "xs:short",
+            Self::Byte => "xs:byte",
+            Self::UnsignedLong => "xs:unsignedLong",
+            Self::UnsignedInt => "xs:unsignedInt",
+            Self::UnsignedShort => "xs:unsignedShort",
+            Self::UnsignedByte => "xs:unsignedByte",
+            Self::Boolean => "xs:boolean",
+            Self::Float => "xs:float",
+            Self::Double => "xs:double",
+            Self::HexBinary => "xs:hexBinary",
+            Self::DateTime => "xs:dateTime",
+            Self::Date => "xs:date",
+            Self::Time => "xs:time",
+            Self::Decimal => "xs:decimal",
+        }
+    }
+
+    /// Returns the capitalized Daffodil diagnostic type name (e.g. `"String"`, `"HexBinary"`).
+    #[must_use]
+    pub const fn display_name(&self) -> &'static str {
+        match self {
+            Self::String => "String",
+            Self::Int => "Int",
+            Self::Long => "Long",
+            Self::Short => "Short",
+            Self::Byte => "Byte",
+            Self::UnsignedLong => "UnsignedLong",
+            Self::UnsignedInt => "UnsignedInt",
+            Self::UnsignedShort => "UnsignedShort",
+            Self::UnsignedByte => "UnsignedByte",
+            Self::Boolean => "Boolean",
+            Self::Float => "Float",
+            Self::Double => "Double",
+            Self::HexBinary => "HexBinary",
+            Self::DateTime => "DateTime",
+            Self::Date => "Date",
+            Self::Time => "Time",
+            Self::Decimal => "Decimal",
+        }
+    }
+
     /// Returns `true` if this primitive type is numeric according to DFDL 1.0 §5.1.
     #[must_use]
     pub const fn is_numeric(&self) -> bool {
@@ -213,7 +261,7 @@ fn parse_two_ascii_digits(s: &str) -> Option<u8> {
 }
 
 /// Splits an optional trailing XSD timezone (`Z` or `[+-]HH:MM`) from a date/time lexical value.
-fn split_xsd_tz_suffix(s: &str) -> (&str, &str) {
+pub(crate) fn split_xsd_tz_suffix(s: &str) -> (&str, &str) {
     if let Some(core) = s.strip_suffix('Z') {
         return (core, "Z");
     }
@@ -323,19 +371,19 @@ fn is_valid_xsd_time_core(s: &str) -> bool {
 }
 
 /// Validates XSD lexical form for `xs:date`.
-fn is_valid_xsd_date(s: &str) -> bool {
+pub(crate) fn is_valid_xsd_date(s: &str) -> bool {
     let (core, tz) = split_xsd_tz_suffix(s);
     is_valid_xsd_date_core(core) && is_valid_xsd_tz(tz)
 }
 
 /// Validates XSD lexical form for `xs:time`.
-fn is_valid_xsd_time(s: &str) -> bool {
+pub(crate) fn is_valid_xsd_time(s: &str) -> bool {
     let (core, tz) = split_xsd_tz_suffix(s);
     is_valid_xsd_time_core(core) && is_valid_xsd_tz(tz)
 }
 
 /// Validates XSD lexical form for `xs:dateTime`.
-fn is_valid_xsd_datetime(s: &str) -> bool {
+pub(crate) fn is_valid_xsd_datetime(s: &str) -> bool {
     let Some((date_part, time_with_tz)) = s.split_once('T') else {
         return false;
     };

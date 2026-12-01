@@ -122,6 +122,35 @@ impl SchemaCompiler {
         }
     }
 
+    pub(crate) fn resolve_variable_qname(
+        reader: &XmlReader,
+        store: Option<&PropertyStore>,
+        raw: &str,
+        default_ns: Option<&str>,
+    ) -> QName {
+        let parsed = QName::parse(raw);
+        if let Some(ref pfx) = parsed.prefix {
+            let uri_opt = reader.resolve_prefix(pfx).or_else(|| {
+                store.and_then(|s| {
+                    s.in_scope_namespaces()
+                        .iter()
+                        .rev()
+                        .find(|(p, _)| p == pfx)
+                        .map(|(_, u)| u.as_str())
+                })
+            });
+            if let Some(uri) = uri_opt {
+                return QName::with_namespace(uri, parsed.local_name.as_str(), Some(pfx.as_str()));
+            }
+            return QName::local(parsed.local_name.as_str());
+        }
+        if let Some(uri) = default_ns {
+            QName::with_namespace(uri, parsed.local_name.as_str(), None)
+        } else {
+            QName::local(parsed.local_name.as_str())
+        }
+    }
+
     pub(crate) fn resolve_qname_properties(reader: &XmlReader, store: &mut PropertyStore) {
         for prop in &["escapeSchemeRef", "ref"] {
             if let Some(val) = store.get_property(prop) {
@@ -255,27 +284,36 @@ impl SchemaCompiler {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_annotation_container(
         &self,
         reader: &mut XmlReader,
         container_tag: &str,
-        store: &mut PropertyStore,
-        defined_vars: &mut Vec<crate::xsd_ast::DfdlVariableDef>,
-        defined_formats: &mut Vec<(QName, PropertyStore)>,
-        defined_escape_schemes: &mut Vec<(QName, PropertyStore)>,
+        targets: &mut super::AnnotationParseTargets<'_>,
         component_tag: Option<&str>,
-        xsd_prefixes: &[String],
-        target_namespace: Option<&str>,
+        ctx: super::ParseNodeContext<'_>,
     ) -> DFDLResult<()> {
+        let super::AnnotationParseTargets {
+            store,
+            defined_vars,
+            defined_formats,
+            defined_escape_schemes,
+            validation_errors,
+        } = targets;
+        let super::ParseNodeContext {
+            xsd_prefixes,
+            target_namespace,
+            element_form_default: _,
+        } = ctx;
         let mut enclosing_annotation: Option<String> = None;
         // Variable names already bound by setVariable / newVariableInstance in this annotation.
-        let mut set_refs: Vec<String> = Vec::new();
-        let mut nvi_refs: Vec<String> = Vec::new();
+        let mut set_refs: Vec<(Option<dfdl_core::Namespace>, String)> = Vec::new();
+        let mut nvi_refs: Vec<(Option<dfdl_core::Namespace>, String)> = Vec::new();
         while let Some(event) = reader.next_event()? {
             match event {
                 XmlEvent::StartElement {
-                    name, attributes, ..
+                    name,
+                    attributes,
+                    location,
                 } => {
                     store.update_namespaces(&reader.current_element_namespace_bindings());
                     let prefix = name.prefix.as_deref().unwrap_or("");
@@ -390,17 +428,28 @@ impl SchemaCompiler {
                             }
                         };
                         if let Some(r) = ref_opt {
-                            let parsed_r = QName::parse(r);
-                            let key = parsed_r.local_name.as_str();
-                            if set_refs.iter().any(|s| s == key) {
+                            let resolved_r = Self::resolve_variable_qname(
+                                reader,
+                                Some(store),
+                                r,
+                                target_namespace,
+                            );
+                            let key = (resolved_r.namespace.clone(), resolved_r.local_name.clone());
+                            if set_refs.contains(&key) {
                                 let msg = alloc::format!(
                                     "Schema Definition Error: Variables set by setVariable must be distinct at the same location: {}",
-                                    key
+                                    resolved_r.local_name
                                 );
                                 store.add_assert_error(&msg);
                             }
-                            set_refs.push(String::from(key));
-                            store.add_set_variable(r, &final_val);
+                            set_refs.push(key);
+                            let (line, _) = reader.line_col_at(location.byte_offset);
+                            let sv_idx = store.set_variables().len();
+                            let _ = store.set_property(
+                                &alloc::format!("__dfdl_set_var_line_{}", sv_idx),
+                                &alloc::format!("{}", line),
+                            );
+                            store.add_set_variable_qname(resolved_r, &final_val);
                         }
                     } else if local == "assert" {
                         if store.get_property("discriminator").is_some() {
@@ -598,6 +647,9 @@ impl SchemaCompiler {
                                 );
                                 store.add_assert_error(&msg);
                             }
+                            if prefix == "daf" && prop_name == "parseUnparsePolicy" {
+                                let _ = store.set_property("__dfdl_daf_parse_unparse_policy_warn", "true");
+                            }
                             store.set_property(prop_name, final_val)?;
                             Self::resolve_qname_properties(reader, store);
                         }
@@ -648,36 +700,37 @@ impl SchemaCompiler {
                                 None
                             }
                         };
-                        if local == "newVariableInstance" {
-                            if component_tag == Some("xs:element") {
-                                store.add_assert_error(
-                                    "Schema Definition Error: newVariableInstance may only be used on group reference, sequence or choice",
-                                );
-                            }
-                            if let Some(n) = name_opt {
-                                let parsed_n = QName::parse(n);
-                                let key = parsed_n.local_name.as_str();
-                                if nvi_refs.iter().any(|s| s == key) {
+                        if let Some(var_name) = name_opt {
+                            let var_qname = Self::resolve_variable_qname(
+                                reader,
+                                Some(store),
+                                var_name,
+                                target_namespace,
+                            );
+                            if local == "newVariableInstance" {
+                                if component_tag == Some("xs:element") {
+                                    store.add_assert_error(
+                                        "Schema Definition Error: newVariableInstance may only be used on group reference, sequence or choice",
+                                    );
+                                }
+                                let key = (var_qname.namespace.clone(), var_qname.local_name.clone());
+                                if nvi_refs.contains(&key) {
                                     let msg = alloc::format!(
                                         "Schema Definition Error: newVariableInstances must all be distinct within the same scope: {}",
-                                        key
+                                        var_qname.local_name
                                     );
                                     store.add_assert_error(&msg);
                                 }
-                                nvi_refs.push(String::from(key));
+                                nvi_refs.push(key);
                             }
-                        }
-                        if let Some(var_name) = name_opt {
-                            let parsed_vname = QName::parse(var_name);
-                            let clean_vname = parsed_vname.local_name.as_str();
                             let st = self.parse_xsd_type_name(type_opt, xsd_prefixes);
                             let has_explicit_type =
                                 attributes.iter().any(|a| a.name.local_name == "type");
                             if let XsdType::Simple(var_type) = st {
-                                if let Some(existing) = defined_vars
-                                    .iter_mut()
-                                    .find(|v| v.name.local_name == clean_vname)
-                                {
+                                if let Some(existing) = defined_vars.iter_mut().find(|v| {
+                                    v.name.namespace == var_qname.namespace
+                                        && v.name.local_name == var_qname.local_name
+                                }) {
                                     if local == "defineVariable" {
                                         if has_explicit_type {
                                             existing.var_type = var_type;
@@ -689,7 +742,7 @@ impl SchemaCompiler {
                                     }
                                 } else {
                                     defined_vars.push(crate::xsd_ast::DfdlVariableDef {
-                                        name: QName::local(clean_vname),
+                                        name: var_qname.clone(),
                                         var_type,
                                         default_value: final_default.clone(),
                                         direction,
@@ -697,7 +750,16 @@ impl SchemaCompiler {
                                 }
                             }
                             if local == "newVariableInstance" {
-                                store.add_new_variable_instance(clean_vname, final_default.as_deref());
+                                let (line, _) = reader.line_col_at(location.byte_offset);
+                                let nvi_idx = store.new_variable_instances().len();
+                                let _ = store.set_property(
+                                    &alloc::format!("__dfdl_nvi_line_{}", nvi_idx),
+                                    &alloc::format!("{}", line),
+                                );
+                                store.add_new_variable_instance_qname(
+                                    var_qname,
+                                    final_default.as_deref(),
+                                );
                             }
                         }
                     } else if local == "defineFormat" {
@@ -727,8 +789,20 @@ impl SchemaCompiler {
                             .iter()
                             .find(|a| a.name.local_name == "name")
                             .map(|a| &a.value[..]);
+                        if name_opt.is_none_or(|n| n.trim().is_empty()) {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: Attribute 'name' must appear on element 'dfdl:defineFormat'",
+                            ));
+                        }
                         let mut fmt_props = PropertyStore::new();
-                        extract_dfdl_attributes(&attributes, &mut fmt_props)?;
+                        crate::annotation::extract_dfdl_attributes_collecting(
+                            &attributes,
+                            &mut fmt_props,
+                            None,
+                            validation_errors,
+                            true,
+                        )?;
                         let mut depth: usize = 1;
                         while let Some(sub_ev) = reader.next_event()? {
                             match sub_ev {
@@ -740,7 +814,13 @@ impl SchemaCompiler {
                                     if sub_n.local_name == "defineFormat" {
                                         depth = depth.saturating_add(1);
                                     } else if sub_n.local_name == "format" {
-                                        extract_dfdl_attributes(sub_attrs, &mut fmt_props)?;
+                                        crate::annotation::extract_dfdl_attributes_collecting(
+                                            sub_attrs,
+                                            &mut fmt_props,
+                                            None,
+                                            validation_errors,
+                                            true,
+                                        )?;
                                         fmt_props.update_namespaces(&reader.current_element_namespace_bindings());
                                         Self::resolve_qname_properties(reader, &mut fmt_props);
                                     } else if sub_n.local_name == "property" {
@@ -825,16 +905,19 @@ impl SchemaCompiler {
                             }
                         };
                         if is_valid_dfdl_source {
-                            self.parse_annotation_container(
-                                reader,
-                                local,
+                            let mut sub_targets = super::AnnotationParseTargets {
                                 store,
                                 defined_vars,
                                 defined_formats,
                                 defined_escape_schemes,
+                                validation_errors,
+                            };
+                            self.parse_annotation_container(
+                                reader,
+                                local,
+                                &mut sub_targets,
                                 component_tag,
-                                xsd_prefixes,
-                                target_namespace,
+                                ctx,
                             )?;
                         } else {
                             // Non-DFDL appinfo: skip its entire subtree until matching </xs:appinfo>
@@ -855,16 +938,19 @@ impl SchemaCompiler {
                             }
                         }
                     } else if local == "annotation" {
-                        self.parse_annotation_container(
-                            reader,
-                            local,
+                        let mut sub_targets = super::AnnotationParseTargets {
                             store,
                             defined_vars,
                             defined_formats,
                             defined_escape_schemes,
+                            validation_errors,
+                        };
+                        self.parse_annotation_container(
+                            reader,
+                            local,
+                            &mut sub_targets,
                             component_tag,
-                            xsd_prefixes,
-                            target_namespace,
+                            ctx,
                         )?;
                     }
                 }
@@ -1003,11 +1089,7 @@ impl SchemaCompiler {
             escapes.push(c);
         }
         escapes.retain(|c| !c.is_empty() && !c.starts_with('{') && !c.starts_with('%'));
-        let delimiters = [
-            elem_props.get_property("terminator"),
-            parent_props.get_property("separator"),
-        ];
-        for delim in delimiters.into_iter().flatten() {
+        for delim in parent_props.get_property("separator").into_iter() {
             if delim.starts_with('{') {
                 continue;
             }

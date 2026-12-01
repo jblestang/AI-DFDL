@@ -4,12 +4,40 @@
 //! without consuming or retaining trailing delimiters in the infoset.
 
 extern crate alloc;
-use alloc::string::String;
 use alloc::vec::Vec;
 
-use dfdl_core::error::DFDLResult;
+use dfdl_core::encoding::{encode_text_string, EncodingKind};
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
+
+/// Extracts `boundaryMark` and optional `layerEncoding` encoded mark bytes.
+fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<Vec<u8>> {
+    let mark = match variable_map.get_variable("boundaryMark") {
+        Some(DfdlValue::String(s)) if !s.is_empty() => s.as_str(),
+        _ => {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: boundaryMark layer requires non-empty boundaryMark variable",
+            ));
+        }
+    };
+    let enc = match variable_map.get_variable("layerEncoding") {
+        Some(DfdlValue::String(enc_name)) if !enc_name.trim().is_empty() => {
+            EncodingKind::parse_name(enc_name)
+        }
+        _ => EncodingKind::Utf8,
+    };
+    let bytes = encode_text_string(mark, &enc);
+    if bytes.is_empty() {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: boundaryMark encoded to 0 bytes",
+        ));
+    }
+    Ok(bytes)
+}
 
 /// Layer implementation for stream limiting by explicit boundary mark.
 #[derive(Default)]
@@ -23,7 +51,6 @@ impl Layer for BoundaryMarkLayer {
     fn matches_name(&self, name: &str) -> bool {
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("boundarymark")
-            || clean.eq_ignore_ascii_case("boundaryMark")
     }
 
     fn parse_wrap(
@@ -31,35 +58,21 @@ impl Layer for BoundaryMarkLayer {
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let boundary_mark = ctx
-            .variable_map
-            .get_variable("boundaryMark")
-            .and_then(|v| match v {
-                DfdlValue::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| String::from("//"));
+        let mark_bytes = resolve_boundary_mark_bytes(ctx.variable_map)?;
 
-        let mark_bytes = boundary_mark.as_bytes();
-        let mut found_offset: Option<usize> = None;
-
-        if raw_bytes.len() >= mark_bytes.len() && !mark_bytes.is_empty() {
-            if let Some(pos) = raw_bytes.windows(mark_bytes.len()).position(|w| w == mark_bytes) {
-                found_offset = Some(pos);
+        if raw_bytes.len() >= mark_bytes.len() {
+            if let Some(offset) = raw_bytes.windows(mark_bytes.len()).position(|w| w == mark_bytes) {
+                return Ok(LayerParseInput::InPlace {
+                    bit_limit: Some(offset.saturating_mul(8)),
+                    post_skip_bits: Some(mark_bytes.len().saturating_mul(8)),
+                });
             }
         }
 
-        if let Some(offset) = found_offset {
-            Ok(LayerParseInput::InPlace {
-                bit_limit: Some(offset.saturating_mul(8)),
-                post_skip_bits: Some(mark_bytes.len().saturating_mul(8)),
-            })
-        } else {
-            Ok(LayerParseInput::InPlace {
-                bit_limit: None,
-                post_skip_bits: None,
-            })
-        }
+        Err(DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Parse Error: Expected boundaryMark delimiter not found in input stream",
+        ))
     }
 
     fn unparse_transform(
@@ -67,16 +80,8 @@ impl Layer for BoundaryMarkLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        let boundary_mark = ctx
-            .variable_map
-            .get_variable("boundaryMark")
-            .and_then(|v| match v {
-                DfdlValue::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| String::from("//"));
-
-        buffer.extend_from_slice(boundary_mark.as_bytes());
+        let mark_bytes = resolve_boundary_mark_bytes(ctx.variable_map)?;
+        buffer.extend_from_slice(&mark_bytes);
         Ok(())
     }
 }

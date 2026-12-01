@@ -26,6 +26,23 @@ pub(crate) use self::elements::{
     parse_and_validate_enumeration_rep_attributes, validate_simple_type_facets, RepRangeOrVal,
 };
 
+/// Shared XML Schema context threaded across recursive node parsers in `SchemaCompiler`.
+#[derive(Clone, Copy)]
+pub(crate) struct ParseNodeContext<'a> {
+    pub(crate) xsd_prefixes: &'a [alloc::string::String],
+    pub(crate) target_namespace: Option<&'a str>,
+    pub(crate) element_form_default: bool,
+}
+
+/// Mutable output tables updated while parsing `<xs:annotation>` / `<xs:appinfo>` blocks.
+pub(crate) struct AnnotationParseTargets<'a> {
+    pub(crate) store: &'a mut dfdl_core::expr::PropertyStore,
+    pub(crate) defined_vars: &'a mut Vec<crate::xsd_ast::DfdlVariableDef>,
+    pub(crate) defined_formats: &'a mut Vec<(dfdl_core::types::QName, dfdl_core::expr::PropertyStore)>,
+    pub(crate) defined_escape_schemes: &'a mut Vec<(dfdl_core::types::QName, dfdl_core::expr::PropertyStore)>,
+    pub(crate) validation_errors: &'a mut Vec<alloc::string::String>,
+}
+
 /// Policy for handling invalid facet restrictions during schema compilation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum InvalidRestrictionPolicy {
@@ -53,6 +70,14 @@ pub struct SchemaCompiler {
     require_text_bidi: bool,
     /// `requireFloatingProperty` tunable: text elements must define `dfdl:floating`.
     require_floating: bool,
+    /// Warn when `requireEncodingErrorPolicyProperty="false"` and property is missing.
+    pub warn_encoding_error_policy: bool,
+    /// Warn when `requireTextBidiProperty="false"` and property is missing.
+    pub warn_text_bidi: bool,
+    /// Warn when `requireFloatingProperty="false"` and property is missing.
+    pub warn_floating: bool,
+    /// Suppressed warning IDs from `suppressSchemaDefinitionWarnings`.
+    pub suppressed_warnings: Vec<alloc::string::String>,
     /// Whether to escalate schema definition warnings to errors (`daf:escalateWarningsToErrors`).
     pub escalate_warnings: bool,
     /// Policy for resolving unqualified path steps in expressions (§23).
@@ -69,6 +94,8 @@ pub struct SchemaCompiler {
     pub disallow_delimiter_encoding_check: bool,
     /// `maxSkipLengthInBytes` tunable (Daffodil standard tunable, default 1024).
     pub max_skip_length_in_bytes: usize,
+    /// Optional source file or model identifier associated with this compilation.
+    pub source_name: Option<alloc::string::String>,
 }
 
 impl SchemaCompiler {
@@ -83,6 +110,10 @@ impl SchemaCompiler {
             require_encoding_error_policy: false,
             require_text_bidi: false,
             require_floating: false,
+            warn_encoding_error_policy: false,
+            warn_text_bidi: false,
+            warn_floating: false,
+            suppressed_warnings: Vec::new(),
             escalate_warnings: false,
             unqualified_path_step_policy: Default::default(),
             unqualified_path_step_policy_explicit: false,
@@ -91,6 +122,7 @@ impl SchemaCompiler {
             disallow_expression_result_coercion: false,
             disallow_delimiter_encoding_check: false,
             max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            source_name: None,
         }
     }
 
@@ -105,6 +137,10 @@ impl SchemaCompiler {
             require_encoding_error_policy: false,
             require_text_bidi: false,
             require_floating: false,
+            warn_encoding_error_policy: false,
+            warn_text_bidi: false,
+            warn_floating: false,
+            suppressed_warnings: Vec::new(),
             escalate_warnings: false,
             unqualified_path_step_policy: UnqualifiedPathStepPolicy::NoNamespace,
             unqualified_path_step_policy_explicit: false,
@@ -113,7 +149,16 @@ impl SchemaCompiler {
             disallow_expression_result_coercion: false,
             disallow_delimiter_encoding_check: false,
             max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            source_name: None,
         }
+    }
+
+    /// Attaches a source filename or schema identifier for diagnostic reporting.
+    #[inline]
+    #[must_use]
+    pub fn with_source_name(mut self, name: impl Into<alloc::string::String>) -> Self {
+        self.source_name = Some(name.into());
+        self
     }
 
     /// Sets the maximum allowed skip length in bytes (`maxSkipLengthInBytes`).
@@ -240,6 +285,53 @@ impl SchemaCompiler {
         self
     }
 
+    /// Configures warning emission when `requireEncodingErrorPolicyProperty="false"`.
+    #[inline]
+    #[must_use]
+    pub const fn with_warn_encoding_error_policy(mut self, warn: bool) -> Self {
+        self.warn_encoding_error_policy = warn;
+        self
+    }
+
+    /// Configures warning emission when `requireTextBidiProperty="false"`.
+    #[inline]
+    #[must_use]
+    pub const fn with_warn_text_bidi(mut self, warn: bool) -> Self {
+        self.warn_text_bidi = warn;
+        self
+    }
+
+    /// Configures warning emission when `requireFloatingProperty="false"`.
+    #[inline]
+    #[must_use]
+    pub const fn with_warn_floating(mut self, warn: bool) -> Self {
+        self.warn_floating = warn;
+        self
+    }
+
+    /// Configures `suppressSchemaDefinitionWarnings` warning IDs (`"all"` suppresses all warnings).
+    #[inline]
+    #[must_use]
+    pub fn with_suppressed_warnings(mut self, warnings: Vec<alloc::string::String>) -> Self {
+        self.suppressed_warnings = warnings;
+        self
+    }
+
+    /// Returns `true` if `warning` matches any configured suppression ID (or `"all"`).
+    pub(crate) fn is_warning_suppressed(&self, warning: &str) -> bool {
+        let warn_lower = warning.to_ascii_lowercase();
+        self.suppressed_warnings.iter().any(|id| {
+            let id_trim = id.trim();
+            if id_trim.is_empty() {
+                return false;
+            }
+            if id_trim.eq_ignore_ascii_case("all") {
+                return true;
+            }
+            warning.contains(id_trim) || warn_lower.contains(&id_trim.to_ascii_lowercase())
+        })
+    }
+
     /// Compiles an XSD schema document XML string into a [`CompiledSchema`].
     pub fn compile_str(&self, schema_xml: &str) -> DFDLResult<CompiledSchema> {
         self.compile_str_with_resolver(schema_xml, crate::resolver::NullResolver)
@@ -274,33 +366,104 @@ impl SchemaCompiler {
     pub fn compile_str_with_resolver_and_root<R>(
         &self,
         schema_xml: &str,
-        mut resolver: R,
+        resolver: R,
         target_root: Option<&str>,
     ) -> DFDLResult<CompiledSchema>
+    where
+        R: crate::resolver::SchemaResolver,
+    {
+        self.compile_str_with_resolver_root_and_warnings(schema_xml, resolver, target_root)
+            .0
+    }
+
+    /// Compiles an XSD schema document, returning the result alongside any non-fatal warnings
+    /// accumulated prior to an error or after successful compilation.
+    pub fn compile_str_with_resolver_root_and_warnings<R>(
+        &self,
+        schema_xml: &str,
+        mut resolver: R,
+        target_root: Option<&str>,
+    ) -> (DFDLResult<CompiledSchema>, Vec<alloc::string::String>)
     where
         R: crate::resolver::SchemaResolver,
     {
         let mut reader = XmlReader::with_limits(schema_xml, self.limits);
         reader.set_permissive_namespaces(true);
         let mut visited = Vec::new();
-        let mut xsd_schema = self.parse_schema_document_internal(
+        let mut xsd_schema = match self.parse_schema_document_internal(
             &mut reader,
             &mut resolver,
             &mut visited,
             Some(schema_xml),
             None,
             None,
-        )?;
-        if xsd_schema.top_level_elements.is_empty() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "No top-level element found in XSD schema (parse)",
-            ));
-        }
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let with_kind = if e.kind == DFDLErrorKind::Parse {
+                    let msg = alloc::format!("Schema Definition Error: XML parsing error: {}", e.message);
+                    let mut wrapped = DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg);
+                    if let Some(loc) = e.location {
+                        wrapped = wrapped.with_location(loc);
+                    }
+                    wrapped
+                } else {
+                    e
+                };
+                let final_err = if let Some(ref src) = self.source_name {
+                    if !with_kind.message.as_str().contains(src.as_str()) {
+                        let msg = alloc::format!("{} in '{}'", with_kind.message.as_str(), src);
+                        let mut wrapped = DFDLError::new(with_kind.kind, &msg);
+                        if let Some(loc) = with_kind.location {
+                            wrapped = wrapped.with_location(loc);
+                        }
+                        wrapped
+                    } else {
+                        with_kind
+                    }
+                } else {
+                    with_kind
+                };
+                return (Err(final_err), Vec::new());
+            }
+        };
         for (_, doc_fmt) in &mut xsd_schema.doc_formats {
             let _ = self.resolve_ref_formats(doc_fmt, &xsd_schema.defined_formats);
         }
-        self.lower_schema_to_ir_with_root(&xsd_schema, target_root)
+        if let Err(e) = self.resolve_ref_formats(&mut xsd_schema.global_format, &xsd_schema.defined_formats) {
+            let mut warns: Vec<alloc::string::String> = xsd_schema
+                .warnings
+                .into_iter()
+                .filter(|w| !self.is_warning_suppressed(w))
+                .collect();
+            let err_str = alloc::format!("{}", e);
+            warns.retain(|w| w.as_str() != err_str && !err_str.contains(w.as_str()));
+            return (Err(e), warns);
+        }
+        let mut early_warnings = Vec::new();
+        let mut compiled = match self.lower_schema_to_ir_with_root_and_warnings(
+            &xsd_schema,
+            target_root,
+            &mut early_warnings,
+        ) {
+            Ok(c) => c,
+            Err(e) => return (Err(e), early_warnings),
+        };
+        compiled.source_name = self.source_name.clone();
+        if !self.suppressed_warnings.is_empty() {
+            compiled
+                .warnings
+                .retain(|w| !self.is_warning_suppressed(w));
+        }
+        if self.escalate_warnings && !compiled.warnings.is_empty() {
+            let first_warn = compiled.warnings.remove(0);
+            return (
+                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &first_warn)),
+                compiled.warnings,
+            );
+        }
+        let warnings = compiled.warnings.clone();
+        (Ok(compiled), warnings)
     }
 
 

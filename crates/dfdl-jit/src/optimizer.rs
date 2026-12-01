@@ -93,7 +93,12 @@ impl JitOptimizer {
                 let byte_len = field.wire_bit_length / 8;
                 let wire_byte_offset = field.wire_bit_offset / 8;
 
-                if matches!(byte_len, 1 | 2 | 4 | 8) {
+                let is_raw_bytes = matches!(
+                    field.simple_type,
+                    dfdl_core::infoset::value::DfdlSimpleType::String
+                        | dfdl_core::infoset::value::DfdlSimpleType::HexBinary
+                );
+                if matches!(byte_len, 1 | 2 | 4 | 8) && !is_raw_bytes {
                     ops.push(OptimizedOp::Scalar(field.clone()));
                 } else {
                     ops.push(OptimizedOp::ChunkedBytes {

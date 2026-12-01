@@ -12,8 +12,8 @@ use super::super::store::PropertyStore;
 pub(super) struct LengthProps {
     pub length_kind: LengthKind,
     pub length: Option<usize>,
-    pub length_expr: Option<String>,
     pub length_prop: Option<DfdlProp<usize>>,
+    pub raw_length_expr_unparsed: Option<String>,
     pub length_units: LengthUnits,
     pub length_pattern: Option<String>,
     pub length_pattern_regex: Option<Arc<crate::pattern::DfdlRegex>>,
@@ -148,11 +148,17 @@ pub(super) fn resolve_length(
         None
     };
 
+    let raw_length_expr_unparsed = if length_prop.is_none() {
+        length_expr
+    } else {
+        None
+    };
+
     Ok(LengthProps {
         length_kind,
         length,
-        length_expr,
         length_prop,
+        raw_length_expr_unparsed,
         length_units,
         length_pattern,
         length_pattern_regex: precompiled_lp,

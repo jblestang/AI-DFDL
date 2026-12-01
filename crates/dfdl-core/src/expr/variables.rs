@@ -116,6 +116,8 @@ pub struct VariableMap {
     pub escalate_warnings: bool,
     /// Dynamic undo log tracking reversible mutations for backtracking without heap cloning.
     pub undo_log: core::cell::RefCell<Vec<VariableUndo>>,
+    /// Runtime warnings emitted while updating variables (e.g. `VariableRead` state).
+    pub warnings: Vec<String>,
 }
 
 impl Default for VariableMap {
@@ -132,6 +134,7 @@ impl VariableMap {
             variables: Vec::new(),
             escalate_warnings: false,
             undo_log: core::cell::RefCell::new(Vec::new()),
+            warnings: Vec::new(),
         };
         map.define_variable(
             QName::with_namespace("http://www.ogf.org/dfdl/dfdl-1.0/", "encoding", Some("dfdl")),
@@ -188,6 +191,7 @@ impl VariableMap {
             variables: vars,
             escalate_warnings: self.escalate_warnings,
             undo_log: core::cell::RefCell::new(Vec::new()),
+            warnings: Vec::new(),
         }
     }
 
@@ -276,7 +280,7 @@ impl VariableMap {
         if let Some(existing) = self
             .variables
             .iter_mut()
-            .find(|v| v.name.local_name == name.local_name)
+            .find(|v| v.name.namespace == name.namespace && v.name.local_name == name.local_name)
         {
             existing.var_type = var_type;
             existing.default_value = default_value;
@@ -299,6 +303,59 @@ impl VariableMap {
         }
     }
 
+    fn find_var_index_by_qname(&self, name: &QName) -> Option<usize> {
+        let clean = name.local_name.trim_start_matches('$');
+        let local = clean.split(':').next_back().unwrap_or(clean);
+        if name.namespace.is_some() {
+            if let Some(idx) = self
+                .variables
+                .iter()
+                .position(|v| v.name.namespace == name.namespace && v.name.local_name == local)
+            {
+                return Some(idx);
+            }
+            return self.variables.iter().position(|v| {
+                v.name.namespace.is_none() && {
+                    let v_local = v
+                        .name
+                        .local_name
+                        .split(':')
+                        .next_back()
+                        .unwrap_or(&v.name.local_name);
+                    v_local == local || v.name.local_name == clean || v.name.local_name == local
+                }
+            });
+        }
+        self.variables.iter().position(|v| {
+            let v_local = v
+                .name
+                .local_name
+                .split(':')
+                .next_back()
+                .unwrap_or(&v.name.local_name);
+            v_local == local || v.name.local_name == clean || v.name.local_name == name.local_name
+        })
+    }
+
+    /// Marks a variable currently in `Defined` state as `ReadDefault` with undo tracking.
+    pub fn mark_default_read_if_defined(&mut self, var_name: &str) {
+        let qname = QName::local(var_name);
+        if let Some(var_idx) = self.find_var_index_by_qname(&qname) {
+            if let Some(var) = self.variables.get(var_idx) {
+                if var.state.get() == VariableState::Defined {
+                    self.undo_log.borrow_mut().push(VariableUndo::StateChange {
+                        var_idx,
+                        prev_state: VariableState::Defined,
+                    });
+                    var.state.set(VariableState::ReadDefault);
+                    if let Some((_, top_state)) = var.instance_stack.last() {
+                        top_state.set(VariableState::ReadDefault);
+                    }
+                }
+            }
+        }
+    }
+
     /// Sets the runtime value of an existing variable (§7.7).
     pub fn set_variable(&mut self, name: &QName, value: DfdlValue) -> DFDLResult<()> {
         self.set_variable_validated(name, value, false)
@@ -313,26 +370,15 @@ impl VariableMap {
     ) -> DFDLResult<()> {
         let clean = name.local_name.trim_start_matches('$');
         let local = clean.split(':').next_back().unwrap_or(clean);
-        let var_idx = self.variables.iter().position(|v| {
-            let v_local = v.name.local_name.split(':').next_back().unwrap_or(&v.name.local_name);
-            v_local == local || v.name.local_name == clean || v.name.local_name == name.local_name
-        });
+        let var_idx = self.find_var_index_by_qname(name);
         if let Some(var) = var_idx.and_then(|idx| self.variables.get_mut(idx)) {
             let var_idx = var_idx.unwrap_or(0);
             let value = var.var_type.coerce_value(&value).unwrap_or(value);
             if is_parsing && var.direction == VariableDirection::UnparseOnly {
-                let msg = format!(
-                    "Attempting to set variable '${}' marked as unparseOnly during parsing",
-                    local
-                );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
+                return Ok(());
             }
             if !is_parsing && var.direction == VariableDirection::ParseOnly {
-                let msg = format!(
-                    "Attempting to set variable '${}' marked as parseOnly during unparsing",
-                    local
-                );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
+                return Ok(());
             }
 
             let state = var.state.get();
@@ -366,6 +412,10 @@ impl VariableMap {
                         );
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
+                    self.warnings.push(format!(
+                        "Runtime Schema Definition Warning: Cannot set variable '{}' after reading the default value. State was: VariableRead",
+                        local
+                    ));
                     self.undo_log.borrow_mut().push(VariableUndo::SetValue {
                         var_idx,
                         prev_val: var.current_value.clone(),
@@ -474,12 +524,10 @@ impl VariableMap {
         name: &QName,
         value: Option<DfdlValue>,
     ) -> DFDLResult<()> {
-        let clean = name.local_name.trim_start_matches('$');
-        let local = clean.split(':').next_back().unwrap_or(clean);
-        if let Some((var_idx, var)) = self.variables.iter_mut().enumerate().find(|(_, v)| {
-            let v_local = v.name.local_name.split(':').next_back().unwrap_or(&v.name.local_name);
-            v_local == local || v.name.local_name == clean || v.name.local_name == name.local_name
-        }) {
+        if let Some(var_idx) = self.find_var_index_by_qname(name) {
+            let Some(var) = self.variables.get_mut(var_idx) else {
+                return Ok(());
+            };
             let prev_curr = var.current_value.clone();
             let prev_state = var.state.get();
             self.undo_log.borrow_mut().push(VariableUndo::PushInstance {
@@ -506,20 +554,19 @@ impl VariableMap {
                 (None, VariableState::Undefined)
             };
             self.define_variable(name.clone(), DfdlSimpleType::String, effective.clone());
-            if let Some((var_idx, var)) = self.variables.iter_mut().enumerate().find(|(_, v)| {
-                let v_local = v.name.local_name.split(':').next_back().unwrap_or(&v.name.local_name);
-                v_local == local || v.name.local_name == clean || v.name.local_name == name.local_name
-            }) {
-                let prev_curr = var.current_value.clone();
-                let prev_state = var.state.get();
-                self.undo_log.borrow_mut().push(VariableUndo::PushInstance {
-                    var_idx,
-                    prev_curr,
-                    prev_state,
-                });
-                var.current_value = effective.clone();
-                var.state.set(st);
-                var.instance_stack.push((effective, Cell::new(st)));
+            if let Some(var_idx) = self.find_var_index_by_qname(name) {
+                if let Some(var) = self.variables.get_mut(var_idx) {
+                    let prev_curr = var.current_value.clone();
+                    let prev_state = var.state.get();
+                    self.undo_log.borrow_mut().push(VariableUndo::PushInstance {
+                        var_idx,
+                        prev_curr,
+                        prev_state,
+                    });
+                    var.current_value = effective.clone();
+                    var.state.set(st);
+                    var.instance_stack.push((effective, Cell::new(st)));
+                }
             }
             Ok(())
         }
@@ -527,30 +574,39 @@ impl VariableMap {
 
     /// Pops the active variable instance for `dfdl:newVariableInstance` (§7.7).
     pub fn pop_variable_instance(&mut self, name: &QName) {
-        let clean = name.local_name.trim_start_matches('$');
-        let local = clean.split(':').next_back().unwrap_or(clean);
-        if let Some((var_idx, var)) = self.variables.iter_mut().enumerate().find(|(_, v)| {
-            let v_local = v.name.local_name.split(':').next_back().unwrap_or(&v.name.local_name);
-            v_local == local || v.name.local_name == clean || v.name.local_name == name.local_name
-        }) {
-            if var.instance_stack.len() > 1 {
-                if let Some((popped_val, popped_state_cell)) = var.instance_stack.pop() {
-                    let prev_curr = var.current_value.clone();
-                    let prev_state = var.state.get();
-                    self.undo_log.borrow_mut().push(VariableUndo::PopInstance {
-                        var_idx,
-                        popped_val,
-                        popped_state: popped_state_cell.get(),
-                        prev_curr,
-                        prev_state,
-                    });
+        if let Some(var_idx) = self.find_var_index_by_qname(name) {
+            if let Some(var) = self.variables.get_mut(var_idx) {
+                if var.instance_stack.len() > 1 {
+                    if let Some((popped_val, popped_state_cell)) = var.instance_stack.pop() {
+                        let prev_curr = var.current_value.clone();
+                        let prev_state = var.state.get();
+                        self.undo_log.borrow_mut().push(VariableUndo::PopInstance {
+                            var_idx,
+                            popped_val,
+                            popped_state: popped_state_cell.get(),
+                            prev_curr,
+                            prev_state,
+                        });
+                    }
+                }
+                if let Some((top_val, top_state)) = var.instance_stack.last() {
+                    var.current_value = top_val.clone();
+                    var.state.set(top_state.get());
                 }
             }
-            if let Some((top_val, top_state)) = var.instance_stack.last() {
-                var.current_value = top_val.clone();
-                var.state.set(top_state.get());
-            }
         }
+    }
+
+    /// Look up current or default value of a variable by QName (matching namespace when present).
+    #[must_use]
+    pub fn get_variable_qname(&self, name: &QName) -> Option<&DfdlValue> {
+        let var_idx = self.find_var_index_by_qname(name)?;
+        self.variables.get(var_idx).and_then(|v| {
+            v.current_value
+                .as_ref()
+                .or(v.default_value.as_ref())
+                .or(v.primitive_default.as_ref())
+        })
     }
 
     /// Look up current or default value of a variable by local or qualified name string.
@@ -558,28 +614,24 @@ impl VariableMap {
     pub fn get_variable(&self, name: &str) -> Option<&DfdlValue> {
         let clean = name.trim_start_matches('$');
         let local = clean.split(':').next_back().unwrap_or(clean);
-        self.variables
-            .iter()
-            .find(|v| {
-                let v_local = v.name.local_name.split(':').next_back().unwrap_or(&v.name.local_name);
-                v_local == local || v.name.local_name == clean || v.name.local_name == local
-            })
-            .and_then(|v| {
-                v.current_value
-                    .as_ref()
-                    .or(v.default_value.as_ref())
-                    .or(v.primitive_default.as_ref())
-            })
+        self.get_variable_qname(&QName::local(local))
     }
 
-    /// Look up variable value with direction and state validation (§7.7).
-    pub fn get_variable_validated(&self, name: &str, is_parsing: bool) -> DFDLResult<DfdlValue> {
-        let clean = name.trim_start_matches('$');
+    /// Look up variable value with direction and state validation (§7.7) by QName.
+    pub fn get_variable_validated_qname(
+        &self,
+        name: &QName,
+        is_parsing: bool,
+    ) -> DFDLResult<DfdlValue> {
+        let clean = name.local_name.trim_start_matches('$');
         let local = clean.split(':').next_back().unwrap_or(clean);
-        if let Some((var_idx, var)) = self.variables.iter().enumerate().find(|(_, v)| {
-            let v_local = v.name.local_name.split(':').next_back().unwrap_or(&v.name.local_name);
-            v_local == local || v.name.local_name == clean || v.name.local_name == local
-        }) {
+        if let Some(var_idx) = self.find_var_index_by_qname(name) {
+            let var = self.variables.get(var_idx).ok_or_else(|| {
+                DFDLError::new(
+                    DFDLErrorKind::ExpressionError,
+                    &format!("Undefined DFDL variable: '${}'", local),
+                )
+            })?;
             if is_parsing
                 && (var.direction == VariableDirection::UnparseOnly
                     || local.contains("unparseOnly")
@@ -607,8 +659,8 @@ impl VariableMap {
             match state {
                 VariableState::Undefined => {
                     let msg = format!(
-                        "Runtime Schema Definition Error: Variable ${} has no value. It was not set, and has no default value.",
-                        local
+                        "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
+                        local, local
                     );
                     Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
                 }
@@ -632,8 +684,8 @@ impl VariableMap {
                         return Ok(val.clone());
                     }
                     let msg = format!(
-                        "Runtime Schema Definition Error: Variable ${} has no value. It was not set, and has no default value.",
-                        local
+                        "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
+                        local, local
                     );
                     Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
                 }
@@ -642,8 +694,8 @@ impl VariableMap {
                         return Ok(val.clone());
                     }
                     let msg = format!(
-                        "Runtime Schema Definition Error: Variable ${} has no value. It was not set, and has no default value.",
-                        local
+                        "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
+                        local, local
                     );
                     Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
                 }
@@ -652,6 +704,13 @@ impl VariableMap {
             let msg = format!("Undefined DFDL variable: '${}'", local);
             Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
         }
+    }
+
+    /// Look up variable value with direction and state validation (§7.7).
+    pub fn get_variable_validated(&self, name: &str, is_parsing: bool) -> DFDLResult<DfdlValue> {
+        let clean = name.trim_start_matches('$');
+        let local = clean.split(':').next_back().unwrap_or(clean);
+        self.get_variable_validated_qname(&QName::local(local), is_parsing)
     }
 }
 
@@ -683,13 +742,17 @@ mod tests {
         let res_unparse = map.get_variable_validated("varUnparse", false);
         assert!(matches!(&res_unparse, Ok(v) if *v == DfdlValue::String("hello".into())));
 
-        // Setting unparseOnly during parse must return ExpressionError
+        // Setting unparseOnly during parse is ignored per DFDL §7.7.1
         let set_res = map.set_variable_validated(
             &QName::local("varUnparse"),
             DfdlValue::String("new".into()),
             true,
         );
-        assert!(set_res.is_err());
+        assert!(set_res.is_ok());
+        assert_eq!(
+            map.get_variable_validated("varUnparse", false).ok(),
+            Some(DfdlValue::String("hello".into()))
+        );
     }
 
     #[test]
@@ -733,11 +796,21 @@ mod tests {
         let mut mixed = VariableMap::new();
         mixed.define_variable(QName::local("vRD"), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
         mixed.define_variable(QName::local("vRun"), DfdlSimpleType::Int, Some(DfdlValue::Int(9)));
-        mixed.variables[0].state.set(VariableState::ReadDefault);
-        mixed.variables[1].state.set(VariableState::Read);
+        if let Some(v0) = mixed.variables.first() {
+            v0.state.set(VariableState::ReadDefault);
+        }
+        if let Some(v1) = mixed.variables.get(1) {
+            v1.state.set(VariableState::Read);
+        }
         let cloned = mixed.fresh_copy();
-        assert_eq!(cloned.variables[0].state.get(), VariableState::ReadDefault);
-        assert_eq!(cloned.variables[1].state.get(), VariableState::Defined);
+        assert_eq!(
+            cloned.variables.first().map(|v| v.state.get()),
+            Some(VariableState::ReadDefault)
+        );
+        assert_eq!(
+            cloned.variables.get(1).map(|v| v.state.get()),
+            Some(VariableState::Defined)
+        );
     }
 
     #[test]
@@ -837,9 +910,13 @@ mod tests {
             v.direction = VariableDirection::UnparseOnly;
         }
 
-        // Setting unparseOnly during parsing must fail
-        let err_set_parse = map.set_variable_validated(&QName::local("unpOnly"), DfdlValue::String("new".into()), true);
-        assert!(matches!(err_set_parse, Err(ref e) if e.kind == DFDLErrorKind::ExpressionError));
+        // Setting unparseOnly during parsing is a no-op
+        let set_parse_res = map.set_variable_validated(&QName::local("unpOnly"), DfdlValue::String("new".into()), true);
+        assert!(set_parse_res.is_ok());
+        assert_eq!(
+            map.get_variable_validated("unpOnly", false).ok(),
+            Some(DfdlValue::String("val".into()))
+        );
 
         // Reading unparseOnly during parsing must fail
         let err_read_parse = map.get_variable_validated("unpOnly", true);
@@ -855,9 +932,13 @@ mod tests {
             v.direction = VariableDirection::ParseOnly;
         }
 
-        // Setting parseOnly during unparsing must fail
-        let err_set_unp = map.set_variable_validated(&QName::local("prsOnly"), DfdlValue::String("new".into()), false);
-        assert!(matches!(err_set_unp, Err(ref e) if e.kind == DFDLErrorKind::ExpressionError));
+        // Setting parseOnly during unparsing is a no-op
+        let set_unp_res = map.set_variable_validated(&QName::local("prsOnly"), DfdlValue::String("new".into()), false);
+        assert!(set_unp_res.is_ok());
+        assert_eq!(
+            map.get_variable_validated("prsOnly", true).ok(),
+            Some(DfdlValue::String("val".into()))
+        );
 
         // Reading parseOnly during unparsing must fail
         let err_read_unp = map.get_variable_validated("prsOnly", false);
@@ -891,5 +972,24 @@ mod tests {
         let mut map3 = VariableMap::new();
         assert!(map3.new_variable_instance(&QName::local("dynamicVar2"), None).is_ok());
         assert_eq!(map3.get_variable("dynamicVar2"), Some(&DfdlValue::String("".into())));
+    }
+
+    #[test]
+    fn test_variable_map_isolates_same_local_name_by_namespace() {
+        let mut map = VariableMap::new();
+        let q1 = QName::with_namespace("urn:ns1", "count", Some("p1"));
+        let q2 = QName::with_namespace("urn:ns2", "count", Some("p2"));
+        let q3 = QName::with_namespace("urn:ns3", "count", Some("p3"));
+
+        map.define_variable(q1.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(10)));
+        map.define_variable(q2.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(20)));
+
+        assert_eq!(map.get_variable_qname(&q1), Some(&DfdlValue::Int(10)));
+        assert_eq!(map.get_variable_qname(&q2), Some(&DfdlValue::Int(20)));
+        assert_eq!(map.get_variable_qname(&q3), None);
+
+        assert!(map.set_variable(&q2, DfdlValue::Int(99)).is_ok());
+        assert_eq!(map.get_variable_qname(&q1), Some(&DfdlValue::Int(10)));
+        assert_eq!(map.get_variable_qname(&q2), Some(&DfdlValue::Int(99)));
     }
 }

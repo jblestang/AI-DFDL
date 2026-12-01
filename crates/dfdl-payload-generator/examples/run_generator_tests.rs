@@ -15,7 +15,7 @@ fn main() -> Result<(), String> {
     // Test 1: Valid payload generation simple control
     print!("test test_valid_payload_generation_simple_control ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 42);
         let payload = generator
@@ -53,7 +53,7 @@ fn main() -> Result<(), String> {
     // Test 3: Syntactic anomaly - truncation
     print!("test test_syntactic_anomalies_truncation ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 777);
         let valid_payload = generator.generate_valid().map_err(|e| format!("{:?}", e))?;
@@ -83,7 +83,7 @@ fn main() -> Result<(), String> {
     // Test 4: Syntactic anomaly - trailing garbage
     print!("test test_syntactic_anomalies_trailing_garbage ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 888);
         let valid_len = generator
@@ -94,14 +94,14 @@ fn main() -> Result<(), String> {
         let anomaly = generator
             .generate_syntax_anomaly(SyntaxAnomaly::TrailingGarbage { garbage_bytes: 6 })
             .map_err(|e| format!("{:?}", e))?;
-        assert_eq!(anomaly.bytes.len(), valid_len + 6);
+        assert_eq!(anomaly.bytes.len(), valid_len.saturating_add(6));
     }
     println!("ok");
 
     // Test 5: Syntactic anomaly - declared length mismatch
     print!("test test_syntactic_anomalies_declared_length_mismatch ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 999);
         let anomaly = generator
@@ -118,7 +118,7 @@ fn main() -> Result<(), String> {
     // Test 6: Syntactic anomaly - bit misalignment
     print!("test test_syntactic_anomalies_bit_misalignment ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 101);
         let anomaly = generator
@@ -131,7 +131,7 @@ fn main() -> Result<(), String> {
     // Test 7: Semantic anomaly - wrong enum
     print!("test test_semantic_anomalies_wrong_enum ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 202);
         let enums = generator.analysis().enum_fields.clone();
@@ -152,7 +152,7 @@ fn main() -> Result<(), String> {
     // Test 8: Semantic anomaly - facet out of bounds
     print!("test test_semantic_anomalies_facet_out_of_bounds ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 303);
         let bounds = generator.analysis().bounded_fields.clone();
@@ -173,7 +173,7 @@ fn main() -> Result<(), String> {
     // Test 9: Syntactic anomaly - wrong dispatch key (syntactic branch resolution failure)
     print!("test test_syntactic_anomalies_wrong_dispatch_key ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 404);
         let disc_name = generator
@@ -205,20 +205,21 @@ fn main() -> Result<(), String> {
     // Test 10: Semantic anomaly - wrong constant / fixed value
     print!("test test_semantic_anomalies_wrong_constant_value ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 405);
-        let (field, expected_val) = generator
-            .analysis()
-            .find_constant_fields()
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| {
-                (
-                    generator.analysis().all_elements.first().cloned().unwrap(),
-                    DfdlValue::UnsignedByte(1),
-                )
-            });
+        let (field, expected_val) = match generator.analysis().find_constant_fields().into_iter().next() {
+            Some(pair) => pair,
+            None => {
+                let first_elem = generator
+                    .analysis()
+                    .all_elements
+                    .first()
+                    .cloned()
+                    .ok_or_else(|| String::from("Expected at least one element in schema analysis"))?;
+                (first_elem, DfdlValue::UnsignedByte(1))
+            }
+        };
 
         let anomaly_def = SemanticAnomaly::WrongConstantValue {
             target_name: field.name,
@@ -236,7 +237,7 @@ fn main() -> Result<(), String> {
     // Test 10: Exhaustive suite coverage
     print!("test test_exhaustive_suite_coverage ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 505);
         let suite = generator
@@ -285,13 +286,23 @@ fn main() -> Result<(), String> {
         assert_eq!(parsed.version_minor, 4);
         assert_eq!(parsed.link_type, 1);
 
-        let p1 = &parsed.packets[0];
-        assert_eq!(p1.data.len(), 14 + 20 + 8 + payload1.len());
-        let udp_p1 = p1.extract_udp_payload().expect("extract UDP payload 1");
+        let p1 = parsed
+            .packets
+            .first()
+            .ok_or_else(|| String::from("Expected packet 1"))?;
+        assert_eq!(p1.data.len(), 14usize.saturating_add(20).saturating_add(8).saturating_add(payload1.len()));
+        let udp_p1 = p1
+            .extract_udp_payload()
+            .ok_or_else(|| String::from("extract UDP payload 1"))?;
         assert_eq!(udp_p1, payload1);
 
-        let p2 = &parsed.packets[1];
-        let udp_p2 = p2.extract_udp_payload().expect("extract UDP payload 2");
+        let p2 = parsed
+            .packets
+            .get(1)
+            .ok_or_else(|| String::from("Expected packet 2"))?;
+        let udp_p2 = p2
+            .extract_udp_payload()
+            .ok_or_else(|| String::from("extract UDP payload 2"))?;
         assert_eq!(udp_p2, payload2);
     }
     println!("ok");
@@ -299,7 +310,7 @@ fn main() -> Result<(), String> {
     // Test 12: Export exhaustive suite to PCAP
     print!("test test_export_exhaustive_suite_to_pcap ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 606);
         let suite = generator
@@ -316,8 +327,13 @@ fn main() -> Result<(), String> {
         assert_eq!(parsed.packets.len(), suite.len());
 
         for (i, pcap_pkt) in parsed.packets.iter().enumerate() {
-            let extracted = pcap_pkt.extract_udp_payload().expect("extract UDP payload");
-            assert_eq!(extracted, suite[i].bytes);
+            let extracted = pcap_pkt
+                .extract_udp_payload()
+                .ok_or_else(|| String::from("extract UDP payload"))?;
+            let expected = suite
+                .get(i)
+                .ok_or_else(|| String::from("suite entry missing"))?;
+            assert_eq!(extracted, expected.bytes);
         }
     }
     println!("ok");
@@ -325,7 +341,7 @@ fn main() -> Result<(), String> {
     // Test 13: Generate valid suite
     print!("test test_generate_valid_suite ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 808);
         let valid_suite = generator
@@ -352,7 +368,7 @@ fn main() -> Result<(), String> {
     // Test 14: Export valid PCAP bytes directly
     print!("test test_export_valid_pcap_bytes ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 909);
         let net_cfg = NetworkConfig::default();
@@ -365,7 +381,9 @@ fn main() -> Result<(), String> {
         assert_eq!(parsed.packets.len(), 5);
 
         for (i, pkt) in parsed.packets.iter().enumerate() {
-            let udp_data = pkt.extract_udp_payload().expect("extract UDP payload");
+            let udp_data = pkt
+                .extract_udp_payload()
+                .ok_or_else(|| String::from("extract UDP payload"))?;
             let source = SliceByteSource::new(udp_data);
             let mut reader = BitReader::new(
                 source,
@@ -381,7 +399,7 @@ fn main() -> Result<(), String> {
     // Test 15: Generation limits on message count
     print!("test test_generation_limits_message_count ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 1001)
             .with_max_messages(3);
@@ -407,7 +425,7 @@ fn main() -> Result<(), String> {
     // Test 16: Generation limits on max total size
     print!("test test_generation_limits_max_total_size ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let max_budget = 250;
         let mut generator = PayloadGenerator::new(&schema, 1002)
@@ -433,7 +451,7 @@ fn main() -> Result<(), String> {
     // Test 17: Generation limits on max payload size
     print!("test test_generation_limits_max_payload_size ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let max_len = 12;
         let mut generator = PayloadGenerator::new(&schema, 1003)
@@ -452,7 +470,7 @@ fn main() -> Result<(), String> {
     // Test 18: Generation limits when budget is smaller than single packet
     print!("test test_generation_limits_budget_smaller_than_single_packet ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 1004)
             .with_max_total_size(50);
@@ -475,7 +493,7 @@ fn main() -> Result<(), String> {
     // Test 19: Write exhaustive PCAP with packet count cycling
     print!("test test_write_exhaustive_pcap_cycling ... ");
     {
-        let schema = compile_control_schema(Some("SimpleControlPayload"))
+        let schema = compile_control_schema(Some("SimpleTerminalStatus"))
             .map_err(|e| format!("{:?}", e))?;
         let mut generator = PayloadGenerator::new(&schema, 1005);
         let net_cfg = NetworkConfig::default();

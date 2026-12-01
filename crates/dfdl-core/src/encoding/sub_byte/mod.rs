@@ -41,7 +41,7 @@ pub use base4::Base4Encoding;
 pub use bits::BitsEncoding;
 pub use dfi_1661::Dfi1661Dui001Encoding;
 pub use dfi_264::Dfi264Dui001Encoding;
-pub use dfi_alpha::DfiAlphaEncoding;
+pub use dfi_alpha::{DfiAlphaEncoding, DfiTable};
 pub use hex::HexEncoding;
 pub use icao::IcaoEncoding;
 pub use octal::OctalEncoding;
@@ -74,10 +74,12 @@ pub enum SubByteVariant {
     Packed8Bit,
     /// 8-bit packed inverted encoding: byte value is inverted (255 - code).
     Packed8BitReverse,
-    /// DFI 746/747/336/769 aviation field character encoding.
+    /// DFI 746/747/336 aviation field character encoding.
     DfiAlpha {
         /// Number of bits per character code unit.
         bit_width: usize,
+        /// Lookup table variant.
+        table: DfiTable,
     },
     /// DFI-264-DUI-001 aviation field character encoding.
     Dfi264Dui001 {
@@ -135,7 +137,12 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => "X-DFDL-US-ASCII-7-BIT-PACKED",
             SubByteVariant::Packed8Bit => "X-DFDL-8-BIT-PACKED",
             SubByteVariant::Packed8BitReverse => "X-DFDL-ISO-8859-1-8-BIT-PACKED-LSB-FIRST-REVERSE",
-            SubByteVariant::DfiAlpha { .. } => "X-DFDL-6-BIT-DFI-746",
+            SubByteVariant::DfiAlpha { table, .. } => match table {
+                DfiTable::Alpha => "X-DFDL-6-BIT-DFI-746",
+                DfiTable::Dfi746Bit4 => "X-DFDL-4-BIT-DFI-746-DUI-002",
+                DfiTable::Dfi747Dui001 => "X-DFDL-3-BIT-DFI-747-DUI-001",
+                DfiTable::Dfi336Dui001 => "X-DFDL-3-BIT-DFI-336-DUI-001",
+            },
             SubByteVariant::Dfi264Dui001 { .. } => "X-DFDL-6-BIT-DFI-264-DUI-001",
             SubByteVariant::Dfi1661Dui001 { .. } => "X-DFDL-5-BIT-DFI-1661-DUI-001",
         }
@@ -153,7 +160,7 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => Packed7BitEncoding.decode_text_bytes(bytes),
             SubByteVariant::Packed8Bit => Packed8BitEncoding.decode_text_bytes(bytes),
             SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.decode_text_bytes(bytes),
-            SubByteVariant::DfiAlpha { bit_width } => DfiAlphaEncoding { bit_width }.decode_text_bytes(bytes),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.decode_text_bytes(bytes),
             SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.decode_text_bytes(bytes),
             SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.decode_text_bytes(bytes),
         }
@@ -171,7 +178,7 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => Packed7BitEncoding.decode_text_bytes_with_offsets(bytes),
             SubByteVariant::Packed8Bit => Packed8BitEncoding.decode_text_bytes_with_offsets(bytes),
             SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.decode_text_bytes_with_offsets(bytes),
-            SubByteVariant::DfiAlpha { bit_width } => DfiAlphaEncoding { bit_width }.decode_text_bytes_with_offsets(bytes),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.decode_text_bytes_with_offsets(bytes),
             SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.decode_text_bytes_with_offsets(bytes),
             SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.decode_text_bytes_with_offsets(bytes),
         }
@@ -189,7 +196,7 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => Packed7BitEncoding.encode_text_string(text),
             SubByteVariant::Packed8Bit => Packed8BitEncoding.encode_text_string(text),
             SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.encode_text_string(text),
-            SubByteVariant::DfiAlpha { bit_width } => DfiAlphaEncoding { bit_width }.encode_text_string(text),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.encode_text_string(text),
             SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.encode_text_string(text),
             SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.encode_text_string(text),
         }
@@ -207,7 +214,7 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => Packed7BitEncoding.find_unmappable_char(text),
             SubByteVariant::Packed8Bit => Packed8BitEncoding.find_unmappable_char(text),
             SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.find_unmappable_char(text),
-            SubByteVariant::DfiAlpha { bit_width } => DfiAlphaEncoding { bit_width }.find_unmappable_char(text),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.find_unmappable_char(text),
             SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.find_unmappable_char(text),
             SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.find_unmappable_char(text),
         }
@@ -226,7 +233,7 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => Packed7BitEncoding.char_bits(),
             SubByteVariant::Packed8Bit => Packed8BitEncoding.char_bits(),
             SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.char_bits(),
-            SubByteVariant::DfiAlpha { bit_width } => DfiAlphaEncoding { bit_width }.char_bits(),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.char_bits(),
             SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.char_bits(),
             SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.char_bits(),
         }
@@ -255,7 +262,7 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => Packed7BitEncoding.decode_sub_byte_char(code),
             SubByteVariant::Packed8Bit => Packed8BitEncoding.decode_sub_byte_char(code),
             SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.decode_sub_byte_char(code),
-            SubByteVariant::DfiAlpha { bit_width } => DfiAlphaEncoding { bit_width }.decode_sub_byte_char(code),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.decode_sub_byte_char(code),
             SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.decode_sub_byte_char(code),
             SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.decode_sub_byte_char(code),
         }
@@ -274,7 +281,7 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => Packed7BitEncoding.strict_sub_byte_code(ch),
             SubByteVariant::Packed8Bit => Packed8BitEncoding.strict_sub_byte_code(ch),
             SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.strict_sub_byte_code(ch),
-            SubByteVariant::DfiAlpha { bit_width } => DfiAlphaEncoding { bit_width }.strict_sub_byte_code(ch),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.strict_sub_byte_code(ch),
             SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.strict_sub_byte_code(ch),
             SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.strict_sub_byte_code(ch),
         }
@@ -293,7 +300,7 @@ impl Encoding for SubByteEncoding {
             SubByteVariant::Packed7Bit => Packed7BitEncoding.sub_byte_replacement_code(),
             SubByteVariant::Packed8Bit => Packed8BitEncoding.sub_byte_replacement_code(),
             SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.sub_byte_replacement_code(),
-            SubByteVariant::DfiAlpha { bit_width } => DfiAlphaEncoding { bit_width }.sub_byte_replacement_code(),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.sub_byte_replacement_code(),
             SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.sub_byte_replacement_code(),
             SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.sub_byte_replacement_code(),
         }
@@ -426,13 +433,42 @@ mod tests {
 
     #[test]
     fn test_individual_dfi_encodings() {
-        let alpha = DfiAlphaEncoding { bit_width: 6 };
+        let alpha = DfiAlphaEncoding {
+            bit_width: 6,
+            table: DfiTable::Alpha,
+        };
         assert_eq!(alpha.name(), "X-DFDL-6-BIT-DFI-746");
         assert_eq!(alpha.char_bits(), Some(6));
         assert_eq!(alpha.decode_sub_byte_char(0), 'A');
         assert_eq!(alpha.decode_sub_byte_char(25), 'Z');
         assert_eq!(alpha.strict_sub_byte_code('A'), Some(0));
         assert_eq!(alpha.strict_sub_byte_code('0'), None);
+
+        let dfi746_4 = DfiAlphaEncoding {
+            bit_width: 4,
+            table: DfiTable::Dfi746Bit4,
+        };
+        assert_eq!(dfi746_4.decode_sub_byte_char(10), 'K');
+        assert_eq!(dfi746_4.decode_sub_byte_char(14), 'P');
+        assert_eq!(dfi746_4.decode_sub_byte_char(15), 'Q');
+        assert_eq!(dfi746_4.strict_sub_byte_code('Q'), Some(15));
+        assert_eq!(dfi746_4.strict_sub_byte_code('O'), None);
+
+        let dfi747 = DfiAlphaEncoding {
+            bit_width: 3,
+            table: DfiTable::Dfi747Dui001,
+        };
+        assert_eq!(dfi747.decode_sub_byte_char(2), 'G');
+        assert_eq!(dfi747.decode_sub_byte_char(3), 'H');
+        assert_eq!(dfi747.decode_sub_byte_char(7), 'M');
+
+        let dfi336 = DfiAlphaEncoding {
+            bit_width: 3,
+            table: DfiTable::Dfi336Dui001,
+        };
+        assert_eq!(dfi336.decode_sub_byte_char(0), '1');
+        assert_eq!(dfi336.decode_sub_byte_char(6), '7');
+        assert_eq!(dfi336.decode_sub_byte_char(7), '8');
 
         let dfi264 = Dfi264Dui001Encoding { bit_width: 6 };
         assert_eq!(dfi264.name(), "X-DFDL-6-BIT-DFI-264-DUI-001");

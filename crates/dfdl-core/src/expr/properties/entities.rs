@@ -17,7 +17,8 @@ pub(crate) fn is_string_literal_property(key: &str) -> bool {
     let norm_key = key.trim_start_matches("dfdl:");
     matches!(
         norm_key,
-        "initiator"
+        "delimiter"
+            | "initiator"
             | "terminator"
             | "separator"
             | "nilValue"
@@ -164,7 +165,7 @@ pub(crate) fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLRes
     }
     if property_forbids_literal_whitespace(key) && value.chars().any(|c| c.is_ascii_whitespace()) {
         let msg = alloc::format!(
-            "Schema Definition Error: The string ({}) must not contain any whitespace in property '{}' or escapeScheme. Use DFDL Entities for whitespace characters.",
+            "Schema Definition Error: The string ({}) must not contain any whitespace in property '{}' or escapeScheme. Use DFDL Entities for whitespace characters. (Value is not facet-valid with respect to NonEmptyStringLiteral)",
             value, key
         );
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -229,6 +230,7 @@ pub(crate) fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLRes
                         norm_key,
                         "fillByte"
                             | "nilValue"
+                            | "delimiter"
                             | "initiator"
                             | "terminator"
                             | "separator"
@@ -258,15 +260,32 @@ pub(crate) fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLRes
                         continue;
                     }
                 }
+                let tok_start = value
+                    .get(..i)
+                    .and_then(|s| s.rfind(char::is_whitespace))
+                    .map_or(0, |ws| ws.saturating_add(1));
+                let tok_end = i.saturating_add(
+                    value
+                        .get(i..)
+                        .and_then(|s| s.find(char::is_whitespace))
+                        .unwrap_or_else(|| value.len().saturating_sub(i)),
+                );
+                let token_ctx = value.get(tok_start..tok_end).unwrap_or(value);
                 let msg = alloc::format!(
-                    "Schema Definition Error: Invalid DFDL Entity or Byte Entity '%{};'",
-                    entity
+                    "Schema Definition Error: Invalid DFDL Entity (%{};) found in \"{}\" (property '{}')",
+                    entity, token_ctx, key
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
+            let bad_tok = rest
+                .get(1..)
+                .unwrap_or("")
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
             let msg = alloc::format!(
-                "Schema Definition Error: Invalid DFDL Entity or Byte Entity in property '{}'",
-                key
+                "Schema Definition Error: Invalid DFDL Entity (%) found in property '{}' ({}) (use %% for literal percent)",
+                key, bad_tok
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
@@ -290,9 +309,14 @@ pub(crate) fn validate_dfdl_property_entities(key: &str, value: &str) -> DFDLRes
         if norm_key == "escapeEscapeCharacter" && decoded.is_empty() {
             // Allowed per DFDL §13.2.1 Table 41: empty string disables escape-escaping
         } else if decoded.chars().count() != 1 {
+            let reason = if decoded.is_empty() {
+                "cannot be empty"
+            } else {
+                "cannot have more than one character"
+            };
             let msg = alloc::format!(
-                "Schema Definition Error: Length of string must be exactly 1 character for property '{}', got '{}'",
-                key, value
+                "Schema Definition Error: Length of string must be exactly 1 character ({}) for property '{}', got '{}'",
+                reason, key, value
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
@@ -407,6 +431,7 @@ pub fn encode_dfdl_character_entities(val: &str) -> String {
         };
         match ch {
             '%' => out.push_str("%%"),
+            ' ' => out.push_str("%SP;"),
             '\r' => out.push_str("%CR;"),
             '\n' => out.push_str("%LF;"),
             '\u{0085}' => out.push_str("%NEL;"),

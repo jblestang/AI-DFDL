@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 4. Summarize generated suite
     println!("\n[4/5] Generated payload summary:");
     println!("--------------------------------------------------------------------------------------");
-    println!("{:<4} | {:<25} | {:<8} | {}", "#", "Category / Type", "Length", "Description");
+    println!("#    | Category / Type           | Length   | Description");
     println!("--------------------------------------------------------------------------------------");
     for (i, p) in suite.iter().enumerate() {
         let cat = match &p.mode {
@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             cat
         };
-        println!("{:<4} | {:<25} | {:<8} | {}", i + 1, cat_short, p.bytes.len(), p.description);
+        println!("{:<4} | {:<25} | {:<8} | {}", i.saturating_add(1), cat_short, p.bytes.len(), p.description);
     }
     println!("--------------------------------------------------------------------------------------");
 

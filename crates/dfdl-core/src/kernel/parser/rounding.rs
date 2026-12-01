@@ -32,10 +32,10 @@ impl<'a> NumberRounding<'a> {
     /// Derives the configuration from resolved properties: mode and increment apply only
     /// when `textNumberRounding="explicit"`, otherwise ICU's half-even default is used.
     pub(crate) fn from_props(p: &'a ResolvedProperties) -> Self {
-        if p.text_number_rounding_explicit {
+        if p.text_number_rounding_explicit() {
             Self {
-                mode: p.text_number_rounding_mode,
-                increment: p.text_number_rounding_increment.as_deref(),
+                mode: p.text_number_rounding_mode(),
+                increment: p.text_number_rounding_increment(),
             }
         } else {
             Self::default()
@@ -275,13 +275,14 @@ mod tests {
 
     #[test]
     fn explicit_rounding_only_when_requested() {
-        let mut p = ResolvedProperties {
-            text_number_rounding_mode: Mode::RoundDown,
-            text_number_rounding_increment: Some("0.5".to_string()),
-            ..ResolvedProperties::default()
-        };
+        let mut p = ResolvedProperties::default();
+        {
+            let ex = p.text_number_extras_mut();
+            ex.text_number_rounding_mode = Mode::RoundDown;
+            ex.text_number_rounding_increment = Some("0.5".to_string());
+        }
         assert_eq!(NumberRounding::from_props(&p).mode, Mode::RoundHalfEven);
-        p.text_number_rounding_explicit = true;
+        p.text_number_extras_mut().text_number_rounding_explicit = true;
         let r = NumberRounding::from_props(&p);
         assert_eq!((r.mode, r.increment), (Mode::RoundDown, Some("0.5")));
     }

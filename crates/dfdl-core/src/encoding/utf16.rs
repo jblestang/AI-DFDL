@@ -44,7 +44,7 @@ fn decode_utf16(bytes: &[u8], is_big_endian: bool) -> DFDLResult<String> {
     }
     let mut out = String::new();
     for res in char::decode_utf16(u16_units) {
-        let ch = res.unwrap_or('?');
+        let ch = res.unwrap_or('\u{FFFD}');
         out.push(ch);
     }
     Ok(out)
@@ -74,7 +74,7 @@ fn decode_utf16_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<
         if let Some(&off) = unit_offsets.get(u16_idx) {
             let _ = try_push(&mut offsets, off);
         }
-        let ch = res.unwrap_or('?');
+        let ch = res.unwrap_or('\u{FFFD}');
         out.push(ch);
         u16_idx = u16_idx.saturating_add(if ch.len_utf16() == 2 { 2 } else { 1 });
     }

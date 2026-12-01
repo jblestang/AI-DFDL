@@ -232,7 +232,7 @@ cargo run -p dfdl-payload-generator --bin dfdl-pcap-gen -- [OPTIONS]
 | Option | Short | Argument | Default | Description |
 | :--- | :---: | :--- | :--- | :--- |
 | `--schema` | | `<PATH>` | Built-in STANAG 5602 | Path to a DFDL XML Schema file (`.dfdl.xsd` or `.xsd`). |
-| `--root` | | `<NAME>` | Root in schema | Target root element name to compile (e.g. `SimplePacket`, `SimpleControlPayload`). |
+| `--root` | | `<NAME>` | Root in schema | Target root element name to compile (e.g. `SimplePacket`, `SimpleTerminalStatus`). |
 | `--output` | `-o` | `<PATH>` | `capture.pcap` | Output destination path for the generated Libpcap file. |
 | `--mode` | | `<MODE>` | `valid` | Generation mode: `valid`, `exhaustive`, `syntax`, or `semantic`. |
 | `--count` | `-n` | `<COUNT>` | `10` (`0` for full suite) | Number of messages/packets to generate. In `exhaustive`/`syntax`/`semantic` modes with `-n`, cycles through the test suite up to COUNT. If omitted, generates the complete suite once. |

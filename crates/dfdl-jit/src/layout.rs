@@ -161,7 +161,7 @@ impl JitRecordLayout {
         props: &ResolvedProperties,
         allow_framing: bool,
     ) -> JitResult<()> {
-        if props.layer.is_some() {
+        if props.layer().is_some() {
             return Err(JitError::UnsupportedSchema(format!(
                 "term '{label}' uses dfdlx:layer transform (requires interpreter)"
             )));
@@ -181,7 +181,9 @@ impl JitRecordLayout {
                 "term '{label}' uses dfdl:escapeSchemeRef (requires interpreter)"
             )));
         }
-        if !props.set_variables.is_empty() || !props.new_variable_instances.is_empty() {
+        if !props.set_variables_compiled.is_empty()
+            || !props.new_variable_instances_compiled.is_empty()
+        {
             return Err(JitError::UnsupportedSchema(format!(
                 "term '{label}' mutates DFDL variables (requires interpreter)"
             )));
@@ -191,18 +193,18 @@ impl JitRecordLayout {
                 "term '{label}' uses trailingSkip (requires interpreter)"
             )));
         }
-        if props.terminator.as_deref().is_some_and(|t| !t.is_empty()) {
+        if props.terminator_str().is_some_and(|t| !t.is_empty()) {
             return Err(JitError::UnsupportedSchema(format!(
                 "term '{label}' uses terminator framing (requires interpreter)"
             )));
         }
         if !allow_framing {
-            if props.separator.as_deref().is_some_and(|s| !s.is_empty()) {
+            if props.separator_str().is_some_and(|s| !s.is_empty()) {
                 return Err(JitError::UnsupportedSchema(format!(
                     "term '{label}' uses separator framing (requires interpreter)"
                 )));
             }
-            if props.initiator.as_deref().is_some_and(|i| !i.is_empty()) {
+            if props.initiator_str().is_some_and(|i| !i.is_empty()) {
                 return Err(JitError::UnsupportedSchema(format!(
                     "term '{label}' uses initiator framing (requires interpreter)"
                 )));
@@ -265,8 +267,8 @@ impl JitRecordLayout {
                         elem.name.local_name
                     )));
                 }
-                if term.properties.input_value_calc.is_some()
-                    || term.properties.output_value_calc.is_some()
+                if term.properties.input_value_calc_prop.is_some()
+                    || term.properties.output_value_calc_prop.is_some()
                 {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' uses calculated values (requires interpreter)",
@@ -284,8 +286,7 @@ impl JitRecordLayout {
                 }
                 if term
                     .properties
-                    .initiator
-                    .as_deref()
+                    .initiator_str()
                     .is_some_and(|init| !init.is_empty() && (!is_choice_branch_root || init.len() != 1))
                 {
                     return Err(JitError::UnsupportedSchema(format!(
@@ -343,7 +344,7 @@ impl JitRecordLayout {
                     *wire_bit_cursor = wire_bit_cursor.saturating_add(skip_bits);
                 }
 
-                if let Some(ref init) = term.properties.initiator {
+                if let Some(init) = term.properties.initiator_str() {
                     if !init.is_empty() {
                         let init_bits = init.len().saturating_mul(8);
                         *wire_bit_cursor = wire_bit_cursor.saturating_add(init_bits);
@@ -355,8 +356,13 @@ impl JitRecordLayout {
                         let bit_len = Self::get_simple_type_bit_length(elem, term, *st)?;
                         let (dst_size, is_signed, is_float) = Self::get_dst_storage_info(*st, bit_len);
 
-                        // Align destination cursor to natural alignment (1, 2, 4, 8)
-                        let align_mask = dst_size.saturating_sub(1);
+                        // Align destination cursor to natural scalar alignment (1, 2, 4, 8; byte arrays use 1)
+                        let align = if matches!(dst_size, 1 | 2 | 4 | 8) {
+                            dst_size
+                        } else {
+                            1
+                        };
+                        let align_mask = align.saturating_sub(1);
                         *dst_byte_cursor = dst_byte_cursor.saturating_add(align_mask) & !align_mask;
 
                         fields.push(JitFieldMeta {
@@ -425,7 +431,7 @@ impl JitRecordLayout {
                         } else {
                             discriminant_counter as u64
                         }
-                    } else if let Some(ref init) = b_term.properties.initiator {
+                    } else if let Some(init) = b_term.properties.initiator_str() {
                         if !init.is_empty() {
                             let bytes = init.as_bytes();
                             let mut val = 0u64;

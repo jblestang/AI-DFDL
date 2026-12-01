@@ -4,8 +4,90 @@ extern crate alloc;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::ast::{BinaryOp, UnaryOp};
-use crate::infoset::value::DfdlValue;
+use crate::infoset::value::{DfdlSimpleType, DfdlValue};
 use super::helpers::{value_to_f64, value_to_i64, value_to_i128};
+
+fn parse_tz_offset_minutes(tz: &str) -> Option<i64> {
+    let t = tz.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("Z") {
+        return Some(0);
+    }
+    let (sign, rest) = if let Some(r) = t.strip_prefix('+') {
+        (1i64, r)
+    } else {
+        let r = t.strip_prefix('-')?;
+        (-1i64, r)
+    };
+    let (h_str, m_str) = rest.split_once(':')?;
+    let h: i64 = h_str.parse().ok()?;
+    let m: i64 = m_str.parse().ok()?;
+    if h > 14 || !(0..=59).contains(&m) {
+        return None;
+    }
+    Some(sign.saturating_mul(h.saturating_mul(60).saturating_add(m)))
+}
+
+fn extract_sub_ms_nanos(s: &str) -> u32 {
+    let time_part = s.split_once('T').map_or(s, |(_, t)| t);
+    let time_no_tz = time_part
+        .strip_suffix('Z')
+        .unwrap_or_else(|| {
+            time_part
+                .rfind(['+', '-'])
+                .and_then(|idx| time_part.get(..idx))
+                .unwrap_or(time_part)
+        });
+    let Some((_, frac)) = time_no_tz.split_once('.') else {
+        return 0;
+    };
+    let mut digits = [b'0'; 6];
+    for (dst, src) in digits.iter_mut().zip(frac.bytes().skip(3).take(6)) {
+        if src.is_ascii_digit() {
+            *dst = src;
+        }
+    }
+    core::str::from_utf8(&digits)
+        .ok()
+        .and_then(|d| d.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+fn calendar_to_utc_instant(s: &str, kind: DfdlSimpleType) -> Option<(i128, u32)> {
+    let trimmed = s.trim();
+    let dt_owned: alloc::string::String;
+    let dt_str = match kind {
+        DfdlSimpleType::DateTime => trimmed,
+        DfdlSimpleType::Date => {
+            let tz_idx = trimmed
+                .rfind(['Z', 'z', '+'])
+                .or_else(|| {
+                    let mut dashes = trimmed.match_indices('-');
+                    if trimmed.starts_with('-') {
+                        dashes.next();
+                    }
+                    dashes.nth(2).map(|(i, _)| i)
+                });
+            let (date_part, tz_part) = match tz_idx {
+                Some(idx) => (&trimmed[..idx], &trimmed[idx..]),
+                None => (trimmed, ""),
+            };
+            dt_owned = alloc::format!("{}T00:00:00{}", date_part, tz_part);
+            dt_owned.as_str()
+        }
+        DfdlSimpleType::Time => {
+            dt_owned = alloc::format!("1970-01-01T{}", trimmed);
+            dt_owned.as_str()
+        }
+        _ => return None,
+    };
+    let (wall_ms, tz_str) =
+        crate::kernel::parser::calendar::parse_xs_date_time_wall_ms(dt_str).ok()?;
+    let tz_mins = parse_tz_offset_minutes(tz_str)?;
+    let offset_ms = i128::from(tz_mins).checked_mul(60_000)?;
+    let utc_ms = i128::from(wall_ms).checked_sub(offset_ms)?;
+    let sub_ms_nanos = extract_sub_ms_nanos(dt_str);
+    Some((utc_ms, sub_ms_nanos))
+}
 
 pub(crate) fn eval_unary(op: UnaryOp, val: DfdlValue) -> DFDLResult<DfdlValue> {
     match op {
@@ -142,8 +224,11 @@ pub(crate) fn eval_binary(op: BinaryOp, left: DfdlValue, right: DfdlValue) -> DF
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     }
-    let left = coerce_numeric(left);
-    let right = coerce_numeric(right);
+    let (left, right) = if matches!((&left, &right), (DfdlValue::String(_), DfdlValue::String(_))) {
+        (left, right)
+    } else {
+        (coerce_numeric(left), coerce_numeric(right))
+    };
     match op {
         BinaryOp::Add => eval_add(left, right),
         BinaryOp::Sub => eval_sub(left, right),
@@ -341,7 +426,7 @@ pub(crate) fn eval_div(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
             } else if b == 0.0 {
                 Err(DFDLError::new_static(
                     DFDLErrorKind::ExpressionError,
-                    "integer division by zero: NaN",
+                    "Parse Error: integer division by zero (/ by zero): divide by zero: NaN",
                 ))
             } else {
                 let a = s.trim().parse::<f64>().unwrap_or(0.0);
@@ -357,7 +442,7 @@ pub(crate) fn eval_div(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
             } else if b == 0.0 {
                 Err(DFDLError::new_static(
                     DFDLErrorKind::ExpressionError,
-                    "integer division by zero: NaN",
+                    "Parse Error: integer division by zero (/ by zero): divide by zero: NaN",
                 ))
             } else {
                 let a = value_to_f64(other);
@@ -370,7 +455,7 @@ pub(crate) fn eval_div(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
             if b == 0 {
                 Err(DFDLError::new_static(
                     DFDLErrorKind::ExpressionError,
-                    "integer division by zero: NaN",
+                    "Parse Error: integer division by zero (/ by zero): divide by zero: NaN",
                 ))
             } else if let (Some(rem), Some(div)) = (a.checked_rem(b), a.checked_div(b)) {
                 if rem == 0 {
@@ -386,7 +471,7 @@ pub(crate) fn eval_div(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
             if b == 0 {
                 Err(DFDLError::new_static(
                     DFDLErrorKind::ExpressionError,
-                    "integer division by zero: NaN",
+                    "Parse Error: integer division by zero (/ by zero): divide by zero: NaN",
                 ))
             } else if let (Some(rem), Some(div)) = (a.checked_rem(b), a.checked_div(b)) {
                 if rem == 0 {
@@ -402,7 +487,7 @@ pub(crate) fn eval_div(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
             if b == 0 {
                 Err(DFDLError::new_static(
                     DFDLErrorKind::ExpressionError,
-                    "integer division by zero: NaN",
+                    "Parse Error: integer division by zero (/ by zero): divide by zero: NaN",
                 ))
             } else if let (Some(rem), Some(div)) =
                 ((a as i64).checked_rem(b), (a as i64).checked_div(b))
@@ -420,7 +505,7 @@ pub(crate) fn eval_div(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
             if b == 0 {
                 Err(DFDLError::new_static(
                     DFDLErrorKind::ExpressionError,
-                    "integer division by zero: NaN",
+                    "Parse Error: integer division by zero (/ by zero): divide by zero: NaN",
                 ))
             } else if let (Some(rem), Some(div)) =
                 (a.checked_rem(b as i64), a.checked_div(b as i64))
@@ -470,7 +555,7 @@ pub(crate) fn eval_idiv(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlVal
         if b == 0.0 || b == -0.0 {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Parse,
-                "Parse Error: integer division by zero",
+                "Parse Error: integer division by zero (/ by zero)",
             ));
         }
         if b.is_infinite() {
@@ -487,7 +572,7 @@ pub(crate) fn eval_idiv(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlVal
         if b == 0.0 || b == -0.0 {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Parse,
-                "Parse Error: integer division by zero",
+                "Parse Error: integer division by zero (/ by zero)",
             ));
         }
         return Ok(DfdlValue::Long((a / b) as i64));
@@ -526,7 +611,7 @@ pub(crate) fn eval_mod(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         if b == 0.0 || b == -0.0 {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::ExpressionError,
-                "integer division by zero: modulo zero NaN",
+                "Parse Error: integer division by zero (/ by zero): modulo zero NaN",
             ));
         }
         return Ok(DfdlValue::Double(a % b));
@@ -538,7 +623,7 @@ pub(crate) fn eval_mod(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         if b == 0.0 || b == -0.0 {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::ExpressionError,
-                "integer division by zero: modulo zero NaN",
+                "Parse Error: integer division by zero (/ by zero): modulo zero NaN",
             ));
         }
         return Ok(DfdlValue::Float(a % b));
@@ -550,7 +635,7 @@ pub(crate) fn eval_mod(left: DfdlValue, right: DfdlValue) -> DFDLResult<DfdlValu
         if b == 0.0 || b == -0.0 {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::ExpressionError,
-                "integer division by zero: modulo zero NaN",
+                "Parse Error: integer division by zero (/ by zero): modulo zero NaN",
             ));
         }
         let rem = a % b;
@@ -592,6 +677,36 @@ pub(crate) fn eval_cmp<F: Fn(core::cmp::Ordering) -> bool>(
             "Cannot compare boolean with non-boolean value",
         )),
         (DfdlValue::String(a), DfdlValue::String(b)) => Ok(DfdlValue::Boolean(pred(a.cmp(b)))),
+        (DfdlValue::Date(a), DfdlValue::Date(b)) => {
+            let ord = match (
+                calendar_to_utc_instant(a, DfdlSimpleType::Date),
+                calendar_to_utc_instant(b, DfdlSimpleType::Date),
+            ) {
+                (Some(ia), Some(ib)) => ia.cmp(&ib),
+                _ => a.cmp(b),
+            };
+            Ok(DfdlValue::Boolean(pred(ord)))
+        }
+        (DfdlValue::Time(a), DfdlValue::Time(b)) => {
+            let ord = match (
+                calendar_to_utc_instant(a, DfdlSimpleType::Time),
+                calendar_to_utc_instant(b, DfdlSimpleType::Time),
+            ) {
+                (Some(ia), Some(ib)) => ia.cmp(&ib),
+                _ => a.cmp(b),
+            };
+            Ok(DfdlValue::Boolean(pred(ord)))
+        }
+        (DfdlValue::DateTime(a), DfdlValue::DateTime(b)) => {
+            let ord = match (
+                calendar_to_utc_instant(a, DfdlSimpleType::DateTime),
+                calendar_to_utc_instant(b, DfdlSimpleType::DateTime),
+            ) {
+                (Some(ia), Some(ib)) => ia.cmp(&ib),
+                _ => a.cmp(b),
+            };
+            Ok(DfdlValue::Boolean(pred(ord)))
+        }
         (DfdlValue::Float(a), DfdlValue::Float(b)) => match a.partial_cmp(b) {
             Some(ord) => Ok(DfdlValue::Boolean(pred(ord))),
             None => Ok(DfdlValue::Boolean(false)),
@@ -664,9 +779,27 @@ pub(crate) fn eval_eq(left: &DfdlValue, right: &DfdlValue) -> DFDLResult<bool> {
             "Cannot compare boolean with non-boolean value",
         )),
         (DfdlValue::String(a), DfdlValue::String(b)) => Ok(a == b),
-        (DfdlValue::Date(a), DfdlValue::Date(b)) => Ok(a == b),
-        (DfdlValue::Time(a), DfdlValue::Time(b)) => Ok(a == b),
-        (DfdlValue::DateTime(a), DfdlValue::DateTime(b)) => Ok(a == b),
+        (DfdlValue::Date(a), DfdlValue::Date(b)) => Ok(match (
+            calendar_to_utc_instant(a, DfdlSimpleType::Date),
+            calendar_to_utc_instant(b, DfdlSimpleType::Date),
+        ) {
+            (Some(ia), Some(ib)) => ia == ib,
+            _ => a == b,
+        }),
+        (DfdlValue::Time(a), DfdlValue::Time(b)) => Ok(match (
+            calendar_to_utc_instant(a, DfdlSimpleType::Time),
+            calendar_to_utc_instant(b, DfdlSimpleType::Time),
+        ) {
+            (Some(ia), Some(ib)) => ia == ib,
+            _ => a == b,
+        }),
+        (DfdlValue::DateTime(a), DfdlValue::DateTime(b)) => Ok(match (
+            calendar_to_utc_instant(a, DfdlSimpleType::DateTime),
+            calendar_to_utc_instant(b, DfdlSimpleType::DateTime),
+        ) {
+            (Some(ia), Some(ib)) => ia == ib,
+            _ => a == b,
+        }),
         _ if left.simple_type().is_numeric() && right.simple_type().is_numeric() => {
             if let (Some(a), Some(b)) = (value_to_i128(left), value_to_i128(right)) {
                 return Ok(a == b);

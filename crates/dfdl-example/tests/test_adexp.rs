@@ -2,6 +2,14 @@
 //! protocol DFDL parsing and schema validation across all normative/informative
 //! standard examples from EUROCONTROL-SPEC-107 (Edition 3.4).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
 use dfdl_example::{
     compile_adexp_schema, infoset_to_xml, parse_adexp_message,
     parse_and_validate_adexp_message, AdexpMessageView, AdexpOccurrenceError,

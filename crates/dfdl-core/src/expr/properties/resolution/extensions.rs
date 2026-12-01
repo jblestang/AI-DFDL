@@ -18,15 +18,12 @@ pub(super) struct ExtensionProps {
     pub layer: Option<String>,
     pub in_scope_namespaces: Vec<(String, String)>,
     pub string_as_xml: bool,
+    pub is_blob: bool,
 }
 
-/// Resolves XSD facets, `parseUnparsePolicy` (with parent compatibility check),
-/// `dfdlx:repType`, layers, and in-scope XML namespaces.
-pub(super) fn resolve_extensions(
-    store: &PropertyStore,
-    parent: Option<&PropertyStore>,
-) -> DFDLResult<ExtensionProps> {
-    let facets = SimpleTypeFacets {
+/// Recursively converts XSD facets and `xs:union` members from a [`PropertyStore`].
+fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
+    SimpleTypeFacets {
         min_inclusive: store.get_property("minInclusive").map(String::from),
         max_inclusive: store.get_property("maxInclusive").map(String::from),
         min_exclusive: store.get_property("minExclusive").map(String::from),
@@ -79,7 +76,17 @@ pub(super) fn resolve_extensions(
             num_vals.sort_by_key(|(n, _)| *n);
             num_vals
         },
-    };
+        union_members: store.union_members().iter().map(facets_from_store).collect(),
+    }
+}
+
+/// Resolves XSD facets, `parseUnparsePolicy` (with parent compatibility check),
+/// `dfdlx:repType`, layers, and in-scope XML namespaces.
+pub(super) fn resolve_extensions(
+    store: &PropertyStore,
+    parent: Option<&PropertyStore>,
+) -> DFDLResult<ExtensionProps> {
+    let facets = facets_from_store(store);
 
     let pup_str = store
         .get_property("parseUnparsePolicy")
@@ -135,5 +142,9 @@ pub(super) fn resolve_extensions(
             .or_else(|| parent.and_then(|p| p.get_property("runtimeProperties")))
             .map(|p| p.contains("stringAsXml=true"))
             .unwrap_or(false),
+        is_blob: store
+            .get_property("objectKind")
+            .or_else(|| parent.and_then(|p| p.get_property("objectKind")))
+            .is_some_and(|ok| ok == "bytes"),
     })
 }

@@ -11,16 +11,47 @@ use crate::encoding::traits::Encoding;
 use crate::error::DFDLResult;
 use crate::util::try_push;
 
-/// Aviation DFI Alpha (DFI 746/747/336/769) character encoding handler.
+/// Lookup table variant for DFI aviation encodings (`DFI-746`, `DFI-747`, `DFI-336`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum DfiTable {
+    /// Standard alpha table (`0..=25` -> `'A'..='Z'`).
+    #[default]
+    Alpha,
+    /// 4-bit DFI-746-DUI-002 table (0..15 -> `'A'..'N', 'P'..'Q'`).
+    Dfi746Bit4,
+    /// 3-bit DFI-747-DUI-001 table (`b"ABGHJKLM"`).
+    Dfi747Dui001,
+    /// 3-bit DFI-336-DUI-001 table (`b"12345678"`).
+    Dfi336Dui001,
+}
+
+impl DfiTable {
+    #[inline]
+    const fn lookup_slice(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Alpha => None,
+            Self::Dfi746Bit4 => Some(b"ABCDEFGHIJKLMNPQ"),
+            Self::Dfi747Dui001 => Some(b"ABGHJKLM"),
+            Self::Dfi336Dui001 => Some(b"12345678"),
+        }
+    }
+}
+
+/// Aviation DFI Alpha (DFI 746/747/336) character encoding handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DfiAlphaEncoding {
-    /// Number of bits per character code unit (typically 6).
+    /// Number of bits per character code unit (typically 6, 4, or 3).
     pub bit_width: usize,
+    /// Lookup table variant for code-to-character mapping.
+    pub table: DfiTable,
 }
 
 impl Default for DfiAlphaEncoding {
     fn default() -> Self {
-        Self { bit_width: 6 }
+        Self {
+            bit_width: 6,
+            table: DfiTable::Alpha,
+        }
     }
 }
 
@@ -28,7 +59,12 @@ impl Encoding for DfiAlphaEncoding {
     /// Canonical DFDL encoding identifier.
     #[inline]
     fn name(&self) -> &str {
-        "X-DFDL-6-BIT-DFI-746"
+        match self.table {
+            DfiTable::Alpha => "X-DFDL-6-BIT-DFI-746",
+            DfiTable::Dfi746Bit4 => "X-DFDL-4-BIT-DFI-746-DUI-002",
+            DfiTable::Dfi747Dui001 => "X-DFDL-3-BIT-DFI-747-DUI-001",
+            DfiTable::Dfi336Dui001 => "X-DFDL-3-BIT-DFI-336-DUI-001",
+        }
     }
 
     /// Decodes raw bytes into uppercase ASCII letters.
@@ -86,15 +122,31 @@ impl Encoding for DfiAlphaEncoding {
         1
     }
 
-    /// Decodes integer code `0..=25` into `'A'..'Z'`.
+    /// Decodes integer code using the configured DFI lookup table.
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
+        if let Some(tbl) = self.table.lookup_slice() {
+            return tbl.get(code as usize).map_or('\u{FFFD}', |&b| b as char);
+        }
         (b'A'.saturating_add(code as u8)) as char
     }
 
-    /// Strictly maps `'A'..'Z'` to `0..=25`.
+    /// Strictly maps character to code according to the configured DFI table.
     #[inline]
     fn strict_sub_byte_code(&self, ch: char) -> Option<u64> {
+        if let Some(tbl) = self.table.lookup_slice() {
+            let target = match self.table {
+                DfiTable::Dfi336Dui001 => ch,
+                _ => ch.to_ascii_uppercase(),
+            };
+            if !target.is_ascii() {
+                return None;
+            }
+            return tbl
+                .iter()
+                .position(|&b| b == target as u8)
+                .map(|i| i as u64);
+        }
         let up = ch.to_ascii_uppercase();
         up.is_ascii_uppercase()
             .then(|| (up as u64).saturating_sub('A' as u64))

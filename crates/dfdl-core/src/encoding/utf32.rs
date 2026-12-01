@@ -41,9 +41,12 @@ fn decode_utf32(bytes: &[u8], is_big_endian: bool) -> DFDLResult<String> {
         } else {
             (b3 << 24) | (b2 << 16) | (b1 << 8) | b0
         };
-        let ch = char::from_u32(code_point).unwrap_or('?');
+        let ch = char::from_u32(code_point).unwrap_or('\u{FFFD}');
         out.push(ch);
         i = i.saturating_add(4);
+    }
+    if i < bytes.len() {
+        out.push('\u{FFFD}');
     }
     Ok(out)
 }
@@ -62,10 +65,14 @@ fn decode_utf32_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<
         } else {
             (b3 << 24) | (b2 << 16) | (b1 << 8) | b0
         };
-        let ch = char::from_u32(code_point).unwrap_or('?');
+        let ch = char::from_u32(code_point).unwrap_or('\u{FFFD}');
         let _ = try_push(&mut offsets, i);
         out.push(ch);
         i = i.saturating_add(4);
+    }
+    if i < bytes.len() {
+        let _ = try_push(&mut offsets, i);
+        out.push('\u{FFFD}');
     }
     let _ = try_push(&mut offsets, bytes.len());
     (out, offsets)
@@ -123,5 +130,21 @@ impl Encoding for Utf32Encoding {
     #[inline]
     fn mandatory_alignment_bits(&self) -> usize {
         8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_utf32_trailing_incomplete_bytes_emit_replacement() {
+        let input = [0x00, 0x00, 0x00, 0x32, 0xAA, 0x55];
+        let decoded = Utf32Encoding::BE.decode_text_bytes(&input).ok();
+        assert_eq!(decoded.as_deref(), Some("2\u{FFFD}"));
+
+        let (with_off, offsets) = Utf32Encoding::BE.decode_text_bytes_with_offsets(&input);
+        assert_eq!(with_off, "2\u{FFFD}");
+        assert_eq!(offsets, alloc::vec![0, 4, 6]);
     }
 }

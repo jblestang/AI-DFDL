@@ -71,6 +71,7 @@ struct StartElementState<'a> {
 /// Streaming panic-free XML reader backed by `xmlparser`.
 #[derive(Debug)]
 pub struct XmlReader<'a> {
+    source: &'a str,
     tokenizer: Tokenizer<'a>,
     limits: XmlReaderLimits,
     ns_stack: Vec<NamespaceFrame<'a>>,
@@ -100,6 +101,7 @@ impl<'a> XmlReader<'a> {
         }
 
         Self {
+            source: input,
             tokenizer: Tokenizer::from(input),
             limits,
             ns_stack: Vec::new(),
@@ -108,6 +110,33 @@ impl<'a> XmlReader<'a> {
             pending_start: None,
             pending_events: Vec::new(),
         }
+    }
+
+    /// Computes 1-based `(line, column)` at `byte_offset` in the XML source.
+    ///
+    /// When `byte_offset` points to `<` of a start tag (as produced by `xmlparser::Token::ElementStart`),
+    /// reports the column immediately after `<` (matching SAX element-name start columns).
+    #[must_use]
+    pub fn line_col_at(&self, byte_offset: usize) -> (usize, usize) {
+        let clamped = byte_offset.min(self.source.len());
+        let mut prefix = self.source.get(..clamped).unwrap_or("");
+        while !prefix.is_empty() && !self.source.is_char_boundary(prefix.len()) {
+            prefix = self.source.get(..prefix.len().saturating_sub(1)).unwrap_or("");
+        }
+        let mut line = 1usize;
+        let mut col = 1usize;
+        for ch in prefix.chars() {
+            if ch == '\n' {
+                line = line.saturating_add(1);
+                col = 1;
+            } else {
+                col = col.saturating_add(1);
+            }
+        }
+        if self.source.as_bytes().get(clamped) == Some(&b'<') {
+            col = col.saturating_add(1);
+        }
+        (line, col)
     }
 
     /// Registers an outer/ambient namespace prefix binding (e.g. from an enclosing test suite).
@@ -317,12 +346,14 @@ impl<'a> XmlReader<'a> {
 
                 idx = entity_end.saturating_add(1);
             } else {
-                let end_idx = idx.saturating_add(1);
-                let ch = text
-                    .get(idx..end_idx)
-                    .ok_or_else(|| DFDLError::new(DFDLErrorKind::Parse, "Invalid char slice"))?;
-                out.push_str(ch);
-                idx = end_idx;
+                // Copy the entire UTF-8 slice up to the next '&' to avoid splitting multi-byte chars.
+                let rest = text.get(idx..).unwrap_or_default();
+                let next_amp = rest.find('&').unwrap_or(rest.len());
+                let chunk_end = idx.saturating_add(next_amp);
+                if let Some(chunk) = text.get(idx..chunk_end) {
+                    out.push_str(chunk);
+                }
+                idx = chunk_end;
             }
         }
 
@@ -534,7 +565,23 @@ impl<'a> XmlReader<'a> {
         loop {
             let next_token = match self.tokenizer.next() {
                 Some(res) => res.map_err(|e| {
-                    DFDLError::new(DFDLErrorKind::Parse, "XML tokenization error").with_location(
+                    let raw = alloc::format!("{}", e);
+                    let detail = if raw.contains("not '<'")
+                        || (raw.contains("invalid attribute") && raw.contains("expected '\"'"))
+                    {
+                        alloc::format!(
+                            "XML tokenization error: {} (Unexpected character '<' not allowed in attrib value)",
+                            raw
+                        )
+                    } else if raw.contains("invalid name") {
+                        alloc::format!(
+                            "XML tokenization error: {} (Element or attribute do not match QName production: QName::=(NCName':')?NCName)",
+                            raw
+                        )
+                    } else {
+                        alloc::format!("XML tokenization error: {}", raw)
+                    };
+                    DFDLError::new(DFDLErrorKind::Parse, &detail).with_location(
                         SourceLocation::at_offset(0)
                             .with_line_col(e.pos().row as usize, e.pos().col as usize),
                     )
@@ -690,7 +737,11 @@ impl<'a> XmlReader<'a> {
                             if expected != end_qname {
                                 return Err(DFDLError::new(
                                     DFDLErrorKind::Parse,
-                                    "Mismatched XML end tag",
+                                    &alloc::format!(
+                                        "Mismatched XML end tag (expected closing tag </{}>, found </{}>)",
+                                        expected.prefixed_name(),
+                                        end_qname.prefixed_name()
+                                    ),
                                 )
                                 .with_location(loc));
                             }
@@ -741,7 +792,7 @@ impl<'a> XmlReader<'a> {
                 Token::DtdStart { span, .. } | Token::EntityDeclaration { span, .. } => {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
-                        "DTD declarations (<!DOCTYPE) are prohibited for security (anti-XXE)",
+                        "Schema Definition Error: org.xml.sax.SAXParseException: DOCTYPE is disallowed (DTD declarations (<!DOCTYPE) are prohibited for security (anti-XXE))",
                     )
                     .with_location(SourceLocation::at_offset(span.start())));
                 }
@@ -1183,5 +1234,22 @@ mod tests {
         let _ = r_ref.next_event();
         let refs = r_ref.in_scope_namespace_bindings_ref();
         assert!(refs.iter().any(|&(p, u)| p == "p" && u == "http://p.com"));
+
+        // 16. Multi-byte UTF-8 mixed with XML entity references
+        let xml_utf8_ent = "<root><Text>Luotu NeXTstation väriä &quot;pnmtopng&quot;.</Text><Text>免責事項 &amp; フリーウェア</Text></root>";
+        let mut r_utf8 = XmlReader::new(xml_utf8_ent);
+        let mut decoded_texts = alloc::vec::Vec::new();
+        while let Some(ev) = r_utf8.next_event().unwrap() {
+            if let XmlEvent::Text { content, .. } = ev {
+                decoded_texts.push(content.into_owned());
+            }
+        }
+        assert_eq!(
+            decoded_texts,
+            alloc::vec![
+                "Luotu NeXTstation väriä \"pnmtopng\".",
+                "免責事項 & フリーウェア"
+            ]
+        );
     }
 }

@@ -9,7 +9,9 @@ use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::types::QName;
 use dfdl_xml::{XmlEvent, XmlReader};
 
-use crate::annotation::{extract_dfdl_attributes, extract_dfdl_attributes_for_element};
+use crate::annotation::{
+    extract_dfdl_attributes, extract_dfdl_attributes_collecting, extract_dfdl_attributes_for_element,
+};
 use crate::resolver::SchemaResolver;
 use crate::xsd_ast::{XsdSchema, XsdSequence, XsdType};
 use super::*;
@@ -33,9 +35,25 @@ impl SchemaCompiler {
         while let Some(event) = reader.next_event()? {
             match event {
                 XmlEvent::StartElement {
-                    name, attributes, ..
+                    name,
+                    attributes,
+                    location,
                 } => {
                     let local = name.local_name.as_str();
+                    if !in_schema && local != "schema" {
+                        let msg = if name.namespace.is_none() {
+                            alloc::format!(
+                                "Schema Definition Error: Root element '{}' in no namespace is not xs:schema",
+                                local
+                            )
+                        } else {
+                            alloc::format!(
+                                "Schema Definition Error: Root element '{}' is not xs:schema",
+                                local
+                            )
+                        };
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    }
                     if local == "schema" {
                         in_schema = true;
                         if let Some(target_ns) = attributes
@@ -52,6 +70,14 @@ impl SchemaCompiler {
                             .map(|a| &a.value[..])
                         {
                             schema.element_form_default = form_def == "qualified";
+                        }
+                        if attributes
+                            .iter()
+                            .any(|a| a.name.local_name == "attributeFormDefault")
+                        {
+                            schema.warnings.push(String::from(
+                                "Schema Definition Warning: ignoreAttributeFormDefault: attributeFormDefault is not part of DFDL and will be ignored.",
+                            ));
                         }
                         let mut xsd_prefixes = reader.find_prefixes_for_uri("http://www.w3.org/2001/XMLSchema");
                         for std_p in &["xs", "xsd"] {
@@ -73,15 +99,29 @@ impl SchemaCompiler {
                         )?;
                         schema.global_format.add_namespaces(&reader.in_scope_namespace_bindings());
                     } else if in_schema && local == "element" {
+                        let node_ctx = super::ParseNodeContext {
+                            xsd_prefixes: &schema.xsd_prefixes,
+                            target_namespace: schema.target_namespace.as_deref(),
+                            element_form_default: schema.element_form_default,
+                        };
                         let elem = self.parse_element_node(
                             reader,
                             &name,
                             &attributes,
-                            &schema.xsd_prefixes,
-                            schema.target_namespace.as_deref(),
-                            schema.element_form_default,
+                            location,
+                            node_ctx,
                             true,
                         )?;
+                        let mut v_idx = 0usize;
+                        while let Some(v_err) = elem
+                            .properties
+                            .get_property(&alloc::format!("__dfdl_val_err_{}", v_idx))
+                        {
+                            schema
+                                .validation_errors
+                                .push(alloc::string::ToString::to_string(v_err));
+                            v_idx = v_idx.saturating_add(1);
+                        }
                         let is_ref = elem.properties.get_property("__dfdl_element_ref").is_some();
                         if let Some(existing_idx) = schema
                             .top_level_elements
@@ -170,23 +210,16 @@ impl SchemaCompiler {
                                     } => {
                                         let child_local = child_name.local_name.as_str();
                                         if child_local == "sequence" {
+                                            let node_ctx = super::ParseNodeContext {
+                                                xsd_prefixes: &schema.xsd_prefixes,
+                                                target_namespace: schema.target_namespace.as_deref(),
+                                                element_form_default: schema.element_form_default,
+                                            };
                                             let seq = self.parse_sequence_node(
                                                 reader,
                                                 attributes,
-                                                &schema.xsd_prefixes,
-                                                schema.target_namespace.as_deref(),
-                                                schema.element_form_default,
+                                                node_ctx,
                                             )?;
-                                            if seq
-                                                .properties
-                                                .get_property("hiddenGroupRef")
-                                                .is_some()
-                                            {
-                                                return Err(DFDLError::new_static(
-                                                    DFDLErrorKind::SchemaDefinition,
-                                                    "Schema Definition Error: A complex type cannot have a sequence with a hiddenGroupRef as its model group",
-                                                ));
-                                            }
                                             schema
                                                 .named_complex_types
                                                 .push((ct_qname.clone(), XsdType::InlineSequence(seq)));
@@ -272,6 +305,7 @@ impl SchemaCompiler {
                             let mut depth: usize = 1;
                             let mut in_direct_restriction = false;
                             let mut in_union = false;
+                            let mut union_member_store: Option<PropertyStore> = None;
                             while let Some(sub_ev) = reader.next_event()? {
                                 match sub_ev {
                                     XmlEvent::StartElement {
@@ -296,6 +330,10 @@ impl SchemaCompiler {
                                                 .find(|a| a.name.local_name == "memberTypes")
                                                 .map(|a| &a.value[..])
                                             {
+                                                let _ = st_props.set_property(
+                                                    "__dfdl_union_member_types",
+                                                    member_types,
+                                                );
                                                 if let Some(first_type) = member_types.split_whitespace().next() {
                                                     let parsed_type = self.parse_xsd_type_name(first_type, &schema.xsd_prefixes);
                                                     if let XsdType::Simple(p) = parsed_type {
@@ -303,6 +341,10 @@ impl SchemaCompiler {
                                                     }
                                                 }
                                             }
+                                        } else if in_union && depth == 3 && child_local == "simpleType" {
+                                            let mut ms = PropertyStore::new();
+                                            ms.update_namespaces(&reader.in_scope_namespace_bindings());
+                                            union_member_store = Some(ms);
                                         } else if depth == 2 && child_local == "restriction" {
                                             in_direct_restriction = true;
                                             if let Some(base) = attributes
@@ -326,7 +368,7 @@ impl SchemaCompiler {
                                                     base,
                                                     &schema.xsd_prefixes,
                                                 );
-                                                let (pfx_opt, _local_base) = if let Some((p, l)) = base.split_once(':') {
+                                                let (pfx_opt, local_base) = if let Some((p, l)) = base.split_once(':') {
                                                     (Some(p), l)
                                                 } else {
                                                     (None, base)
@@ -335,6 +377,9 @@ impl SchemaCompiler {
                                                     Some(p) => schema.xsd_prefixes.iter().any(|xp| xp == p),
                                                     None => false,
                                                 };
+                                                if local_base == "decimal" {
+                                                    let _ = st_props.set_property("__dfdl_xsd_raw_type", "decimal");
+                                                }
                                                 if is_xsd && matches!(st_type, XsdType::Complex(_)) {
                                                     let msg = alloc::format!(
                                                         "Schema Definition Error: Unknown base type for xs:restriction: '{}'",
@@ -377,39 +422,46 @@ impl SchemaCompiler {
                                                     _ => {}
                                                 }
                                             }
-                                        } else if in_direct_restriction && (
-                                            child_local == "minInclusive"
-                                            || child_local == "maxInclusive"
-                                            || child_local == "minExclusive"
-                                            || child_local == "maxExclusive"
-                                            || child_local == "pattern"
-                                            || child_local == "enumeration"
-                                            || child_local == "minLength"
-                                            || child_local == "maxLength"
-                                            || child_local == "totalDigits"
-                                            || child_local == "fractionDigits"
-                                            || child_local == "length"
-                                        ) {
+                                        } else if (in_direct_restriction || union_member_store.is_some())
+                                            && matches!(
+                                                child_local,
+                                                "minInclusive"
+                                                    | "maxInclusive"
+                                                    | "minExclusive"
+                                                    | "maxExclusive"
+                                                    | "pattern"
+                                                    | "enumeration"
+                                                    | "minLength"
+                                                    | "maxLength"
+                                                    | "totalDigits"
+                                                    | "fractionDigits"
+                                                    | "length"
+                                            )
+                                        {
                                             if let Some(val) = attributes
                                                 .iter()
                                                 .find(|a| a.name.local_name == "value")
                                                 .map(|a| &a.value[..])
                                             {
+                                                let is_inline_union_member = union_member_store.is_some();
+                                                let target_store = union_member_store.as_mut().unwrap_or(&mut st_props);
                                                 if child_local == "enumeration" {
-                                                    st_props.add_enumeration(val)?;
-                                                    parse_and_validate_enumeration_rep_attributes(
-                                                        attributes,
-                                                        val,
-                                                        &mut st_props,
-                                                        &mut seen_rep_items,
-                                                    )?;
+                                                    target_store.add_enumeration(val)?;
+                                                    if !is_inline_union_member {
+                                                        parse_and_validate_enumeration_rep_attributes(
+                                                            attributes,
+                                                            val,
+                                                            target_store,
+                                                            &mut seen_rep_items,
+                                                        )?;
+                                                    }
                                                 } else {
                                                     let prop_name = if child_local == "length" {
                                                         "xsdLength"
                                                     } else {
                                                         child_local
                                                     };
-                                                    let _ = st_props.set_property(prop_name, val);
+                                                    let _ = target_store.set_property(prop_name, val);
                                                 }
                                             }
                                         } else if child_local == "annotation"
@@ -424,16 +476,24 @@ impl SchemaCompiler {
                                             } else {
                                                 Some("xs:simpleType")
                                             };
+                                            let mut targets = super::AnnotationParseTargets {
+                                                store: &mut st_props,
+                                                defined_vars: &mut dummy_vars,
+                                                defined_formats: &mut dummy_fmts,
+                                                defined_escape_schemes: &mut dummy_schemes,
+                                                validation_errors: &mut schema.validation_errors,
+                                            };
+                                            let node_ctx = super::ParseNodeContext {
+                                                xsd_prefixes: &schema.xsd_prefixes,
+                                                target_namespace: schema.target_namespace.as_deref(),
+                                                element_form_default: schema.element_form_default,
+                                            };
                                             self.parse_annotation_container(
                                                 reader,
                                                 child_local,
-                                                &mut st_props,
-                                                &mut dummy_vars,
-                                                &mut dummy_fmts,
-                                                &mut dummy_schemes,
+                                                &mut targets,
                                                 annot_comp,
-                                                &schema.xsd_prefixes,
-                                                schema.target_namespace.as_deref(),
+                                                node_ctx,
                                             )?;
                                             depth = depth.saturating_sub(1);
                                         }
@@ -447,6 +507,10 @@ impl SchemaCompiler {
                                         }
                                         if end_n.local_name == "restriction" && depth == 1 {
                                             in_direct_restriction = false;
+                                        } else if end_n.local_name == "simpleType" && depth == 2 && in_union {
+                                            if let Some(ms) = union_member_store.take() {
+                                                st_props.add_union_member(ms);
+                                            }
                                         } else if end_n.local_name == "union" && depth == 1 {
                                             in_union = false;
                                         }
@@ -454,13 +518,21 @@ impl SchemaCompiler {
                                     _ => {}
                                 }
                             }
-                            let has_rep_type = st_props.get_property("repType").is_some()
-                                || st_props.get_property("dfdlx:repType").is_some();
-                            if has_rep_type && seen_rep_items.is_empty() {
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
-                                    "Schema Definition Error: A type with dfdlx:repType must define at least one enumeration.",
-                                ));
+                            let rep_type_opt = st_props
+                                .get_property("repType")
+                                .or_else(|| st_props.get_property("dfdlx:repType"))
+                                .map(alloc::string::String::from);
+                            if let Some(ref rep_name) = rep_type_opt {
+                                if seen_rep_items.is_empty() {
+                                    let has_enums = st_props.bindings().iter().any(|b| b.key == "enumeration");
+                                    if !has_enums {
+                                        return Err(DFDLError::new(
+                                            DFDLErrorKind::SchemaDefinition,
+                                            "Schema Definition Error: A type with dfdlx:repType must define at least one enumeration.",
+                                        ));
+                                    }
+                                    let _ = st_props.set_property("__dfdl_needs_rep_values", rep_name);
+                                }
                             }
                             Self::resolve_qname_properties(reader, &mut st_props);
                             st_props.add_namespaces(&reader.in_scope_namespace_bindings());
@@ -514,6 +586,14 @@ impl SchemaCompiler {
                                     if root_xml == Some(imported_xml.as_str()) {
                                         continue;
                                     }
+                                    if !location.starts_with('/')
+                                        && location.starts_with("org/apache/daffodil/xsd/")
+                                    {
+                                        schema.warnings.push(alloc::format!(
+                                            "Schema Definition Warning: deprecatedSchemaLocation: Relative schemaLocation '{}' resolved against classpath as '/{}'",
+                                            location, location
+                                        ));
+                                    }
                                     let mut imported_reader =
                                         XmlReader::with_limits(&imported_xml, self.limits);
                                     let next_enclosing_tns = if local == "include" {
@@ -521,6 +601,8 @@ impl SchemaCompiler {
                                     } else {
                                         None
                                     };
+                                    let imported_has_dfdl_ns = imported_xml
+                                        .contains("http://www.ogf.org/dfdl/dfdl-1.0/");
                                     let mut imported_schema = self
                                         .parse_schema_document_internal(
                                             &mut imported_reader,
@@ -546,6 +628,36 @@ impl SchemaCompiler {
                                                 )
                                             }
                                         })?;
+                                    if local == "import"
+                                        && !imported_has_dfdl_ns
+                                        && !imported_xml.contains("dfdl:")
+                                        && imported_schema.defined_formats.is_empty()
+                                        && imported_schema.defined_variables.is_empty()
+                                        && imported_schema.defined_escape_schemes.is_empty()
+                                        && imported_schema
+                                            .top_level_elements
+                                            .iter()
+                                            .all(|e| matches!(e.elem_type, XsdType::EmptyComplex))
+                                        && imported_schema.named_groups.is_empty()
+                                        && imported_schema.named_complex_types.is_empty()
+                                        && imported_schema.named_simple_types.is_empty()
+                                    {
+                                        schema.warnings.push(alloc::format!(
+                                            "Schema Definition Warning: Non-DFDL Schema file ignored: {}",
+                                            resolved_loc
+                                        ));
+                                        continue;
+                                    }
+                                    let loc_filename =
+                                        resolved_loc.rsplit('/').next().unwrap_or(&resolved_loc);
+                                    for verr in &mut imported_schema.validation_errors {
+                                        if !verr.contains(loc_filename) {
+                                            *verr = alloc::format!(
+                                                "{} at location '{}'",
+                                                verr, resolved_loc
+                                            );
+                                        }
+                                    }
                                     if local == "import" {
                                         if let (Some(req_ns), Some(ref actual_ns)) =
                                             (ns_opt, &imported_schema.target_namespace)
@@ -700,12 +812,12 @@ impl SchemaCompiler {
                                         }
                                         imported_schema.target_namespace = schema.target_namespace.clone();
                                     }
-                                    schema.merge(imported_schema)?;
+                                    schema.merge_collecting_conflicts(imported_schema);
                                 } else if local == "include" {
                                     // DFDL / XML Schema requires that included schemas must be resolved.
                                     // Failing to resolve an included schema is a fatal Schema Definition Error.
                                     let msg = alloc::format!(
-                                        "Schema Definition Error: Failed to include schema at location '{}'",
+                                        "Schema Definition Error: Failed to include schema at Include Location '{}'",
                                         resolved_loc
                                     );
                                     return Err(DFDLError::new(
@@ -765,12 +877,16 @@ impl SchemaCompiler {
                                     XsdType::Simple(st) => st,
                                     _ => DfdlSimpleType::String,
                                 };
-                            let clean_vname =
-                                vname.trim_start_matches("tns:").trim_start_matches("ex:");
+                            let var_qname = Self::resolve_variable_qname(
+                                reader,
+                                Some(&schema.global_format),
+                                vname,
+                                schema.target_namespace.as_deref(),
+                            );
                             schema
                                 .defined_variables
                                 .push(crate::xsd_ast::DfdlVariableDef {
-                                    name: QName::local(clean_vname),
+                                    name: var_qname,
                                     var_type,
                                     default_value: default_opt,
                                     direction,
@@ -786,7 +902,13 @@ impl SchemaCompiler {
                             .find(|a| a.name.local_name == "value")
                             .map(|a| &a.value[..]);
                         if let (Some(r), Some(v)) = (ref_opt, val_opt) {
-                            schema.global_format.add_set_variable(r, v);
+                            let resolved_r = Self::resolve_variable_qname(
+                                reader,
+                                Some(&schema.global_format),
+                                r,
+                                schema.target_namespace.as_deref(),
+                            );
+                            schema.global_format.add_set_variable_qname(resolved_r, v);
                         }
                     } else if in_schema && local == "format" {
                         for a in &attributes {
@@ -800,6 +922,51 @@ impl SchemaCompiler {
                         }
                         extract_dfdl_attributes(&attributes, &mut schema.global_format)?;
                         schema.global_format.add_namespaces(&reader.in_scope_namespace_bindings());
+                        // Consume child <dfdl:property> elements inside top-level <dfdl:format>.
+                        let mut depth: usize = 1;
+                        while let Some(sub_ev) = reader.next_event()? {
+                            match sub_ev {
+                                XmlEvent::StartElement {
+                                    name: ref sub_n,
+                                    attributes: ref sub_attrs,
+                                    ..
+                                } => {
+                                    if sub_n.local_name == "format" {
+                                        depth = depth.saturating_add(1);
+                                    } else if sub_n.local_name == "property" {
+                                        let name_opt = sub_attrs
+                                            .iter()
+                                            .find(|a| a.name.local_name == "name")
+                                            .map(|a| &a.value[..]);
+                                        let val_opt = sub_attrs
+                                            .iter()
+                                            .find(|a| a.name.local_name == "value")
+                                            .map(|a| &a.value[..]);
+                                        let inner_text =
+                                            self.read_annotation_inner_text(reader, "property")?;
+                                        let final_val = val_opt.unwrap_or(inner_text.as_str());
+                                        if let Some(prop_name) = name_opt {
+                                            if prop_name == "ref" {
+                                                return Err(DFDLError::new_static(
+                                                    DFDLErrorKind::SchemaDefinition,
+                                                    "Schema Definition Error: 'ref' is not a valid value for dfdl:property name. The ref property may only be specified as an attribute or in short form (DFDL-7-016R).",
+                                                ));
+                                            }
+                                            schema.global_format.set_property(prop_name, final_val)?;
+                                        }
+                                    }
+                                }
+                                XmlEvent::EndElement {
+                                    name: ref end_n, ..
+                                } if end_n.local_name == "format" => {
+                                    depth = depth.saturating_sub(1);
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         Self::resolve_qname_properties(reader, &mut schema.global_format);
                     } else if in_schema && local == "defineFormat" {
                         let mut disallowed = alloc::vec::Vec::new();
@@ -828,8 +995,20 @@ impl SchemaCompiler {
                             .iter()
                             .find(|a| a.name.local_name == "name")
                             .map(|a| &a.value[..]);
+                        if name_opt.is_none_or(|n| n.trim().is_empty()) {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: Attribute 'name' must appear on element 'dfdl:defineFormat'",
+                            ));
+                        }
                         let mut fmt_props = PropertyStore::new();
-                        extract_dfdl_attributes(&attributes, &mut fmt_props)?;
+                        extract_dfdl_attributes_collecting(
+                            &attributes,
+                            &mut fmt_props,
+                            None,
+                            &mut schema.validation_errors,
+                            true,
+                        )?;
                         fmt_props.add_namespaces(&reader.in_scope_namespace_bindings());
                         let mut depth: usize = 1;
                         while let Some(sub_ev) = reader.next_event()? {
@@ -842,7 +1021,13 @@ impl SchemaCompiler {
                                     if sub_n.local_name == "defineFormat" {
                                         depth = depth.saturating_add(1);
                                     } else if sub_n.local_name == "format" {
-                                        extract_dfdl_attributes(sub_attrs, &mut fmt_props)?;
+                                        extract_dfdl_attributes_collecting(
+                                            sub_attrs,
+                                            &mut fmt_props,
+                                            None,
+                                            &mut schema.validation_errors,
+                                            true,
+                                        )?;
                                         fmt_props.update_namespaces(&reader.current_element_namespace_bindings());
                                         Self::resolve_qname_properties(reader, &mut fmt_props);
                                     } else if sub_n.local_name == "property" {
@@ -935,16 +1120,24 @@ impl SchemaCompiler {
                         dummy_store.to_resolved_properties(None)?;
                     } else if in_schema && (local == "annotation" || local == "appinfo") {
                         extract_dfdl_attributes(&attributes, &mut schema.global_format)?;
+                        let mut targets = super::AnnotationParseTargets {
+                            store: &mut schema.global_format,
+                            defined_vars: &mut schema.defined_variables,
+                            defined_formats: &mut schema.defined_formats,
+                            defined_escape_schemes: &mut schema.defined_escape_schemes,
+                            validation_errors: &mut schema.validation_errors,
+                        };
+                        let node_ctx = super::ParseNodeContext {
+                            xsd_prefixes: &schema.xsd_prefixes,
+                            target_namespace: schema.target_namespace.as_deref(),
+                            element_form_default: schema.element_form_default,
+                        };
                         self.parse_annotation_container(
                             reader,
                             local,
-                            &mut schema.global_format,
-                            &mut schema.defined_variables,
-                            &mut schema.defined_formats,
-                            &mut schema.defined_escape_schemes,
+                            &mut targets,
                             Some("xs:schema"),
-                            &schema.xsd_prefixes,
-                            schema.target_namespace.as_deref(),
+                            node_ctx,
                         )?;
                     }
                 }
@@ -953,119 +1146,120 @@ impl SchemaCompiler {
             }
         }
 
+        let cur_doc_key = match base_location {
+            Some(loc) => alloc::format!("__doc:{}", loc),
+            None => String::from("__doc:__root__"),
+        };
+
         if !schema.global_format.is_empty() {
             let mut resolved_doc_format = schema.global_format.clone();
             let _ = self.resolve_ref_formats(&mut resolved_doc_format, &schema.defined_formats);
+            let doc_key_opt = Some(cur_doc_key.clone());
+            if !schema.doc_formats.iter().any(|(k, _)| k == &doc_key_opt) {
+                schema.doc_formats.push((doc_key_opt, resolved_doc_format));
+            }
             if !schema.doc_formats.iter().any(|(ns, _)| ns == &schema.target_namespace) {
-                schema.doc_formats.push((schema.target_namespace.clone(), resolved_doc_format));
+                let mut resolved_tns_format = schema.global_format.clone();
+                let _ = self.resolve_ref_formats(&mut resolved_tns_format, &schema.defined_formats);
+                schema.doc_formats.push((schema.target_namespace.clone(), resolved_tns_format));
             }
         }
 
-        fn tag_term_ns(term: &mut crate::xsd_ast::XsdTerm, tns: &str) {
+        fn stamp_props(props: &mut PropertyStore, tns: &str, doc_key: &str) {
+            if props.get_property("__dfdl_target_ns").is_none() {
+                let _ = props.set_property("__dfdl_target_ns", tns);
+            }
+            if props.get_property("__dfdl_doc_key").is_none() {
+                let _ = props.set_property("__dfdl_doc_key", doc_key);
+            }
+        }
+
+        fn tag_term_ns(term: &mut crate::xsd_ast::XsdTerm, tns: &str, doc_key: &str) {
             match term {
                 crate::xsd_ast::XsdTerm::Element(el) => {
-                    if el.properties.get_property("__dfdl_target_ns").is_none() {
-                        let _ = el.properties.set_property("__dfdl_target_ns", tns);
-                    }
+                    stamp_props(&mut el.properties, tns, doc_key);
                     match &mut el.elem_type {
                         crate::xsd_ast::XsdType::InlineSequence(seq) => {
-                            if seq.properties.get_property("__dfdl_target_ns").is_none() {
-                                let _ = seq.properties.set_property("__dfdl_target_ns", tns);
-                            }
+                            stamp_props(&mut seq.properties, tns, doc_key);
                             for m in &mut seq.members {
-                                tag_term_ns(m, tns);
+                                tag_term_ns(m, tns, doc_key);
                             }
                         }
                         crate::xsd_ast::XsdType::InlineChoice(ch) => {
-                            if ch.properties.get_property("__dfdl_target_ns").is_none() {
-                                let _ = ch.properties.set_property("__dfdl_target_ns", tns);
-                            }
+                            stamp_props(&mut ch.properties, tns, doc_key);
                             for opt in &mut ch.options {
-                                tag_term_ns(opt, tns);
+                                tag_term_ns(opt, tns, doc_key);
                             }
                         }
                         _ => {}
                     }
                 }
                 crate::xsd_ast::XsdTerm::Sequence(seq) => {
-                    if seq.properties.get_property("__dfdl_target_ns").is_none() {
-                        let _ = seq.properties.set_property("__dfdl_target_ns", tns);
-                    }
+                    stamp_props(&mut seq.properties, tns, doc_key);
                     for m in &mut seq.members {
-                        tag_term_ns(m, tns);
+                        tag_term_ns(m, tns, doc_key);
                     }
                 }
                 crate::xsd_ast::XsdTerm::Choice(ch) => {
-                    if ch.properties.get_property("__dfdl_target_ns").is_none() {
-                        let _ = ch.properties.set_property("__dfdl_target_ns", tns);
-                    }
+                    stamp_props(&mut ch.properties, tns, doc_key);
                     for opt in &mut ch.options {
-                        tag_term_ns(opt, tns);
+                        tag_term_ns(opt, tns, doc_key);
                     }
                 }
                 crate::xsd_ast::XsdTerm::GroupRef(_, props) => {
-                    if props.get_property("__dfdl_target_ns").is_none() {
-                        let _ = props.set_property("__dfdl_target_ns", tns);
-                    }
+                    stamp_props(props, tns, doc_key);
                 }
             }
         }
 
         let cur_tns = String::from(schema.target_namespace.as_deref().unwrap_or(""));
         for (_, seq) in &mut schema.named_groups {
-            if seq.properties.get_property("__dfdl_target_ns").is_none() {
-                let _ = seq.properties.set_property("__dfdl_target_ns", &cur_tns);
-            }
+            stamp_props(&mut seq.properties, &cur_tns, &cur_doc_key);
             for m in &mut seq.members {
-                tag_term_ns(m, &cur_tns);
+                tag_term_ns(m, &cur_tns, &cur_doc_key);
             }
         }
         for (_, ct) in &mut schema.named_complex_types {
             match ct {
                 crate::xsd_ast::XsdType::InlineSequence(seq) => {
-                    if seq.properties.get_property("__dfdl_target_ns").is_none() {
-                        let _ = seq.properties.set_property("__dfdl_target_ns", &cur_tns);
-                    }
+                    stamp_props(&mut seq.properties, &cur_tns, &cur_doc_key);
                     for m in &mut seq.members {
-                        tag_term_ns(m, &cur_tns);
+                        tag_term_ns(m, &cur_tns, &cur_doc_key);
                     }
                 }
                 crate::xsd_ast::XsdType::InlineChoice(ch) => {
-                    if ch.properties.get_property("__dfdl_target_ns").is_none() {
-                        let _ = ch.properties.set_property("__dfdl_target_ns", &cur_tns);
-                    }
+                    stamp_props(&mut ch.properties, &cur_tns, &cur_doc_key);
                     for opt in &mut ch.options {
-                        tag_term_ns(opt, &cur_tns);
+                        tag_term_ns(opt, &cur_tns, &cur_doc_key);
                     }
                 }
                 _ => {}
             }
         }
         for elem in &mut schema.top_level_elements {
-            if elem.properties.get_property("__dfdl_target_ns").is_none() {
-                let _ = elem.properties.set_property("__dfdl_target_ns", &cur_tns);
-            }
+            stamp_props(&mut elem.properties, &cur_tns, &cur_doc_key);
             match &mut elem.elem_type {
                 crate::xsd_ast::XsdType::InlineSequence(seq) => {
-                    if seq.properties.get_property("__dfdl_target_ns").is_none() {
-                        let _ = seq.properties.set_property("__dfdl_target_ns", &cur_tns);
-                    }
+                    stamp_props(&mut seq.properties, &cur_tns, &cur_doc_key);
                     for m in &mut seq.members {
-                        tag_term_ns(m, &cur_tns);
+                        tag_term_ns(m, &cur_tns, &cur_doc_key);
                     }
                 }
                 crate::xsd_ast::XsdType::InlineChoice(ch) => {
-                    if ch.properties.get_property("__dfdl_target_ns").is_none() {
-                        let _ = ch.properties.set_property("__dfdl_target_ns", &cur_tns);
-                    }
+                    stamp_props(&mut ch.properties, &cur_tns, &cur_doc_key);
                     for opt in &mut ch.options {
-                        tag_term_ns(opt, &cur_tns);
+                        tag_term_ns(opt, &cur_tns, &cur_doc_key);
                     }
                 }
                 _ => {}
             }
         }
 
+        if base_location.is_none() && !schema.validation_errors.is_empty() {
+            let combined = schema.validation_errors.join("\n");
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &combined));
+        }
+        schema.rebuild_indices();
         Ok(schema)
     }
 

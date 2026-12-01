@@ -432,7 +432,7 @@ impl PropertyKey {
 }
 
 /// Representation of a property key: either a normative [`PropertyKey`] or a custom dynamic string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PropertyKeyName {
     /// Standard normative DFDL property.
     Known(PropertyKey),

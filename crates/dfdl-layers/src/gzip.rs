@@ -9,25 +9,67 @@ use alloc::vec::Vec;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
+/// Maximum allowed uncompressed output size from a single GZIP/DEFLATE layer (64 MiB).
+pub const MAX_GZIP_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Computes one reflected IEEE 802.3 CRC-32 lookup entry at compile time.
+const fn crc32_entry(byte: u8) -> u32 {
+    let mut crc = byte as u32;
+    let mut bit: u32 = 0;
+    while bit < 8 {
+        let mask = (crc & 1).wrapping_neg();
+        crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        bit = bit.saturating_add(1);
+    }
+    crc
+}
+
+macro_rules! build_crc32_table {
+    ($($hi:expr),+ $(,)?) => {
+        [
+            $(
+                crc32_entry($hi | 0x0), crc32_entry($hi | 0x1), crc32_entry($hi | 0x2), crc32_entry($hi | 0x3),
+                crc32_entry($hi | 0x4), crc32_entry($hi | 0x5), crc32_entry($hi | 0x6), crc32_entry($hi | 0x7),
+                crc32_entry($hi | 0x8), crc32_entry($hi | 0x9), crc32_entry($hi | 0xA), crc32_entry($hi | 0xB),
+                crc32_entry($hi | 0xC), crc32_entry($hi | 0xD), crc32_entry($hi | 0xE), crc32_entry($hi | 0xF),
+            )+
+        ]
+    };
+}
+
+/// Compile-time generated IEEE 802.3 CRC-32 lookup table (polynomial `0xEDB88320`).
+const CRC32_TABLE: [u32; 256] = build_crc32_table!(
+    0x00, 0x10, 0x20, 0x30,
+    0x40, 0x50, 0x60, 0x70,
+    0x80, 0x90, 0xA0, 0xB0,
+    0xC0, 0xD0, 0xE0, 0xF0,
+);
+
 /// Computes the standard IEEE 802.3 32-bit Cyclic Redundancy Check (CRC-32).
 #[must_use]
 pub fn compute_crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &b in bytes {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
+        let idx = ((crc ^ (b as u32)) & 0xff) as usize;
+        let entry = CRC32_TABLE.get(idx).copied().unwrap_or(0);
+        crc = (crc >> 8) ^ entry;
     }
     !crc
 }
 
-/// Decompresses raw DEFLATE bytes without zlib or gzip wrappers.
+/// Decompresses raw DEFLATE bytes without zlib or gzip wrappers, bounded by [`MAX_GZIP_DECOMPRESSED_BYTES`].
 pub fn inflate_raw(bytes: &[u8]) -> DFDLResult<Vec<u8>> {
-    miniz_oxide::inflate::decompress_to_vec(bytes).map_err(|e| {
-        let msg = alloc::format!("Parse Error: DEFLATE decompression error: {:?}", e);
-        DFDLError::new(DFDLErrorKind::Parse, &msg)
+    miniz_oxide::inflate::decompress_to_vec_with_limit(bytes, MAX_GZIP_DECOMPRESSED_BYTES).map_err(|e| {
+        if e.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput {
+            let msg = alloc::format!(
+                "Implementation Limit: DEFLATE decompression exceeded maximum output limit ({} bytes)",
+                MAX_GZIP_DECOMPRESSED_BYTES
+            );
+            DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg)
+        } else {
+            let msg = alloc::format!("Parse Error: DEFLATE decompression error: {:?}", e.status);
+            DFDLError::new(DFDLErrorKind::Parse, &msg)
+        }
     })
 }
 
@@ -37,10 +79,12 @@ pub fn deflate_raw(bytes: &[u8], level: u8) -> Vec<u8> {
     miniz_oxide::deflate::compress_to_vec(bytes, level)
 }
 
-/// Decompresses an RFC 1952 GZIP stream member.
+/// Decompresses an RFC 1952 GZIP stream member with an explicit output byte cap.
 ///
-/// Returns a tuple of (decompressed_bytes, consumed_compressed_bytes).
-pub fn gzip_decompress(bytes: &[u8]) -> DFDLResult<(Vec<u8>, usize)> {
+/// Validates the RFC 1952 header, tracks exact DEFLATE stream termination, and verifies both
+/// the trailing CRC-32 checksum and modulo-2^32 uncompressed ISIZE. Returns `(decompressed_bytes,
+/// consumed_compressed_bytes)` so any DFDL fields following the layer remain readable.
+pub fn gzip_decompress_with_limit(bytes: &[u8], max_bytes: usize) -> DFDLResult<(Vec<u8>, usize)> {
     if bytes.len() < 18 {
         return Err(DFDLError::new_static(
             DFDLErrorKind::Parse,
@@ -106,14 +150,103 @@ pub fn gzip_decompress(bytes: &[u8]) -> DFDLResult<(Vec<u8>, usize)> {
         ));
     }
 
-    let payload_and_trailer = bytes.get(offset..).unwrap_or(&[]);
-    let payload = payload_and_trailer
-        .get(..payload_and_trailer.len().saturating_sub(8))
-        .unwrap_or(&[]);
+    let mut state = miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
+    let mut decompressed = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut in_pos = offset;
 
-    let decompressed = inflate_raw(payload)?;
-    let consumed = bytes.len();
-    Ok((decompressed, consumed))
+    loop {
+        let input_slice = bytes.get(in_pos..).unwrap_or(&[]);
+        let res = miniz_oxide::inflate::stream::inflate(
+            &mut state,
+            input_slice,
+            &mut chunk,
+            miniz_oxide::MZFlush::None,
+        );
+        if res.bytes_written > 0 {
+            let new_len = decompressed
+                .len()
+                .checked_add(res.bytes_written)
+                .ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit: GZIP decompressed size overflow",
+                    )
+                })?;
+            if new_len > max_bytes {
+                let msg = alloc::format!(
+                    "Implementation Limit: GZIP decompression exceeded maximum output limit ({} bytes)",
+                    max_bytes
+                );
+                return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+            }
+            if let Some(written) = chunk.get(..res.bytes_written) {
+                decompressed.extend_from_slice(written);
+            }
+        }
+        in_pos = in_pos.saturating_add(res.bytes_consumed);
+        match res.status {
+            Ok(miniz_oxide::MZStatus::StreamEnd) => break,
+            Ok(miniz_oxide::MZStatus::Ok | miniz_oxide::MZStatus::NeedDict) => {
+                if res.bytes_consumed == 0 && res.bytes_written == 0 {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Truncated or malformed DEFLATE stream in GZIP layer",
+                    ));
+                }
+            }
+            Err(err) => {
+                let msg = alloc::format!("Parse Error: DEFLATE decompression error: {:?}", err);
+                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            }
+        }
+    }
+
+    let trailer_end = in_pos.saturating_add(8);
+    let trailer = bytes.get(in_pos..trailer_end).ok_or_else(|| {
+        DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Parse Error: Truncated GZIP trailer (missing CRC-32 / ISIZE)",
+        )
+    })?;
+    let expected_crc = u32::from_le_bytes([
+        trailer.first().copied().unwrap_or(0),
+        trailer.get(1).copied().unwrap_or(0),
+        trailer.get(2).copied().unwrap_or(0),
+        trailer.get(3).copied().unwrap_or(0),
+    ]);
+    let actual_crc = compute_crc32(&decompressed);
+    if actual_crc != expected_crc {
+        let msg = alloc::format!(
+            "Parse Error: GZIP CRC-32 mismatch (expected 0x{:08X}, computed 0x{:08X})",
+            expected_crc, actual_crc
+        );
+        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+    }
+
+    let expected_isize = u32::from_le_bytes([
+        trailer.get(4).copied().unwrap_or(0),
+        trailer.get(5).copied().unwrap_or(0),
+        trailer.get(6).copied().unwrap_or(0),
+        trailer.get(7).copied().unwrap_or(0),
+    ]);
+    let actual_isize = decompressed.len() as u32;
+    if actual_isize != expected_isize {
+        let msg = alloc::format!(
+            "Parse Error: GZIP ISIZE mismatch (expected {}, decompressed {})",
+            expected_isize, actual_isize
+        );
+        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+    }
+
+    Ok((decompressed, trailer_end))
+}
+
+/// Decompresses an RFC 1952 GZIP stream member bounded by [`MAX_GZIP_DECOMPRESSED_BYTES`].
+///
+/// Returns `(decompressed_bytes, consumed_compressed_bytes)`.
+pub fn gzip_decompress(bytes: &[u8]) -> DFDLResult<(Vec<u8>, usize)> {
+    gzip_decompress_with_limit(bytes, MAX_GZIP_DECOMPRESSED_BYTES)
 }
 
 /// Compresses raw bytes into an RFC 1952 GZIP stream.
@@ -182,5 +315,70 @@ impl Layer for GzipLayer {
 
         *buffer = gzip_compress(buffer, level);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_gzip_roundtrip_and_trailing_bytes_preserved() {
+        let plain = b"Hello DFDL RFC 1952 GZIP Layer!";
+        let mut combined = gzip_compress(plain, 6);
+        let compressed_len = combined.len();
+        combined.extend_from_slice(b"TRAILING_FIELD_DATA");
+
+        let (decoded, consumed) = match gzip_decompress(&combined) {
+            Ok(v) => v,
+            Err(e) => {
+                assert_eq!("ok", e.message.as_str());
+                return;
+            }
+        };
+        assert_eq!(decoded, plain);
+        assert_eq!(consumed, compressed_len);
+    }
+
+    #[test]
+    fn test_gzip_rejects_corrupt_crc_and_isize() {
+        let plain = b"Integrity check payload";
+        let compressed = gzip_compress(plain, 6);
+        let len = compressed.len();
+
+        let mut bad_crc = compressed.clone();
+        if let Some(b) = bad_crc.get_mut(len.saturating_sub(8)) {
+            *b ^= 0xFF;
+        }
+        assert!(matches!(
+            gzip_decompress(&bad_crc),
+            Err(ref e) if e.kind == DFDLErrorKind::Parse && e.message.as_str().contains("CRC-32")
+        ));
+
+        let mut bad_isize = compressed;
+        if let Some(b) = bad_isize.get_mut(len.saturating_sub(4)) {
+            *b ^= 0x01;
+        }
+        assert!(matches!(
+            gzip_decompress(&bad_isize),
+            Err(ref e) if e.kind == DFDLErrorKind::Parse && e.message.as_str().contains("ISIZE")
+        ));
+    }
+
+    #[test]
+    fn test_gzip_rejects_decompression_above_limit() {
+        let plain = alloc::vec![b'A'; 4096];
+        let compressed = gzip_compress(&plain, 6);
+        let res = gzip_decompress_with_limit(&compressed, 1024);
+        assert!(matches!(
+            res,
+            Err(ref e) if e.kind == DFDLErrorKind::ImplementationLimit
+        ));
+    }
+
+    #[test]
+    fn test_compute_crc32_standard_vector() {
+        assert_eq!(compute_crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(compute_crc32(b""), 0x0000_0000);
     }
 }

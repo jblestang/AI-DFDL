@@ -47,12 +47,8 @@ impl Layer for ByteSwapLayer {
         let clean = name.split(':').next_back().unwrap_or(name);
         if self.word_size == 4 {
             clean.eq_ignore_ascii_case("fourbyteswap")
-                || clean.eq_ignore_ascii_case("fourByteSwap")
         } else {
-            clean.eq_ignore_ascii_case("twobyteswap")
-                || clean.eq_ignore_ascii_case("twoByteSwap")
-                || clean.eq_ignore_ascii_case("byteswap")
-                || clean.eq_ignore_ascii_case("byteSwap")
+            clean.eq_ignore_ascii_case("twobyteswap") || clean.eq_ignore_ascii_case("byteswap")
         }
     }
 
@@ -80,9 +76,24 @@ impl Layer for ByteSwapLayer {
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
         }
 
-        Ok(LayerParseInput::InPlace {
-            bit_limit: None,
-            post_skip_bits: None,
+        let mut swapped = Vec::new();
+        swapped.try_reserve_exact(raw_bytes.len()).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Memory allocation failed for ByteSwapLayer",
+            )
+        })?;
+        swapped.extend_from_slice(raw_bytes);
+        if self.word_size == 4 {
+            swap_four_bytes(&mut swapped);
+        } else {
+            swap_two_bytes(&mut swapped);
+        }
+
+        Ok(LayerParseInput::Transformed {
+            data: swapped,
+            orig_byte_offsets: None,
+            orig_consumed_bytes: Some(raw_bytes.len()),
         })
     }
 

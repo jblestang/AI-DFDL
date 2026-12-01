@@ -10,7 +10,6 @@ use super::super::store::PropertyStore;
 /// Intermediate resolved properties for §13.15–§13.16 Nillable Elements.
 pub(super) struct NilProps {
     pub nil_kind: NilKind,
-    pub nil_value: Option<String>,
     pub nil_value_prop: Option<DfdlProp<String>>,
     pub nil_value_delimiter_policy: NilValueDelimiterPolicy,
 }
@@ -53,13 +52,10 @@ pub(super) fn resolve_nil(
         _ => NilValueDelimiterPolicy::Both,
     };
 
-    let nil_value_prop = nil_value
-        .as_deref()
-        .and_then(|s| if s.is_empty() { None } else { DfdlProp::parse_str(s).ok() });
+    let nil_value_prop = super::parse_optional_prop_str(nil_value.as_deref());
 
     Ok(NilProps {
         nil_kind,
-        nil_value,
         nil_value_prop,
         nil_value_delimiter_policy,
     })

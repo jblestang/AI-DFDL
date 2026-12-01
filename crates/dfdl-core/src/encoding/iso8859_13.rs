@@ -44,7 +44,7 @@ impl Encoding for Iso8859_13Encoding {
                 let ch = b
                     .checked_sub(0xA0)
                     .and_then(|idx| ISO_8859_13_HIGH.get(idx as usize).copied())
-                    .unwrap_or('?');
+                    .unwrap_or('\u{FFFD}');
                 out.push(ch);
             }
         }

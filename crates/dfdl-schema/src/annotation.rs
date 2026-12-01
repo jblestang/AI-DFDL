@@ -23,6 +23,77 @@ pub fn extract_dfdl_attributes_for_element(
     store: &mut PropertyStore,
     xsd_elem_name: Option<&str>,
 ) -> DFDLResult<()> {
+    let mut dummy = alloc::vec::Vec::new();
+    extract_dfdl_attributes_collecting(attributes, store, xsd_elem_name, &mut dummy, false)
+}
+
+/// Extracts DFDL properties while optionally accumulating XSD schema-validation errors into `errors`.
+pub fn extract_dfdl_attributes_collecting(
+    attributes: &[Attribute],
+    store: &mut PropertyStore,
+    xsd_elem_name: Option<&str>,
+    errors: &mut alloc::vec::Vec<alloc::string::String>,
+    defer_errors: bool,
+) -> DFDLResult<()> {
+    let check_dfdl_enum = |key: &str,
+                           val: &str,
+                           errs: &mut alloc::vec::Vec<alloc::string::String>|
+     -> DFDLResult<()> {
+        let trimmed = val.trim();
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            return Ok(());
+        }
+        if key == "documentFinalTerminatorCanBeMissing"
+            && !matches!(trimmed, "yes" | "no" | "true" | "false")
+        {
+            let msg = alloc::format!(
+                "Schema Definition Error: Value '{}' is not facet-valid with respect to enumeration '[yes, no]' for property 'documentFinalTerminatorCanBeMissing'",
+                val
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+        if key == "calendarTimeZone" && val.contains(' ') {
+            let msg = alloc::format!(
+                "Schema Definition Error: Value '{}' is not valid with respect to its type, 'CalendarTimeZoneType'",
+                val
+            );
+            if defer_errors {
+                errs.push(msg);
+                return Ok(());
+            }
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+        if !defer_errors {
+            return Ok(());
+        }
+        let msg_opt = match key {
+            "byteOrder" if !matches!(trimmed, "bigEndian" | "littleEndian") => Some(alloc::format!(
+                "Schema Definition Error: Unknown value for byteOrder property: {}",
+                val
+            )),
+            "occursCountKind"
+                if !matches!(
+                    trimmed,
+                    "fixed" | "implicit" | "parsed" | "expression" | "stopValue"
+                ) =>
+            {
+                Some(alloc::format!(
+                    "Schema Definition Error: Unknown value for occursCountKind property: {}",
+                    val
+                ))
+            }
+            "alignmentUnits" if !matches!(trimmed, "bits" | "bytes") => Some(alloc::format!(
+                "Schema Definition Error: Value '{}' is not facet-valid with respect to enumeration '[bits, bytes]' (It must be a value from the enumeration). Unknown value for alignmentUnits property: {}",
+                val, val
+            )),
+            _ => None,
+        };
+        if let Some(m) = msg_opt {
+            errs.push(m);
+        }
+        Ok(())
+    };
+
     for attr in attributes {
         let prefix = attr.name.prefix.unwrap_or("");
         let local = attr.name.local_name;
@@ -32,25 +103,66 @@ pub fn extract_dfdl_attributes_for_element(
         }
 
         if prefix == "dfdl" || prefix == "dfdlx" || prefix == "daf" {
+            if local == "encoding" && attr.value.trim().is_empty() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Property 'encoding' cannot be an empty string",
+                ));
+            }
+            if prefix == "daf" && local == "parseUnparsePolicy" {
+                let _ = store.set_property("__dfdl_daf_parse_unparse_policy_warn", "true");
+            }
+            check_dfdl_enum(local, &attr.value, errors)?;
             store.set_property(local, &attr.value)?;
         } else if let Some(key) = local
             .strip_prefix("dfdl:")
             .or_else(|| local.strip_prefix("dfdlx:"))
             .or_else(|| local.strip_prefix("daf:"))
         {
+            if key == "encoding" && attr.value.trim().is_empty() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Property 'encoding' cannot be an empty string",
+                ));
+            }
+            if local.starts_with("daf:") && key == "parseUnparsePolicy" {
+                let _ = store.set_property("__dfdl_daf_parse_unparse_policy_warn", "true");
+            }
+            check_dfdl_enum(key, &attr.value, errors)?;
             store.set_property(key, &attr.value)?;
         } else if let Some(elem_name) = xsd_elem_name {
+            if elem_name == "xs:sequence"
+                && matches!(local, "minOccurs" | "maxOccurs")
+                && (prefix.is_empty() || prefix == "xs" || prefix == "xsd")
+            {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Attribute '{}' cannot appear in element 'xs:sequence'",
+                    local
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
             if prefix.is_empty() && !is_allowed_xsd_attribute(elem_name, local) {
                 let msg = alloc::format!(
                     "Schema Definition Error: Attribute '{}' is not allowed to appear in element '{}'",
                     local, elem_name
                 );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                if defer_errors {
+                    errors.push(msg);
+                } else {
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
             }
         } else {
             if prefix.is_empty() && is_known_xsd_attribute(local) && local != "ref" {
                 continue;
             }
+            if local == "encoding" && attr.value.trim().is_empty() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Property 'encoding' cannot be an empty string",
+                ));
+            }
+            check_dfdl_enum(local, &attr.value, errors)?;
             store.set_property(local, &attr.value)?;
         }
     }

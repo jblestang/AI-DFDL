@@ -4,6 +4,7 @@
 //! Handles property bindings, assertions, variables, enumerations, and parent merging.
 
 extern crate alloc;
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -15,9 +16,10 @@ use super::entities::validate_dfdl_property_entities;
 use super::keys::{PropertyBinding, PropertyKey, PropertyKeyName};
 
 /// Scoped property store handling property binding and inheritance resolution.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PropertyStore {
     pub(crate) bindings: Vec<PropertyBinding>,
+    pub(crate) index: BTreeMap<PropertyKeyName, usize>,
     pub(crate) asserts: Vec<CompiledAssert>,
     pub(crate) set_variables: Vec<(crate::types::QName, String)>,
     pub(crate) new_variable_instances: Vec<(crate::types::QName, Option<String>)>,
@@ -25,7 +27,24 @@ pub struct PropertyStore {
     pub discriminator_count: usize,
     pub(crate) assert_errors: Vec<String>,
     pub(crate) in_scope_namespaces: Vec<(String, String)>,
+    /// Facet property stores of `xs:union` member simpleTypes.
+    pub union_members: Vec<PropertyStore>,
 }
+
+impl PartialEq for PropertyStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.bindings == other.bindings
+            && self.asserts == other.asserts
+            && self.set_variables == other.set_variables
+            && self.new_variable_instances == other.new_variable_instances
+            && self.discriminator_count == other.discriminator_count
+            && self.assert_errors == other.assert_errors
+            && self.in_scope_namespaces == other.in_scope_namespaces
+            && self.union_members == other.union_members
+    }
+}
+
+impl Eq for PropertyStore {}
 
 impl PropertyStore {
     /// Constructs an empty [`PropertyStore`].
@@ -34,12 +53,48 @@ impl PropertyStore {
     pub fn new() -> Self {
         Self {
             bindings: Vec::new(),
+            index: BTreeMap::new(),
             asserts: Vec::new(),
             set_variables: Vec::new(),
             new_variable_instances: Vec::new(),
             discriminator_count: 0,
             assert_errors: Vec::new(),
             in_scope_namespaces: Vec::new(),
+            union_members: Vec::new(),
+        }
+    }
+
+    /// Returns resolved `xs:union` member property stores.
+    #[inline]
+    #[must_use]
+    pub fn union_members(&self) -> &[PropertyStore] {
+        &self.union_members
+    }
+
+    /// Replaces the resolved `xs:union` member property stores.
+    #[inline]
+    pub fn set_union_members(&mut self, members: Vec<PropertyStore>) {
+        self.union_members = members;
+    }
+
+    /// Appends one `xs:union` member property store.
+    #[inline]
+    pub fn add_union_member(&mut self, member: PropertyStore) {
+        let _ = try_push(&mut self.union_members, member);
+    }
+
+    fn push_binding_indexed(&mut self, binding: PropertyBinding) -> DFDLResult<()> {
+        let idx = self.bindings.len();
+        let key = binding.key.clone();
+        try_push(&mut self.bindings, binding)?;
+        self.index.entry(key).or_insert(idx);
+        Ok(())
+    }
+
+    fn rebuild_index(&mut self) {
+        self.index.clear();
+        for (idx, binding) in self.bindings.iter().enumerate() {
+            self.index.entry(binding.key.clone()).or_insert(idx);
         }
     }
 
@@ -88,26 +143,54 @@ impl PropertyStore {
             && self.assert_errors.is_empty()
     }
 
+    /// Resolves a variable reference or declaration name using `self.in_scope_namespaces`.
+    #[must_use]
+    fn resolve_variable_qname(&self, var_name: &str) -> crate::types::QName {
+        let parsed = crate::types::QName::parse(var_name);
+        if let Some(ref pfx) = parsed.prefix {
+            if let Some((_, uri)) = self
+                .in_scope_namespaces
+                .iter()
+                .rev()
+                .find(|(p, _)| p == pfx)
+            {
+                return crate::types::QName::with_namespace(
+                    uri.as_str(),
+                    parsed.local_name.as_str(),
+                    Some(pfx.as_str()),
+                );
+            }
+        }
+        crate::types::QName::local(parsed.local_name.as_str())
+    }
+
     /// Adds a DFDL setVariable declaration to this property store (§7.7).
     pub fn add_set_variable(&mut self, var_name: &str, value_expr: &str) {
-        let clean = var_name
-            .trim_start_matches("tns:")
-            .trim_start_matches("ex:");
-        let _ = try_push(
-            &mut self.set_variables,
-            (crate::types::QName::local(clean), value_expr.to_string()),
-        );
+        let qname = self.resolve_variable_qname(var_name);
+        self.add_set_variable_qname(qname, value_expr);
+    }
+
+    /// Adds a pre-resolved QName `dfdl:setVariable` declaration to this property store (§7.7).
+    pub fn add_set_variable_qname(&mut self, qname: crate::types::QName, value_expr: &str) {
+        let _ = try_push(&mut self.set_variables, (qname, value_expr.to_string()));
     }
 
     /// Adds a DFDL newVariableInstance declaration to this property store (§7.7).
     pub fn add_new_variable_instance(&mut self, var_name: &str, default_val_expr: Option<&str>) {
-        let clean = var_name
-            .trim_start_matches("tns:")
-            .trim_start_matches("ex:");
+        let qname = self.resolve_variable_qname(var_name);
+        self.add_new_variable_instance_qname(qname, default_val_expr);
+    }
+
+    /// Adds a pre-resolved QName `dfdl:newVariableInstance` declaration to this property store (§7.7).
+    pub fn add_new_variable_instance_qname(
+        &mut self,
+        qname: crate::types::QName,
+        default_val_expr: Option<&str>,
+    ) {
         let _ = try_push(
             &mut self.new_variable_instances,
             (
-                crate::types::QName::local(clean),
+                qname,
                 default_val_expr.map(alloc::string::ToString::to_string),
             ),
         );
@@ -141,20 +224,20 @@ impl PropertyStore {
 
     /// Copies all local properties, assertions, and setVariables from `other` into `self`.
     pub fn extend(&mut self, other: &PropertyStore) {
-        let self_has_enums = self.bindings.iter().any(|b| b.key == "enumeration");
+        let self_has_enums = self.index.contains_key(&PropertyKeyName::Known(PropertyKey::Enumeration));
         for binding in &other.bindings {
             if binding.key.starts_with("repValue:") {
                 if !self.bindings.iter().any(|b| b.key == binding.key && b.value == binding.value) {
-                    let _ = try_push(&mut self.bindings, binding.clone());
+                    let _ = self.push_binding_indexed(binding.clone());
                 }
             } else if binding.key == "enumeration" {
                 if !self_has_enums
                     && !self.bindings.iter().any(|b| b.key == "enumeration" && b.value == binding.value)
                 {
-                    let _ = try_push(&mut self.bindings, binding.clone());
+                    let _ = self.push_binding_indexed(binding.clone());
                 }
-            } else if self.get_property(&binding.key).is_none() {
-                let _ = self.set_property(&binding.key, &binding.value);
+            } else if !self.index.contains_key(&binding.key) {
+                let _ = self.push_binding_indexed(binding.clone());
             }
         }
         for assert in &other.asserts {
@@ -174,6 +257,9 @@ impl PropertyStore {
             let _ = try_push(&mut self.assert_errors, err.clone());
         }
         self.add_namespaces(&other.in_scope_namespaces);
+        if self.union_members.is_empty() && !other.union_members.is_empty() {
+            self.union_members = other.union_members.clone();
+        }
         self.discriminator_count = self
             .discriminator_count
             .saturating_add(other.discriminator_count);
@@ -182,22 +268,22 @@ impl PropertyStore {
     /// Copies local properties, assertions, and setVariables from `other` into `self`,
     /// excluding any property keys already defined in `exclude`.
     pub fn extend_excluding(&mut self, other: &PropertyStore, exclude: &PropertyStore) {
-        let self_has_enums = self.bindings.iter().any(|b| b.key == "enumeration");
+        let self_has_enums = self.index.contains_key(&PropertyKeyName::Known(PropertyKey::Enumeration));
         for binding in &other.bindings {
             if binding.key.starts_with("repValue:") {
                 if !self.bindings.iter().any(|b| b.key == binding.key && b.value == binding.value) {
-                    let _ = try_push(&mut self.bindings, binding.clone());
+                    let _ = self.push_binding_indexed(binding.clone());
                 }
             } else if binding.key == "enumeration" {
                 if !self_has_enums
                     && !self.bindings.iter().any(|b| b.key == "enumeration" && b.value == binding.value)
                 {
-                    let _ = try_push(&mut self.bindings, binding.clone());
+                    let _ = self.push_binding_indexed(binding.clone());
                 }
-            } else if exclude.get_property(&binding.key).is_none()
-                && self.get_property(&binding.key).is_none()
+            } else if !exclude.index.contains_key(&binding.key)
+                && !self.index.contains_key(&binding.key)
             {
-                let _ = self.set_property(&binding.key, &binding.value);
+                let _ = self.push_binding_indexed(binding.clone());
             }
         }
         for assert in &other.asserts {
@@ -227,6 +313,9 @@ impl PropertyStore {
                 let _ = try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()));
             }
         }
+        if self.union_members.is_empty() && !other.union_members.is_empty() {
+            self.union_members = other.union_members.clone();
+        }
         self.discriminator_count = self
             .discriminator_count
             .saturating_add(other.discriminator_count);
@@ -237,10 +326,14 @@ impl PropertyStore {
         for binding in &other.bindings {
             if binding.key.starts_with("repValue:") || binding.key == "enumeration" {
                 if !self.bindings.iter().any(|b| b.key == binding.key && b.value == binding.value) {
-                    let _ = try_push(&mut self.bindings, binding.clone());
+                    let _ = self.push_binding_indexed(binding.clone());
+                }
+            } else if let Some(&idx) = self.index.get(&binding.key) {
+                if let Some(slot) = self.bindings.get_mut(idx) {
+                    slot.value = binding.value.clone();
                 }
             } else {
-                let _ = self.set_property(&binding.key, &binding.value);
+                let _ = self.push_binding_indexed(binding.clone());
             }
         }
         for assert in &other.asserts {
@@ -396,49 +489,49 @@ impl PropertyStore {
     /// Sets or overrides a property key-value binding.
     pub fn set_property(&mut self, key: &str, value: &str) -> DFDLResult<()> {
         let prop_name = PropertyKeyName::parse(key);
-        for binding in &mut self.bindings {
-            if binding.key == prop_name {
+        if let Some(&idx) = self.index.get(&prop_name) {
+            if let Some(binding) = self.bindings.get_mut(idx) {
                 binding.value = value.to_string();
                 return Ok(());
             }
         }
-        try_push(
-            &mut self.bindings,
-            PropertyBinding {
-                key: prop_name,
-                value: value.to_string(),
-            },
-        )
+        self.push_binding_indexed(PropertyBinding {
+            key: prop_name,
+            value: value.to_string(),
+        })
     }
 
     /// Sets or overrides a property using a strongly typed [`PropertyKey`].
     pub fn set_property_key(&mut self, key: PropertyKey, value: &str) -> DFDLResult<()> {
-        for binding in &mut self.bindings {
-            if let PropertyKeyName::Known(k) = binding.key {
-                if k == key {
-                    binding.value = value.to_string();
-                    return Ok(());
-                }
+        let prop_name = PropertyKeyName::Known(key);
+        if let Some(&idx) = self.index.get(&prop_name) {
+            if let Some(binding) = self.bindings.get_mut(idx) {
+                binding.value = value.to_string();
+                return Ok(());
             }
         }
-        try_push(
-            &mut self.bindings,
-            PropertyBinding {
-                key: PropertyKeyName::Known(key),
-                value: value.to_string(),
-            },
-        )
+        self.push_binding_indexed(PropertyBinding {
+            key: prop_name,
+            value: value.to_string(),
+        })
     }
 
     /// Removes a property binding by key (with or without `dfdl:` prefix).
     pub fn remove_property(&mut self, key: &str) {
         let prop_name = PropertyKeyName::parse(key);
-        self.bindings.retain(|b| b.key != prop_name);
+        if self.index.contains_key(&prop_name) {
+            self.bindings.retain(|b| b.key != prop_name);
+            self.rebuild_index();
+        }
     }
 
     /// Removes a property binding by strongly typed [`PropertyKey`].
     pub fn remove_property_key(&mut self, key: PropertyKey) {
-        self.bindings.retain(|b| b.key != PropertyKeyName::Known(key));
+        let prop_name = PropertyKeyName::Known(key);
+        if self.index.contains_key(&prop_name) {
+            self.bindings.retain(|b| b.key != prop_name);
+            self.rebuild_index();
+        }
     }
 
     /// Adds an enumeration value facet to this property store.
@@ -452,49 +545,37 @@ impl PropertyStore {
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
         }
-        try_push(
-            &mut self.bindings,
-            PropertyBinding {
-                key: PropertyKeyName::Known(PropertyKey::Enumeration),
-                value: value.to_string(),
-            },
-        )
+        self.push_binding_indexed(PropertyBinding {
+            key: PropertyKeyName::Known(PropertyKey::Enumeration),
+            value: value.to_string(),
+        })
     }
 
     /// Adds an enumeration representation value mapping for dfdlx:repType.
     pub fn add_enumeration_rep(&mut self, enum_val: &str, rep_val: &str) {
-        let _ = try_push(
-            &mut self.bindings,
-            PropertyBinding {
-                key: PropertyKeyName::Custom(alloc::format!("repValue:{}", enum_val)),
-                value: rep_val.to_string(),
-            },
-        );
+        let _ = self.push_binding_indexed(PropertyBinding {
+            key: PropertyKeyName::Custom(alloc::format!("repValue:{}", enum_val)),
+            value: rep_val.to_string(),
+        });
     }
 
     /// Retrieves an explicitly set local property value by key name.
     #[must_use]
     pub fn get_property(&self, key: &str) -> Option<&str> {
         let prop_name = PropertyKeyName::parse(key);
-        for binding in &self.bindings {
-            if binding.key == prop_name {
-                return Some(&binding.value);
-            }
-        }
-        None
+        self.index
+            .get(&prop_name)
+            .and_then(|&idx| self.bindings.get(idx))
+            .map(|b| b.value.as_str())
     }
 
     /// Retrieves an explicitly set local property value by strongly typed [`PropertyKey`].
     #[must_use]
     pub fn get_property_key(&self, key: PropertyKey) -> Option<&str> {
-        for binding in &self.bindings {
-            if let PropertyKeyName::Known(k) = binding.key {
-                if k == key {
-                    return Some(&binding.value);
-                }
-            }
-        }
-        None
+        self.index
+            .get(&PropertyKeyName::Known(key))
+            .and_then(|&idx| self.bindings.get(idx))
+            .map(|b| b.value.as_str())
     }
 
     /// Returns a reference slice of all property bindings stored locally.

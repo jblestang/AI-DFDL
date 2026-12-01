@@ -1,0 +1,581 @@
+//! Cranelift JIT function builder orchestration for decoder and encoder records.
+
+use cranelift::codegen::ir::JumpTableData;
+use cranelift::prelude::*;
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{Linkage, Module};
+
+use crate::error::{JitError, JitResult};
+use crate::layout::JitRecordLayout;
+use crate::optimizer::{JitOptimizationLevel, JitOptimizer, OptimizedOp};
+
+use super::binary::{emit_decode_field, emit_decode_fused_bitfields, emit_encode_field, emit_encode_fused_bitfields};
+use super::text::emit_chunked_copy;
+use super::{unaligned_mem_flags, JitDecoder, JitEncoder, UNKNOWN_BRANCH_ERR_BASE};
+
+/// Compiles a [`JitRecordLayout`] into an executable [`JitDecoder`] with specified optimization level.
+///
+/// # Errors
+/// Returns [`JitError::CompilationFailed`] if Cranelift fails to generate machine code.
+pub fn compile_record_with_options(
+    layout: JitRecordLayout,
+    opt_level: JitOptimizationLevel,
+) -> JitResult<JitDecoder> {
+    let mut flag_builder = settings::builder();
+    flag_builder
+        .set("use_colocated_libcalls", "false")
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    flag_builder
+        .set("is_pic", "false")
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    flag_builder
+        .set("opt_level", "speed")
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+
+    let isa_builder = cranelift_native::builder()
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    let isa = isa_builder
+        .finish(settings::Flags::new(flag_builder))
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+
+    let builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    let mut module = JITModule::new(builder);
+    let mut ctx = module.make_context();
+    let mut func_ctx = FunctionBuilderContext::new();
+
+    let ptr_type = module.target_config().pointer_type();
+
+    // Signature: fn(src: *const u8, src_len: usize, dst: *mut u8, dst_len: usize) -> i64
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.params.push(AbiParam::new(types::I64));
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.params.push(AbiParam::new(types::I64));
+    sig.returns.push(AbiParam::new(types::I64));
+
+    let func_name = format!("dfdl_jit_decode_{}", layout.root_name);
+    let func_id = module
+        .declare_function(&func_name, Linkage::Local, &sig)
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    ctx.func.signature = sig;
+
+    {
+        let mut bcx = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let entry_block = bcx.create_block();
+        let check_dst_block = bcx.create_block();
+        let decode_body_block = bcx.create_block();
+        let fail_short_block = bcx.create_block();
+        let fail_small_block = bcx.create_block();
+        let success_block = bcx.create_block();
+
+        bcx.switch_to_block(entry_block);
+        bcx.append_block_params_for_function_params(entry_block);
+
+        let params = bcx.block_params(entry_block);
+        let src = match params.first() {
+            Some(&p) => p,
+            None => return Err(JitError::CompilationFailed("missing src param".to_string())),
+        };
+        let src_len = match params.get(1) {
+            Some(&p) => p,
+            None => return Err(JitError::CompilationFailed("missing src_len param".to_string())),
+        };
+        let dst = match params.get(2) {
+            Some(&p) => p,
+            None => return Err(JitError::CompilationFailed("missing dst param".to_string())),
+        };
+        let dst_len = match params.get(3) {
+            Some(&p) => p,
+            None => return Err(JitError::CompilationFailed("missing dst_len param".to_string())),
+        };
+
+        // 1. Length checks
+        if opt_level == JitOptimizationLevel::Aggressive {
+            // Hoist entry checks: safe Rust wrapper (JitDecoder::decode) already checks slice lengths
+            bcx.ins().jump(decode_body_block, &[]);
+        } else {
+            let min_src = bcx.ins().iconst(types::I64, layout.min_wire_bytes as i64);
+            let is_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, min_src);
+            bcx.ins().brif(is_short, fail_short_block, &[], check_dst_block, &[]);
+
+            bcx.switch_to_block(check_dst_block);
+            let min_dst = bcx.ins().iconst(types::I64, layout.record_size as i64);
+            let is_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, min_dst);
+            bcx.ins().brif(is_small, fail_small_block, &[], decode_body_block, &[]);
+        }
+
+        bcx.switch_to_block(decode_body_block);
+        if !layout.choice_branches.is_empty() {
+            let tag_offset = match layout.choice_branches.first() {
+                Some(b) => (b.tag_bit_offset / 8) as i32,
+                None => 0,
+            };
+            // Always verify the tag byte itself is within `src_len` before loading it.
+            let load_tag_block = bcx.create_block();
+            let need_tag = bcx.ins().iconst(types::I64, i64::from(tag_offset).saturating_add(1));
+            let is_tag_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, need_tag);
+            bcx.ins()
+                .brif(is_tag_short, fail_short_block, &[], load_tag_block, &[]);
+
+            bcx.switch_to_block(load_tag_block);
+            let tag = bcx.ins().load(types::I8, unaligned_mem_flags(), src, tag_offset);
+
+            let fail_tag_block = bcx.create_block();
+            let mut branch_blocks = Vec::with_capacity(layout.choice_branches.len());
+            for _ in &layout.choice_branches {
+                branch_blocks.push(bcx.create_block());
+            }
+
+            let min_tag = layout
+                .choice_branches
+                .iter()
+                .map(|b| b.tag_value)
+                .min()
+                .unwrap_or(0);
+            let max_tag = layout
+                .choice_branches
+                .iter()
+                .map(|b| b.tag_value)
+                .max()
+                .unwrap_or(0);
+            let span = max_tag.saturating_sub(min_tag);
+            let use_jump_table =
+                layout.choice_branches.len() > 4 && max_tag <= 255 && span <= 64;
+
+            if use_jump_table {
+                let tag_u32 = bcx.ins().uextend(types::I32, tag);
+                let min_val = bcx.ins().iconst(types::I32, min_tag as i64);
+                let idx = bcx.ins().isub(tag_u32, min_val);
+                let span_val = bcx.ins().iconst(types::I32, span as i64);
+                let out_of_range = bcx.ins().icmp(IntCC::UnsignedGreaterThan, idx, span_val);
+                let dispatch_block = bcx.create_block();
+                bcx.ins()
+                    .brif(out_of_range, fail_tag_block, &[], dispatch_block, &[]);
+
+                bcx.switch_to_block(dispatch_block);
+                let fail_call = bcx.func.dfg.block_call(fail_tag_block, &[]);
+                let mut targets = vec![fail_call; (span as usize).saturating_add(1)];
+                for (branch, &b_block) in layout.choice_branches.iter().zip(&branch_blocks) {
+                    let slot = (branch.tag_value.saturating_sub(min_tag)) as usize;
+                    let b_call = bcx.func.dfg.block_call(b_block, &[]);
+                    if let Some(entry) = targets.get_mut(slot) {
+                        *entry = b_call;
+                    }
+                }
+                let jt = bcx.create_jump_table(JumpTableData::new(fail_call, &targets));
+                bcx.ins().br_table(idx, jt);
+            } else {
+                let mut next_check_block = bcx.create_block();
+                bcx.ins().jump(next_check_block, &[]);
+
+                for (branch, &branch_body) in layout.choice_branches.iter().zip(&branch_blocks) {
+                    bcx.switch_to_block(next_check_block);
+                    let after_branch = bcx.create_block();
+                    let tag_target = bcx.ins().iconst(types::I8, branch.tag_value as i64);
+                    let matches = bcx.ins().icmp(IntCC::Equal, tag, tag_target);
+                    bcx.ins()
+                        .brif(matches, branch_body, &[], after_branch, &[]);
+                    next_check_block = after_branch;
+                }
+
+                bcx.switch_to_block(next_check_block);
+                bcx.ins().jump(fail_tag_block, &[]);
+            }
+
+            for (branch, &branch_body) in layout.choice_branches.iter().zip(&branch_blocks) {
+                bcx.switch_to_block(branch_body);
+
+                // Verify full wire length required by this specific branch before reading branch fields.
+                let branch_decode_block = bcx.create_block();
+                let branch_min_src = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
+                let is_branch_short =
+                    bcx.ins()
+                        .icmp(IntCC::UnsignedLessThan, src_len, branch_min_src);
+                bcx.ins().brif(
+                    is_branch_short,
+                    fail_short_block,
+                    &[],
+                    branch_decode_block,
+                    &[],
+                );
+
+                bcx.switch_to_block(branch_decode_block);
+
+                // Store discriminant tag at dst[0..4]
+                let disc = bcx.ins().iconst(types::I32, branch.discriminant as i64);
+                bcx.ins().store(unaligned_mem_flags(), disc, dst, 0);
+
+                let plan = JitOptimizer::optimize_fields(
+                    &branch.fields,
+                    branch.min_wire_bytes,
+                    layout.record_size,
+                    opt_level,
+                );
+                for op in &plan.ops {
+                    emit_decode_op(&mut bcx, src, dst, op);
+                }
+                let branch_consumed = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
+                bcx.ins().return_(&[branch_consumed]);
+            }
+
+            bcx.switch_to_block(fail_tag_block);
+            let tag_ext = bcx.ins().uextend(types::I64, tag);
+            let err_base = bcx.ins().iconst(types::I64, UNKNOWN_BRANCH_ERR_BASE);
+            let tag_err = bcx.ins().isub(err_base, tag_ext);
+            bcx.ins().return_(&[tag_err]);
+        } else {
+            // Decode flat fields via optimizer plan
+            let plan = JitOptimizer::optimize_fields(
+                &layout.fields,
+                layout.min_wire_bytes,
+                layout.record_size,
+                opt_level,
+            );
+            for op in &plan.ops {
+                emit_decode_op(&mut bcx, src, dst, op);
+            }
+
+            // Jump to success
+            bcx.ins().jump(success_block, &[]);
+        }
+
+        // Fail short block
+        bcx.switch_to_block(fail_short_block);
+        let err_short = bcx.ins().iconst(types::I64, -1);
+        bcx.ins().return_(&[err_short]);
+
+        // Fail small block
+        bcx.switch_to_block(fail_small_block);
+        let err_small = bcx.ins().iconst(types::I64, -2);
+        bcx.ins().return_(&[err_small]);
+
+        // Success block
+        bcx.switch_to_block(success_block);
+        let bytes_consumed = bcx.ins().iconst(types::I64, layout.min_wire_bytes as i64);
+        bcx.ins().return_(&[bytes_consumed]);
+
+        bcx.seal_all_blocks();
+        bcx.finalize(module.target_config());
+    }
+
+    module
+        .define_function(func_id, &mut ctx)
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    let raw_code = ctx
+        .compiled_code()
+        .map(|c| c.code_buffer().to_vec())
+        .unwrap_or_default();
+    module.clear_context(&mut ctx);
+    module
+        .finalize_definitions()
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+
+    let code = module.get_finalized_function(func_id);
+    let decode_fn: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i64 =
+        unsafe { core::mem::transmute(code) };
+
+    Ok(JitDecoder {
+        _module: module,
+        decode_fn,
+        layout,
+        raw_code,
+    })
+}
+
+/// Compiles a [`JitRecordLayout`] into an executable [`JitEncoder`] with specified optimization level.
+///
+/// # Errors
+/// Returns [`JitError::CompilationFailed`] if Cranelift fails to generate machine code.
+pub fn compile_encoder_with_options(
+    layout: JitRecordLayout,
+    opt_level: JitOptimizationLevel,
+) -> JitResult<JitEncoder> {
+    let mut flag_builder = settings::builder();
+    flag_builder
+        .set("use_colocated_libcalls", "false")
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    flag_builder
+        .set("is_pic", "false")
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    flag_builder
+        .set("opt_level", "speed")
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+
+    let isa_builder = cranelift_native::builder()
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    let isa = isa_builder
+        .finish(settings::Flags::new(flag_builder))
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+
+    let builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    let mut module = JITModule::new(builder);
+    let mut ctx = module.make_context();
+    let mut func_ctx = FunctionBuilderContext::new();
+
+    let ptr_type = module.target_config().pointer_type();
+
+    // Signature: fn(src: *const u8, src_len: usize, dst: *mut u8, dst_len: usize) -> i64
+    let mut sig = module.make_signature();
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.params.push(AbiParam::new(types::I64));
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.params.push(AbiParam::new(types::I64));
+    sig.returns.push(AbiParam::new(types::I64));
+
+    let func_name = format!("dfdl_jit_encode_{}", layout.root_name);
+    let func_id = module
+        .declare_function(&func_name, Linkage::Local, &sig)
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    ctx.func.signature = sig;
+
+    {
+        let mut bcx = FunctionBuilder::new(&mut ctx.func, &mut func_ctx);
+        let entry_block = bcx.create_block();
+        let check_dst_block = bcx.create_block();
+        let encode_body_block = bcx.create_block();
+        let fail_short_block = bcx.create_block();
+        let fail_small_block = bcx.create_block();
+        let success_block = bcx.create_block();
+
+        bcx.switch_to_block(entry_block);
+        bcx.append_block_params_for_function_params(entry_block);
+
+        let params = bcx.block_params(entry_block);
+        let src = match params.first() {
+            Some(&p) => p,
+            None => return Err(JitError::CompilationFailed("missing src param".to_string())),
+        };
+        let src_len = match params.get(1) {
+            Some(&p) => p,
+            None => return Err(JitError::CompilationFailed("missing src_len param".to_string())),
+        };
+        let dst = match params.get(2) {
+            Some(&p) => p,
+            None => return Err(JitError::CompilationFailed("missing dst param".to_string())),
+        };
+        let dst_len = match params.get(3) {
+            Some(&p) => p,
+            None => return Err(JitError::CompilationFailed("missing dst_len param".to_string())),
+        };
+
+        // 1. Length checks
+        if opt_level == JitOptimizationLevel::Aggressive {
+            // Hoist entry checks: safe Rust wrapper (JitEncoder::encode) already checks slice lengths
+            bcx.ins().jump(encode_body_block, &[]);
+        } else {
+            let min_src = bcx.ins().iconst(types::I64, layout.record_size as i64);
+            let is_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, min_src);
+            bcx.ins().brif(is_short, fail_short_block, &[], check_dst_block, &[]);
+
+            bcx.switch_to_block(check_dst_block);
+            let min_dst = bcx.ins().iconst(types::I64, layout.min_wire_bytes as i64);
+            let is_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, min_dst);
+            bcx.ins().brif(is_small, fail_small_block, &[], encode_body_block, &[]);
+        }
+
+        bcx.switch_to_block(encode_body_block);
+        if !layout.choice_branches.is_empty() {
+            // Read discriminant from src[0..4]
+            let disc = bcx.ins().load(types::I32, unaligned_mem_flags(), src, 0);
+
+            let fail_tag_block = bcx.create_block();
+            let mut next_check_block = bcx.create_block();
+            bcx.ins().jump(next_check_block, &[]);
+
+            for branch in &layout.choice_branches {
+                bcx.switch_to_block(next_check_block);
+                let branch_body = bcx.create_block();
+                let after_branch = bcx.create_block();
+
+                let disc_target = bcx.ins().iconst(types::I32, branch.discriminant as i64);
+                let matches = bcx.ins().icmp(IntCC::Equal, disc, disc_target);
+                bcx.ins().brif(matches, branch_body, &[], after_branch, &[]);
+
+                bcx.switch_to_block(branch_body);
+
+                // Check destination buffer capacity for this specific branch
+                let branch_min_dst = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
+                let is_branch_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, branch_min_dst);
+                let branch_encode_block = bcx.create_block();
+                bcx.ins().brif(is_branch_small, fail_small_block, &[], branch_encode_block, &[]);
+
+                bcx.switch_to_block(branch_encode_block);
+
+                // Store tag byte to wire buffer dst
+                let tag_offset = (branch.tag_bit_offset / 8) as i32;
+                let tag_val = bcx.ins().iconst(types::I8, branch.tag_value as i64);
+                bcx.ins().store(unaligned_mem_flags(), tag_val, dst, tag_offset);
+
+                let plan = JitOptimizer::optimize_fields(
+                    &branch.fields,
+                    branch.min_wire_bytes,
+                    layout.record_size,
+                    opt_level,
+                );
+                for op in &plan.ops {
+                    emit_encode_op(&mut bcx, src, dst, op);
+                }
+                let branch_consumed = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
+                bcx.ins().return_(&[branch_consumed]);
+
+                next_check_block = after_branch;
+            }
+
+            bcx.switch_to_block(next_check_block);
+            bcx.ins().jump(fail_tag_block, &[]);
+
+            bcx.switch_to_block(fail_tag_block);
+            let disc_ext = bcx.ins().uextend(types::I64, disc);
+            let err_base = bcx.ins().iconst(types::I64, UNKNOWN_BRANCH_ERR_BASE);
+            let err_branch = bcx.ins().isub(err_base, disc_ext);
+            bcx.ins().return_(&[err_branch]);
+        } else {
+            // Encode flat fields via optimizer plan
+            let plan = JitOptimizer::optimize_fields(
+                &layout.fields,
+                layout.min_wire_bytes,
+                layout.record_size,
+                opt_level,
+            );
+            for op in &plan.ops {
+                emit_encode_op(&mut bcx, src, dst, op);
+            }
+            bcx.ins().jump(success_block, &[]);
+        }
+
+        // Fail short block
+        bcx.switch_to_block(fail_short_block);
+        let err_short = bcx.ins().iconst(types::I64, -1);
+        bcx.ins().return_(&[err_short]);
+
+        // Fail small block
+        bcx.switch_to_block(fail_small_block);
+        let err_small = bcx.ins().iconst(types::I64, -2);
+        bcx.ins().return_(&[err_small]);
+
+        // Success block
+        bcx.switch_to_block(success_block);
+        let bytes_consumed = bcx.ins().iconst(types::I64, layout.min_wire_bytes as i64);
+        bcx.ins().return_(&[bytes_consumed]);
+
+        bcx.seal_all_blocks();
+        bcx.finalize(module.target_config());
+    }
+
+    module
+        .define_function(func_id, &mut ctx)
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+    let raw_code = ctx
+        .compiled_code()
+        .map(|c| c.code_buffer().to_vec())
+        .unwrap_or_default();
+    module.clear_context(&mut ctx);
+    module
+        .finalize_definitions()
+        .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
+
+    let code = module.get_finalized_function(func_id);
+    let encode_fn: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i64 =
+        unsafe { core::mem::transmute(code) };
+
+    Ok(JitEncoder {
+        _module: module,
+        encode_fn,
+        layout,
+        raw_code,
+    })
+}
+
+/// Dispatches execution of an optimized decoding operation.
+///
+/// Handles scalar fields with endian conversion, chunked unaligned word copies,
+/// or register-fused sub-byte bitfield groups according to the compiled plan.
+fn emit_decode_op(
+    bcx: &mut FunctionBuilder,
+    src: Value,
+    dst: Value,
+    op: &OptimizedOp,
+) {
+    match op {
+        OptimizedOp::Scalar(field) => {
+            emit_decode_field(bcx, src, dst, field);
+        }
+        OptimizedOp::ChunkedBytes {
+            wire_byte_offset,
+            dst_byte_offset,
+            length,
+        } => {
+            emit_chunked_copy(
+                bcx,
+                src,
+                *wire_byte_offset as i32,
+                dst,
+                *dst_byte_offset as i32,
+                *length,
+            );
+        }
+        OptimizedOp::FusedBitfields {
+            start_byte,
+            word_bytes,
+            byte_order,
+            fields,
+        } => {
+            emit_decode_fused_bitfields(
+                bcx,
+                src,
+                dst,
+                *start_byte,
+                *word_bytes,
+                *byte_order,
+                fields,
+            );
+        }
+    }
+}
+
+/// Dispatches execution of an optimized encoding operation.
+///
+/// Translates memory fields into the wire buffer by routing to scalar encoders,
+/// chunked block copies, or fused bitfield register updates.
+fn emit_encode_op(
+    bcx: &mut FunctionBuilder,
+    src: Value,
+    dst: Value,
+    op: &OptimizedOp,
+) {
+    match op {
+        OptimizedOp::Scalar(field) => {
+            emit_encode_field(bcx, src, dst, field);
+        }
+        OptimizedOp::ChunkedBytes {
+            wire_byte_offset,
+            dst_byte_offset,
+            length,
+        } => {
+            emit_chunked_copy(
+                bcx,
+                src,
+                *dst_byte_offset as i32,
+                dst,
+                *wire_byte_offset as i32,
+                *length,
+            );
+        }
+        OptimizedOp::FusedBitfields {
+            start_byte,
+            word_bytes,
+            byte_order,
+            fields,
+        } => {
+            emit_encode_fused_bitfields(
+                bcx,
+                src,
+                dst,
+                *start_byte,
+                *word_bytes,
+                *byte_order,
+                fields,
+            );
+        }
+    }
+}

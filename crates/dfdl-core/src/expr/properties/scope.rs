@@ -79,6 +79,9 @@ impl<'a> PropertyScope<'a> {
             let parent_store = parent.materialize();
             let mut result = self.local.clone();
             result.merge_parent(&parent_store);
+            if result.union_members.is_empty() && !parent_store.union_members.is_empty() {
+                result.union_members = parent_store.union_members;
+            }
             result
         } else {
             self.local.clone()

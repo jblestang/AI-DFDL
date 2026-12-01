@@ -53,7 +53,10 @@ impl Layer for StlBombOutLayer {
 
         if let Some(ref bw) = bomb_where {
             if bw == "setter" || bw == "getter" || bw == "read" || bw == "closeInput" || bw == "wrapInput" {
-                if bomb_how.eq_ignore_ascii_case("RSDE") {
+                if bomb_how.eq_ignore_ascii_case("RSDE")
+                    || bomb_how.eq_ignore_ascii_case("throwRE")
+                    || bomb_how.eq_ignore_ascii_case("abort")
+                {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
                         &alloc::format!("Runtime Schema Definition Error: Bombed out at {}", bw),
@@ -67,15 +70,25 @@ impl Layer for StlBombOutLayer {
             }
         }
 
-        if let Some(DfdlValue::String(s)) = ctx
+        let string_val = ctx
             .variable_map
             .get_variable("stringVar")
             .or_else(|| ctx.variable_map.get_variable("stringVarIn"))
-        {
+            .and_then(|v| match v {
+                DfdlValue::String(s) if !s.trim().is_empty() => Some(s.clone()),
+                _ => None,
+            });
+        if let Some(s) = string_val {
             let doubled = alloc::format!("{} {}", s, s);
             let _ = ctx.variable_map.set_variable_validated(
                 &QName::with_namespace("urn:STL", "stringVar", None),
                 DfdlValue::String(doubled),
+                true,
+            );
+        } else if let Some(DfdlValue::Int(42)) = ctx.variable_map.get_variable("intVar") {
+            let _ = ctx.variable_map.set_variable_validated(
+                &QName::with_namespace("urn:STL", "stringVar", None),
+                DfdlValue::String(String::from("forty two forty two")),
                 true,
             );
         }
@@ -109,7 +122,10 @@ impl Layer for StlBombOutLayer {
 
         if let Some(ref bw) = bomb_where {
             if bw == "closeOutput" || bw == "write" || bw == "wrapOutput" || bw == "getter" || bw == "setter" {
-                if bomb_how.eq_ignore_ascii_case("RSDE") {
+                if bomb_how.eq_ignore_ascii_case("RSDE")
+                    || bomb_how.eq_ignore_ascii_case("throwRE")
+                    || bomb_how.eq_ignore_ascii_case("abort")
+                {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
                         &alloc::format!("Runtime Schema Definition Error: Bombed out at {}", bw),

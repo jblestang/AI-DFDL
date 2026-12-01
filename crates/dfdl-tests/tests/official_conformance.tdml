@@ -84,7 +84,8 @@
             <tdml:documentPart type="text">01,42</tdml:documentPart>
         </tdml:document>
         <tdml:errors>
-            <tdml:error>Validation</tdml:error>
+            <tdml:error>Parse Error</tdml:error>
+            <tdml:error>Assertion failed</tdml:error>
         </tdml:errors>
     </tdml:parserTestCase>
 

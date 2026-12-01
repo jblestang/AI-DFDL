@@ -42,6 +42,8 @@ pub struct SchemaBuilder {
     pub max_hex_binary_length_in_bytes: Option<usize>,
     /// Tunable maxSkipLengthInBytes limit.
     pub max_skip_length_in_bytes: usize,
+    /// Schema Definition Warnings collected during compilation.
+    pub warnings: Vec<alloc::string::String>,
 }
 
 impl SchemaBuilder {
@@ -58,7 +60,14 @@ impl SchemaBuilder {
             unqualified_path_step_policy: Default::default(),
             max_hex_binary_length_in_bytes: None,
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            warnings: Vec::new(),
         }
+    }
+
+    /// Records a non-fatal Schema Definition Warning message.
+    #[inline]
+    pub fn add_warning(&mut self, msg: alloc::string::String) {
+        self.warnings.push(msg);
     }
 
     /// Defines a DFDL variable in the schema builder (§7).
@@ -134,221 +143,146 @@ impl SchemaBuilder {
         }
         properties.encoding_char_bits = properties.encoding.char_bits();
         properties.encoding_unit_bits = properties.encoding.unit_bits();
-        if properties.byte_order_prop.is_constant() {
-            if let Some(ref bo_expr) = properties.byte_order_expr {
-                if let Ok(p) = crate::schema::ir::DfdlProp::parse_with(bo_expr, crate::expr::properties::parse_byte_order) {
-                    properties.byte_order_prop = p;
-                }
-            }
-        }
-        if properties.initiator_prop.is_none() {
-            if let Some(ref init) = properties.initiator {
-                if !init.is_empty() {
-                    properties.initiator_prop = crate::schema::ir::DfdlProp::parse_str(init).ok();
-                }
-            }
-        }
-        if properties.terminator_prop.is_none() {
-            if let Some(ref term) = properties.terminator {
-                if !term.is_empty() {
-                    properties.terminator_prop = crate::schema::ir::DfdlProp::parse_str(term).ok();
-                }
-            }
-        }
-        if properties.separator_prop.is_none() {
-            if let Some(ref sep) = properties.separator {
-                if !sep.is_empty() {
-                    properties.separator_prop = crate::schema::ir::DfdlProp::parse_str(sep).ok();
-                }
-            }
-        }
+
         if properties.length_prop.is_none() {
-            if let Some(ref expr) = properties.length_expr {
-                properties.length_prop = crate::schema::ir::DfdlProp::parse_with(expr, |raw| {
-                    raw.trim().parse::<usize>().map_err(|e| {
-                        crate::error::DFDLError::new(
-                            crate::error::DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!("Invalid length constant '{}': {}", raw, e),
-                        )
-                    })
-                }).ok();
-            } else if let Some(len) = properties.length {
+            if let Some(len) = properties.length {
                 properties.length_prop = Some(crate::schema::ir::DfdlProp::constant(len));
             }
         }
-        if properties.occurs_count_prop.is_none() {
-            if let Some(ref expr) = properties.occurs_count_expr {
-                properties.occurs_count_prop = crate::schema::ir::DfdlProp::parse_with(expr, |raw| {
-                    raw.trim().parse::<usize>().map_err(|e| {
-                        crate::error::DFDLError::new(
-                            crate::error::DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!("Invalid occursCount constant '{}': {}", raw, e),
-                        )
-                    })
-                }).ok();
-            }
-        }
-        if properties.nil_value_prop.is_none() {
-            if let Some(ref nv) = properties.nil_value {
-                if !nv.is_empty() {
-                    properties.nil_value_prop = crate::schema::ir::DfdlProp::parse_str(nv).ok();
+        for calc_slot in [
+            &mut properties.input_value_calc_prop,
+            &mut properties.output_value_calc_prop,
+        ] {
+            if let Some(crate::schema::ir::DfdlProp::Constant(ref c)) = calc_slot {
+                let inner = strip_expr_braces(c);
+                if let Ok(ast) = crate::expr::parse_expr(inner) {
+                    *calc_slot = Some(crate::schema::ir::DfdlProp::expression(c.clone(), ast));
                 }
             }
         }
-        if properties.text_standard_decimal_separator_prop.is_constant()
-            && properties.text_standard_decimal_separator.starts_with('{')
-        {
-            if let Ok(p) = crate::schema::ir::DfdlProp::parse_str(&properties.text_standard_decimal_separator) {
-                properties.text_standard_decimal_separator_prop = p;
-            }
-        }
-        if properties.text_standard_grouping_separator_prop.is_constant()
-            && properties.text_standard_grouping_separator.starts_with('{')
-        {
-            if let Ok(p) = crate::schema::ir::DfdlProp::parse_str(&properties.text_standard_grouping_separator) {
-                properties.text_standard_grouping_separator_prop = p;
-            }
-        }
-        if properties.calendar_pattern_prop.is_none() {
-            if let Some(ref cp) = properties.calendar_pattern {
-                if !cp.is_empty() {
-                    properties.calendar_pattern_prop = crate::schema::ir::DfdlProp::parse_str(cp).ok();
-                }
-            }
-        }
-        if properties.calendar_language_prop.is_none() {
-            if let Some(ref cl) = properties.calendar_language {
-                if !cl.is_empty() {
-                    properties.calendar_language_prop = crate::schema::ir::DfdlProp::parse_str(cl).ok();
-                }
-            }
-        }
-        if properties.calendar_time_zone_prop.is_none() {
-            if let Some(ref ctz) = properties.calendar_time_zone {
-                if !ctz.is_empty() {
-                    properties.calendar_time_zone_prop = crate::schema::ir::DfdlProp::parse_str(ctz).ok();
-                }
-            }
-        }
-        if properties.output_new_line_prop.is_none() {
-            if let Some(ref onl) = properties.output_new_line {
-                if !onl.is_empty() {
-                    properties.output_new_line_prop = crate::schema::ir::DfdlProp::parse_str(onl).ok();
-                }
-            }
-        }
-        if properties.text_standard_exponent_rep_prop.is_none() {
-            if let Some(ref exp) = properties.text_standard_exponent_rep {
-                if !exp.is_empty() {
-                    properties.text_standard_exponent_rep_prop = crate::schema::ir::DfdlProp::parse_str(exp).ok();
-                }
-            }
-        }
-        if properties.text_boolean_true_rep_prop.is_none() {
-            if let Some(ref tr) = properties.text_boolean_true_rep {
-                if !tr.is_empty() {
-                    properties.text_boolean_true_rep_prop = crate::schema::ir::DfdlProp::parse_str(tr).ok();
-                }
-            }
-        }
-        if properties.text_boolean_false_rep_prop.is_none() {
-            if let Some(ref fr) = properties.text_boolean_false_rep {
-                if !fr.is_empty() {
-                    properties.text_boolean_false_rep_prop = crate::schema::ir::DfdlProp::parse_str(fr).ok();
-                }
-            }
-        }
-        if let Some(crate::schema::ir::DfdlProp::Constant(ref c)) = properties.input_value_calc_prop {
-            let inner = strip_expr_braces(c);
-            if let Ok(ast) = crate::expr::parse_expr(inner) {
-                properties.input_value_calc_prop = Some(crate::schema::ir::DfdlProp::expression(c.clone(), ast));
-            }
-        } else if properties.input_value_calc_prop.is_none() {
-            if let Some(ref ivc) = properties.input_value_calc {
-                if !ivc.is_empty() {
-                    let inner = strip_expr_braces(ivc);
-                    let ast = crate::expr::parse_expr(inner).map_err(|e| {
-                        if e.kind == crate::error::DFDLErrorKind::SchemaDefinition {
-                            e
-                        } else {
-                            crate::error::DFDLError::new(
-                                crate::error::DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", inner, e),
-                            )
+        if let TermKind::Element(ref elem) = kind {
+            if let crate::schema::ir::CompiledType::Simple(st) = elem.type_ir {
+                if let Some(crate::schema::ir::DfdlProp::Expression(ref prop_expr)) =
+                    properties.input_value_calc_prop
+                {
+                    let ast = &prop_expr.ast;
+                    fn is_pure_constant_ast(node: &crate::expr::ast::ExprAst) -> bool {
+                        match node {
+                            crate::expr::ast::ExprAst::Literal(_) => true,
+                            crate::expr::ast::ExprAst::Variable(_)
+                            | crate::expr::ast::ExprAst::Path(_) => false,
+                            crate::expr::ast::ExprAst::Unary { expr, .. } => {
+                                is_pure_constant_ast(expr)
+                            }
+                            crate::expr::ast::ExprAst::Binary { left, right, .. } => {
+                                is_pure_constant_ast(left) && is_pure_constant_ast(right)
+                            }
+                            crate::expr::ast::ExprAst::IfThenElse {
+                                cond,
+                                then_expr,
+                                else_expr,
+                            } => {
+                                is_pure_constant_ast(cond)
+                                    && is_pure_constant_ast(then_expr)
+                                    && is_pure_constant_ast(else_expr)
+                            }
+                            crate::expr::ast::ExprAst::FnCall { name, args } => {
+                                let is_dfdl_cast = name.prefix.as_deref() == Some("dfdl")
+                                    && matches!(
+                                        name.local_name.as_str(),
+                                        "byte"
+                                            | "short"
+                                            | "int"
+                                            | "long"
+                                            | "unsignedByte"
+                                            | "unsignedShort"
+                                            | "unsignedInt"
+                                            | "unsignedLong"
+                                    );
+                                if (matches!(name.prefix.as_deref(), Some("dfdl") | Some("dfdlx"))
+                                    && !is_dfdl_cast)
+                                    || matches!(
+                                        name.local_name.as_str(),
+                                        "error"
+                                            | "checkConstraints"
+                                            | "count"
+                                            | "exists"
+                                            | "empty"
+                                            | "valueLength"
+                                            | "contentLength"
+                                            | "namespace-uri"
+                                            | "local-name"
+                                            | "nilled"
+                                            | "occursIndex"
+                                            | "testBit"
+                                    )
+                                {
+                                    return false;
+                                }
+                                args.iter().all(is_pure_constant_ast)
+                            }
                         }
-                    })?;
-                    properties.input_value_calc_prop = Some(crate::schema::ir::DfdlProp::expression(ivc.clone(), ast));
+                    }
+
+                    if st.is_numeric() && is_pure_constant_ast(ast) {
+                        let root_path = crate::types::InfosetPath::root();
+                        let mut ctx = crate::expr::ExprContext::new(None, &root_path, &[]);
+                        match crate::expr::eval_expr(ast, &mut ctx) {
+                            Ok(raw_val) => {
+                                if let Err(err) = crate::kernel::parser::element::coerce_and_validate_ivc_value(
+                                    &raw_val,
+                                    &st,
+                                    &properties,
+                                ) {
+                                    if err.message.as_str().contains("out of range") {
+                                        let msg = alloc::format!(
+                                            "Schema Definition Error: Cannot convert on element '{}': {}",
+                                            name.local_name, err.message
+                                        );
+                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                let m = err.message.as_str();
+                                if m.contains("Cannot convert") || m.contains("out of range") || m.contains("integer division by zero") {
+                                    let msg = alloc::format!(
+                                        "Schema Definition Error: on element '{}': {}",
+                                        name.local_name, m
+                                    );
+                                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        if let Some(crate::schema::ir::DfdlProp::Constant(ref c)) = properties.output_value_calc_prop {
-            let inner = strip_expr_braces(c);
-            if let Ok(ast) = crate::expr::parse_expr(inner) {
-                properties.output_value_calc_prop = Some(crate::schema::ir::DfdlProp::expression(c.clone(), ast));
-            }
-        } else if properties.output_value_calc_prop.is_none() {
-            if let Some(ref ovc) = properties.output_value_calc {
-                if !ovc.is_empty() {
-                    let inner = strip_expr_braces(ovc);
-                    let ast = crate::expr::parse_expr(inner).map_err(|e| {
-                        if e.kind == crate::error::DFDLErrorKind::SchemaDefinition {
-                            e
-                        } else {
-                            crate::error::DFDLError::new(
-                                crate::error::DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", inner, e),
-                            )
-                        }
-                    })?;
-                    properties.output_value_calc_prop = Some(crate::schema::ir::DfdlProp::expression(ovc.clone(), ast));
+        for (_, ast_opt, raw) in &mut properties.set_variables_compiled {
+            if ast_opt.is_none() {
+                let inner = strip_expr_braces(raw);
+                if raw.trim().starts_with('{') && raw.trim().ends_with('}') && !raw.trim().starts_with("{{") {
+                    *ast_opt = crate::expr::parse_expr(inner).ok();
                 }
             }
         }
-        if properties.set_variables_compiled.is_empty() && !properties.set_variables.is_empty() {
-            properties.set_variables_compiled = properties
-                .set_variables
-                .iter()
-                .map(|(q, val_expr)| {
-                    let trimmed = val_expr.trim();
-                    let ast = if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-                        let expr_body = trimmed
-                            .get(1..trimmed.len().saturating_sub(1))
-                            .unwrap_or("")
-                            .trim();
-                        crate::expr::parse_expr(expr_body).ok()
-                    } else {
-                        None
-                    };
-                    (q.clone(), ast, val_expr.clone())
-                })
-                .collect();
+        for (_, ast_opt, raw_opt) in &mut properties.new_variable_instances_compiled {
+            if ast_opt.is_none() {
+                if let Some(ref raw) = raw_opt {
+                    let trimmed = raw.trim();
+                    if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
+                        *ast_opt = crate::expr::parse_expr(strip_expr_braces(trimmed)).ok();
+                    }
+                }
+            }
         }
-        if properties.new_variable_instances_compiled.is_empty() && !properties.new_variable_instances.is_empty() {
-            properties.new_variable_instances_compiled = properties
-                .new_variable_instances
-                .iter()
-                .map(|(q, opt_expr)| {
-                    let ast = opt_expr.as_ref().and_then(|val_expr| {
-                        let trimmed = val_expr.trim();
-                        if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-                            let expr_body = trimmed
-                                .get(1..trimmed.len().saturating_sub(1))
-                                .unwrap_or("")
-                                .trim();
-                            crate::expr::parse_expr(expr_body).ok()
-                        } else {
-                            None
+        if let Some(ref mut ext) = properties.ext {
+            if ext.length_pattern_regex.is_none() {
+                if let Some(ref lp) = ext.length_pattern {
+                    if !lp.is_empty() {
+                        if let Ok(re) = crate::pattern::DfdlRegex::new(lp) {
+                            ext.length_pattern_regex = Some(Arc::new(re));
                         }
-                    });
-                    (q.clone(), ast, opt_expr.clone())
-                })
-                .collect();
-        }
-        if properties.length_pattern_regex.is_none() {
-            if let Some(ref lp) = properties.length_pattern {
-                if !lp.is_empty() {
-                    if let Ok(re) = crate::pattern::DfdlRegex::new(lp) {
-                        properties.length_pattern_regex = Some(Arc::new(re));
                     }
                 }
             }
@@ -384,14 +318,14 @@ impl SchemaBuilder {
                     crate::schema::ir::TestKind::Pattern => {
                         if properties.discriminator_regex.is_none() {
                             if let Ok(re) = crate::pattern::DfdlRegex::new(disc.trim()) {
-                                properties.discriminator_regex = Some(re);
+                                properties.discriminator_regex = Some(alloc::boxed::Box::new(re));
                             }
                         }
                     }
                     crate::schema::ir::TestKind::Expression => {
                         if properties.discriminator_ast.is_none() {
                             if let Ok(ast) = crate::expr::parse_expr(strip_expr_braces(disc)) {
-                                properties.discriminator_ast = Some(ast);
+                                properties.discriminator_ast = Some(alloc::boxed::Box::new(ast));
                             }
                         }
                     }
@@ -402,7 +336,7 @@ impl SchemaBuilder {
             if let Some(ref key_expr) = properties.choice_dispatch_key {
                 if !key_expr.trim().is_empty() {
                     if let Ok(ast) = crate::expr::parse_expr(strip_expr_braces(key_expr)) {
-                        properties.choice_dispatch_key_ast = Some(ast);
+                        properties.choice_dispatch_key_ast = Some(alloc::boxed::Box::new(ast));
                     }
                 }
             }
@@ -465,6 +399,8 @@ impl SchemaBuilder {
             max_skip_length_in_bytes: self.max_skip_length_in_bytes,
             disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
+            warnings: self.warnings,
+            source_name: None,
         };
         schema.precompute_term_representations();
 
@@ -845,9 +781,9 @@ mod tests {
         // Verify builder precompilation populates all remaining regex/AST/DfdlProp fields
         let mut b_pre = SchemaBuilder::new();
         let p_pre = ResolvedProperties {
-            separator: Some(",".into()),
-            length_expr: Some("{ 4 }".into()),
-            occurs_count_expr: Some("{ 2 }".into()),
+            separator_prop: Some(",".into()),
+            length_prop: Some(crate::schema::ir::DfdlProp::constant(4)),
+            occurs_count_prop: Some(crate::schema::ir::DfdlProp::constant(2)),
             input_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("{ 1 + 2 }".into())),
             output_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("{ ../a }".into())),
             discriminator: Some("{ fn:true() }".into()),

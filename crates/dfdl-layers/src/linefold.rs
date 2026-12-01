@@ -48,6 +48,80 @@ pub fn unfold_imf(input: &[u8]) -> (Vec<u8>, Vec<usize>) {
     (unfolded, orig_offsets)
 }
 
+/// Maximum octets per line before RFC 2822 / 5322 IMF line folding inserts `\r\n `.
+pub const MAX_IMF_LINE_OCTETS: usize = 78;
+
+/// Folds lines longer than 78 octets according to RFC 2822 / RFC 5322 section 2.2.3.
+#[must_use]
+pub fn fold_imf_lines(input: &[u8]) -> Vec<u8> {
+    let extra = (input.len() / MAX_IMF_LINE_OCTETS).saturating_mul(3);
+    let mut out = Vec::with_capacity(input.len().saturating_add(extra));
+    let mut i = 0usize;
+    while i < input.len() {
+        // Find end of logical line (stopping before \r\n or \n or \r)
+        let mut line_end = i;
+        while line_end < input.len() {
+            let b = input.get(line_end).copied().unwrap_or(0);
+            if b == b'\r' || b == b'\n' {
+                break;
+            }
+            line_end = line_end.saturating_add(1);
+        }
+
+        let mut seg_start = i;
+        while seg_start < line_end {
+            let rem = line_end.saturating_sub(seg_start);
+            if rem <= MAX_IMF_LINE_OCTETS {
+                if let Some(slice) = input.get(seg_start..line_end) {
+                    out.extend_from_slice(slice);
+                }
+                break;
+            }
+
+            let window_end = seg_start.saturating_add(MAX_IMF_LINE_OCTETS);
+            let mut split_at: Option<usize> = None;
+            let mut scan = window_end;
+            while scan > seg_start.saturating_add(1) {
+                scan = scan.saturating_sub(1);
+                if matches!(input.get(scan).copied(), Some(b' ' | b'\t')) {
+                    split_at = Some(scan);
+                    break;
+                }
+            }
+
+            if let Some(sp) = split_at {
+                // Emit up to `sp`, then CRLF before the existing whitespace byte so unfolding strips CRLF only
+                if let Some(head) = input.get(seg_start..sp) {
+                    out.extend_from_slice(head);
+                }
+                out.extend_from_slice(b"\r\n");
+                seg_start = sp;
+            } else {
+                // No whitespace break opportunity within 78 octets: hard-fold with CRLF SP
+                if let Some(head) = input.get(seg_start..window_end) {
+                    out.extend_from_slice(head);
+                }
+                out.extend_from_slice(b"\r\n ");
+                seg_start = window_end;
+            }
+        }
+
+        // Preserve original line terminator sequence
+        if let Some(&b) = input.get(line_end) {
+            if b == b'\r' && input.get(line_end.saturating_add(1)).copied() == Some(b'\n') {
+                out.extend_from_slice(b"\r\n");
+                i = line_end.saturating_add(2);
+            } else {
+                out.push(b);
+                i = line_end.saturating_add(1);
+            }
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 /// Layer implementation for IMF line folding.
 #[derive(Default)]
 pub struct LineFoldedImfLayer;
@@ -60,7 +134,6 @@ impl Layer for LineFoldedImfLayer {
     fn matches_name(&self, name: &str) -> bool {
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("linefolded_imf")
-            || clean.eq_ignore_ascii_case("lineFolded_IMF")
     }
 
     fn parse_wrap(
@@ -78,10 +151,10 @@ impl Layer for LineFoldedImfLayer {
 
     fn unparse_transform(
         &self,
-        _buffer: &mut Vec<u8>,
+        buffer: &mut Vec<u8>,
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        // Output passes through
+        *buffer = fold_imf_lines(buffer);
         Ok(())
     }
 }

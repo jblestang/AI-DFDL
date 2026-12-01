@@ -22,11 +22,8 @@ pub(super) struct NumberTextProps {
     pub text_number_justification: TextJustification,
     pub text_number_pad_character: Option<String>,
     pub text_standard_base: u32,
-    pub text_standard_decimal_separator: String,
     pub text_standard_decimal_separator_prop: DfdlProp<String>,
-    pub text_standard_grouping_separator: String,
     pub text_standard_grouping_separator_prop: DfdlProp<String>,
-    pub text_standard_exponent_rep: Option<String>,
     pub text_standard_exponent_rep_prop: Option<DfdlProp<String>>,
     pub text_standard_nan_rep: Option<String>,
     pub text_standard_infinity_rep: Option<String>,
@@ -118,7 +115,7 @@ pub(super) fn resolve_number_text(
         Some(_) => {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
-                "Schema Definition Error: Length of string must be exactly 1 character for textStandardDecimalSeparator",
+                "Schema Definition Error: Length of string must be exactly 1 character (cannot be empty) for textStandardDecimalSeparator",
             ));
         }
         None => {
@@ -127,12 +124,55 @@ pub(super) fn resolve_number_text(
         }
     };
 
+    let text_number_rep_str = store.resolve_property(parent, "textNumberRep", "standard");
     if let Some(ref pat) = text_number_pattern {
         if pat.starts_with(';') {
+            if text_number_rep_str == "zoned" && pat.contains('V') {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Invalid textNumberPattern: A positive part is required in the pattern; zoned textNumberPattern must contain only digits 0-9",
+                ));
+            }
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: Invalid textNumberPattern: A positive part is required in the pattern",
             ));
+        }
+        {
+            for sub in pat.split(';') {
+                let mut in_quote = false;
+                let mut chars = sub.chars().peekable();
+                let mut pad_count = 0usize;
+                while let Some(ch) = chars.next() {
+                    if in_quote {
+                        if ch == '\'' {
+                            if chars.peek() == Some(&'\'') {
+                                let _ = chars.next();
+                            } else {
+                                in_quote = false;
+                            }
+                        }
+                    } else if ch == '\'' {
+                        in_quote = true;
+                    } else if ch == '*' {
+                        pad_count = pad_count.saturating_add(1);
+                        if pad_count > 1 {
+                            let msg = alloc::format!(
+                                "Schema Definition Error: Invalid textNumberPattern '{}': multiple pad specifiers '*' are not allowed",
+                                pat
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        }
+                        let _ = chars.next();
+                    } else if ch == '_' {
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Invalid textNumberPattern '{}': unquoted special character '{}' is not allowed",
+                            pat, ch
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    }
+                }
+            }
         }
         if (pat.contains('E') || pat.contains('e')) && pat.contains(',') {
             let msg = alloc::format!(
@@ -170,7 +210,6 @@ pub(super) fn resolve_number_text(
         }
     }
 
-    let text_number_rep_str = store.resolve_property(parent, "textNumberRep", "standard");
     if text_number_rep_str == "zoned" {
         if let Some(ref pat) = text_number_pattern {
             if pat.contains('@')
@@ -217,7 +256,7 @@ pub(super) fn resolve_number_text(
         Some(_) => {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
-                "Schema Definition Error: Length of string must be exactly 1 character for textStandardGroupingSeparator",
+                "Schema Definition Error: Length of string must be exactly 1 character (cannot be empty) for textStandardGroupingSeparator",
             ));
         }
         None => String::from(","),
@@ -298,11 +337,12 @@ pub(super) fn resolve_number_text(
     let text_standard_exponent_rep_prop = store
         .get_property("textStandardExponentRep")
         .or_else(|| parent.and_then(|p| p.get_property("textStandardExponentRep")))
-        .and_then(|s| {
+        .map(|s| {
             if s.is_empty() {
-                None
+                DfdlProp::constant(String::new())
             } else {
-                DfdlProp::parse_with(s, |raw| Ok(decode_dfdl_character_entities(raw))).ok()
+                DfdlProp::parse_with(s, |raw| Ok(decode_dfdl_character_entities(raw)))
+                    .unwrap_or_else(|_| DfdlProp::constant(decode_dfdl_character_entities(s)))
             }
         });
 
@@ -335,14 +375,8 @@ pub(super) fn resolve_number_text(
             .or_else(|| parent.and_then(|p| p.get_property("textNumberPadCharacter")))
             .map(decode_dfdl_character_entities),
         text_standard_base,
-        text_standard_decimal_separator,
         text_standard_decimal_separator_prop,
-        text_standard_grouping_separator,
         text_standard_grouping_separator_prop,
-        text_standard_exponent_rep: store
-            .get_property("textStandardExponentRep")
-            .or_else(|| parent.and_then(|p| p.get_property("textStandardExponentRep")))
-            .map(decode_dfdl_character_entities),
         text_standard_exponent_rep_prop,
         text_standard_nan_rep: store
             .get_property("textStandardNaNRep")

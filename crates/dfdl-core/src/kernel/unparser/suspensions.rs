@@ -26,6 +26,7 @@ pub(crate) struct SuspendedOvc {
     pub(crate) occurs_index: usize,
     pub(crate) bit_order: BitOrder,
     pub(crate) byte_order: ByteOrder,
+    pub(crate) start_bit_pos: usize,
     pub(crate) child_elem: Option<InfosetElement>,
 }
 
@@ -194,7 +195,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
 
     /// Pops `dfdl:newVariableInstance` statements attached to `term` (§7.7).
     pub(crate) fn pop_new_variable_instances(&mut self, term: &CompiledTerm) {
-        for (var_name, _) in term.properties.new_variable_instances.iter().rev() {
+        for (var_name, _, _) in term.properties.new_variable_instances_compiled.iter().rev() {
             let local = var_name
                 .local_name
                 .split(':')
@@ -214,15 +215,32 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
     }
 
 
+    pub(crate) fn eval_runtime_dfdl_prop<'p>(
+        &mut self,
+        prop: &'p crate::schema::ir::DfdlProp<String>,
+    ) -> alloc::borrow::Cow<'p, str> {
+        match prop {
+            crate::schema::ir::DfdlProp::Constant(c) => alloc::borrow::Cow::Borrowed(c.as_str()),
+            crate::schema::ir::DfdlProp::Expression(expr) => {
+                let mut ctx = self.make_expr_context();
+                if let Ok(val) = crate::expr::eval_expr(&expr.ast, &mut ctx) {
+                    alloc::borrow::Cow::Owned(alloc::format!("{}", val))
+                } else {
+                    alloc::borrow::Cow::Borrowed(expr.raw.as_str())
+                }
+            }
+        }
+    }
+
     pub(crate) fn eval_runtime_prop_str<'p>(&mut self, raw: &'p str) -> alloc::borrow::Cow<'p, str> {
         let trimmed = raw.trim();
         if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
             if let Ok(prop) = crate::schema::ir::DfdlProp::parse_str(raw) {
                 match prop {
                     crate::schema::ir::DfdlProp::Constant(_) => alloc::borrow::Cow::Borrowed(raw),
-                    crate::schema::ir::DfdlProp::Expression { ref ast, .. } => {
+                    crate::schema::ir::DfdlProp::Expression(ref expr) => {
                         let mut ctx = self.make_expr_context();
-                        if let Ok(val) = crate::expr::eval_expr(ast, &mut ctx) {
+                        if let Ok(val) = crate::expr::eval_expr(&expr.ast, &mut ctx) {
                             alloc::borrow::Cow::Owned(alloc::format!("{}", val))
                         } else {
                             alloc::borrow::Cow::Borrowed(raw)

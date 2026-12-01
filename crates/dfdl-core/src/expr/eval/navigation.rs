@@ -21,6 +21,38 @@ pub(crate) fn calc_elem_value_length(
     ctx: Option<&ExprContext>,
 ) -> usize {
     match &elem.state {
+        ElementState::Nil => {
+            if let Some(sch) = schema {
+                if let Some(term) = sch.find_term_by_path(current_path).or_else(|| {
+                    sch.find_term_by_name(&elem.name.local_name)
+                        .and_then(|id| sch.get_term(id))
+                }) {
+                    if term.properties.nil_kind == crate::schema::ir::NilKind::LiteralValue {
+                        if let Some(nil_raw) = term.properties.nil_value_str() {
+                            if let Some(first_nil) = nil_raw.split_whitespace().next() {
+                                let decoded =
+                                    crate::expr::properties::decode_dfdl_character_entities(
+                                        first_nil,
+                                    );
+                                let enc = term.properties.encoding.as_str();
+                                if enc.eq_ignore_ascii_case("UTF-8")
+                                    || enc.eq_ignore_ascii_case("US-ASCII")
+                                {
+                                    return decoded.len();
+                                }
+                                return crate::encoding::encode_text_string(&decoded, enc).len();
+                            }
+                        }
+                    } else if term.properties.nil_kind == crate::schema::ir::NilKind::LiteralCharacter
+                    {
+                        if let Some(&len) = term.properties.length_prop.as_ref().and_then(|p| p.as_constant()) {
+                            return len;
+                        }
+                    }
+                }
+            }
+            0
+        }
         ElementState::Value(v) => {
             if let Some(sch) = schema {
                 if let Some(term) = sch.find_term_by_path(current_path).or_else(|| {
@@ -51,7 +83,11 @@ pub(crate) fn calc_elem_value_length(
                             }
                             if *st == crate::infoset::DfdlSimpleType::String {
                                 let s = alloc::format!("{}", v);
-                                if let Some(ref scheme) = term.properties.escape_scheme {
+                                let enc = term.properties.encoding.as_str();
+                                let text = if elem.location.is_some() {
+                                    // Parsed elements already store the unescaped, trimmed logical value.
+                                    s
+                                } else if let Some(ref scheme) = term.properties.escape_scheme {
                                     let eval_ec =
                                         scheme.escape_character.as_deref().and_then(|raw| {
                                             eval_prop_str_with_ctx(raw, ctx, current_path)
@@ -69,27 +105,52 @@ pub(crate) fn calc_elem_value_length(
                                             eval_prop_str_with_ctx(raw, ctx, current_path)
                                         });
                                     let mut delims = Vec::new();
-                                    if let Some(ref t) = term.properties.terminator {
-                                        delims.push(t.as_str());
+                                    if let Some(t) = term.properties.terminator_str() {
+                                        delims.push(t);
                                     }
-                                    if let Some(ref s) = term.properties.separator {
-                                        delims.push(s.as_str());
+                                    if let Some(sep) = term.properties.separator_str() {
+                                        delims.push(sep);
                                     }
-                                    if let Some(ref i) = term.properties.initiator {
-                                        delims.push(i.as_str());
+                                    if let Some(i) = term.properties.initiator_str() {
+                                        delims.push(i);
                                     }
-                                    return scheme
-                                        .escape_text(
-                                            &s,
-                                            eval_ec.as_deref(),
-                                            eval_eec.as_deref(),
-                                            eval_bs.as_deref(),
-                                            eval_be.as_deref(),
-                                            &delims,
-                                        )
-                                        .len();
+                                    if let Some(parent_path) = current_path.parent_path() {
+                                        if let Some(parent_term) = sch.find_term_by_path(&parent_path) {
+                                            if let crate::schema::ir::TermKind::Element(ref pe) =
+                                                parent_term.kind
+                                            {
+                                                if let crate::schema::ir::CompiledType::Complex(
+                                                    seq_id,
+                                                ) = pe.type_ir
+                                                {
+                                                    if let Some(seq_term) = sch.get_term(seq_id) {
+                                                        if let Some(sep) =
+                                                            seq_term.properties.separator_str()
+                                                        {
+                                                            delims.push(sep);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    scheme.escape_text(
+                                        &s,
+                                        eval_ec.as_deref(),
+                                        eval_eec.as_deref(),
+                                        eval_bs.as_deref(),
+                                        eval_be.as_deref(),
+                                        &delims,
+                                    )
+                                } else {
+                                    s
+                                };
+                                if enc.eq_ignore_ascii_case("UTF-8")
+                                    || enc.eq_ignore_ascii_case("US-ASCII")
+                                {
+                                    return text.len();
                                 }
-                                return s.len();
+                                return crate::encoding::encode_text_string(&text, enc).len();
                             }
                             if *st == crate::infoset::DfdlSimpleType::HexBinary {
                                 return match v {
@@ -120,7 +181,7 @@ pub(crate) fn calc_elem_value_length(
                         if is_numeric {
                             let zero_rep_opt = if crate::kernel::parser::numbers::is_numeric_zero(v)
                             {
-                                term.properties.text_standard_zero_rep.as_deref().and_then(|raw_zero| {
+                                term.properties.text_standard_zero_rep().and_then(|raw_zero| {
                                     let eval_rep = eval_prop_str_with_ctx(raw_zero, ctx, current_path)
                                         .unwrap_or_else(|| raw_zero.to_string());
                                     eval_rep.split_whitespace().next().and_then(|first| {
@@ -138,32 +199,35 @@ pub(crate) fn calc_elem_value_length(
                                 return z.len();
                             }
                             let dec = eval_prop_str_with_ctx(
-                                &term.properties.text_standard_decimal_separator,
+                                term.properties.text_standard_decimal_separator_str(),
                                 ctx,
                                 current_path,
                             )
                             .unwrap_or_else(|| {
-                                term.properties.text_standard_decimal_separator.clone()
+                                term.properties
+                                    .text_standard_decimal_separator_str()
+                                    .to_string()
                             });
                             let grp = eval_prop_str_with_ctx(
-                                &term.properties.text_standard_grouping_separator,
+                                term.properties.text_standard_grouping_separator_str(),
                                 ctx,
                                 current_path,
                             )
                             .unwrap_or_else(|| {
-                                term.properties.text_standard_grouping_separator.clone()
-                            });
-                            let exp =
                                 term.properties
-                                    .text_standard_exponent_rep
-                                    .as_deref()
-                                    .map(|s| {
-                                        eval_prop_str_with_ctx(s, ctx, current_path)
-                                            .unwrap_or_else(|| s.to_string())
-                                    });
+                                    .text_standard_grouping_separator_str()
+                                    .to_string()
+                            });
+                            let exp = term
+                                .properties
+                                .text_standard_exponent_rep_str()
+                                .map(|s| {
+                                    eval_prop_str_with_ctx(s, ctx, current_path)
+                                        .unwrap_or_else(|| s.to_string())
+                                });
                             let s = crate::kernel::parser::numbers::format_text_number(
                                 v,
-                                term.properties.text_number_pattern.as_deref(),
+                                term.properties.text_number_pattern(),
                                 &dec,
                                 &grp,
                                 exp.as_deref(),
@@ -180,17 +244,15 @@ pub(crate) fn calc_elem_value_length(
                             DfdlValue::Date(_) | DfdlValue::Time(_) | DfdlValue::DateTime(_)
                         );
                         if is_calendar {
-                            if let Some(ref pat) = term.properties.calendar_pattern {
+                            if let Some(pat) = term.properties.calendar_pattern_str() {
                                 let s_val = alloc::format!("{}", v);
                                 let eval_lang = term
                                     .properties
-                                    .calendar_language
-                                    .as_deref()
+                                    .calendar_language_str()
                                     .and_then(|raw| eval_prop_str_with_ctx(raw, ctx, current_path));
                                 let eval_tz = term
                                     .properties
-                                    .calendar_time_zone
-                                    .as_deref()
+                                    .calendar_time_zone_str()
                                     .and_then(|raw| eval_prop_str_with_ctx(raw, ctx, current_path));
                                 if let Ok(formatted) =
                                     crate::kernel::parser::calendar::format_calendar_with_pattern(
@@ -243,10 +305,10 @@ pub(crate) fn calc_elem_value_length(
                                         .unwrap_or(2);
                                     total = total.saturating_add(prefix_bytes);
                                 }
-                                if let Some(ref term_str) = term.properties.terminator {
+                                if let Some(term_str) = term.properties.terminator_str() {
                                     total = total.saturating_add(term_str.len());
                                 }
-                                if let Some(ref init_str) = term.properties.initiator {
+                                if let Some(init_str) = term.properties.initiator_str() {
                                     total = total.saturating_add(init_str.len());
                                 }
                             }
@@ -282,33 +344,29 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
         return None;
     }
     if let Some(ovc_map) = ctx.ovc_values {
-        let norm_str = alloc::format!("{}", norm);
-        let stripped_norm = strip_path_namespaces(norm);
-        if let Some(val) = ovc_map
-            .get(&norm_str)
-            .or_else(|| ovc_map.get(&stripped_norm))
-        {
-            return Some(val.clone());
+        if !ovc_map.is_empty() {
+            let norm_str = alloc::format!("{}", norm);
+            if let Some(val) = ovc_map.get(&norm_str).or_else(|| {
+                let stripped_norm = strip_path_namespaces(norm);
+                ovc_map.get(&stripped_norm)
+            }) {
+                return Some(val.clone());
+            }
         }
     }
     let schema = ctx.schema?;
     let clean_seg = norm.last_step()?.local_name();
     let term = schema.get_term(schema.find_term_by_name(clean_seg)?)?;
-    let ast_cow = if let Some(ref ovc_prop) = term.properties.output_value_calc_prop {
-        match ovc_prop {
-            crate::schema::ir::DfdlProp::Constant(c) => {
-                Some(alloc::borrow::Cow::Owned(crate::expr::ast::ExprAst::Literal(
-                    crate::infoset::value::DfdlValue::String(c.clone()),
-                )))
-            }
-            crate::schema::ir::DfdlProp::Expression { ast, .. } => {
-                Some(alloc::borrow::Cow::Borrowed(ast.as_ref()))
-            }
+    let ast_cow = match term.properties.output_value_calc_prop.as_ref() {
+        Some(crate::schema::ir::DfdlProp::Constant(c)) => {
+            Some(alloc::borrow::Cow::Owned(crate::expr::ast::ExprAst::Literal(
+                crate::infoset::value::DfdlValue::String(c.clone()),
+            )))
         }
-    } else if let Some(ref ovc_expr) = term.properties.output_value_calc {
-        crate::expr::parse_expr(ovc_expr).ok().map(alloc::borrow::Cow::Owned)
-    } else {
-        None
+        Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
+            Some(alloc::borrow::Cow::Borrowed(&expr.ast))
+        }
+        None => None,
     };
     let ast = ast_cow?;
     let namespaces = if !term.properties.in_scope_namespaces.is_empty() {
@@ -429,6 +487,12 @@ pub(crate) fn normalize_infoset_path(
             let clean_head = step.local_name();
             let pred_opt = step.predicate_expr.as_deref();
             if let Some(pred_str) = pred_opt {
+                if pred_str.contains('@') || pred_str.contains("attribute::") {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: The 'attribute' axis is an unsupported axis",
+                    ));
+                }
                 if clean_head == "." || clean_head == ".." {
                     let msg = alloc::format!(
                         "Schema Definition Error: Indexing is only allowed on arrays. Invalid index expression '{}'",
@@ -460,7 +524,7 @@ pub(crate) fn normalize_infoset_path(
                             if !is_array {
                                 let msg = alloc::format!(
                                     "Schema Definition Error: Indexing is only allowed on arrays. Invalid index expression '{}[{}]' for non-array element '{}'",
-                                    clean_head,
+                                    step.raw_target(),
                                     pred_str,
                                     clean_head
                                 );
@@ -492,28 +556,40 @@ pub(crate) fn normalize_infoset_path(
                     if !ctx.in_scope_namespaces.is_empty() {
                         sub_ctx = sub_ctx.with_namespaces(ctx.in_scope_namespaces);
                     }
-                    if let Ok(val) = eval_expr(&ast, &mut sub_ctx) {
+                    let evaluated_pred = if let Ok(val) = eval_expr(&ast, &mut sub_ctx) {
                         match val {
-                            DfdlValue::Int(i) if i > 0 => Some(i as usize),
-                            DfdlValue::Long(i) if i > 0 => Some(i as usize),
-                            DfdlValue::Short(i) if i > 0 => Some(i as usize),
-                            DfdlValue::Byte(i) if i > 0 => Some(i as usize),
-                            DfdlValue::UnsignedInt(u) if u > 0 => Some(u as usize),
-                            DfdlValue::UnsignedLong(u) if u > 0 => Some(u as usize),
-                            DfdlValue::UnsignedShort(u) if u > 0 => Some(u as usize),
-                            DfdlValue::UnsignedByte(u) if u > 0 => Some(u as usize),
-                            _ => None,
+                            DfdlValue::Int(i) if i > 0 => (Some(i as usize), None),
+                            DfdlValue::Int(i) => (None, Some(alloc::format!("{}", i))),
+                            DfdlValue::Long(i) if i > 0 => (Some(i as usize), None),
+                            DfdlValue::Long(i) => (None, Some(alloc::format!("{}", i))),
+                            DfdlValue::Short(i) if i > 0 => (Some(i as usize), None),
+                            DfdlValue::Short(i) => (None, Some(alloc::format!("{}", i))),
+                            DfdlValue::Byte(i) if i > 0 => (Some(i as usize), None),
+                            DfdlValue::Byte(i) => (None, Some(alloc::format!("{}", i))),
+                            DfdlValue::UnsignedInt(u) if u > 0 => (Some(u as usize), None),
+                            DfdlValue::UnsignedInt(0) => (None, Some(alloc::string::String::from("0"))),
+                            DfdlValue::UnsignedLong(u) if u > 0 => (Some(u as usize), None),
+                            DfdlValue::UnsignedLong(0) => (None, Some(alloc::string::String::from("0"))),
+                            DfdlValue::UnsignedShort(u) if u > 0 => (Some(u as usize), None),
+                            DfdlValue::UnsignedShort(0) => (None, Some(alloc::string::String::from("0"))),
+                            DfdlValue::UnsignedByte(u) if u > 0 => (Some(u as usize), None),
+                            DfdlValue::UnsignedByte(0) => (None, Some(alloc::string::String::from("0"))),
+                            _ => (None, None),
                         }
                     } else {
-                        None
-                    }
+                        (None, None)
+                    };
+                    evaluated_pred
                 } else {
-                    None
+                    (None, None)
                 };
                 let mut new_step = step.clone();
-                if let Some(idx) = evaluated_index {
+                if let Some(idx) = evaluated_index.0 {
                     new_step.index_predicate = Some(idx);
                     new_step.predicate_expr = None;
+                } else if let Some(neg_pred) = evaluated_index.1 {
+                    new_step.index_predicate = None;
+                    new_step.predicate_expr = Some(neg_pred);
                 }
                 let _ = norm.try_push_step(new_step);
             } else {
@@ -534,12 +610,11 @@ pub(crate) fn path_node_exists(path: &InfosetPath, ctx: &ExprContext) -> DFDLRes
         Err(e) if e.kind == DFDLErrorKind::SchemaDefinition => return Err(e),
         Err(_) => return Ok(false),
     };
-    let is_self_ref = norm == *ctx.current_path
-        || (norm.last_step().is_some() && norm.last_step() == ctx.current_path.last_step());
 
-    match ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref) {
-        Ok(Some(elem)) => Ok(!matches!(elem.state, ElementState::Absent)),
-        Ok(None) => Ok(false),
+    match ctx.find_elements_sequence(&norm) {
+        Ok(elems) => Ok(elems
+            .iter()
+            .any(|elem| !matches!(elem.state, ElementState::Absent))),
         Err(e) if e.kind == DFDLErrorKind::SchemaDefinition => Err(e),
         Err(_) => Ok(false),
     }
@@ -627,8 +702,8 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                 _ => alloc::format!("{{}}{}", elem_name),
             };
             let msg = format!(
-                "Runtime Schema Definition Error: Expression Evaluation Error in '{}': element '{}' does not exist in Infoset document (Path not found in Infoset document: '{}')",
-                ctx.current_path, qname, path
+                "Runtime Schema Definition Error: Expression Evaluation Error (expression evaluation error) in '{}': Child element '{}' does not exist in Infoset document (No element corresponding to step {} found; Path not found in Infoset document: '{}')",
+                ctx.current_path, qname, elem_name, path
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
@@ -649,7 +724,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
                         .and_then(|id| sch.get_term(id))
                     {
                         if target_term.properties.truncate_specified_length_string {
-                            if let Some(ref len_expr) = target_term.properties.length_expr {
+                            if let Some(len_expr) = target_term.properties.length_expr_str() {
                                 if len_expr.contains(clean_curr) {
                                     let msg = alloc::format!(
                                         "Expression Evaluation Error: Circular reference / circular dependency: element '{}' does not have a value because its length depends on '{}'",

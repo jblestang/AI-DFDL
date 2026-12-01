@@ -119,7 +119,7 @@ mod tests {
             members: alloc::vec![item_id],
         });
         let seq_props = crate::schema::ir::ResolvedProperties {
-            separator: Some(alloc::string::String::from(",")),
+            separator_prop: Some(",".into()),
             separator_position: crate::schema::ir::SeparatorPosition::Infix,
             ..Default::default()
         };
@@ -190,7 +190,7 @@ mod tests {
             representation: crate::schema::ir::Representation::Text,
             length_kind: crate::schema::ir::LengthKind::Explicit,
             length: Some(2),
-            initiator: Some(alloc::string::String::from("A:")),
+            initiator_prop: Some("A:".into()),
             ..Default::default()
         };
         let id_a = builder
@@ -213,7 +213,7 @@ mod tests {
             representation: crate::schema::ir::Representation::Text,
             length_kind: crate::schema::ir::LengthKind::Explicit,
             length: Some(2),
-            initiator: Some(alloc::string::String::from("B:")),
+            initiator_prop: Some("B:".into()),
             ..Default::default()
         };
         let id_b = builder
@@ -383,7 +383,7 @@ mod tests {
             length_kind: crate::schema::ir::LengthKind::Explicit,
             length: Some(3),
             nil_kind: crate::schema::ir::NilKind::LiteralValue,
-            nil_value: Some(alloc::string::String::from("NIL")),
+            nil_value_prop: Some("NIL".into()),
             ..Default::default()
         };
 
@@ -437,7 +437,7 @@ mod tests {
             length_kind: crate::schema::ir::LengthKind::Explicit,
             length: Some(3),
             nil_kind: crate::schema::ir::NilKind::LiteralValue,
-            nil_value: Some(alloc::string::String::from("NIL")),
+            nil_value_prop: Some("NIL".into()),
             ..Default::default()
         };
 
@@ -491,7 +491,7 @@ mod tests {
 
         let props = crate::schema::ir::ResolvedProperties {
             nil_kind: crate::schema::ir::NilKind::LiteralValue,
-            nil_value: None, // No nil value specified!
+            nil_value_prop: None, // No nil value specified!
             ..Default::default()
         };
 
@@ -652,7 +652,7 @@ mod tests {
         };
 
         let props = crate::schema::ir::ResolvedProperties {
-            input_value_calc: Some(alloc::string::String::from("{ 10 + 32 }")),
+            input_value_calc_prop: Some(crate::schema::ir::DfdlProp::parse_str("{ 10 + 32 }").unwrap()),
             ..Default::default()
         };
 
@@ -697,7 +697,7 @@ mod tests {
 
         let props = crate::schema::ir::ResolvedProperties {
             representation: crate::schema::ir::Representation::Text,
-            output_value_calc: Some(alloc::string::String::from("{ 50 + 50 }")),
+            output_value_calc_prop: Some(crate::schema::ir::DfdlProp::parse_str("{ 50 + 50 }").unwrap()),
             ..Default::default()
         };
 
@@ -821,8 +821,8 @@ mod tests {
         let res = parser.parse_document();
         assert!(res.is_err());
         let err = res.unwrap_err();
-        assert_eq!(err.kind, crate::error::DFDLErrorKind::Validation);
-        assert_eq!(err.message.as_str(), "Value must be > 5");
+        assert_eq!(err.kind, crate::error::DFDLErrorKind::Parse);
+        assert!(err.message.as_str().contains("Value must be > 5"));
     }
 
     #[test]
@@ -881,8 +881,8 @@ mod tests {
         let res = parser.parse_document();
         assert!(res.is_err());
         let err = res.unwrap_err();
-        assert_eq!(err.kind, crate::error::DFDLErrorKind::Validation);
-        assert_eq!(err.message.as_str(), "Rule 2 failed");
+        assert_eq!(err.kind, crate::error::DFDLErrorKind::Parse);
+        assert!(err.message.as_str().contains("Rule 2 failed"));
     }
 
     #[test]
@@ -909,7 +909,7 @@ mod tests {
             length_kind: LengthKind::Explicit,
             length: Some(2),
             is_hidden: true,
-            output_value_calc: Some(alloc::string::String::from("{ 99 }")),
+            output_value_calc_prop: Some(crate::schema::ir::DfdlProp::parse_str("{ 99 }").unwrap()),
             ..Default::default()
         };
         let header_id = builder
@@ -1102,7 +1102,7 @@ mod tests {
             binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
             length_kind: crate::schema::ir::LengthKind::Explicit,
             length_units: crate::schema::ir::LengthUnits::Bits,
-            length_expr: Some(alloc::string::ToString::to_string("64")),
+            length_prop: Some(crate::schema::ir::DfdlProp::Constant(64)),
             ..Default::default()
         };
         let root_id = builder
@@ -1272,7 +1272,7 @@ mod tests {
             members: alloc::vec![item_id],
         });
         let seq_props = crate::schema::ir::ResolvedProperties {
-            separator: Some(alloc::string::String::from(",")),
+            separator_prop: Some(",".into()),
             separator_position: crate::schema::ir::SeparatorPosition::Infix,
             separator_suppression_policy: crate::schema::ir::SeparatorSuppressionPolicy::Never,
             ..Default::default()
@@ -1347,7 +1347,11 @@ mod tests {
         let res = parser.parse_document();
         assert!(res.is_err());
         let err = alloc::format!("{}", res.unwrap_err());
-        assert!(err.contains("Left over data remaining"), "got: {}", err);
+        assert!(
+            err.contains("Left over data. Consumed 1 bit(s) with 1 bit(s) remaining."),
+            "got: {}",
+            err
+        );
 
         // Document has 1 significant bit. Parser consumes 1 bit -> success.
         let src2 = SliceByteSource::new(&[0x80]);

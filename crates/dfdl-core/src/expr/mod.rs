@@ -354,21 +354,23 @@ mod tests {
     fn test_pest_path_with_dots_in_qname() {
         // Valid XML NCNames can contain dots, e.g. STANAG 5516 / Link 16 Word_J2.0I.
         let expr_str = "{ ../ms:Word_J2.0I/ms:OriginatorEnvironment_275-001 eq 0 }";
-        let ast = parse_expr(expr_str).expect("parse expression with dot in QName local name");
-        match ast {
-            ExprAst::Binary { op, ref left, ref right } => {
-                assert_eq!(op, BinaryOp::Eq);
-                if let ExprAst::Path(ref p) = **left {
-                    assert_eq!(
-                        &p.segments()[..],
-                        &["..", "ms:Word_J2.0I", "ms:OriginatorEnvironment_275-001"]
-                    );
-                } else {
-                    panic!("Expected Path on left side of comparison, got {:?}", left);
+        let res = parse_expr(expr_str);
+        assert!(res.is_ok(), "parse expression with dot in QName local name: {:?}", res);
+        if let Ok(ast) = res {
+            match ast {
+                ExprAst::Binary { op, ref left, ref right } => {
+                    assert_eq!(op, BinaryOp::Eq);
+                    assert!(matches!(&**left, ExprAst::Path(_)), "Expected Path on left side of comparison, got {:?}", left);
+                    if let ExprAst::Path(ref p) = **left {
+                        assert_eq!(
+                            &p.segments()[..],
+                            &["..", "ms:Word_J2.0I", "ms:OriginatorEnvironment_275-001"]
+                        );
+                    }
+                    assert_eq!(**right, ExprAst::Literal(DfdlValue::Long(0)));
                 }
-                assert_eq!(**right, ExprAst::Literal(DfdlValue::Long(0)));
+                other => assert!(matches!(other, ExprAst::Binary { .. }), "Expected Binary AST node, got {:?}", other),
             }
-            _ => panic!("Expected Binary AST node"),
         }
     }
 
@@ -967,24 +969,40 @@ mod tests {
     #[test]
     fn test_parse_discriminator_chained_and_ast() {
         let expr = "{ ms:WordFormat_1550-001 eq 0 and ms:LabelJSeries_270-004 eq 12 and ms:SublabelJSeries_271-005 eq 7 }";
-        let ast = parse_expr(expr).expect("failed to parse discriminator");
+        let res = parse_expr(expr);
+        assert!(res.is_ok(), "failed to parse discriminator: {:?}", res);
         // Verify AST structure is:
         // Binary { op: And, left: Binary { op: And, left: Eq, right: Eq }, right: Eq }
-        match ast {
-            ExprAst::Binary { op: BinaryOp::And, left, right } => {
-                match *right {
-                    ExprAst::Binary { op: BinaryOp::Eq, .. } => {}
-                    other => panic!("Expected right to be Eq, got {:?}", other),
-                }
-                match *left {
-                    ExprAst::Binary { op: BinaryOp::And, left: ll, right: lr } => {
-                        assert!(matches!(*ll, ExprAst::Binary { op: BinaryOp::Eq, .. }));
-                        assert!(matches!(*lr, ExprAst::Binary { op: BinaryOp::Eq, .. }));
+        if let Ok(ast) = res {
+            assert!(
+                matches!(
+                    ast,
+                    ExprAst::Binary {
+                        op: BinaryOp::And,
+                        ..
                     }
-                    other => panic!("Expected left to be And, got {:?}", other),
+                ),
+                "Expected outer And, got {:?}",
+                ast
+            );
+            if let ExprAst::Binary { op: BinaryOp::And, left, right } = ast {
+                assert!(matches!(*right, ExprAst::Binary { op: BinaryOp::Eq, .. }), "Expected right to be Eq, got {:?}", right);
+                assert!(
+                    matches!(
+                        *left,
+                        ExprAst::Binary {
+                            op: BinaryOp::And,
+                            ..
+                        }
+                    ),
+                    "Expected left to be And, got {:?}",
+                    left
+                );
+                if let ExprAst::Binary { op: BinaryOp::And, left: ll, right: lr } = *left {
+                    assert!(matches!(*ll, ExprAst::Binary { op: BinaryOp::Eq, .. }));
+                    assert!(matches!(*lr, ExprAst::Binary { op: BinaryOp::Eq, .. }));
                 }
             }
-            other => panic!("Expected outer And, got {:?}", other),
         }
     }
 

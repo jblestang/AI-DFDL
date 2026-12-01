@@ -65,6 +65,27 @@ pub(crate) struct PointOfUncertainty {
     pub(crate) is_discriminated: bool,
 }
 
+/// Sparse per-element runtime property overrides evaluated from DFDL expressions,
+/// avoiding cloning an entire [`ResolvedProperties`] struct on every dynamic element.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DynamicPropOverrides {
+    pub(crate) byte_order: Option<crate::io::traits::ByteOrder>,
+    pub(crate) encoding: Option<crate::encoding::EncodingKind>,
+    pub(crate) text_boolean_true_rep: Option<String>,
+    pub(crate) text_boolean_false_rep: Option<String>,
+    pub(crate) text_standard_exponent_rep: Option<String>,
+}
+
+impl DynamicPropOverrides {
+    #[inline]
+    pub(crate) fn encoding_or<'r>(
+        &'r self,
+        props: &'r crate::schema::ir::ResolvedProperties,
+    ) -> &'r crate::encoding::EncodingKind {
+        self.encoding.as_ref().unwrap_or(&props.encoding)
+    }
+}
+
 /// DFDL Runtime Streaming Parser Engine.
 pub struct ParserEngine<'a, S: ByteSource> {
     pub(crate) schema: &'a CompiledSchema,
@@ -87,6 +108,10 @@ pub struct ParserEngine<'a, S: ByteSource> {
     pub(crate) cached_var_length: Option<(usize, usize)>,
     /// Reusable regex VM scratch buffers shared across assertions, discriminators, and `lengthKind="pattern"`.
     pub(crate) regex_scratch: crate::pattern::RegexScratch,
+    /// Sparse runtime overrides for dynamically computed properties on the active simple element.
+    pub(crate) dynamic_overrides: DynamicPropOverrides,
+    /// Runtime warnings emitted during parsing (e.g. VariableRead state warnings).
+    pub(crate) warnings: Vec<String>,
 }
 
 impl<'a, S: ByteSource> ParserEngine<'a, S> {
@@ -112,7 +137,81 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             validation_errors: Vec::new(),
             cached_var_length: None,
             regex_scratch: crate::pattern::RegexScratch::new(),
+            dynamic_overrides: DynamicPropOverrides::default(),
+            warnings: Vec::new(),
         }
+    }
+
+    /// Returns a slice of runtime warnings emitted during parsing.
+    #[inline]
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Effective byte order, applying any sparse per-element expression override.
+    #[inline]
+    pub(crate) fn eff_byte_order(&self, props: &crate::schema::ir::ResolvedProperties) -> crate::io::traits::ByteOrder {
+        self.dynamic_overrides.byte_order.unwrap_or(props.byte_order)
+    }
+
+    /// Borrowed effective character encoding, applying any sparse per-element expression override without cloning.
+    #[inline]
+    pub(crate) fn eff_encoding_ref<'r>(
+        &'r self,
+        props: &'r crate::schema::ir::ResolvedProperties,
+    ) -> &'r crate::encoding::EncodingKind {
+        self.dynamic_overrides.encoding_or(props)
+    }
+
+    /// Effective character encoding, applying any sparse per-element expression override.
+    #[inline]
+    pub(crate) fn eff_encoding(&self, props: &crate::schema::ir::ResolvedProperties) -> crate::encoding::EncodingKind {
+        self.eff_encoding_ref(props).clone()
+    }
+
+    /// Effective sub-byte character bit width for the active element.
+    #[inline]
+    pub(crate) fn eff_encoding_char_bits(&self, props: &crate::schema::ir::ResolvedProperties) -> Option<usize> {
+        match self.dynamic_overrides.encoding {
+            Some(ref enc) => enc.char_bits(),
+            None => props.encoding_char_bits,
+        }
+    }
+
+    /// Effective encoding unit width in bits for the active element.
+    #[inline]
+    pub(crate) fn eff_encoding_unit_bits(&self, props: &crate::schema::ir::ResolvedProperties) -> usize {
+        match self.dynamic_overrides.encoding {
+            Some(ref enc) => enc.unit_bits(),
+            None => props.encoding_unit_bits,
+        }
+    }
+
+    /// Effective `textBooleanTrueRep`, checking sparse dynamic overrides first.
+    #[inline]
+    pub(crate) fn eff_bool_true_rep<'p>(&'p self, props: &'p crate::schema::ir::ResolvedProperties) -> Option<&'p str> {
+        self.dynamic_overrides
+            .text_boolean_true_rep
+            .as_deref()
+            .or_else(|| props.text_boolean_true_rep_str())
+    }
+
+    /// Effective `textBooleanFalseRep`, checking sparse dynamic overrides first.
+    #[inline]
+    pub(crate) fn eff_bool_false_rep<'p>(&'p self, props: &'p crate::schema::ir::ResolvedProperties) -> Option<&'p str> {
+        self.dynamic_overrides
+            .text_boolean_false_rep
+            .as_deref()
+            .or_else(|| props.text_boolean_false_rep_str())
+    }
+
+    /// Effective `textStandardExponentRep`, checking sparse dynamic overrides first.
+    #[inline]
+    pub(crate) fn eff_exponent_rep<'p>(&'p self, props: &'p crate::schema::ir::ResolvedProperties) -> Option<&'p str> {
+        self.dynamic_overrides
+            .text_standard_exponent_rep
+            .as_deref()
+            .or_else(|| props.text_standard_exponent_rep_str())
     }
 
     /// Returns a reference to the active variable map, falling back to the compiled schema's default map.
@@ -173,6 +272,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         self.allow_expression_result_coercion = allow;
     }
 
+    /// Returns non-fatal validation errors collected during parsing (§21).
+    #[inline]
+    pub fn validation_errors(&self) -> &[DFDLError] {
+        &self.validation_errors
+    }
+
     /// Returns the current bit position of the input bitstream reader.
     #[inline]
     pub fn reader_position(&self) -> usize {
@@ -180,8 +285,11 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
     }
 
 
-    /// Parses the entire input stream according to the compiled schema into an [`InfosetDocument`].
-    pub fn parse_document(&mut self) -> DFDLResult<InfosetDocument> {
+    /// Parses the entire input stream into an [`InfosetDocument`], returning any collected
+    /// validation diagnostics separately instead of aborting on validation failure.
+    pub fn parse_document_with_diagnostics(
+        &mut self,
+    ) -> DFDLResult<(InfosetDocument, Vec<DFDLError>)> {
         let mut builder = InfosetBuilder::new();
         builder.push_event(InfosetEvent::StartDocument)?;
 
@@ -192,20 +300,96 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
 
         if !self.reader.is_eof() {
             let pos = self.reader.position().0;
-            let msg = alloc::format!(
-                "Parse Error: Left over data remaining after root element parse. Consumed {} bit(s).",
-                pos
-            );
+            let rem = self.reader.available_bits();
+            let root_enc = self
+                .schema
+                .get_term(root_id)
+                .map_or(&crate::encoding::EncodingKind::Utf8, |t| &t.properties.encoding);
+            let mut dump_preview = alloc::string::String::new();
+            if rem >= 8 && crate::encoding::encoding_char_bits(root_enc).is_none() {
+                let cp = self.reader.checkpoint();
+                if matches!(
+                    root_enc,
+                    crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
+                ) {
+                    let aligned_byte = (pos / 8) & !1;
+                    let mut aligned_cp = cp;
+                    aligned_cp.bit_position =
+                        crate::types::BitOffset(aligned_byte.saturating_mul(8));
+                    let _ = self.reader.rollback(aligned_cp);
+                }
+                let avail_bytes = (self.reader.available_bits() / 8).min(64);
+                let mut rem_bytes = Vec::with_capacity(avail_bytes);
+                for _ in 0..avail_bytes {
+                    if let Ok(v) = self.reader.read_bits(8) {
+                        rem_bytes.push(v as u8);
+                    } else {
+                        break;
+                    }
+                }
+                let _ = self.reader.rollback(cp);
+                if let Ok(decoded) =
+                    <crate::encoding::EncodingKind as crate::encoding::Encoding>::decode_text_bytes(
+                        root_enc,
+                        &rem_bytes,
+                    )
+                {
+                    for ch in decoded.chars() {
+                        let u = ch as u32;
+                        if u <= 0x1F {
+                            if let Some(pic) = char::from_u32(0x2400u32.saturating_add(u)) {
+                                dump_preview.push(pic);
+                            }
+                        } else if u == 0x7F {
+                            dump_preview.push('\u{2421}');
+                        } else {
+                            dump_preview.push(ch);
+                        }
+                    }
+                }
+            }
+            let msg = if dump_preview.is_empty() {
+                alloc::format!(
+                    "Parse Error: Left over data. Consumed {} bit(s) with {} bit(s) remaining.",
+                    pos,
+                    rem
+                )
+            } else {
+                alloc::format!(
+                    "Parse Error: Left over data. Consumed {} bit(s) with {} bit(s) remaining. Left over data ({}): '{}'",
+                    pos,
+                    rem,
+                    root_enc,
+                    dump_preview
+                )
+            };
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
         }
 
         let doc = builder.build()?;
+        if self.validation_mode == ValidationMode::Full && !self.validation_errors.is_empty() {
+            let end_byte = self.reader.position().0 / 8;
+            let suffix = alloc::format!("(at byte {})", end_byte);
+            for err in &mut self.validation_errors {
+                let s = err.message.as_str();
+                if let Some(pos) = s.rfind("(at byte ") {
+                    let prefix = s.get(..pos).unwrap_or(s);
+                    let updated = alloc::format!("{}{}", prefix, suffix);
+                    *err = DFDLError::new(DFDLErrorKind::Validation, &updated);
+                }
+            }
+        }
+        let val_errs = core::mem::take(&mut self.validation_errors);
+        Ok((doc, val_errs))
+    }
 
-        if self.validation_mode != ValidationMode::Off && !self.validation_errors.is_empty() {
-            let first_val_err = self.validation_errors.remove(0);
+    /// Parses the entire input stream according to the compiled schema into an [`InfosetDocument`].
+    pub fn parse_document(&mut self) -> DFDLResult<InfosetDocument> {
+        let (doc, mut val_errs) = self.parse_document_with_diagnostics()?;
+        if self.validation_mode != ValidationMode::Off && !val_errs.is_empty() {
+            let first_val_err = val_errs.remove(0);
             return Err(first_val_err);
         }
-
         Ok(doc)
     }
 
@@ -244,11 +428,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         if !text.is_empty() {
             let _ = crate::util::try_push(
                 &mut self.in_scope_delimiters,
-                crate::schema::ir::InScopeDelimiter {
-                    text,
-                    ignore_case,
-                    encoding,
-                },
+                crate::schema::ir::InScopeDelimiter::new(text, ignore_case, encoding),
             );
         }
     }
@@ -258,32 +438,31 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         if !text.is_empty() {
             let _ = crate::util::try_push(
                 &mut self.in_scope_terminators,
-                crate::schema::ir::InScopeDelimiter {
-                    text,
-                    ignore_case,
-                    encoding,
-                },
+                crate::schema::ir::InScopeDelimiter::new(text, ignore_case, encoding),
             );
         }
     }
 
     /// Peeks whether the given in-scope delimiter matches at the current bitstream position,
     /// respecting its defined case sensitivity and character encoding.
+    #[cfg(test)]
     pub(crate) fn peek_in_scope_delimiter(&mut self, delim: &crate::schema::ir::InScopeDelimiter) -> bool {
-        let saved_case = self.delim_ignore_case;
-        let need_swap = self.delim_encoding != delim.encoding;
-        let saved_enc = if need_swap {
-            Some(core::mem::replace(&mut self.delim_encoding, delim.encoding.clone()))
-        } else {
-            None
-        };
-        self.delim_ignore_case = delim.ignore_case;
-        let res = self.peek_literal_delimiter(&delim.text);
-        self.delim_ignore_case = saved_case;
-        if let Some(enc) = saved_enc {
-            self.delim_encoding = enc;
+        match delim.compiled {
+            Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
+                self.reader,
+                &delim.encoding,
+                delim.ignore_case,
+                compiled,
+            )
+            .is_some(),
+            None => Self::peek_literal_delimiter_bits_on(
+                self.reader,
+                &delim.encoding,
+                delim.ignore_case,
+                &delim.text,
+            )
+            .is_some(),
         }
-        res
     }
 
     /// Performs Mandatory Text Alignment (DFDL §12.1) to encoding boundary bits by skipping 0 to (align_bits - 1) bits.
@@ -312,7 +491,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             return Ok(());
         }
         self.cached_var_length = None;
-        for (var_name, ast_opt, raw_str) in &term.properties.set_variables_compiled {
+        for (idx, (var_name, ast_opt, raw_str)) in term.properties.set_variables_compiled.iter().enumerate() {
             let evaluated = if let Some(ref ast) = ast_opt {
                 let current_path = if ast.needs_infoset_doc() {
                     let mut path = builder.current_path();
@@ -327,23 +506,70 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 } else {
                     crate::types::InfosetPath::root()
                 };
+                let bit_pos = self.reader.position().0;
+                let (variable_map, schema, reader) = (
+                    self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map),
+                    self.schema,
+                    &mut *self.reader,
+                );
+                let reader_cell = core::cell::RefCell::new(reader);
+                let la_fn = |offset: usize, num_bits: usize| -> DFDLResult<u128> {
+                    reader_cell.borrow_mut().lookahead_bits(offset, num_bits)
+                };
                 let mut ctx = crate::expr::ExprContext::with_variable_map(
                     None,
                     &current_path,
                     &[],
-                    Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
+                    Some(variable_map),
                 )
                 .with_builder(builder)
                 .with_occurs_index(self.current_occurs_index)
-                .with_schema(self.schema)
+                .with_current_bit_pos(bit_pos)
+                .with_schema(schema)
                 .with_namespaces(&term.properties.in_scope_namespaces)
+                .with_lookahead(Some(&la_fn))
                 .with_enclosing_lengths(&self.enclosing_complex_elements);
-                crate::expr::eval_expr(ast, &mut ctx)?
+                crate::expr::eval_expr(ast, &mut ctx).map_err(|e| {
+                    let msg = alloc::format!("{}", e);
+                    if msg.contains("Cannot convert") {
+                        DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!("Schema Definition Error: {} (from string to long)", msg),
+                        )
+                    } else {
+                        let line_opt = term
+                            .properties
+                            .ext
+                            .as_ref()
+                            .and_then(|ext| ext.set_variable_lines.get(idx).copied().flatten());
+                        let src_opt = self.schema.source_name.as_deref();
+                        match (line_opt, src_opt) {
+                            (Some(line), Some(src)) => DFDLError::new(
+                                e.kind,
+                                &alloc::format!(
+                                    "{} in dfdl:setVariable (Location line {} in {})",
+                                    msg, line, src
+                                ),
+                            ),
+                            (Some(line), None) => DFDLError::new(
+                                e.kind,
+                                &alloc::format!("{} in dfdl:setVariable (Location line {})", msg, line),
+                            ),
+                            (None, Some(src)) => DFDLError::new(
+                                e.kind,
+                                &alloc::format!("{} in dfdl:setVariable (in {})", msg, src),
+                            ),
+                            (None, None) => e,
+                        }
+                    }
+                })?
             } else {
                 DfdlValue::String(raw_str.clone())
             };
             self.variable_map_mut()
                 .set_variable_validated(var_name, evaluated, true)?;
+            let drained = core::mem::take(&mut self.variable_map_mut().warnings);
+            self.warnings.extend(drained);
         }
         Ok(())
     }
@@ -357,7 +583,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         if term.properties.new_variable_instances_compiled.is_empty() {
             return Ok(());
         }
-        for (var_name, ast_opt, raw_str_opt) in &term.properties.new_variable_instances_compiled {
+        for (idx, (var_name, ast_opt, raw_str_opt)) in
+            term.properties.new_variable_instances_compiled.iter().enumerate()
+        {
             let local = var_name
                 .local_name
                 .split(':')
@@ -380,18 +608,59 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 } else {
                     crate::types::InfosetPath::root()
                 };
+                let bit_pos = self.reader.position().0;
+                let (variable_map, schema, reader) = (
+                    self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map),
+                    self.schema,
+                    &mut *self.reader,
+                );
+                let reader_cell = core::cell::RefCell::new(reader);
+                let la_fn = |offset: usize, num_bits: usize| -> DFDLResult<u128> {
+                    reader_cell.borrow_mut().lookahead_bits(offset, num_bits)
+                };
                 let mut ctx = crate::expr::ExprContext::with_variable_map(
                     None,
                     &current_path,
                     &[],
-                    Some(self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map)),
+                    Some(variable_map),
                 )
                 .with_builder(builder)
                 .with_occurs_index(self.current_occurs_index)
-                .with_schema(self.schema)
+                .with_current_bit_pos(bit_pos)
+                .with_schema(schema)
                 .with_namespaces(&term.properties.in_scope_namespaces)
+                .with_lookahead(Some(&la_fn))
                 .with_enclosing_lengths(&self.enclosing_complex_elements);
-                Some(crate::expr::eval_expr(ast, &mut ctx)?)
+                Some(crate::expr::eval_expr(ast, &mut ctx).map_err(|e| {
+                    let msg = alloc::format!("{}", e);
+                    let line_opt = term
+                        .properties
+                        .ext
+                        .as_ref()
+                        .and_then(|ext| ext.new_variable_instance_lines.get(idx).copied().flatten());
+                    let src_opt = self.schema.source_name.as_deref();
+                    match (line_opt, src_opt) {
+                        (Some(line), Some(src)) => DFDLError::new(
+                            e.kind,
+                            &alloc::format!(
+                                "{} in dfdl:newVariableInstance (Location line {} in {})",
+                                msg, line, src
+                            ),
+                        ),
+                        (Some(line), None) => DFDLError::new(
+                            e.kind,
+                            &alloc::format!(
+                                "{} in dfdl:newVariableInstance (Location line {})",
+                                msg, line
+                            ),
+                        ),
+                        (None, Some(src)) => DFDLError::new(
+                            e.kind,
+                            &alloc::format!("{} in dfdl:newVariableInstance (in {})", msg, src),
+                        ),
+                        (None, None) => e,
+                    }
+                })?)
             } else {
                 raw_str_opt
                     .as_ref()
@@ -408,7 +677,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         &mut self,
         term: &crate::schema::ir::CompiledTerm,
     ) {
-        for (var_name, _) in term.properties.new_variable_instances.iter().rev() {
+        for (var_name, _, _) in term.properties.new_variable_instances_compiled.iter().rev() {
             let local = var_name
                 .local_name
                 .split(':')
@@ -462,7 +731,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             )
         })?;
 
-        let has_nvi = !term.properties.new_variable_instances.is_empty();
+        let has_nvi = !term.properties.new_variable_instances_compiled.is_empty();
         if has_nvi {
             self.execute_new_variable_instances(term, builder)?;
         }
@@ -513,7 +782,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             if rem != 0 {
                 let bit_in_byte_1based = rem.saturating_add(1);
                 let msg = alloc::format!(
-                    "Schema Definition Error: Can only change bitOrder on a byte boundary. Bit position {} is not on a byte boundary",
+                    "Runtime Schema Definition Error: Can only change bitOrder on a byte boundary (dfdl:bitOrder). Bit position {} is not on a byte boundary",
                     bit_in_byte_1based
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -530,17 +799,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         None
                     } else {
                         Some(evaluated)
-                    }
-                } else if let Some(ref raw_init) = term.properties.initiator {
-                    if raw_init.is_empty() {
-                        None
-                    } else {
-                        let evaluated = self.evaluate_delimiter_str(raw_init, builder)?;
-                        if evaluated.is_empty() {
-                            None
-                        } else {
-                            Some(evaluated)
-                        }
                     }
                 } else {
                     None
@@ -559,21 +817,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         if evaluated.trim().is_empty() {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::SchemaDefinition,
-                                "Schema Definition Error: Property separator cannot be empty string",
-                            ));
-                        } else {
-                            Some(evaluated)
-                        }
-                    }
-                } else if let Some(ref raw_sep) = term.properties.separator {
-                    if raw_sep.is_empty() {
-                        None
-                    } else {
-                        let evaluated = self.evaluate_delimiter_str(raw_sep, builder)?;
-                        if evaluated.trim().is_empty() {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                "Schema Definition Error: Property separator cannot be empty string",
+                                "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
                             ));
                         } else {
                             Some(evaluated)
@@ -594,17 +838,6 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     } else {
                         Some(evaluated)
                     }
-                } else if let Some(ref raw_term) = term.properties.terminator {
-                    if raw_term.is_empty() {
-                        None
-                    } else {
-                        let evaluated = self.evaluate_delimiter_str(raw_term, builder)?;
-                        if evaluated.is_empty() {
-                            None
-                        } else {
-                            Some(evaluated)
-                        }
-                    }
                 } else {
                     None
                 };
@@ -614,7 +847,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 }
 
                 let sep_pos = term.properties.separator_position;
-                let seq_res = if let Some(ref layer_name) = term.properties.layer {
+                let seq_res = if let Some(layer_name) = term.properties.layer() {
                     if let Some(layer) = crate::kernel::layer::find_layer(layer_name) {
                         let source_rem = self.reader.remaining_bytes();
                         let mut rem_bytes = if let Some(limit) = self.reader.bit_limit() {
@@ -643,6 +876,72 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
 
                         let bit_limit = self.reader.bit_limit();
                         let current_position = self.reader.position().0;
+                        let wrap_layer_err = |err: DFDLError| -> DFDLError {
+                            if err
+                                .message
+                                .as_str()
+                                .contains("Data length is not a multiple of 2")
+                            {
+                                fn first_required_leaf_name<'b>(
+                                    schema: &'b CompiledSchema,
+                                    members: &[NodeId],
+                                    depth: usize,
+                                ) -> Option<&'b str> {
+                                    if depth > 8 {
+                                        return None;
+                                    }
+                                    for &mid in members {
+                                        let Some(t) = schema.get_term(mid) else { continue };
+                                        match &t.kind {
+                                            TermKind::Element(el) => {
+                                                if let crate::schema::ir::CompiledType::Complex(cid) =
+                                                    el.type_ir
+                                                {
+                                                    if let Some(ct) = schema.get_term(cid) {
+                                                        if let TermKind::Sequence(cseq) = &ct.kind {
+                                                            if let Some(found) = first_required_leaf_name(
+                                                                schema,
+                                                                &cseq.members,
+                                                                depth.saturating_add(1),
+                                                            ) {
+                                                                return Some(found);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if el.min_occurs > 0 {
+                                                    return Some(el.name.local_name.as_str());
+                                                }
+                                            }
+                                            TermKind::Sequence(s) => {
+                                                if let Some(found) = first_required_leaf_name(
+                                                    schema,
+                                                    &s.members,
+                                                    depth.saturating_add(1),
+                                                ) {
+                                                    return Some(found);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    None
+                                }
+                                if let Some(elem_name) =
+                                    first_required_leaf_name(self.schema, &seq.members, 0)
+                                {
+                                    return DFDLError::new(
+                                        err.kind,
+                                        &alloc::format!(
+                                            "Parse Error: Failed to populate {}: {}",
+                                            elem_name,
+                                            err.message.as_str()
+                                        ),
+                                    );
+                                }
+                            }
+                            err
+                        };
                         let (layer_input, raw_len) = {
                             let (vmap_opt, schema, reader) = (
                                 &mut self.active_variable_map,
@@ -656,12 +955,15 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                 current_position,
                             };
                             if rem_bytes == 0 {
-                                (layer.parse_wrap(&[], &mut ctx)?, 0usize)
+                                (layer.parse_wrap(&[], &mut ctx).map_err(&wrap_layer_err)?, 0usize)
                             } else if let Some(peeked) =
                                 reader.peek_bytes(rem_bytes).filter(|s| s.len() == rem_bytes)
                             {
                                 // Zero-copy path: borrow aligned contiguous slice directly from BitReader
-                                (layer.parse_wrap(peeked, &mut ctx)?, rem_bytes)
+                                (
+                                    layer.parse_wrap(peeked, &mut ctx).map_err(&wrap_layer_err)?,
+                                    rem_bytes,
+                                )
                             } else {
                                 let mut raw_bytes = Vec::new();
                                 if raw_bytes.try_reserve_exact(rem_bytes).is_err() {
@@ -674,7 +976,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                 let cp = reader.checkpoint();
                                 reader.read_bytes(&mut raw_bytes)?;
                                 reader.rollback(cp)?;
-                                (layer.parse_wrap(&raw_bytes, &mut ctx)?, raw_bytes.len())
+                                (
+                                    layer
+                                        .parse_wrap(&raw_bytes, &mut ctx)
+                                        .map_err(&wrap_layer_err)?,
+                                    raw_bytes.len(),
+                                )
                             }
                         };
 
@@ -846,16 +1153,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 seq_res
             }
             TermKind::Choice(choice) => {
-                let eval_init = if let Some(ref raw_init) = term.properties.initiator {
-                    if raw_init.is_empty() {
+                let eval_init = if let Some(ref init_prop) = term.properties.initiator_prop {
+                    let evaluated = self.evaluate_delimiter_prop(init_prop, builder)?;
+                    if evaluated.is_empty() {
                         None
                     } else {
-                        let evaluated = self.evaluate_delimiter_str(raw_init, builder)?;
-                        if evaluated.is_empty() {
-                            None
-                        } else {
-                            Some(evaluated)
-                        }
+                        Some(evaluated)
                     }
                 } else {
                     None
@@ -865,16 +1168,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     self.on_initiator_matched(false, false);
                 }
 
-                let eval_term = if let Some(ref raw_term) = term.properties.terminator {
-                    if raw_term.is_empty() {
+                let eval_term = if let Some(ref term_prop) = term.properties.terminator_prop {
+                    let evaluated = self.evaluate_delimiter_prop(term_prop, builder)?;
+                    if evaluated.is_empty() {
                         None
                     } else {
-                        let evaluated = self.evaluate_delimiter_str(raw_term, builder)?;
-                        if evaluated.is_empty() {
-                            None
-                        } else {
-                            Some(evaluated)
-                        }
+                        Some(evaluated)
                     }
                 } else {
                     None
@@ -906,6 +1205,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         } else {
                             crate::types::InfosetPath::root()
                         };
+                        let bit_pos = self.reader.position().0;
                         let (variable_map, schema, reader) = (
                             self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map),
                             self.schema,
@@ -923,6 +1223,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         )
                         .with_builder(builder)
                         .with_occurs_index(self.current_occurs_index)
+                        .with_current_bit_pos(bit_pos)
                         .with_schema(schema)
                         .with_namespaces(&term.properties.in_scope_namespaces)
                         .with_lookahead(Some(&la_fn))
@@ -1021,7 +1322,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     }
 
                     let mut choice_succeeded = false;
-                    let mut last_choice_error: Option<DFDLError> = None;
+                    let mut branch_errors: Vec<String> = Vec::new();
+                    let push_branch_err = |errors: &mut Vec<String>, msg: String| {
+                        if errors.len() < 16 {
+                            errors.push(msg);
+                        }
+                    };
                     let choice_initiated_content = term.properties.initiated_content;
                     self.pou_stack.push(PointOfUncertainty {
                         kind: PouKind::Choice {
@@ -1060,10 +1366,10 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                         _ => b_len.saturating_mul(8),
                                     };
                                     if b_bits > choice_bits {
-                                        last_choice_error = Some(DFDLError::new(
-                                             DFDLErrorKind::Parse,
-                                             "Parse Error: Branch explicit length exceeds choice explicit length",
-                                        ));
+                                        push_branch_err(
+                                            &mut branch_errors,
+                                            String::from("Parse Error: Branch explicit length exceeds choice explicit length"),
+                                        );
                                         continue;
                                     }
                                 }
@@ -1095,10 +1401,10 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                         self.validation_errors.truncate(val_err_cp);
                                         self.in_scope_delimiters.truncate(delims_cp);
                                         self.in_scope_terminators.truncate(terms_cp);
-                                        last_choice_error = Some(DFDLError::new(
-                                            DFDLErrorKind::Parse,
-                                            "Parse Error: Branch consumed data exceeding explicit choiceLength",
-                                        ));
+                                        push_branch_err(
+                                            &mut branch_errors,
+                                            String::from("Parse Error: Branch consumed data exceeding explicit choiceLength"),
+                                        );
                                         continue;
                                     }
                                     if consumed < choice_bits {
@@ -1121,7 +1427,10 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                                 );
                                                 return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                                             }
-                                            last_choice_error = Some(e);
+                                            push_branch_err(
+                                    &mut branch_errors,
+                                    alloc::format!("Alternative failed. Reason(s): List({})", e.message.as_str()),
+                                );
                                             self.reader.rollback(reader_cp)?;
                                             builder.rollback(builder_cp);
                                             self.rollback_variable_map(vmap_cp);
@@ -1153,7 +1462,10 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                     );
                                     return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                                 }
-                                last_choice_error = Some(e);
+                                push_branch_err(
+                                    &mut branch_errors,
+                                    alloc::format!("Alternative failed. Reason(s): List({})", e.message.as_str()),
+                                );
                                 self.reader.rollback(reader_cp)?;
                                 builder.rollback(builder_cp);
                                 self.rollback_variable_map(vmap_cp);
@@ -1167,14 +1479,14 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                     self.pou_stack.pop();
 
                     if !choice_succeeded {
-                        let err_detail = if let Some(ref err) = last_choice_error {
+                        let err_detail = if !branch_errors.is_empty() {
                             alloc::format!(
-                                "Parse Error: All Choice Alternatives Failed: All choice branches failed to parse or satisfy discriminators. Last failure: {}",
-                                err
+                                "Parse Error: All Choice Alternatives Failed (All choice branches failed to parse or satisfy discriminators; All choice alternatives failed). Branch failures: {}",
+                                branch_errors.join("; ")
                             )
                         } else {
                             alloc::string::String::from(
-                                "Parse Error: All Choice Alternatives Failed: All choice branches failed to parse or satisfy discriminators",
+                                "Parse Error: All Choice Alternatives Failed (All choice branches failed to parse or satisfy discriminators; All choice alternatives failed)",
                             )
                         };
                         return Err(DFDLError::new(DFDLErrorKind::Parse, &err_detail));
@@ -1291,12 +1603,15 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             validation_errors: self.validation_errors.clone(),
             cached_var_length: self.cached_var_length,
             regex_scratch: crate::pattern::RegexScratch::new(),
+            dynamic_overrides: self.dynamic_overrides.clone(),
+            warnings: Vec::new(),
         };
         let res = f(&mut sub_engine);
         if sub_engine.active_variable_map.is_some() {
             self.active_variable_map = sub_engine.active_variable_map;
         }
         self.validation_errors = sub_engine.validation_errors;
+        self.warnings.extend(sub_engine.warnings);
         res
     }
 
@@ -1371,20 +1686,28 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 }
             }
 
+            let mut element_produced_slot = false;
             let member_res = match &member_term.kind {
                 TermKind::Element(elem) => {
                     self.parse_element_with_separators(
                         member_term,
                         elem,
                         builder,
-                        sep_opt,
-                        sep_pos,
-                        term.properties.separator_suppression_policy,
-                        total_element_count,
-                        represented_members_seen,
-                        is_last_member,
-                        term.properties.initiated_content,
+                        element::SeparatorParseContext {
+                            sep_opt,
+                            sep_pos,
+                            sep_policy: term.properties.separator_suppression_policy,
+                            total_element_count,
+                            member_idx: represented_members_seen,
+                            is_last_member,
+                            parent_initiated_content: term.properties.initiated_content,
+                        },
                     ).map(|occurrences_parsed| {
+                        element_produced_slot = occurrences_parsed > 0
+                            || (term.properties.separator_suppression_policy
+                                != crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
+                                && member_term.properties.occurs_count_kind
+                                    == crate::schema::ir::OccursCountKind::Implicit);
                         total_element_count =
                             total_element_count.saturating_add(occurrences_parsed);
                     })
@@ -1416,11 +1739,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                                 } else if term.properties.separator_suppression_policy
                                     == crate::schema::ir::SeparatorSuppressionPolicy::Never
                                 {
+                                    let disp_sep = if sep == "%SP;" { " " } else { sep };
                                     return Err(DFDLError::new(
                                         DFDLErrorKind::Parse,
                                         &alloc::format!(
-                                            "seq prefix/infix sep failed: [Parse]: Delimiter mismatch in bitstream: delimiter='{}'",
-                                            sep
+                                            "Parse Error: Separator '{}' not found (seq prefix/infix sep failed: [Parse]: Delimiter mismatch in bitstream: delimiter='{}'; Schema context: sequence)",
+                                            disp_sep, sep
                                         ),
                                     ));
                                 }
@@ -1453,11 +1777,12 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                         self.reader.rollback(pre_term_cp)?;
                         builder.rollback(pre_builder_cp);
                         let sep_str = sep_opt.unwrap_or_default();
+                        let disp_sep = if sep_str == "%SP;" { " " } else { sep_str };
                         return Err(DFDLError::new(
                             DFDLErrorKind::Parse,
                             &alloc::format!(
-                                "seq prefix/infix sep failed: [Parse]: Delimiter mismatch in bitstream: delimiter='{}'",
-                                sep_str
+                                "Parse Error: Separator '{}' not found (seq prefix/infix sep failed: [Parse]: Delimiter mismatch in bitstream: delimiter='{}'; Schema context: sequence)",
+                                disp_sep, sep_str
                             ),
                         ));
                     }
@@ -1491,7 +1816,18 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             }
             member_res?;
 
-            if has_rep {
+            let count_as_represented = if matches!(member_term.kind, TermKind::Element(_)) {
+                has_rep && element_produced_slot
+            } else {
+                // DFDL §14.2: a non-hidden empty model group still reserves a positional separator slot.
+                has_rep
+                    || matches!(
+                        member_term.kind,
+                        TermKind::Sequence(ref s)
+                            if s.members.is_empty() && !member_term.properties.is_hidden
+                    )
+            };
+            if count_as_represented {
                 represented_members_seen = represented_members_seen.saturating_add(1);
             }
         }

@@ -6,8 +6,91 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::DFDLResult;
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
+
+/// Decodes ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor into packed binary bytes.
+///
+/// Each armored character maps to a 6-bit value (`0..=63`) and is packed MSBF into output bytes.
+pub fn dearmor_ais_payload(raw_bytes: &[u8]) -> DFDLResult<Vec<u8>> {
+    let out_cap = raw_bytes.len().saturating_mul(6).div_ceil(8);
+    let mut out = Vec::new();
+    out.try_reserve_exact(out_cap).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed decoding AIS payload armor",
+        )
+    })?;
+
+    let mut acc: u16 = 0;
+    let mut bits_in_acc: u8 = 0;
+    for &c in raw_bytes {
+        let six_bits = match c {
+            0x30..=0x57 => c.saturating_sub(48),
+            0x60..=0x77 => c.saturating_sub(56),
+            _ => {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Invalid character in AIS 6-bit armored payload",
+                ));
+            }
+        };
+        acc = (acc << 6) | u16::from(six_bits);
+        bits_in_acc = bits_in_acc.saturating_add(6);
+        while bits_in_acc >= 8 {
+            bits_in_acc = bits_in_acc.saturating_sub(8);
+            out.push(((acc >> bits_in_acc) & 0xFF) as u8);
+            let keep_mask = (1u16 << bits_in_acc).saturating_sub(1);
+            acc &= keep_mask;
+        }
+    }
+    if bits_in_acc > 0 {
+        let pad_shift = 8u8.saturating_sub(bits_in_acc);
+        out.push(((acc << pad_shift) & 0xFF) as u8);
+    }
+    Ok(out)
+}
+
+/// Encodes binary bytes into ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor.
+pub fn armor_ais_payload(bytes: &[u8]) -> DFDLResult<Vec<u8>> {
+    let out_cap = bytes.len().saturating_mul(8).div_ceil(6);
+    let mut out = Vec::new();
+    out.try_reserve_exact(out_cap).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed encoding AIS payload armor",
+        )
+    })?;
+
+    let encode_6bit = |v: u8| -> u8 {
+        let masked = v & 0x3F;
+        if masked < 40 {
+            masked.saturating_add(48)
+        } else {
+            masked.saturating_add(56)
+        }
+    };
+
+    let mut acc: u16 = 0;
+    let mut bits_in_acc: u8 = 0;
+    for &b in bytes {
+        acc = (acc << 8) | u16::from(b);
+        bits_in_acc = bits_in_acc.saturating_add(8);
+        while bits_in_acc >= 6 {
+            bits_in_acc = bits_in_acc.saturating_sub(6);
+            let sym = ((acc >> bits_in_acc) & 0x3F) as u8;
+            out.push(encode_6bit(sym));
+            let keep_mask = (1u16 << bits_in_acc).saturating_sub(1);
+            acc &= keep_mask;
+        }
+    }
+    if bits_in_acc > 0 {
+        let pad_shift = 6u8.saturating_sub(bits_in_acc);
+        let sym = ((acc << pad_shift) & 0x3F) as u8;
+        out.push(encode_6bit(sym));
+    }
+    Ok(out)
+}
 
 /// Layer implementation for AIS payload armoring.
 #[derive(Default)]
@@ -21,31 +104,28 @@ impl Layer for AisPayloadArmorLayer {
     fn matches_name(&self, name: &str) -> bool {
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("aispayloadarmor")
-            || clean.eq_ignore_ascii_case("aisPayloadArmor")
             || clean.eq_ignore_ascii_case("aispayloadarmoring")
-            || clean.eq_ignore_ascii_case("aisPayloadArmoring")
-    }
-
-    fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
-        Some(0)
     }
 
     fn parse_wrap(
         &self,
-        _raw_bytes: &[u8],
+        raw_bytes: &[u8],
         _ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        Ok(LayerParseInput::InPlace {
-            bit_limit: None,
-            post_skip_bits: None,
+        let decoded = dearmor_ais_payload(raw_bytes)?;
+        Ok(LayerParseInput::Transformed {
+            data: decoded,
+            orig_byte_offsets: None,
+            orig_consumed_bytes: Some(raw_bytes.len()),
         })
     }
 
     fn unparse_transform(
         &self,
-        _buffer: &mut Vec<u8>,
+        buffer: &mut Vec<u8>,
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
+        *buffer = armor_ais_payload(buffer)?;
         Ok(())
     }
 }

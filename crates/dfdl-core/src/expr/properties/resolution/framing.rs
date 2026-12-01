@@ -31,7 +31,6 @@ pub fn parse_byte_order(value: &str) -> DFDLResult<ByteOrder> {
 pub(super) struct FramingProps {
     pub representation: Representation,
     pub byte_order: ByteOrder,
-    pub byte_order_expr: Option<String>,
     pub byte_order_prop: DfdlProp<ByteOrder>,
     pub bit_order: BitOrder,
     pub encoding: crate::encoding::EncodingKind,
@@ -40,7 +39,6 @@ pub(super) struct FramingProps {
     pub encoding_unit_bits: usize,
     pub encoding_error_policy_error: bool,
     pub encoding_error_policy_defined: bool,
-    pub output_new_line: Option<String>,
     pub output_new_line_prop: Option<DfdlProp<String>>,
     pub ignore_case: bool,
     pub alignment: usize,
@@ -51,9 +49,7 @@ pub(super) struct FramingProps {
     pub fill_byte: u8,
     pub fill_byte_defined: bool,
     pub fill_byte_raw: Option<String>,
-    pub initiator: Option<String>,
     pub initiator_prop: Option<DfdlProp<String>>,
-    pub terminator: Option<String>,
     pub terminator_prop: Option<DfdlProp<String>>,
     pub document_final_terminator_can_be_missing: bool,
     pub empty_value_delimiter_policy: EmptyValueDelimiterPolicy,
@@ -71,7 +67,10 @@ pub(super) fn resolve_framing(
         "binary" => Representation::Binary,
         "text" => Representation::Text,
         _ => {
-            let msg = alloc::format!("Invalid representation property: {}", rep_str);
+            let msg = alloc::format!(
+                "Schema Definition Error: Value '{}' is not facet-valid with respect to enumeration '[text, binary]'. It must be a value from the enumeration. (Invalid representation property: {})",
+                rep_str, rep_str
+            );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     };
@@ -116,7 +115,7 @@ pub(super) fn resolve_framing(
         if onl.is_empty() {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
-                "Schema Definition Error: dfdl:outputNewLine cannot be empty string",
+                "Schema Definition Error: dfdl:outputNewLine cannot be empty string (length of string must be 1 character, or 2 characters for CRLF)",
             ));
         }
     }
@@ -134,7 +133,10 @@ pub(super) fn resolve_framing(
         "bytes" => AlignmentUnits::Bytes,
         "bits" => AlignmentUnits::Bits,
         _ => {
-            let msg = alloc::format!("Invalid alignmentUnits property: {}", au_str);
+            let msg = alloc::format!(
+                "Schema Definition Error: Value '{}' is not facet-valid with respect to enumeration '[bits, bytes]'. It must be a value from the enumeration. (Invalid alignmentUnits property: {})",
+                au_str, au_str
+            );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     };
@@ -283,14 +285,10 @@ pub(super) fn resolve_framing(
         0
     };
 
-    let initiator = store.get_property("initiator").map(String::from);
-    let initiator_prop = initiator
-        .as_deref()
-        .and_then(|s| if s.is_empty() { None } else { DfdlProp::parse_str(s).ok() });
-    let terminator = store.get_property("terminator").map(String::from);
-    let terminator_prop = terminator
-        .as_deref()
-        .and_then(|s| if s.is_empty() { None } else { DfdlProp::parse_str(s).ok() });
+    let initiator_raw = store.get_property("initiator");
+    let initiator_prop = super::parse_optional_prop_str(initiator_raw);
+    let terminator_raw = store.get_property("terminator");
+    let terminator_prop = super::parse_optional_prop_str(terminator_raw);
 
     let document_final_terminator_can_be_missing = !store
         .get_property("documentFinalTerminatorCanBeMissing")
@@ -317,7 +315,6 @@ pub(super) fn resolve_framing(
     Ok(FramingProps {
         representation,
         byte_order,
-        byte_order_expr,
         byte_order_prop,
         bit_order,
         encoding_char_bits: encoding.char_bits(),
@@ -326,7 +323,6 @@ pub(super) fn resolve_framing(
         encoding_prop,
         encoding_error_policy_error,
         encoding_error_policy_defined,
-        output_new_line,
         output_new_line_prop,
         ignore_case,
         alignment,
@@ -337,9 +333,7 @@ pub(super) fn resolve_framing(
         fill_byte,
         fill_byte_defined,
         fill_byte_raw: fill_byte_raw.map(String::from),
-        initiator,
         initiator_prop,
-        terminator,
         terminator_prop,
         document_final_terminator_can_be_missing,
         empty_value_delimiter_policy,

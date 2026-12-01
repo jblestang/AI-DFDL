@@ -7,6 +7,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 use dfdl_core::types::QName;
@@ -32,6 +33,31 @@ pub fn compute_ipv4_checksum(bytes: &[u8]) -> u16 {
         sum = (sum & 0xffff).saturating_add(sum >> 16);
     }
     !(sum as u16)
+}
+
+fn set_ipv4_checksum_var(
+    variable_map: &mut VariableMap,
+    chk: u16,
+    is_parsing: bool,
+) -> DFDLResult<()> {
+    let daffodil_qname = QName::with_namespace(
+        "urn:org.apache.daffodil.layers.IPv4Checksum",
+        "IPv4Checksum",
+        None,
+    );
+    let owl_qname = QName::with_namespace(
+        "urn:owlcyberdefense.com:schema:dfdl:IPv4Checksum:ipv4cs",
+        "IPv4Checksum",
+        None,
+    );
+    let target = if variable_map.get_variable_qname(&daffodil_qname).is_none()
+        && variable_map.get_variable_qname(&owl_qname).is_some()
+    {
+        owl_qname
+    } else {
+        daffodil_qname
+    };
+    variable_map.set_variable_validated(&target, DfdlValue::UnsignedShort(chk), is_parsing)
 }
 
 /// Layer implementation for IPv4 header checksum calculation and validation.
@@ -66,12 +92,7 @@ impl Layer for IPv4ChecksumLayer {
         }
 
         let chk = compute_ipv4_checksum(raw_bytes.get(..20).unwrap_or(&[]));
-        let var_qname = QName::with_namespace(
-            "urn:org.apache.daffodil.layers.IPv4Checksum",
-            "IPv4Checksum",
-            None,
-        );
-        ctx.variable_map.set_variable_validated(&var_qname, DfdlValue::UnsignedShort(chk), true)?;
+        set_ipv4_checksum_var(ctx.variable_map, chk, true)?;
 
         Ok(LayerParseInput::InPlace {
             bit_limit: Some(160),
@@ -86,12 +107,7 @@ impl Layer for IPv4ChecksumLayer {
     ) -> DFDLResult<()> {
         if buffer.len() >= 20 {
             let chk = compute_ipv4_checksum(buffer.get(..20).unwrap_or(&[]));
-            let var_qname = QName::with_namespace(
-                "urn:org.apache.daffodil.layers.IPv4Checksum",
-                "IPv4Checksum",
-                None,
-            );
-            ctx.variable_map.set_variable_validated(&var_qname, DfdlValue::UnsignedShort(chk), false)?;
+            set_ipv4_checksum_var(ctx.variable_map, chk, false)?;
 
             let be_bytes = chk.to_be_bytes();
             if let Some(b10) = buffer.get_mut(10) {
@@ -102,5 +118,40 @@ impl Layer for IPv4ChecksumLayer {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dfdl_core::infoset::value::DfdlSimpleType;
+
+    #[test]
+    fn test_ipv4_checksum_layer_supports_both_daffodil_and_owl_urns() {
+        let sample = [
+            0x45u8, 0x00, 0x00, 0x3c, 0x1c, 0x46, 0x40, 0x00, 0x40, 0x06,
+            0x00, 0x00, 0xac, 0x10, 0x0a, 0x63, 0xac, 0x10, 0x0a, 0x0c,
+        ];
+        let expected_chk = compute_ipv4_checksum(&sample);
+        let layer = IPv4ChecksumLayer;
+
+        for ns in [
+            "urn:org.apache.daffodil.layers.IPv4Checksum",
+            "urn:owlcyberdefense.com:schema:dfdl:IPv4Checksum:ipv4cs",
+        ] {
+            let mut vmap = VariableMap::new();
+            let qn = QName::with_namespace(ns, "IPv4Checksum", None);
+            vmap.define_variable(qn.clone(), DfdlSimpleType::UnsignedShort, None);
+            let mut ctx = LayerParseContext {
+                variable_map: &mut vmap,
+                bit_limit: None,
+                current_position: 0,
+            };
+            assert!(layer.parse_wrap(&sample, &mut ctx).is_ok());
+            assert_eq!(
+                vmap.get_variable_qname(&qn),
+                Some(&DfdlValue::UnsignedShort(expected_chk))
+            );
+        }
     }
 }

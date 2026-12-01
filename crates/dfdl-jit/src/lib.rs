@@ -646,14 +646,16 @@ mod tests {
             assert_eq!(dec.get_value::<u64>(&dst, "v4"), Some(0x0102_0304_0506_0708));
 
             // Unaligned destination slice offset test (&mut buf[1..])
-            let mut raw = vec![0xAAu8; dec.record_size() + 3];
-            let unaligned_dst = &mut raw[1..1 + dec.record_size()];
-            assert_eq!(dec.decode(&wire_b4, unaligned_dst).expect("unaligned decode"), 9);
-            assert_eq!(dec.get_value::<u64>(unaligned_dst, "v4"), Some(0x0102_0304_0506_0708));
-            assert!(enc.set_value::<u64>(unaligned_dst, "v4", 0x1122_3344_5566_7788));
-            let mut out_wire = vec![0u8; 9];
-            assert_eq!(enc.encode(unaligned_dst, &mut out_wire).expect("encode b4"), 9);
-            assert_eq!(out_wire, [4, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+            let rec_sz = dec.record_size();
+            let mut raw = vec![0xAAu8; rec_sz.saturating_add(3)];
+            if let Some(unaligned_dst) = raw.get_mut(1..1usize.saturating_add(rec_sz)) {
+                assert_eq!(dec.decode(&wire_b4, unaligned_dst).expect("unaligned decode"), 9);
+                assert_eq!(dec.get_value::<u64>(unaligned_dst, "v4"), Some(0x0102_0304_0506_0708));
+                assert!(enc.set_value::<u64>(unaligned_dst, "v4", 0x1122_3344_5566_7788));
+                let mut out_wire = vec![0u8; 9];
+                assert_eq!(enc.encode(unaligned_dst, &mut out_wire).expect("encode b4"), 9);
+                assert_eq!(out_wire, [4, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+            }
         }
 
         // Also verify 2-branch non-zero tags (linear dispatch) do not collide with tag 0/1/2 on error
@@ -684,7 +686,9 @@ mod tests {
             );
         }
         // Bad discriminant in encoder (e.g., 99) also reports exact UnknownBranch without colliding
-        dst_nz[..4].copy_from_slice(&99u32.to_ne_bytes());
+        if let Some(slot) = dst_nz.get_mut(..4) {
+            slot.copy_from_slice(&99u32.to_ne_bytes());
+        }
         let mut wire_nz = vec![0u8; 2];
         assert_eq!(
             enc_nz.encode(&dst_nz, &mut wire_nz),
@@ -759,5 +763,146 @@ mod tests {
                 dec_res.err()
             );
         }
+    }
+
+    #[test]
+    fn test_jit_choice_active_discriminant_guards_field_access() {
+        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="ChoiceFrame">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:choice>
+                    <xs:element name="b0" dfdl:choiceBranchKey="1">
+                        <xs:complexType>
+                            <xs:sequence>
+                                <xs:element name="tag0" type="xs:unsignedByte" dfdl:length="1"/>
+                                <xs:element name="a_only" type="xs:unsignedByte" dfdl:length="1"/>
+                                <xs:element name="payload" type="xs:unsignedShort" dfdl:length="2"/>
+                                <xs:element name="raw_data" type="xs:string" dfdl:representation="text" dfdl:length="2"/>
+                            </xs:sequence>
+                        </xs:complexType>
+                    </xs:element>
+                    <xs:element name="b1" dfdl:choiceBranchKey="2">
+                        <xs:complexType>
+                            <xs:sequence>
+                                <xs:element name="tag1" type="xs:unsignedByte" dfdl:length="1"/>
+                                <xs:element name="payload" type="xs:unsignedInt" dfdl:length="4"/>
+                                <xs:element name="b_only" type="xs:unsignedByte" dfdl:length="1"/>
+                                <xs:element name="raw_data" type="xs:string" dfdl:representation="text" dfdl:length="2"/>
+                            </xs:sequence>
+                        </xs:complexType>
+                    </xs:element>
+                </xs:choice>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+
+        let compiler = SchemaCompiler::new();
+        let schema = compiler.compile_str(xsd).expect("schema compile");
+        let dec = JitCompiler::compile(&schema, None).expect("dec");
+        let enc = JitCompiler::compile_encoder(&schema, None).expect("enc");
+
+        // Decode branch 0 (tag = 1): a_only=0x2A, payload=0x1234 (u16), raw_data=[0xAA, 0xBB]
+        let mut dst = vec![0u8; dec.record_size()];
+        let wire0 = [1u8, 0x2A, 0x12, 0x34, b'A', b'B'];
+        assert_eq!(dec.decode(&wire0, &mut dst).expect("decode b0"), 6);
+        assert_eq!(dec.get_value::<u8>(&dst, "a_only"), Some(0x2A));
+        assert_eq!(dec.get_value::<u8>(&dst, "b_only"), None);
+        assert_eq!(dec.get_value::<u16>(&dst, "payload"), Some(0x1234));
+        assert_eq!(dec.get_bytes(&dst, "raw_data"), Some(&b"AB"[..]));
+        assert_eq!(dec.get_bytes(&dst, "b_only"), None);
+
+        // Decode branch 1 (tag = 2): payload=0xCAFEBABE (u32), b_only=0x7F, raw_data="CD"
+        dst.fill(0);
+        let wire1 = [2u8, 0xCA, 0xFE, 0xBA, 0xBE, 0x7F, b'C', b'D'];
+        assert_eq!(dec.decode(&wire1, &mut dst).expect("decode b1"), 8);
+        assert_eq!(dec.get_value::<u8>(&dst, "a_only"), None);
+        assert_eq!(dec.get_value::<u8>(&dst, "b_only"), Some(0x7F));
+        assert_eq!(dec.get_value::<u32>(&dst, "payload"), Some(0xCAFE_BABE));
+        assert_eq!(dec.get_bytes(&dst, "raw_data"), Some(&b"CD"[..]));
+        assert_eq!(dec.get_bytes(&dst, "a_only"), None);
+
+        // Encoder: setting discriminant first selects branch 1's `payload` (u32) cleanly
+        let mut enc_buf = vec![0u8; enc.record_size()];
+        let branch1_disc = dec
+            .choice_branches()
+            .iter()
+            .find(|b| b.tag_value == 2)
+            .expect("branch 1")
+            .discriminant;
+        assert!(enc.set_discriminant(&mut enc_buf, branch1_disc));
+        assert!(enc.set_value::<u8>(&mut enc_buf, "tag1", 2));
+        assert!(enc.set_value::<u32>(&mut enc_buf, "payload", 0xDEADBEEF));
+        assert!(enc.set_value::<u8>(&mut enc_buf, "b_only", 0x55));
+        assert!(enc.set_bytes(&mut enc_buf, "raw_data", b"XY"));
+        let mut out = vec![0u8; 8];
+        assert_eq!(enc.encode(&enc_buf, &mut out).expect("encode b1"), 8);
+        assert_eq!(out, [2u8, 0xDE, 0xAD, 0xBE, 0xEF, 0x55, b'X', b'Y']);
+    }
+
+    #[test]
+    fn test_non_power_of_two_field_alignment() {
+        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <xs:annotation>
+        <xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                         lengthKind="explicit" lengthUnits="bytes" encoding="US-ASCII"
+                         alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                         textTrimKind="none" textPadKind="none"/>
+        </xs:appinfo>
+    </xs:annotation>
+    <xs:element name="pkt">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="tag" type="xs:unsignedByte" dfdl:length="1"/>
+                <xs:element name="s5" type="xs:string" dfdl:representation="text" dfdl:length="5"/>
+                <xs:element name="h7" type="xs:hexBinary" dfdl:length="7"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+
+        let compiler = SchemaCompiler::new();
+        let schema = compiler.compile_str(xsd).expect("schema compile");
+        let layout = crate::layout::JitRecordLayout::from_schema(&schema, None).expect("layout");
+        let offsets: Vec<(&str, usize)> = layout
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.dst_offset))
+            .collect();
+        assert_eq!(offsets, vec![("tag", 4), ("s5", 5), ("h7", 10)]);
+
+        let dec = JitCompiler::compile(&schema, None).expect("dec");
+        let enc = JitCompiler::compile_encoder(&schema, None).expect("enc");
+
+        // Tight byte packing without non-power-of-two masking waste:
+        // 4B discriminant + 1B tag + 5B s5 + 7B h7 = 17B -> rounded up to 8B boundary = 24B
+        assert_eq!(dec.record_size(), 24);
+        assert_eq!(enc.record_size(), 24);
+
+        let wire = b"\x2Ahello\x01\x02\x03\x04\x05\x06\x07";
+        let mut dst = vec![0u8; dec.record_size()];
+        assert_eq!(dec.decode(wire, &mut dst).expect("decode"), 13);
+        assert_eq!(dec.get_value::<u8>(&dst, "tag"), Some(0x2A));
+        assert_eq!(dec.get_bytes(&dst, "s5"), Some(&b"hello"[..]));
+        assert_eq!(
+            dec.get_bytes(&dst, "h7"),
+            Some(&[1u8, 2, 3, 4, 5, 6, 7][..])
+        );
+
+        let mut enc_buf = vec![0u8; enc.record_size()];
+        assert!(enc.set_value::<u8>(&mut enc_buf, "tag", 0x2A));
+        assert!(enc.set_bytes(&mut enc_buf, "s5", b"hello"));
+        assert!(enc.set_bytes(&mut enc_buf, "h7", &[1, 2, 3, 4, 5, 6, 7]));
+        let mut out = vec![0u8; 13];
+        assert_eq!(enc.encode(&enc_buf, &mut out).expect("encode"), 13);
+        assert_eq!(&out[..], &wire[..]);
     }
 }

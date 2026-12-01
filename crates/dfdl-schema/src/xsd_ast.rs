@@ -4,6 +4,7 @@
 //! before lower-level DFDL IR graph compilation.
 
 extern crate alloc;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -202,6 +203,78 @@ pub struct XsdNamedSimpleType {
     pub effective_props: PropertyStore,
 }
 
+#[derive(Debug, Clone)]
+enum IndexSlot {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+/// Secondary local-name index over a `Vec` in [`XsdSchema`].
+/// Falls back to linear scan when callers push directly to the public `Vec`
+/// without calling `push_*` / `rebuild_indices`.
+#[derive(Debug, Clone, Default)]
+struct NameIndex {
+    indexed_len: usize,
+    by_local: BTreeMap<String, IndexSlot>,
+}
+
+impl PartialEq for NameIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for NameIndex {}
+
+impl NameIndex {
+    fn push(&mut self, local_name: &str, idx: usize) {
+        self.indexed_len = self.indexed_len.max(idx.saturating_add(1));
+        if let Some(slot) = self.by_local.get_mut(local_name) {
+            match slot {
+                IndexSlot::One(prev) => {
+                    let prev_idx = *prev;
+                    *slot = IndexSlot::Many(alloc::vec![prev_idx, idx]);
+                }
+                IndexSlot::Many(vec) => vec.push(idx),
+            }
+        } else {
+            self.by_local.insert(String::from(local_name), IndexSlot::One(idx));
+        }
+    }
+
+    fn rebuild<'a, I>(&mut self, names: I)
+    where
+        I: Iterator<Item = &'a str>,
+    {
+        self.by_local.clear();
+        self.indexed_len = 0;
+        for (idx, name) in names.enumerate() {
+            self.push(name, idx);
+        }
+    }
+
+    fn find_with_idx<'a, T, F>(
+        &self,
+        slice: &'a [T],
+        local_name: &str,
+        pred: F,
+    ) -> Option<(usize, &'a T)>
+    where
+        F: Fn(&T) -> bool,
+    {
+        if self.indexed_len == slice.len() {
+            let slot = self.by_local.get(local_name)?;
+            return match slot {
+                IndexSlot::One(idx) => slice.get(*idx).filter(|item| pred(item)).map(|item| (*idx, item)),
+                IndexSlot::Many(indices) => indices
+                    .iter()
+                    .find_map(|&idx| slice.get(idx).filter(|item| pred(item)).map(|item| (idx, item))),
+            };
+        }
+        slice.iter().enumerate().find(|(_, item)| pred(item))
+    }
+}
+
 /// Root parsed XSD Schema container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XsdSchema {
@@ -229,6 +302,17 @@ pub struct XsdSchema {
     pub element_form_default: bool,
     /// Resolved document-level default formats keyed by target namespace.
     pub doc_formats: Vec<(Option<String>, PropertyStore)>,
+    /// Deferred XSD schema-document validation errors collected during parsing.
+    pub validation_errors: Vec<String>,
+    /// Schema definition warnings collected during document parsing.
+    pub warnings: Vec<String>,
+    /// Duplicate definitions collected across merged schemas: `(local_name, error_message, is_format)`.
+    pub duplicate_defs: Vec<(String, String, bool)>,
+    named_groups_index: NameIndex,
+    named_complex_types_index: NameIndex,
+    named_simple_types_index: NameIndex,
+    defined_formats_index: NameIndex,
+    defined_variables_index: NameIndex,
 }
 
 impl Default for XsdSchema {
@@ -246,13 +330,201 @@ impl Default for XsdSchema {
             xsd_prefixes: alloc::vec![String::from("xs"), String::from("xsd")],
             element_form_default: false,
             doc_formats: Vec::new(),
+            validation_errors: Vec::new(),
+            warnings: Vec::new(),
+            duplicate_defs: Vec::new(),
+            named_groups_index: NameIndex::default(),
+            named_complex_types_index: NameIndex::default(),
+            named_simple_types_index: NameIndex::default(),
+            defined_formats_index: NameIndex::default(),
+            defined_variables_index: NameIndex::default(),
         }
     }
 }
 
 impl XsdSchema {
-    /// Merges another parsed schema into this schema (for includes and imports).
+    /// Looks up the file-local default `<dfdl:format>` for a schema node, preferring
+    /// per-file `__dfdl_doc_key` (so chameleon includes retain independent formats)
+    /// over `__dfdl_target_ns`.
+    pub fn doc_format_for(
+        &self,
+        local_props: &PropertyStore,
+        parent_props: &PropertyStore,
+    ) -> Option<&PropertyStore> {
+        let key = local_props
+            .get_property("__dfdl_doc_key")
+            .or_else(|| local_props.get_property("__dfdl_target_ns"))
+            .or_else(|| parent_props.get_property("__dfdl_doc_key"))
+            .or_else(|| parent_props.get_property("__dfdl_target_ns"))?;
+        self.doc_formats
+            .iter()
+            .find(|(n, _)| n.as_deref().unwrap_or("") == key)
+            .map(|(_, f)| f)
+    }
+
+    /// Rebuilds all secondary lookup indices from the current schema vectors.
+    pub fn rebuild_indices(&mut self) {
+        self.named_groups_index
+            .rebuild(self.named_groups.iter().map(|(q, _)| q.local_name.as_str()));
+        self.named_complex_types_index
+            .rebuild(self.named_complex_types.iter().map(|(q, _)| q.local_name.as_str()));
+        self.named_simple_types_index
+            .rebuild(self.named_simple_types.iter().map(|st| st.name.local_name.as_str()));
+        self.defined_formats_index
+            .rebuild(self.defined_formats.iter().map(|(q, _)| q.local_name.as_str()));
+        self.defined_variables_index
+            .rebuild(self.defined_variables.iter().map(|v| v.name.local_name.as_str()));
+    }
+
+    fn ensure_groups_synced(&mut self) {
+        if self.named_groups_index.indexed_len != self.named_groups.len() {
+            self.named_groups_index
+                .rebuild(self.named_groups.iter().map(|(q, _)| q.local_name.as_str()));
+        }
+    }
+
+    fn ensure_complex_types_synced(&mut self) {
+        if self.named_complex_types_index.indexed_len != self.named_complex_types.len() {
+            self.named_complex_types_index
+                .rebuild(self.named_complex_types.iter().map(|(q, _)| q.local_name.as_str()));
+        }
+    }
+
+    fn ensure_simple_types_synced(&mut self) {
+        if self.named_simple_types_index.indexed_len != self.named_simple_types.len() {
+            self.named_simple_types_index
+                .rebuild(self.named_simple_types.iter().map(|st| st.name.local_name.as_str()));
+        }
+    }
+
+    fn ensure_formats_synced(&mut self) {
+        if self.defined_formats_index.indexed_len != self.defined_formats.len() {
+            self.defined_formats_index
+                .rebuild(self.defined_formats.iter().map(|(q, _)| q.local_name.as_str()));
+        }
+    }
+
+    fn ensure_variables_synced(&mut self) {
+        if self.defined_variables_index.indexed_len != self.defined_variables.len() {
+            self.defined_variables_index
+                .rebuild(self.defined_variables.iter().map(|v| v.name.local_name.as_str()));
+        }
+    }
+
+    /// Appends a named group and updates the secondary lookup index.
+    pub fn push_named_group(&mut self, name: QName, seq: XsdSequence) {
+        self.ensure_groups_synced();
+        let idx = self.named_groups.len();
+        self.named_groups_index.push(&name.local_name, idx);
+        self.named_groups.push((name, seq));
+    }
+
+    /// Appends a named complex type and updates the secondary lookup index.
+    pub fn push_named_complex_type(&mut self, name: QName, ty: XsdType) {
+        self.ensure_complex_types_synced();
+        let idx = self.named_complex_types.len();
+        self.named_complex_types_index.push(&name.local_name, idx);
+        self.named_complex_types.push((name, ty));
+    }
+
+    /// Appends a named simple type and updates the secondary lookup index.
+    pub fn push_named_simple_type(&mut self, st: XsdNamedSimpleType) {
+        self.ensure_simple_types_synced();
+        let idx = self.named_simple_types.len();
+        self.named_simple_types_index.push(&st.name.local_name, idx);
+        self.named_simple_types.push(st);
+    }
+
+    /// Appends a defined format and updates the secondary lookup index.
+    pub fn push_defined_format(&mut self, name: QName, store: PropertyStore) {
+        self.ensure_formats_synced();
+        let idx = self.defined_formats.len();
+        self.defined_formats_index.push(&name.local_name, idx);
+        self.defined_formats.push((name, store));
+    }
+
+    /// Appends a defined variable and updates the secondary lookup index.
+    pub fn push_defined_variable(&mut self, var: DfdlVariableDef) {
+        self.ensure_variables_synced();
+        let idx = self.defined_variables.len();
+        self.defined_variables_index.push(&var.name.local_name, idx);
+        self.defined_variables.push(var);
+    }
+
+    /// Indexed lookup for a named group by local name.
+    pub fn find_named_group_by_local(&self, local: &str) -> Option<&(QName, XsdSequence)> {
+        self.named_groups_index
+            .find_with_idx(&self.named_groups, local, |(q, _)| q.local_name == local)
+            .map(|(_, item)| item)
+    }
+
+    /// Indexed lookup for a named complex type by local name.
+    pub fn find_named_complex_type_by_local(&self, local: &str) -> Option<&(QName, XsdType)> {
+        self.named_complex_types_index
+            .find_with_idx(&self.named_complex_types, local, |(q, _)| q.local_name == local)
+            .map(|(_, item)| item)
+    }
+
+    /// Indexed lookup for a named complex type matching optional namespace and local name.
+    pub fn find_named_complex_type(&self, ns: Option<&str>, local: &str) -> Option<&(QName, XsdType)> {
+        if let Some(target_ns) = ns {
+            if let Some((_, found)) = self.named_complex_types_index.find_with_idx(
+                &self.named_complex_types,
+                local,
+                |(q, _)| q.namespace.as_deref() == Some(target_ns) && q.local_name == local,
+            ) {
+                return Some(found);
+            }
+        }
+        self.find_named_complex_type_by_local(local)
+    }
+
+    /// Indexed lookup for a named simple type by local name.
+    pub fn find_named_simple_type_by_local(&self, local: &str) -> Option<&XsdNamedSimpleType> {
+        self.named_simple_types_index
+            .find_with_idx(&self.named_simple_types, local, |st| st.name.local_name == local)
+            .map(|(_, item)| item)
+    }
+
+    /// Indexed lookup for a named simple type matching optional namespace and local name.
+    pub fn find_named_simple_type(&self, ns: Option<&str>, local: &str) -> Option<&XsdNamedSimpleType> {
+        if let Some(target_ns) = ns {
+            if let Some((_, found)) = self.named_simple_types_index.find_with_idx(
+                &self.named_simple_types,
+                local,
+                |st| st.name.namespace.as_deref() == Some(target_ns) && st.name.local_name == local,
+            ) {
+                return Some(found);
+            }
+        }
+        self.find_named_simple_type_by_local(local)
+    }
+
+    /// Indexed lookup for a named simple type matching a parsed `QName` or local name.
+    pub fn find_named_simple_type_qname(&self, qname: &QName) -> Option<&XsdNamedSimpleType> {
+        self.named_simple_types_index
+            .find_with_idx(&self.named_simple_types, &qname.local_name, |st| {
+                st.name.matches(qname) || st.name.local_name == qname.local_name
+            })
+            .map(|(_, item)| item)
+    }
+
+    /// Merges another parsed schema into this schema (for includes and imports),
+    /// returning the first duplicate definition error if any conflicts were detected.
     pub fn merge(&mut self, other: Self) -> DFDLResult<()> {
+        self.merge_collecting_conflicts(other);
+        if let Some((_, msg, _)) = self.duplicate_defs.first() {
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+        }
+        Ok(())
+    }
+
+    /// Merges another parsed schema into this schema while collecting all duplicate
+    /// definition conflicts in `self.duplicate_defs` instead of stopping on the first conflict.
+    pub fn merge_collecting_conflicts(&mut self, other: Self) {
+        self.validation_errors.extend(other.validation_errors);
+        self.warnings.extend(other.warnings);
+        self.duplicate_defs.extend(other.duplicate_defs);
         if self.target_namespace == other.target_namespace
             && self.global_format.is_empty()
             && !other.global_format.is_empty()
@@ -266,13 +538,23 @@ impl XsdSchema {
             }
         }
 
+        self.rebuild_indices();
         for (fmt_name, fmt_store) in other.defined_formats {
-            if !self
-                .defined_formats
-                .iter()
-                .any(|(n, _)| n == &fmt_name)
+            if self
+                .defined_formats_index
+                .find_with_idx(&self.defined_formats, &fmt_name.local_name, |(n, _)| {
+                    n == &fmt_name
+                })
+                .is_some()
             {
-                self.defined_formats.push((fmt_name, fmt_store));
+                let msg = alloc::format!(
+                    "Schema Definition Error: More than one definition for {}",
+                    fmt_name.local_name
+                );
+                self.duplicate_defs
+                    .push((fmt_name.local_name.clone(), msg, true));
+            } else {
+                self.push_defined_format(fmt_name, fmt_store);
             }
         }
 
@@ -308,7 +590,8 @@ impl XsdSchema {
                         "Schema Definition Error: More than one definition for name: {}",
                         elem.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    self.duplicate_defs
+                        .push((elem.name.local_name.clone(), msg, false));
                 }
                 if existing_is_ref && !is_ref {
                     if let Some(slot) = self.top_level_elements.get_mut(existing_idx) {
@@ -320,29 +603,39 @@ impl XsdSchema {
             }
         }
         for (gname, seq) in other.named_groups {
-            if let Some(existing) = self.named_groups.iter().find(|(n, _)| n == &gname) {
+            if let Some((_, existing)) = self.named_groups_index.find_with_idx(
+                &self.named_groups,
+                &gname.local_name,
+                |(n, _)| n == &gname,
+            ) {
                 if existing.1 != seq {
                     let msg = alloc::format!(
                         "Schema Definition Error: More than one definition for name: {}",
                         gname.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    self.duplicate_defs
+                        .push((gname.local_name.clone(), msg, false));
                 }
             } else {
-                self.named_groups.push((gname, seq));
+                self.push_named_group(gname, seq);
             }
         }
         for (ctname, ct) in other.named_complex_types {
-            if let Some(existing) = self.named_complex_types.iter().find(|(n, _)| n == &ctname) {
+            if let Some((_, existing)) = self.named_complex_types_index.find_with_idx(
+                &self.named_complex_types,
+                &ctname.local_name,
+                |(n, _)| n == &ctname,
+            ) {
                 if existing.1 != ct {
                     let msg = alloc::format!(
                         "Schema Definition Error: More than one definition for name: {}",
                         ctname.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    self.duplicate_defs
+                        .push((ctname.local_name.clone(), msg, false));
                 }
             } else {
-                self.named_complex_types.push((ctname, ct));
+                self.push_named_complex_type(ctname, ct);
             }
         }
         for other_st in other.named_simple_types {
@@ -352,16 +645,21 @@ impl XsdSchema {
                     let _ = eff_props.set_property(&binding.key, &binding.value);
                 }
             }
-            if let Some(existing) = self.named_simple_types.iter().find(|st| st.name == other_st.name) {
+            if let Some((_, existing)) = self.named_simple_types_index.find_with_idx(
+                &self.named_simple_types,
+                &other_st.name.local_name,
+                |st| st.name == other_st.name,
+            ) {
                 if existing.xsd_type != other_st.xsd_type || existing.local_props != other_st.local_props {
                     let msg = alloc::format!(
                         "Schema Definition Error: More than one definition for name: {}",
                         other_st.name.local_name
                     );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    self.duplicate_defs
+                        .push((other_st.name.local_name.clone(), msg, false));
                 }
             } else {
-                self.named_simple_types.push(XsdNamedSimpleType {
+                self.push_named_simple_type(XsdNamedSimpleType {
                     name: other_st.name,
                     xsd_type: other_st.xsd_type,
                     local_props: other_st.local_props,
@@ -370,22 +668,23 @@ impl XsdSchema {
             }
         }
         for var in other.defined_variables {
-            if let Some(existing) = self
-                .defined_variables
-                .iter_mut()
-                .find(|v| v.name.local_name == var.name.local_name)
-            {
-                if var.var_type != crate::xsd_ast::DfdlSimpleType::String {
-                    existing.var_type = var.var_type;
-                }
-                if existing.default_value.is_none() && var.default_value.is_some() {
-                    existing.default_value = var.default_value;
+            if let Some((idx, _)) = self.defined_variables_index.find_with_idx(
+                &self.defined_variables,
+                &var.name.local_name,
+                |v| v.name.local_name == var.name.local_name,
+            ) {
+                if let Some(existing) = self.defined_variables.get_mut(idx) {
+                    if var.var_type != crate::xsd_ast::DfdlSimpleType::String {
+                        existing.var_type = var.var_type;
+                    }
+                    if existing.default_value.is_none() && var.default_value.is_some() {
+                        existing.default_value = var.default_value;
+                    }
                 }
             } else {
-                self.defined_variables.push(var);
+                self.push_defined_variable(var);
             }
         }
-        Ok(())
     }
 }
 
@@ -610,6 +909,43 @@ mod tests {
         assert_eq!(terms.len(), 2);
         assert_eq!(terms[0].0, TermId(0));
         assert_eq!(terms[1].0, TermId(1));
+    }
+
+    #[test]
+    fn test_xsd_schema_merge_collecting_conflicts() {
+        let mut s1 = XsdSchema::default();
+        let mut s2 = XsdSchema::default();
+
+        let mut fmt1 = PropertyStore::new();
+        fmt1.set_property("separator", "|").unwrap();
+        s1.defined_formats.push((QName::local("pipes"), fmt1.clone()));
+        s2.defined_formats.push((QName::local("pipes"), fmt1));
+
+        s1.top_level_elements.push(XsdElement {
+            name: QName::local("vagueElem"),
+            elem_type: XsdType::Simple(DfdlSimpleType::Int),
+            type_name: None,
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+            properties: PropertyStore::new(),
+        });
+        s2.top_level_elements.push(XsdElement {
+            name: QName::local("vagueElem"),
+            elem_type: XsdType::Simple(DfdlSimpleType::String),
+            type_name: None,
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+            properties: PropertyStore::new(),
+        });
+
+        s1.merge_collecting_conflicts(s2);
+        assert_eq!(s1.duplicate_defs.len(), 2);
+        assert!(s1.duplicate_defs.iter().any(|(n, _, is_fmt)| n == "pipes" && *is_fmt));
+        assert!(s1.duplicate_defs.iter().any(|(n, _, is_fmt)| n == "vagueElem" && !*is_fmt));
     }
 }
 

@@ -7,8 +7,11 @@
 extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+#[cfg(not(feature = "std"))]
 use core::cell::UnsafeCell;
+#[cfg(not(feature = "std"))]
 use core::ops::{Deref, DerefMut};
+#[cfg(not(feature = "std"))]
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::DFDLResult;
@@ -136,15 +139,19 @@ struct GlobalRegistryState {
 }
 
 /// Minimal `#![no_std]` spin-mutex synchronizing global layer registry access.
+#[cfg(not(feature = "std"))]
 struct SpinMutex<T> {
     locked: AtomicBool,
     data: UnsafeCell<T>,
 }
 
 // Safety: Mutual exclusion is enforced by `locked` acquire/release transitions.
+#[cfg(not(feature = "std"))]
 unsafe impl<T: Send> Sync for SpinMutex<T> {}
+#[cfg(not(feature = "std"))]
 unsafe impl<T: Send> Send for SpinMutex<T> {}
 
+#[cfg(not(feature = "std"))]
 impl<T> SpinMutex<T> {
     const fn new(val: T) -> Self {
         Self {
@@ -159,16 +166,20 @@ impl<T> SpinMutex<T> {
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            core::hint::spin_loop();
+            while self.locked.load(Ordering::Relaxed) {
+                core::hint::spin_loop();
+            }
         }
         SpinGuard { mutex: self }
     }
 }
 
+#[cfg(not(feature = "std"))]
 struct SpinGuard<'a, T> {
     mutex: &'a SpinMutex<T>,
 }
 
+#[cfg(not(feature = "std"))]
 impl<T> Deref for SpinGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
@@ -177,6 +188,7 @@ impl<T> Deref for SpinGuard<'_, T> {
     }
 }
 
+#[cfg(not(feature = "std"))]
 impl<T> DerefMut for SpinGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         // Safety: The spin guard holds exclusive access to `data`.
@@ -184,46 +196,90 @@ impl<T> DerefMut for SpinGuard<'_, T> {
     }
 }
 
+#[cfg(not(feature = "std"))]
 impl<T> Drop for SpinGuard<'_, T> {
     fn drop(&mut self) {
         self.mutex.locked.store(false, Ordering::Release);
     }
 }
 
+#[cfg(not(feature = "std"))]
 static GLOBAL_REGISTRY_STATE: SpinMutex<GlobalRegistryState> = SpinMutex::new(GlobalRegistryState {
     registry: None,
     default_init: None,
 });
 
+#[cfg(not(feature = "std"))]
+#[inline]
+fn lock_registry_state() -> SpinGuard<'static, GlobalRegistryState> {
+    GLOBAL_REGISTRY_STATE.lock()
+}
+
+#[cfg(feature = "std")]
+static GLOBAL_REGISTRY_STATE: std::sync::Mutex<GlobalRegistryState> =
+    std::sync::Mutex::new(GlobalRegistryState {
+        registry: None,
+        default_init: None,
+    });
+
+#[cfg(feature = "std")]
+#[inline]
+fn lock_registry_state() -> std::sync::MutexGuard<'static, GlobalRegistryState> {
+    GLOBAL_REGISTRY_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 /// Sets a fallback initialization function called when [`get_global_registry`] is first accessed.
 pub fn set_default_layer_init(init_fn: LayerInitFn) {
-    let mut state = GLOBAL_REGISTRY_STATE.lock();
+    let mut state = lock_registry_state();
     state.default_init = Some(init_fn);
 }
 
 /// Sets the global layer registry used by default by parser, unparser, and compiler.
 pub fn set_global_registry(registry: LayerRegistry) {
     let arc_reg = Arc::new(registry);
-    let mut state = GLOBAL_REGISTRY_STATE.lock();
+    let mut state = lock_registry_state();
     state.registry = Some(arc_reg);
 }
 
 /// Returns a shared handle to the global layer registry if initialized.
 #[must_use]
 pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
-    let mut state = GLOBAL_REGISTRY_STATE.lock();
-    if state.registry.is_none() {
-        if let Some(init_fn) = state.default_init {
-            let mut reg = LayerRegistry::new();
-            init_fn(&mut reg);
-            state.registry = Some(Arc::new(reg));
+    let init_fn = {
+        let state = lock_registry_state();
+        if let Some(ref reg) = state.registry {
+            return Some(Arc::clone(reg));
         }
+        state.default_init
+    };
+
+    if let Some(init_fn) = init_fn {
+        let mut reg = LayerRegistry::new();
+        init_fn(&mut reg);
+        let built = Arc::new(reg);
+        let mut state = lock_registry_state();
+        if let Some(ref existing) = state.registry {
+            return Some(Arc::clone(existing));
+        }
+        state.registry = Some(Arc::clone(&built));
+        return Some(built);
     }
+
     #[cfg(test)]
-    if state.registry.is_none() {
-        state.registry = Some(Arc::new(build_test_layers()));
+    {
+        let built = Arc::new(build_test_layers());
+        let mut state = lock_registry_state();
+        if let Some(ref existing) = state.registry {
+            return Some(Arc::clone(existing));
+        }
+        state.registry = Some(Arc::clone(&built));
+        Some(built)
     }
-    state.registry.clone()
+    #[cfg(not(test))]
+    {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -241,184 +297,38 @@ fn build_test_layers() -> LayerRegistry {
 }
 
 #[cfg(test)]
-/// Initializes test mock layers when running internal dfdl-core tests.
-pub fn init_test_layers() {
-    set_global_registry(build_test_layers());
+#[cfg(feature = "std")]
+static LAYER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+#[cfg(not(feature = "std"))]
+static LAYER_TEST_LOCK: SpinMutex<()> = SpinMutex::new(());
+
+#[cfg(test)]
+fn lock_registry_test() -> impl Drop {
+    #[cfg(feature = "std")]
+    {
+        LAYER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        LAYER_TEST_LOCK.lock()
+    }
 }
 
 #[cfg(test)]
-mod test_mocks {
-    use super::*;
-    use crate::error::{DFDLError, DFDLErrorKind};
-    use crate::infoset::value::DfdlValue;
-
-    pub struct MockTwoByteSwap;
-    impl Layer for MockTwoByteSwap {
-        fn name(&self) -> &'static str { "twoByteSwap" }
-        fn parse_wrap(&self, raw_bytes: &[u8], ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
-            let req = ctx.variable_map.get_variable("requireLengthInWholeWords")
-                .and_then(|v| match v { DfdlValue::String(s) => Some(s.as_str()), _ => None });
-            if req == Some("yes") && raw_bytes.len() % 2 != 0 {
-                return Err(DFDLError::new(DFDLErrorKind::Parse, "Data length is not a multiple of 2 for twoByteSwap layer"));
-            }
-            Ok(LayerParseInput::InPlace { bit_limit: None, post_skip_bits: None })
-        }
-        fn unparse_transform(&self, buffer: &mut Vec<u8>, ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
-            let req = ctx.variable_map.get_variable("requireLengthInWholeWords")
-                .and_then(|v| match v { DfdlValue::String(s) => Some(s.as_str()), _ => None });
-            if req == Some("yes") && buffer.len() % 2 != 0 {
-                return Err(DFDLError::new(DFDLErrorKind::Unparse, "Data length is not a multiple of 2 for twoByteSwap layer"));
-            }
-            for chunk in buffer.chunks_exact_mut(2) {
-                chunk.swap(0, 1);
-            }
-            Ok(())
-        }
-    }
-
-    pub struct MockBombOutLayer;
-    impl Layer for MockBombOutLayer {
-        fn name(&self) -> &'static str { "stlBombOutLayer" }
-        fn parse_wrap(&self, _raw: &[u8], ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
-            let bw = ctx.variable_map.get_variable("bombWhere")
-                .and_then(|v| match v { DfdlValue::String(s) => Some(s.clone()), _ => None });
-            let bh = ctx.variable_map.get_variable("bombHow")
-                .and_then(|v| match v { DfdlValue::String(s) => Some(s.clone()), _ => None })
-                .unwrap_or_else(|| alloc::string::String::from("PE"));
-            if let Some(ref w) = bw {
-                if w == "read" {
-                    if bh.eq_ignore_ascii_case("RSDE") {
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &alloc::format!("Runtime Schema Definition Error: Bombed out at {}", w)));
-                    } else {
-                        return Err(DFDLError::new(DFDLErrorKind::Parse, &alloc::format!("Parse Error: Bombed out at {}", w)));
-                    }
-                }
-            }
-            if let Some(DfdlValue::String(s)) = ctx
-                .variable_map
-                .get_variable("stringVar")
-                .or_else(|| ctx.variable_map.get_variable("stringVarIn"))
-            {
-                let doubled = alloc::format!("{} {}", s, s);
-                let _ = ctx.variable_map.set_variable_validated(
-                    &crate::types::QName::with_namespace("urn:STL", "stringVar", None),
-                    DfdlValue::String(doubled),
-                    true,
-                );
-            }
-            Ok(LayerParseInput::InPlace { bit_limit: None, post_skip_bits: None })
-        }
-        fn unparse_transform(&self, _buf: &mut Vec<u8>, ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
-            let bw = ctx.variable_map.get_variable("bombWhere")
-                .and_then(|v| match v { DfdlValue::String(s) => Some(s.clone()), _ => None });
-            let bh = ctx.variable_map.get_variable("bombHow")
-                .and_then(|v| match v { DfdlValue::String(s) => Some(s.clone()), _ => None })
-                .unwrap_or_else(|| alloc::string::String::from("PE"));
-            if let Some(ref w) = bw {
-                if w == "write" {
-                    if bh.eq_ignore_ascii_case("RSDE") {
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &alloc::format!("Runtime Schema Definition Error: Bombed out at {}", w)));
-                    } else {
-                        return Err(DFDLError::new(DFDLErrorKind::Unparse, &alloc::format!("Unparse Error: Bombed out at {}", w)));
-                    }
-                }
-            }
-            Ok(())
-        }
-    }
-
-    pub struct MockStlOk1;
-    impl Layer for MockStlOk1 {
-        fn name(&self) -> &'static str { "stlOk1" }
-        fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
-            Ok(())
-        }
-    }
-
-    pub struct MockBoundaryMarkLayer;
-    impl Layer for MockBoundaryMarkLayer {
-        fn name(&self) -> &'static str { "boundaryMark" }
-        fn parse_wrap(&self, raw: &[u8], ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
-            let boundary_mark = ctx
-                .variable_map
-                .get_variable("boundaryMark")
-                .and_then(|v| match v {
-                    DfdlValue::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| alloc::string::String::from("//"));
-            let mark_bytes = boundary_mark.as_bytes();
-            if let Some(pos) = raw.windows(mark_bytes.len()).position(|w| w == mark_bytes) {
-                return Ok(LayerParseInput::InPlace {
-                    bit_limit: Some(pos.saturating_mul(8)),
-                    post_skip_bits: Some(mark_bytes.len().saturating_mul(8)),
-                });
-            }
-            Ok(LayerParseInput::InPlace { bit_limit: None, post_skip_bits: None })
-        }
-        fn unparse_transform(&self, buf: &mut Vec<u8>, ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
-            let mark = ctx.variable_map.get_variable("boundaryMark")
-                .and_then(|v| match v { DfdlValue::String(s) => Some(s.as_bytes().to_vec()), _ => None })
-                .unwrap_or_else(|| alloc::vec![b'#', b'#']);
-            buf.extend_from_slice(&mark);
-            Ok(())
-        }
-    }
-
-    pub struct MockCheckDigitLayer;
-    impl Layer for MockCheckDigitLayer {
-        fn name(&self) -> &'static str { "checkDigit" }
-        fn parse_wrap(&self, raw: &[u8], ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
-            let layer_len = ctx.variable_map.get_variable("length")
-                .and_then(|v| match v {
-                    DfdlValue::Short(s) if *s > 0 => Some(*s as usize),
-                    DfdlValue::Int(i) if *i > 0 => Some(*i as usize),
-                    DfdlValue::Long(l) if *l > 0 => Some(*l as usize),
-                    DfdlValue::UnsignedShort(s) if *s > 0 => Some(*s as usize),
-                    DfdlValue::UnsignedInt(i) if *i > 0 => Some(*i as usize),
-                    _ => None,
-                })
-                .unwrap_or(10);
-            if raw.len() < layer_len {
-                return Err(DFDLError::new(DFDLErrorKind::Parse, &alloc::format!("Parse Error: Insufficient data for checkDigit layer: expected {} bytes", layer_len)));
-            }
-            Ok(LayerParseInput::InPlace { bit_limit: None, post_skip_bits: None })
-        }
-        fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
-            Ok(())
-        }
-    }
-
-    pub struct MockIpv4Layer;
-    impl Layer for MockIpv4Layer {
-        fn name(&self) -> &'static str { "IPv4Checksum" }
-        fn parse_wrap(&self, raw: &[u8], _ctx: &mut LayerParseContext<'_>) -> DFDLResult<LayerParseInput> {
-            if raw.len() < 20 {
-                return Err(DFDLError::new(DFDLErrorKind::Parse, "Parse Error: Insufficient data for IPv4 layer"));
-            }
-            Ok(LayerParseInput::InPlace { bit_limit: None, post_skip_bits: None })
-        }
-        fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
-            Ok(())
-        }
-    }
-
-    pub struct MockGzipLayer;
-    impl Layer for MockGzipLayer {
-        fn name(&self) -> &'static str { "gzip" }
-        fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
-            Ok(())
-        }
-    }
-
-    pub struct MockBase64Layer;
-    impl Layer for MockBase64Layer {
-        fn name(&self) -> &'static str { "base64_mime" }
-        fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
-            Ok(())
-        }
+/// Initializes test mock layers when running internal dfdl-core tests.
+pub fn init_test_layers() {
+    let _test_guard = lock_registry_test();
+    let mut state = lock_registry_state();
+    if state.registry.is_none() && state.default_init.is_none() {
+        state.registry = Some(Arc::new(build_test_layers()));
     }
 }
+
+#[cfg(test)]
+#[path = "layer_test_mocks.rs"]
+mod test_mocks;
 
 /// Finds a registered layer by name from the global registry.
 #[must_use]
@@ -452,6 +362,7 @@ mod tests {
 
     #[test]
     fn held_registry_handle_remains_valid_after_replacement() {
+        let _test_guard = lock_registry_test();
         let mut first = build_test_layers();
         first.register(Arc::new(CustomLayer("oldCustomLayer")));
         set_global_registry(first);
@@ -466,5 +377,49 @@ mod tests {
         assert!(held.as_ref().is_some_and(|r| r.is_known_layer("oldCustomLayer")));
         assert!(!is_known_layer("oldCustomLayer"));
         assert!(is_known_layer("twoByteSwap"));
+    }
+
+    #[test]
+    fn default_init_can_reenter_registry_without_deadlock() {
+        let _test_guard = lock_registry_test();
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static GUARD: AtomicBool = AtomicBool::new(false);
+
+        fn reentrant_init(reg: &mut LayerRegistry) {
+            *reg = build_test_layers();
+            reg.register(Arc::new(CustomLayer("reentrantLayer")));
+            if !GUARD.swap(true, Ordering::SeqCst) {
+                // Calling `set_global_registry` / `find_layer` from within `init_fn` must not deadlock.
+                set_global_registry(build_test_layers());
+                let _ = find_layer("twoByteSwap");
+            }
+        }
+
+        let prev_default = {
+            let mut state = lock_registry_state();
+            let prev_def = state.default_init;
+            state.registry = None;
+            state.default_init = Some(reentrant_init);
+            prev_def
+        };
+        GUARD.store(false, Ordering::SeqCst);
+
+        let reg = get_global_registry();
+        assert!(reg.is_some());
+
+        // Also exercise normal unlocked initialization without overwriting inside `init_fn`:
+        {
+            let mut state = lock_registry_state();
+            state.registry = None;
+        }
+        let reg2 = get_global_registry();
+        assert!(reg2.as_ref().is_some_and(|r| r.is_known_layer("reentrantLayer")));
+
+        // Restore standard test registry cleanly for sibling tests.
+        {
+            let mut state = lock_registry_state();
+            state.default_init = prev_default;
+            state.registry = Some(Arc::new(build_test_layers()));
+        }
     }
 }

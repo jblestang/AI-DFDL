@@ -3,6 +3,14 @@
 //! Tests exhaustiveness generation, syntactic mutations, semantic mutations,
 //! and standard PCAP Ethernet/IPv4/UDP packet encapsulation.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::io::{BitOrder, BitReader, ByteOrder, SliceByteSource};
 use dfdl_core::kernel::ParserEngine;
@@ -14,7 +22,7 @@ use dfdl_payload_generator::{
 
 #[test]
 fn test_valid_payload_generation_simple_control() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 42);
 
@@ -79,7 +87,7 @@ fn test_valid_payload_generation_stanag5602_simple() {
 
 #[test]
 fn test_syntactic_anomalies_truncation() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 777);
 
@@ -111,7 +119,7 @@ fn test_syntactic_anomalies_truncation() {
 
 #[test]
 fn test_syntactic_anomalies_trailing_garbage() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 888);
 
@@ -129,7 +137,7 @@ fn test_syntactic_anomalies_trailing_garbage() {
 
 #[test]
 fn test_syntactic_anomalies_declared_length_mismatch() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 999);
 
@@ -146,7 +154,7 @@ fn test_syntactic_anomalies_declared_length_mismatch() {
 
 #[test]
 fn test_syntactic_anomalies_bit_misalignment() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 101);
 
@@ -159,7 +167,7 @@ fn test_syntactic_anomalies_bit_misalignment() {
 
 #[test]
 fn test_semantic_anomalies_wrong_enum() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 202);
 
@@ -183,7 +191,7 @@ fn test_semantic_anomalies_wrong_enum() {
 
 #[test]
 fn test_semantic_anomalies_facet_out_of_bounds() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 303);
 
@@ -207,7 +215,7 @@ fn test_semantic_anomalies_facet_out_of_bounds() {
 
 #[test]
 fn test_syntactic_anomalies_wrong_dispatch_key() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 404);
 
@@ -242,7 +250,7 @@ fn test_syntactic_anomalies_wrong_dispatch_key() {
 
 #[test]
 fn test_semantic_anomalies_wrong_constant_value() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 405);
 
@@ -276,7 +284,7 @@ fn test_semantic_anomalies_wrong_constant_value() {
 
 #[test]
 fn test_exhaustive_suite_coverage() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 505);
 
@@ -343,7 +351,7 @@ fn test_pcap_serialization_and_parsing() {
 
 #[test]
 fn test_export_exhaustive_suite_to_pcap() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 606);
 
@@ -369,7 +377,7 @@ fn test_export_exhaustive_suite_to_pcap() {
 
 #[test]
 fn test_generate_valid_suite() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 808);
 
@@ -405,7 +413,7 @@ fn test_generate_valid_suite() {
 
 #[test]
 fn test_export_valid_pcap_bytes() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 909);
 
@@ -440,7 +448,7 @@ fn test_export_valid_pcap_bytes() {
 
 #[test]
 fn test_generation_limits_message_count() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     let mut generator = PayloadGenerator::new(&schema, 1001)
         .with_max_messages(3);
@@ -466,7 +474,7 @@ fn test_generation_limits_message_count() {
 
 #[test]
 fn test_generation_limits_max_total_size() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     
     // Set a strict max size budget of 250 bytes
@@ -493,7 +501,7 @@ fn test_generation_limits_max_total_size() {
 
 #[test]
 fn test_generation_limits_max_payload_size() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
     
     let max_len = 12;
@@ -511,7 +519,7 @@ fn test_generation_limits_max_payload_size() {
 
 #[test]
 fn test_generation_limits_budget_smaller_than_single_packet() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
 
     // Budget of 50 bytes: PCAP global header is 24 bytes, UDP packet is ~86 bytes.
@@ -535,7 +543,7 @@ fn test_generation_limits_budget_smaller_than_single_packet() {
 
 #[test]
 fn test_write_exhaustive_pcap_cycling() {
-    let schema = compile_control_schema(Some("SimpleControlPayload"))
+    let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile stanag5602 control schema");
 
     // Request 50 packets cycling through the exhaustive suite

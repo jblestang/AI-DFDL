@@ -5,7 +5,7 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::DFDLResult;
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
 /// Layer implementation for GPS-SPS 30-bit word parity decoding.
@@ -20,7 +20,6 @@ impl Layer for GpsSpsParityLayer {
     fn matches_name(&self, name: &str) -> bool {
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("paritylayer")
-            || clean.eq_ignore_ascii_case("parityLayer")
     }
 
     fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
@@ -32,10 +31,10 @@ impl Layer for GpsSpsParityLayer {
         _raw_bytes: &[u8],
         _ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        Ok(LayerParseInput::InPlace {
-            bit_limit: None,
-            post_skip_bits: None,
-        })
+        Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: GPS-SPS parity layer is not supported",
+        ))
     }
 
     fn unparse_transform(
@@ -43,7 +42,10 @@ impl Layer for GpsSpsParityLayer {
         _buffer: &mut Vec<u8>,
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        Ok(())
+        Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: GPS-SPS parity layer unparsing is not supported",
+        ))
     }
 }
 
@@ -59,7 +61,6 @@ impl Layer for GpsSpsParityHowLayer {
     fn matches_name(&self, name: &str) -> bool {
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("paritylayerhow")
-            || clean.eq_ignore_ascii_case("parityLayerHOW")
     }
 
     fn max_input_bytes(&self, _variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
@@ -71,10 +72,10 @@ impl Layer for GpsSpsParityHowLayer {
         _raw_bytes: &[u8],
         _ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        Ok(LayerParseInput::InPlace {
-            bit_limit: None,
-            post_skip_bits: None,
-        })
+        Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: GPS-SPS HOW parity layer is not supported",
+        ))
     }
 
     fn unparse_transform(
@@ -82,6 +83,9 @@ impl Layer for GpsSpsParityHowLayer {
         _buffer: &mut Vec<u8>,
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        Ok(())
+        Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: GPS-SPS HOW parity layer unparsing is not supported",
+        ))
     }
 }
