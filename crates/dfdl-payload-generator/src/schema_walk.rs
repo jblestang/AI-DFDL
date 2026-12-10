@@ -19,17 +19,18 @@ use dfdl_core::schema::ir::{
 /// - `"{ /header/type }"` -> `"type"`
 /// - `"{ ./flag }"` -> `"flag"`
 pub fn extract_target_element_from_expr(expr: &str) -> Option<String> {
-    let trimmed = expr.trim();
-    let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') {
-        &trimmed[1..trimmed.len().saturating_sub(1)]
-    } else {
-        trimmed
+    let inner = match dfdl_core::expr::PropertySyntax::parse(expr) {
+        dfdl_core::expr::PropertySyntax::Expression(body) => body,
+        dfdl_core::expr::PropertySyntax::Literal(lit) => lit.trim(),
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression(_) => return None,
     };
 
     let unwrapped = if let Some(open_paren) = inner.find('(') {
         if let Some(close_paren) = inner.rfind(')') {
             if close_paren > open_paren {
-                &inner[open_paren + 1..close_paren]
+                inner
+                    .get(open_paren.saturating_add(1)..close_paren)
+                    .unwrap_or(inner)
             } else {
                 inner
             }
@@ -343,7 +344,9 @@ impl SchemaAnalysis {
                 DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => 2,
                 DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt | DfdlSimpleType::Float => 4,
                 DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong | DfdlSimpleType::Double => 8,
-                DfdlSimpleType::Decimal => 8,
+                DfdlSimpleType::Decimal
+                | DfdlSimpleType::Integer
+                | DfdlSimpleType::NonNegativeInteger => 8,
                 DfdlSimpleType::String | DfdlSimpleType::HexBinary => 4,
                 DfdlSimpleType::Time | DfdlSimpleType::Date | DfdlSimpleType::DateTime => 8,
             },

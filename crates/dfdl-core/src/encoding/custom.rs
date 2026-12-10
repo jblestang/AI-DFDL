@@ -43,14 +43,15 @@ impl Encoding for CustomEncoding {
     }
 
     fn decode_text_bytes_with_offsets(&self, bytes: &[u8]) -> (String, Vec<usize>) {
-        if let Ok(text) = self.decode_text_bytes(bytes) {
+        if core::str::from_utf8(bytes).is_ok() {
+            utf8_lossy_with_offsets(bytes)
+        } else {
+            let text = self.decode_text_bytes(bytes).unwrap_or_default();
             let mut offsets = Vec::with_capacity(bytes.len().saturating_add(1));
             for i in 0..=bytes.len() {
                 let _ = try_push(&mut offsets, i);
             }
             (text, offsets)
-        } else {
-            utf8_lossy_with_offsets(bytes)
         }
     }
 

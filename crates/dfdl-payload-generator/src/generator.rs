@@ -134,6 +134,7 @@ pub struct PayloadGenerator<'a> {
     prng: FastPrng,
     pcap_writer: PcapWriter,
     limits: GenerationLimits,
+    post_processor: Option<fn(&mut [u8])>,
 }
 
 impl<'a> PayloadGenerator<'a> {
@@ -148,7 +149,16 @@ impl<'a> PayloadGenerator<'a> {
             prng,
             pcap_writer,
             limits: GenerationLimits::default(),
+            post_processor: None,
         }
+    }
+
+    /// Attaches an optional protocol-specific wire post-processor applied after unparsing.
+    #[inline]
+    #[must_use]
+    pub fn with_post_processor(mut self, hook: fn(&mut [u8])) -> Self {
+        self.post_processor = Some(hook);
+        self
     }
 
     /// Configures generation limits for controlling message count and data size.
@@ -240,7 +250,8 @@ impl<'a> PayloadGenerator<'a> {
         if config.max_payload_size.is_none() {
             config.max_payload_size = self.limits.max_payload_size;
         }
-        let mut builder = ValidPayloadBuilder::new(self.schema, &self.analysis, self.prng, config);
+        let mut builder = ValidPayloadBuilder::new(self.schema, &self.analysis, self.prng, config)
+            .with_post_processor(self.post_processor);
         let mut bytes = builder.generate_bytes()?;
         if let Some(max_p) = self.limits.max_payload_size {
             if bytes.len() > max_p {
@@ -271,7 +282,8 @@ impl<'a> PayloadGenerator<'a> {
                     &self.analysis,
                     self.prng,
                     config,
-                );
+                )
+                .with_post_processor(self.post_processor);
                 let mut doc = builder.build_infoset()?;
                 if let Some(ref mut root) = doc.root {
                     let _ = SemanticAnomalyInjector::mutate_element_value(
@@ -330,7 +342,8 @@ impl<'a> PayloadGenerator<'a> {
             &self.analysis,
             self.prng,
             config,
-        );
+        )
+        .with_post_processor(self.post_processor);
         let mut doc = builder.build_infoset()?;
         let _ = SemanticAnomalyInjector::apply(&mut doc, &anomaly);
         let mut bytes = builder.unparse_to_bytes(&doc)?;
@@ -625,7 +638,12 @@ impl<'a> PayloadGenerator<'a> {
         let mut usec = 0u32;
 
         for i in 0..target_count {
-            let payload = &payloads[i % payloads.len()];
+            let Some(idx) = i.checked_rem(payloads.len()) else {
+                break;
+            };
+            let Some(payload) = payloads.get(idx) else {
+                break;
+            };
             if let Some(max_msg) = self.limits.max_messages {
                 if report.message_count >= max_msg {
                     report.reached_message_limit = true;
@@ -635,9 +653,9 @@ impl<'a> PayloadGenerator<'a> {
 
             let frame_len = match transport {
                 TransportProtocol::Raw => payload.bytes.len(),
-                TransportProtocol::Udp { .. } => payload.bytes.len() + 42,
+                TransportProtocol::Udp { .. } => payload.bytes.len().saturating_add(42),
             };
-            let packet_record_len = 16 + frame_len.min(self.pcap_writer.snaplen as usize);
+            let packet_record_len = 16usize.saturating_add(frame_len.min(self.pcap_writer.snaplen as usize));
 
             if let Some(max_bytes) = self.limits.max_total_size {
                 if report.total_bytes.saturating_add(packet_record_len) > max_bytes {
@@ -656,7 +674,7 @@ impl<'a> PayloadGenerator<'a> {
             )?;
 
             report.total_bytes = report.total_bytes.saturating_add(packet_record_len);
-            report.message_count += 1;
+            report.message_count = report.message_count.saturating_add(1);
 
             if let Some(max_msg) = self.limits.max_messages {
                 if report.message_count >= max_msg {
@@ -848,8 +866,9 @@ impl<'a> PayloadGenerator<'a> {
 
                 // Early exit optimization if size limit is far exceeded
                 if let Some(max_s) = self.limits.max_total_size {
-                    let approx_pcap_size = 24 + seq.len() * (p_len + 58);
-                    if approx_pcap_size > max_s.saturating_add(p_len + 58) {
+                    let approx_pcap_size =
+                        24usize.saturating_add(seq.len().saturating_mul(p_len.saturating_add(58)));
+                    if approx_pcap_size > max_s.saturating_add(p_len.saturating_add(58)) {
                         break;
                     }
                 }

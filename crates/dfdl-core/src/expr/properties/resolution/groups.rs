@@ -29,6 +29,7 @@ pub(super) struct GroupProps {
     // §16 Arrays and Optional Elements
     pub occurs_count_kind: OccursCountKind,
     pub occurs_count_prop: Option<DfdlProp<usize>>,
+    pub occurs_stop_value: Option<String>,
     pub raw_occurs_count_expr_unparsed: Option<String>,
 }
 
@@ -38,15 +39,22 @@ pub(super) fn resolve_groups(
     parent: Option<&PropertyStore>,
 ) -> DFDLResult<GroupProps> {
     let floating = store.resolve_property(parent, "floating", "no");
-    if floating == "yes" {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
-            "Schema Definition Error: floating='yes' is not supported",
-        ));
+    match floating {
+        "no" => {}
+        "yes" => {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: floating='yes' is not supported",
+            ));
+        }
+        other => {
+            let msg = alloc::format!("Schema Definition Error: Invalid floating property: {}", other);
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
     }
 
     let separator_raw = store.get_property("separator");
-    let separator_prop = super::parse_optional_prop_str(separator_raw);
+    let separator_prop = super::parse_optional_prop_str(separator_raw)?;
 
     let sep_pos_str = store.resolve_property(parent, "separatorPosition", "infix");
     let separator_position = match sep_pos_str {
@@ -85,12 +93,19 @@ pub(super) fn resolve_groups(
     };
 
     let initiated_content_str = store.resolve_property(parent, "initiatedContent", "no");
-    let initiated_content = matches!(initiated_content_str, "yes");
+    let initiated_content = match initiated_content_str {
+        "yes" => true,
+        "no" => false,
+        other => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid initiatedContent property: {}",
+                other
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    };
 
-    let hidden_group_ref = store
-        .get_property("hiddenGroupRef")
-        .or_else(|| parent.and_then(|p| p.get_property("hiddenGroupRef")))
-        .map(String::from);
+    let hidden_group_ref = store.get_property("hiddenGroupRef").map(String::from);
 
     let parent_hidden = parent.is_some_and(|p| {
         p.get_property("hiddenGroupRef").is_some()
@@ -111,34 +126,61 @@ pub(super) fn resolve_groups(
         "parsed" => OccursCountKind::Parsed,
         "expression" => OccursCountKind::Expression,
         "stopValue" => OccursCountKind::StopValue,
-        _ => OccursCountKind::Implicit,
+        other => {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Invalid occursCountKind '{}'",
+                    other
+                ),
+            ));
+        }
     };
 
     let occurs_count_expr = store.get_property("occursCount").map(String::from);
     let occurs_count_prop = if let Some(ref oce) = occurs_count_expr {
-        DfdlProp::parse_with(oce, |raw| {
+        Some(DfdlProp::parse_with(oce, |raw| {
             raw.trim().parse::<usize>().map_err(|e| {
                 DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!("Invalid occursCount constant '{}': {}", raw, e),
                 )
             })
-        })
-        .ok()
+        })?)
     } else {
         None
     };
 
-    let choice_length_kind = match store.resolve_property(parent, "choiceLengthKind", "implicit") {
+    let cl_kind_str = store.resolve_property(parent, "choiceLengthKind", "implicit");
+    let choice_length_kind = match cl_kind_str {
         "explicit" => LengthKind::Explicit,
-        _ => LengthKind::Implicit,
+        "implicit" => LengthKind::Implicit,
+        other => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property 'choiceLengthKind'. Must be 'implicit' or 'explicit'.",
+                other
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
     };
-    let choice_length = store
-        .get_property("choiceLength")
-        .or_else(|| parent.and_then(|p| p.get_property("choiceLength")))
-        .and_then(|s| s.parse::<usize>().ok());
+    let choice_length = match store.get_property("choiceLength") {
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(v) => Some(v),
+            Err(_) => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Invalid value '{}' for property 'choiceLength'. Must be a non-negative integer.",
+                    raw
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        },
+        None => None,
+    };
 
-    let choice_dispatch_key = store.get_property("choiceDispatchKey").map(String::from);
+    let choice_dispatch_key = store
+        .get_property("choiceDispatchKey")
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let choice_branch_key = store.get_property("choiceBranchKey").map(String::from);
     let choice_branch_key_ranges = store.get_property("choiceBranchKeyRanges").map(String::from);
 
@@ -147,6 +189,7 @@ pub(super) fn resolve_groups(
     } else {
         None
     };
+    let occurs_stop_value = store.get_property("occursStopValue").map(String::from);
 
     Ok(GroupProps {
         sequence_kind,
@@ -163,6 +206,7 @@ pub(super) fn resolve_groups(
         choice_branch_key_ranges,
         occurs_count_kind,
         occurs_count_prop,
+        occurs_stop_value,
         raw_occurs_count_expr_unparsed,
     })
 }

@@ -36,7 +36,6 @@ pub(super) fn resolve_length(
         "explicit" => LengthKind::Explicit,
         "implicit" => LengthKind::Implicit,
         "prefixed" => LengthKind::Prefixed,
-        "expression" => LengthKind::Expression,
         "delimited" => LengthKind::Delimited,
         "pattern" => LengthKind::Pattern,
         "endOfParent" => LengthKind::EndOfParent,
@@ -46,10 +45,7 @@ pub(super) fn resolve_length(
         }
     };
 
-    let length_pattern = store
-        .get_property("lengthPattern")
-        .or_else(|| parent.and_then(|p| p.get_property("lengthPattern")))
-        .map(String::from);
+    let length_pattern = store.get_property("lengthPattern").map(String::from);
 
     let mut precompiled_lp: Option<Arc<crate::pattern::DfdlRegex>> = None;
     if length_kind == LengthKind::Pattern {
@@ -78,23 +74,27 @@ pub(super) fn resolve_length(
         }
     }
 
-    let len_str = store
-        .get_property("length")
-        .or_else(|| parent.and_then(|p| p.get_property("length")));
+    let len_str = store.get_property("length");
     let (length, length_expr) = if let Some(s) = len_str {
-        if s.starts_with('{') && s.ends_with('}') {
-            (None, Some(s.to_string()))
-        } else if let Ok(val) = s.parse::<usize>() {
-            (Some(val), None)
-        } else {
-            (None, Some(s.to_string()))
+        match crate::expr::PropertySyntax::parse(s) {
+            crate::expr::PropertySyntax::Expression(_) => (None, Some(s.to_string())),
+            crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
+            }
+            crate::expr::PropertySyntax::Literal(lit) => {
+                if let Ok(val) = lit.trim().parse::<usize>() {
+                    (Some(val), None)
+                } else {
+                    (None, Some(lit.to_string()))
+                }
+            }
         }
     } else {
         (None, None)
     };
 
     if let Some(l_str) = store.get_property("length") {
-        if let Ok(val) = l_str.parse::<i64>() {
+        if let Ok(val) = l_str.trim().parse::<i64>() {
             if val < 0 {
                 let msg = alloc::format!(
                     "Runtime Schema Definition Error: dfdl:length cannot be negative: {}",
@@ -108,19 +108,33 @@ pub(super) fn resolve_length(
     let lu_str = store.resolve_property(parent, "lengthUnits", "bytes");
     let length_units = match lu_str {
         "bits" => LengthUnits::Bits,
+        "bytes" => LengthUnits::Bytes,
         "characters" => LengthUnits::Characters,
-        _ => LengthUnits::Bytes,
+        other => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property 'lengthUnits'. Must be 'bits', 'bytes', or 'characters'.",
+                other
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
     };
 
     let prefix_length_type = store
         .get_property("prefixLengthType")
-        .or_else(|| parent.and_then(|p| p.get_property("prefixLengthType")))
-        .map(PrefixLengthDescriptor::from_legacy_desc);
+        .map(PrefixLengthDescriptor::for_builtin);
 
-    let prefix_includes_prefix_length = store
-        .get_property("prefixIncludesPrefixLength")
-        .or_else(|| parent.and_then(|p| p.get_property("prefixIncludesPrefixLength")))
-        .is_some_and(|v| v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true"));
+    let prefix_includes_prefix_length =
+        match store.resolve_property(parent, "prefixIncludesPrefixLength", "no") {
+            "yes" => true,
+            "no" => false,
+            other => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Invalid value '{}' for property 'prefixIncludesPrefixLength'. Must be 'yes' or 'no'.",
+                    other
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        };
 
     let length_prop = if let Some(s) = len_str {
         if let Ok(p) = DfdlProp::parse_with(s, |raw| {

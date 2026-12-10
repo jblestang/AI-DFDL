@@ -13,3 +13,7 @@ mod basics_and_types;
 mod elements_and_validation;
 mod facets_and_chameleon;
 mod lowering_and_discriminators;
+mod wave_s1_conformance;
+mod wave_s2_conformance;
+mod wave_s3_conformance;
+mod wave_s4_conformance;

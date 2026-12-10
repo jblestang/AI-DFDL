@@ -9,7 +9,7 @@ use crate::util::try_push;
 
 use super::super::ParserEngine;
 
-impl<'a, S: ByteSource> ParserEngine<'a, S> {
+impl<'a> ParserEngine<'a> {
     pub(super) fn is_at_any_active_delimiter(&mut self, sep_str: Option<&str>, term_str: Option<&str>) -> bool {
         if let Some(sep) = sep_str {
             if !sep.is_empty() && self.peek_literal_delimiter(sep) {
@@ -24,48 +24,123 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         self.peek_any_in_scope_delimiter()
     }
 
-    /// Peeks a simple literal delimiter directly from `reader.peek_bytes` without heap allocation.
+    pub(super) fn peek_active_delim_bits(
+        &mut self,
+        sep_str: Option<&str>,
+        term_str: Option<&str>,
+    ) -> Option<usize> {
+        let mut max_bits: Option<usize> = None;
+        if let Some(sep) = sep_str {
+            if !sep.is_empty() {
+                if let Some(bits) = Self::peek_literal_delimiter_bits_on(
+                    self.reader,
+                    &self.delim_encoding,
+                    self.delim_ignore_case,
+                    sep,
+                ) {
+                    max_bits = Some(max_bits.map_or(bits, |m| m.max(bits)));
+                }
+            }
+        }
+        if let Some(term) = term_str {
+            if !term.is_empty() {
+                if let Some(bits) = Self::peek_literal_delimiter_bits_on(
+                    self.reader,
+                    &self.delim_encoding,
+                    self.delim_ignore_case,
+                    term,
+                ) {
+                    max_bits = Some(max_bits.map_or(bits, |m| m.max(bits)));
+                }
+            }
+        }
+        let reader = &mut *self.reader;
+        for d in self
+            .in_scope_delimiters
+            .iter()
+            .rev()
+            .chain(self.in_scope_terminators.iter().rev())
+        {
+            if let Some(bits) = match d.compiled {
+                Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
+                    reader,
+                    &d.encoding,
+                    d.ignore_case,
+                    compiled,
+                ),
+                None => Self::peek_literal_delimiter_bits_on(
+                    reader,
+                    &d.encoding,
+                    d.ignore_case,
+                    &d.text,
+                ),
+            } {
+                max_bits = Some(max_bits.map_or(bits, |m| m.max(bits)));
+            }
+        }
+        max_bits
+    }
+
+    /// Peeks a simple literal delimiter directly from `reader.peek_bytes` (or streaming fallback) without heap allocation.
     #[inline]
-    pub(super) fn peek_simple_ascii_delimiter(&self, delim: &str, ignore_case: bool) -> bool {
+    pub(super) fn peek_simple_ascii_delimiter_on(
+        reader: &mut crate::io::bitstream::BitReader<dyn ByteSource + '_>,
+        delim: &str,
+        ignore_case: bool,
+    ) -> bool {
         if delim.is_empty() {
             return false;
         }
         let target = delim.as_bytes();
-        let Some(slice) = self.reader.peek_bytes(target.len()) else {
-            return false;
-        };
-        if slice.len() < target.len() {
-            return false;
+        if let Some(slice) = reader.peek_bytes(target.len()) {
+            if slice.len() < target.len() {
+                return false;
+            }
+            return if ignore_case {
+                slice.eq_ignore_ascii_case(target)
+            } else {
+                slice == target
+            };
         }
-        if ignore_case {
-            slice.eq_ignore_ascii_case(target)
-        } else {
-            slice == target
+        let cp = reader.checkpoint();
+        let mut ok = true;
+        for &expected in target {
+            match reader.read_bits(8) {
+                Ok(b) if ignore_case && (b as u8).eq_ignore_ascii_case(&expected) => {}
+                Ok(b) if !ignore_case && (b as u8) == expected => {}
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
         }
+        let _ = reader.rollback(cp);
+        ok
     }
 
     /// Checks active simple literal separators/terminators and in-scope delimiters with zero allocations.
     #[inline]
     pub(super) fn is_at_any_simple_ascii_delimiter(
-        &self,
+        &mut self,
         sep_str: Option<&str>,
         term_str: Option<&str>,
     ) -> bool {
         if let Some(sep) = sep_str {
-            if self.peek_simple_ascii_delimiter(sep, self.delim_ignore_case) {
+            if Self::peek_simple_ascii_delimiter_on(self.reader, sep, self.delim_ignore_case) {
                 return true;
             }
         }
         if let Some(term) = term_str {
-            if self.peek_simple_ascii_delimiter(term, self.delim_ignore_case) {
+            if Self::peek_simple_ascii_delimiter_on(self.reader, term, self.delim_ignore_case) {
                 return true;
             }
         }
+        let reader = &mut *self.reader;
         self.in_scope_delimiters
             .iter()
             .rev()
             .chain(self.in_scope_terminators.iter().rev())
-            .any(|d| self.peek_simple_ascii_delimiter(&d.text, d.ignore_case))
+            .any(|d| Self::peek_simple_ascii_delimiter_on(reader, &d.text, d.ignore_case))
     }
 
     pub(super) fn is_at_any_compiled_delimiter(
@@ -193,17 +268,29 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             0x00..=0x7F => 0,
             0xC0..=0xDF => 1,
             0xE0..=0xEF => 2,
-            0xF0..=0xF7 => 3,
+            0xF0..=0xF4 => 3,
             _ => 0,
         };
-        for _ in 0..extra {
-            if self.reader.is_eof() {
-                return Err(eof_err());
+        for pos in 0..extra {
+            if self.reader.available_bits() < 8 {
+                break;
             }
             let cp = self.reader.checkpoint();
             let b = self.reader.read_bits(8)? as u8;
-            if b & 0xC0 != 0x80 {
-                // Malformed sequence: this byte starts the next character.
+            let valid_cont = if pos == 0 {
+                match lead {
+                    0xC0 | 0xC1 => (0x80..=0xBF).contains(&b),
+                    0xE0 => (0xA0..=0xBF).contains(&b),
+                    0xED => (0x80..=0x9F).contains(&b),
+                    0xF0 => (0x90..=0xBF).contains(&b),
+                    0xF4 => (0x80..=0x8F).contains(&b),
+                    _ => (0x80..=0xBF).contains(&b),
+                }
+            } else {
+                (0x80..=0xBF).contains(&b)
+            };
+            if !valid_cont {
+                // Malformed UTF-8 maximal subpart: rewind so `b` begins the next character.
                 let _ = self.reader.rollback(cp);
                 break;
             }
@@ -216,7 +303,7 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         let align = encoding.mandatory_alignment_bits();
 
         if align > 1 {
-            let bit_pos = self.reader.position().0;
+            let bit_pos = self.alignment_bit_position();
             if !bit_pos.is_multiple_of(align) {
                 let bit_in_byte_1based = bit_pos.saturating_add(1);
                 let msg = alloc::format!(

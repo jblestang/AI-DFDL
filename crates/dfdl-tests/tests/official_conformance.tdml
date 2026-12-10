@@ -6,6 +6,7 @@
 
     <tdml:defineSchema name="BinaryAndTextSchema">
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+            <dfdl:format representation="text"/>
             <xs:element name="Record">
                 <xs:complexType>
                     <xs:sequence dfdl:representation="text" dfdl:separator=",">
@@ -19,6 +20,7 @@
 
     <tdml:defineSchema name="NegativeAssertionSchema">
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+            <dfdl:format representation="text"/>
             <xs:element name="Record">
                 <xs:complexType>
                     <xs:sequence dfdl:representation="text" dfdl:separator=",">
@@ -32,6 +34,7 @@
 
     <tdml:defineSchema name="HiddenGroupSchema">
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+            <dfdl:format representation="text"/>
             <xs:group name="HeaderGroup">
                 <xs:sequence>
                     <xs:element name="Header" type="xs:int" dfdl:length="2" dfdl:lengthKind="explicit" dfdl:outputValueCalc="{ 99 }"/>

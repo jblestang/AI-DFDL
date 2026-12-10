@@ -3,7 +3,9 @@
 extern crate alloc;
 
 mod binary;
-mod format;
+#[cfg(test)]
+pub(crate) use crate::kernel::shared::calendar::format;
+pub(crate) use crate::kernel::shared::calendar::{iso, locale, tz};
 mod parse;
 
 #[cfg(test)]
@@ -15,16 +17,17 @@ mod parse;
 )]
 mod tests;
 
-pub(crate) use format::{
-    format_calendar_with_pattern, format_calendar_with_pattern_opts, parse_tz_offset_minutes,
-    validate_calendar_language_syntax,
+#[cfg(test)]
+pub(crate) use format::{format_calendar_with_pattern, format_calendar_with_pattern_opts};
+pub(crate) use iso::{
+    parse_tz_offset_minutes, validate_calendar_language_syntax, validate_calendar_time_zone,
 };
-pub(crate) use parse::{
-    CalendarParseOpts, parse_calendar_from_text_with_opts, parse_xs_date_time_wall_ms,
-};
+pub(crate) use parse::{CalendarParseOpts, parse_calendar_from_text_with_compiled_opts};
 #[cfg(test)]
 pub(crate) use parse::{
     days_before_year, days_in_month, days_to_ymd, is_leap_year, match_day_of_week,
-    normalize_timezone_suffix, parse_calendar_from_text, parse_calendar_with_pattern,
-    ymd_to_days,
+    normalize_timezone_suffix, parse_calendar_from_text, parse_calendar_from_text_with_opts,
+    parse_calendar_with_pattern, parse_xs_date_time_wall_ms, ymd_to_days,
 };
+#[cfg(test)]
+pub(crate) use tz::effective_tz_offset_minutes_at_hms;

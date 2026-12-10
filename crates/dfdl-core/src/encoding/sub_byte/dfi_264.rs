@@ -88,15 +88,21 @@ impl Encoding for Dfi264Dui001Encoding {
         1
     }
 
+    /// Strictly decodes integer code into character according to DFI-264-DUI-001 (`None` if unmapped).
+    #[inline]
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        match code {
+            0..=9 => Some((b'0'.saturating_add(code as u8)) as char),
+            10 => Some(' '),
+            11..=36 => Some((b'A'.saturating_add((code as u8).saturating_sub(11))) as char),
+            _ => None,
+        }
+    }
+
     /// Decodes integer code into character according to DFI-264-DUI-001.
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
-        match code {
-            0..=9 => (b'0'.saturating_add(code as u8)) as char,
-            10 => ' ',
-            11..=36 => (b'A'.saturating_add((code as u8).saturating_sub(11))) as char,
-            _ => '?',
-        }
+        self.decode_sub_byte_char_strict(code).unwrap_or('\u{FFFD}')
     }
 
     /// Strictly maps digit, space, or uppercase letter to DFI-264-DUI-001 code.

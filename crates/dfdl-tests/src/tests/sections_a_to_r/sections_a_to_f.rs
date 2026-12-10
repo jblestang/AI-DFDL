@@ -18,7 +18,7 @@ use dfdl_core::util::{
     checked_add_usize, checked_div_usize, checked_mul_usize, get_checked, get_slice_checked,
 };
 use dfdl_xml::limits::XmlReaderLimits;
-use dfdl_xml::{XmlEvent, XmlReader};
+use dfdl_xml::{XmlErrorKind, XmlEvent, XmlReader};
 
 
     #[test]
@@ -100,7 +100,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         {
             assert_eq!(name.local_name, "schema");
             assert_eq!(
-                name.namespace.as_ref().map(|n| n.as_str()),
+                name.namespace.as_deref(),
                 Some("http://www.w3.org/2001/XMLSchema")
             );
             assert!(attributes.is_empty());
@@ -124,7 +124,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
 
         let ev_cdata = reader.next_event().unwrap().unwrap();
         if let XmlEvent::CData { content, .. } = ev_cdata {
-            assert_eq!(content, "Raw CDATA section");
+            assert_eq!(content.as_ref(), "Raw CDATA section");
         } else {
             panic!("Expected CDATA");
         }
@@ -136,7 +136,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let mut reader = XmlReader::new(xml);
         let res = reader.next_event();
         assert!(res.is_err());
-        assert_eq!(res.unwrap_err().kind, DFDLErrorKind::Parse);
+        assert_eq!(res.unwrap_err().kind, XmlErrorKind::Parse);
     }
 
     #[test]
@@ -145,7 +145,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let mut reader = XmlReader::new(xml);
         let res = reader.next_event();
         assert!(res.is_err());
-        assert_eq!(res.unwrap_err().kind, DFDLErrorKind::Parse);
+        assert_eq!(res.unwrap_err().kind, XmlErrorKind::Parse);
     }
 
     #[test]
@@ -154,7 +154,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let mut reader = XmlReader::new(xml);
         let res = reader.next_event();
         assert!(res.is_err());
-        assert_eq!(res.unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+        assert_eq!(res.unwrap_err().kind, XmlErrorKind::DisallowedDtd);
     }
     #[test]
     fn test_section_c_xml_depth_limit_exhaustion() {
@@ -172,7 +172,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         assert!(reader.next_event().is_ok());
         let res_d = reader.next_event();
         assert!(res_d.is_err());
-        assert_eq!(res_d.unwrap_err().kind, DFDLErrorKind::ImplementationLimit);
+        assert_eq!(res_d.unwrap_err().kind, XmlErrorKind::LimitExceeded);
     }
 
     #[test]

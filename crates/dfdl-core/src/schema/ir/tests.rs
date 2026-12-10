@@ -1,6 +1,6 @@
 //! Unit tests for CompiledSchema IR, escape schemes, facets, and path validation.
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{string::ToString, sync::Arc, vec::Vec};
 use super::*;
 use crate::infoset::value::{DfdlSimpleType, DfdlValue};
 use crate::io::traits::ByteOrder;
@@ -36,6 +36,8 @@ use crate::types::QName;
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
+            term_can_suspend: Vec::new(),
+            needs_unparsed_start_bits: false,
             warnings: Vec::new(),
             source_name: None,
         };
@@ -61,10 +63,11 @@ use crate::types::QName;
             escape_block_end: None,
             extra_escaped_characters: alloc::vec![',', ';'],
             generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         };
 
         // Escapes extra chars and escape character itself
-        let unp = char_scheme.escape_text("a,b/c", None, None, None, None, &[","]);
+        let unp = char_scheme.escape_text("a,b/c", None, None, None, None, &[(",", false)]).unwrap();
         assert_eq!(unp, "a/,b\\/c");
 
         // Block escape scheme with Always
@@ -76,8 +79,9 @@ use crate::types::QName;
             escape_block_end: Some("]".into()),
             extra_escaped_characters: alloc::vec![],
             generate_escape_block: GenerateEscapeBlock::Always,
+            ..Default::default()
         };
-        let unp_block = block_scheme.escape_text("data]end", None, None, None, None, &[","]);
+        let unp_block = block_scheme.escape_text("data]end", None, None, None, None, &[(",", false)]).unwrap();
         assert_eq!(unp_block, "[data\"]end]");
     }
 
@@ -163,8 +167,9 @@ use crate::types::QName;
             escape_block_end: None,
             extra_escaped_characters: alloc::vec![],
             generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         };
-        assert_eq!(empty_scheme.escape_text("raw", None, None, None, None, &[]), "raw");
+        assert_eq!(empty_scheme.escape_text("raw", None, None, None, None, &[]).unwrap(), "raw");
 
         let empty_block = CompiledEscapeScheme {
             escape_kind: EscapeKind::EscapeBlock,
@@ -174,8 +179,9 @@ use crate::types::QName;
             escape_block_end: None,
             extra_escaped_characters: alloc::vec![],
             generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         };
-        assert_eq!(empty_block.escape_text("raw", None, None, None, None, &[]), "raw");
+        assert_eq!(empty_block.escape_text("raw", None, None, None, None, &[]).unwrap(), "raw");
 
         let block_esc_esc = CompiledEscapeScheme {
             escape_kind: EscapeKind::EscapeBlock,
@@ -185,8 +191,25 @@ use crate::types::QName;
             escape_block_end: Some("]".into()),
             extra_escaped_characters: alloc::vec![],
             generate_escape_block: GenerateEscapeBlock::Always,
+            ..Default::default()
         };
-        assert_eq!(block_esc_esc.escape_text("a#b]c", None, None, None, None, &[]), "[a##b#]c]");
+        // Standalone escapeEscapeCharacter must not self-double unless escaping escapeBlockEnd.
+        assert_eq!(block_esc_esc.escape_text("a#b]c", None, None, None, None, &[]).unwrap(), "[a#b#]c]");
+        assert_eq!(block_esc_esc.escape_text("a#]b", None, None, None, None, &[]).unwrap(), "[a###]b]");
+        assert_eq!(block_esc_esc.escape_text("a#],b", None, None, None, None, &[(",", false)]).unwrap(), "[a###],b]");
+        assert_eq!(block_esc_esc.escape_text("a##", None, None, None, None, &[]).unwrap(), "[a####]");
+
+        let char_esc_esc = CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeCharacter,
+            escape_character: Some("/".into()),
+            escape_escape_character: Some("$".into()),
+            escape_block_start: None,
+            escape_block_end: None,
+            extra_escaped_characters: alloc::vec![],
+            generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
+        };
+        assert_eq!(char_esc_esc.escape_text("foo$$$/a", None, None, None, None, &[(";", false)]).unwrap(), "foo$$$$/a");
 
         // Justification for boolean and other types
         let props = ResolvedProperties::default();
@@ -332,6 +355,8 @@ use crate::types::QName;
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
+            term_can_suspend: Vec::new(),
+            needs_unparsed_start_bits: false,
             warnings: Vec::new(),
             source_name: None,
         };
@@ -384,12 +409,20 @@ use crate::types::QName;
             .to_string();
         assert!(scalar_err.contains("Indexing is only allowed on arrays."));
         assert!(scalar_err.contains("child[1]"));
-        let attr_axis_path = InfosetPath::parse("//child[@*]");
+        assert!(crate::expr::parse_expr("/root/child[@*]").is_err());
+        let attr_axis_path = InfosetPath::from_parts(
+            alloc::vec![
+                alloc::string::String::from("root"),
+                alloc::string::String::from("child[@*]")
+            ],
+            true,
+        );
         let attr_err = schema_with_arr
             .check_path_for_query_style(&attr_axis_path)
             .unwrap_err()
             .to_string();
         assert!(attr_err.contains("unsupported axis"));
+        assert!(crate::expr::parse_expr("//child").is_err());
         let opt_term = CompiledTerm {
             id: NodeId(8),
             name: QName::local("opt"),
@@ -662,4 +695,348 @@ use crate::types::QName;
             .warnings
             .iter()
             .any(|w| w.contains("query-style") && w.contains("dup")));
+    }
+
+    #[test]
+    fn test_dfdl_prop_parse_with_escaped_and_unterminated() {
+        let escaped = DfdlProp::parse_str("{{hello}").unwrap();
+        assert_eq!(escaped.as_constant().map(|s| s.as_str()), Some("{hello}"));
+
+        let just_brace = DfdlProp::parse_str("{{").unwrap();
+        assert_eq!(just_brace.as_constant().map(|s| s.as_str()), Some("{"));
+
+        let err = DfdlProp::parse_str("{ $x + 1").unwrap_err();
+        assert_eq!(err.kind, crate::error::DFDLErrorKind::SchemaDefinition);
+    }
+
+    #[test]
+    fn test_wave_c2_delimiters_escape_paths_and_facets() {
+        use crate::encoding::EncodingKind;
+        use crate::schema::ir::delimiter::{
+            is_simple_ascii_delimiter, parse_single_delim_tokens, split_delimiter_alternatives,
+            CompiledDelimiter, DelimToken,
+        };
+        use crate::schema::ir::escape::{CompiledEscapeScheme, EscapeKind, GenerateEscapeBlock};
+
+        // 1. Delimiters: ASCII guard, %% split, %#rXX; raw byte, EBCDIC %NL; filtering
+        assert!(!is_simple_ascii_delimiter("§"));
+        assert!(is_simple_ascii_delimiter("::"));
+        assert_eq!(
+            split_delimiter_alternatives("%% %SP; %%"),
+            alloc::vec!["%%", "%SP;", "%%"]
+        );
+        assert_eq!(
+            parse_single_delim_tokens("%#rFF;").unwrap(),
+            alloc::vec![DelimToken::RawByte(0xFF)]
+        );
+        assert!(parse_single_delim_tokens("%#xD800;").is_err());
+        let ebcdic_nl = CompiledDelimiter::compile("%NL;", &EncodingKind::Ebcdic).unwrap();
+        let cands = ebcdic_nl.nl_candidates.unwrap();
+        assert!(cands.iter().all(|c| c.as_slice() != b"\x6F"));
+
+        // 2. EscapeScheme: missing escapeEscapeCharacter errors, overlapping delims, WhenNeeded, trailing escape
+        let no_eec = CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeCharacter,
+            escape_character: Some("/".into()),
+            escape_escape_character: None,
+            extra_escaped_characters: alloc::vec![],
+            ..Default::default()
+        };
+        assert!(no_eec.escape_text("a/b", None, None, None, None, &[("::", false)]).is_err());
+        assert_eq!(
+            no_eec.escape_text(":::x", None, None, None, None, &[("::", false)]).unwrap(),
+            "/:/::x"
+        );
+        let blk = CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeBlock,
+            escape_character: None,
+            escape_escape_character: Some("\\".into()),
+            escape_block_start: Some("[".into()),
+            escape_block_end: Some("]".into()),
+            extra_escaped_characters: alloc::vec![],
+            generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
+        };
+        assert_eq!(blk.escape_text("plain", None, None, None, None, &[(",", false)]).unwrap(), "plain");
+        assert_eq!(blk.escape_text("a]b", None, None, None, None, &[(",", false)]).unwrap(), "[a\\]b]");
+        assert_eq!(blk.escape_text("[a]b\\", None, None, None, None, &[(",", false)]).unwrap(), "[[a\\]b\\\\]");
+
+        // 3. Query-style validation skips pattern asserts, infers Decimal for div, and backtracks visited
+        let mut b = crate::schema::builder::SchemaBuilder::new();
+        let a_props = ResolvedProperties {
+            input_value_calc_prop: DfdlProp::parse_str("{ xs:int(6) div xs:int(3) }").ok(),
+            ..Default::default()
+        };
+        let mut pat_props = ResolvedProperties::default();
+        pat_props.asserts.push(crate::schema::ir::CompiledAssert {
+            test_kind: crate::schema::ir::TestKind::Pattern,
+            test_expr: "[0-9]+".into(),
+            test_ast: None,
+            compiled_regex: None,
+            failure_type: crate::schema::ir::FailureType::ProcessingError,
+            message: None,
+        });
+        let a_id = b
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Decimal),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                a_props,
+            )
+            .unwrap();
+        let b_id = b
+            .add_term_with_props(
+                QName::local("b"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("b"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                pat_props,
+            )
+            .unwrap();
+        let seq = b
+            .add_term(QName::local("s"), TermKind::Sequence(CompiledSequence { members: alloc::vec![a_id, b_id] }))
+            .unwrap();
+        let doc = b
+            .add_term(
+                QName::local("doc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("doc"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b.set_root(doc);
+        let mut sch = b.build().unwrap();
+        assert!(sch.validate_query_style_paths().is_ok());
+
+        // fn:not accepts bare array path sequences, while nested comparison inside fn:not rejects query paths.
+        let build_not_schema = |expr: &str| {
+            let mut nb = crate::schema::builder::SchemaBuilder::new();
+            let arr_id = nb
+                .add_term(
+                    QName::local("arr"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("arr"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 0,
+                        max_occurs: Some(5),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            let flag_props = ResolvedProperties {
+                input_value_calc_prop: DfdlProp::parse_str(expr).ok(),
+                ..Default::default()
+            };
+            let flag_id = nb
+                .add_term_with_props(
+                    QName::local("flag"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("flag"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Boolean),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    flag_props,
+                )
+                .unwrap();
+            let nseq = nb
+                .add_term(
+                    QName::local("ns"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: alloc::vec![arr_id, flag_id],
+                    }),
+                )
+                .unwrap();
+            let ndoc = nb
+                .add_term(
+                    QName::local("doc"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("doc"),
+                        type_ir: CompiledType::Complex(nseq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            nb.set_root(ndoc);
+            nb.build().unwrap()
+        };
+        assert!(build_not_schema("{ fn:not(/doc/arr) }")
+            .validate_query_style_paths()
+            .is_ok());
+        assert!(build_not_schema("{ fn:not(/doc/arr eq 1) }")
+            .validate_query_style_paths()
+            .is_err());
+
+        // 4. Facets: chained extra_patterns ANDed, numeric enum value-space, zoned date, i128 bounds, exponents
+        let facets = SimpleTypeFacets {
+            pattern: Some("[a-z0-9]+".into()),
+            compiled_pattern: crate::pattern::DfdlRegex::new_xsd_pattern("[a-z0-9]+")
+                .ok()
+                .map(Arc::new),
+            extra_patterns: alloc::vec![(
+                "[a-z]+[0-9]+".into(),
+                crate::pattern::DfdlRegex::new_xsd_pattern("[a-z]+[0-9]+")
+                    .ok()
+                    .map(Arc::new)
+            )]
+            .into_boxed_slice(),
+            ..Default::default()
+        };
+        assert!(facets.validate_value(&DfdlValue::String("ab12".into())));
+        assert!(!facets.validate_value(&DfdlValue::String("123".into())));
+
+        let num_enum = SimpleTypeFacets {
+            enumeration: alloc::vec!["1".into(), "2.50".into()],
+            ..Default::default()
+        };
+        assert!(num_enum.validate_value(&DfdlValue::Int(1)));
+        assert!(num_enum.validate_value(&DfdlValue::Decimal("01".into())));
+        assert!(num_enum.validate_value(&DfdlValue::Decimal("2.5".into())));
+
+        let str_ord = SimpleTypeFacets {
+            min_inclusive: Some("z".into()),
+            ..Default::default()
+        };
+        assert!(str_ord.validate_value(&DfdlValue::String("a".into())));
+
+        let date_ord = SimpleTypeFacets {
+            min_inclusive: Some("2020-01-01+02:00".into()),
+            max_inclusive: Some("2020-01-01-02:00".into()),
+            ..Default::default()
+        };
+        assert!(date_ord.validate_value(&DfdlValue::Date("2020-01-01Z".into())));
+        assert!(!date_ord.validate_value(&DfdlValue::Date("2020-01-01+05:00".into())));
+
+        let big_bounds = SimpleTypeFacets {
+            min_inclusive: Some("10.00".into()),
+            max_exclusive: Some("10.01".into()),
+            ..Default::default()
+        };
+        assert!(big_bounds.validate_value(&DfdlValue::Decimal("10.000".into())));
+        assert!(!big_bounds.validate_value(&DfdlValue::Decimal("10.010".into())));
+
+        let digit_facets = SimpleTypeFacets {
+            total_digits: Some(4),
+            fraction_digits: Some(2),
+            ..Default::default()
+        };
+        assert!(digit_facets.validate_value(&DfdlValue::Double(12.34)));
+        assert!(!digit_facets.validate_value(&DfdlValue::Double(1.2345)));
+    }
+
+    #[test]
+    fn test_wave_pu26_escape_scheme() {
+        use super::escape::{CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock};
+
+        // P0-3: escapeEscapeCharacter != escapeCharacter preceding delimiter escapes eec as ec + eec.
+        let mut scheme_all = CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeCharacter,
+            escape_character_policy: EscapeCharacterPolicy::All,
+            escape_character: Some("/".into()),
+            escape_escape_character: Some("%".into()),
+            escape_block_start: None,
+            escape_block_end: None,
+            extra_escaped_characters: Vec::new(),
+            generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+        };
+        assert_eq!(
+            scheme_all.escape_text("a%,", None, None, None, None, &[(",", false)]).unwrap(),
+            "a/%/,"
+        );
+        assert_eq!(
+            scheme_all.escape_text("a%%,", None, None, None, None, &[(",", false)]).unwrap(),
+            "a/%/%/,"
+        );
+        assert_eq!(
+            scheme_all.escape_text("a%/b", None, None, None, None, &[(",", false)]).unwrap(),
+            "a%%/b"
+        );
+
+        // P1-16: EscapeCharacterPolicy::Delimiters leaves non-delimiter escapeCharacter unescaped without needing eec.
+        scheme_all.escape_character_policy = EscapeCharacterPolicy::Delimiters;
+        assert_eq!(
+            scheme_all.escape_text("a%,", None, None, None, None, &[(",", false)]).unwrap(),
+            "a/%/,"
+        );
+        assert_eq!(
+            scheme_all.escape_text("a%/b", None, None, None, None, &[(",", false)]).unwrap(),
+            "a/%/b"
+        );
+        let scheme_delim_no_eec = CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeCharacter,
+            escape_character_policy: EscapeCharacterPolicy::Delimiters,
+            escape_character: Some("/".into()),
+            escape_escape_character: None,
+            escape_block_start: None,
+            escape_block_end: None,
+            extra_escaped_characters: Vec::new(),
+            generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+        };
+        assert_eq!(
+            scheme_delim_no_eec
+                .escape_text("a/b,c", None, None, None, None, &[(",", false)])
+                .unwrap(),
+            "a/b/,c"
+        );
+        assert!(scheme_delim_no_eec
+            .escape_text("a/,c", None, None, None, None, &[(",", false)])
+            .is_err());
+    }
+
+    #[test]
+    fn test_wave_pu29_lookup_floating_and_compile_arity() {
+        // P2-18: lookup_dfdl_property supports "floating".
+        let p = ResolvedProperties::default();
+        assert_eq!(p.lookup_dfdl_property("floating").unwrap().as_ref(), "no");
+
+        // P2-17: Schema validation catches compile-time excess arguments on 0-arg / 1-arg / substring.
+        for bad_expr in ["{ fn:true(1) }", "{ fn:abs(-5, 9) }", "{ fn:substring('abc', 1, 2, 3) }"] {
+            let mut b = crate::schema::SchemaBuilder::new();
+            let el = b
+                .add_term_with_props(
+                    QName::local("e"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("e"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        input_value_calc_prop: Some(DfdlProp::parse_str(bad_expr).unwrap()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            b.set_root(el);
+            assert_eq!(
+                b.build().unwrap().validate_query_style_paths().unwrap_err().kind,
+                crate::error::DFDLErrorKind::SchemaDefinition,
+                "expected SDE for {}",
+                bad_expr
+            );
+        }
     }

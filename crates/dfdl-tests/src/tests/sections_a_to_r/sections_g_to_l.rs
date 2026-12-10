@@ -74,7 +74,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
-    <dfdl:format byteOrder="bigEndian" alignment="1"/>
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"/>
     <xs:element name="PacketLength" type="xs:unsignedShort" dfdl:byteOrder="littleEndian" dfdl:lengthKind="explicit" dfdl:length="2"/>
 </xs:schema>"#;
 
@@ -157,6 +157,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="Record">
         <xs:complexType>
             <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix" dfdl:representation="text">
@@ -222,6 +223,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="Record">
         <xs:complexType>
             <xs:sequence dfdl:separator=";" dfdl:separatorPosition="prefix" dfdl:representation="text">
@@ -346,6 +348,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="Group">
         <xs:complexType>
             <xs:sequence dfdl:initiator="[" dfdl:terminator="]" dfdl:separator="," dfdl:separatorPosition="infix" dfdl:representation="text">
@@ -406,6 +409,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="Record">
         <xs:complexType>
             <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix" dfdl:representation="text">
@@ -447,6 +451,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="ListRecord">
         <xs:complexType>
             <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix" dfdl:representation="text">
@@ -514,6 +519,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="ExprRecord">
         <xs:complexType>
             <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix" dfdl:representation="text">
@@ -567,6 +573,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="ListRecord">
         <xs:complexType>
             <xs:sequence dfdl:separator="," dfdl:separatorPosition="infix" dfdl:representation="text">
@@ -608,6 +615,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="ChoicePayload">
         <xs:complexType>
             <xs:choice dfdl:representation="text">
@@ -664,6 +672,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="DiscPayload">
         <xs:complexType>
             <xs:choice dfdl:representation="text">
@@ -718,6 +727,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="ChoicePayload">
         <xs:complexType>
             <xs:choice dfdl:representation="text">

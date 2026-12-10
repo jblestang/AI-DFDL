@@ -5,58 +5,16 @@ use alloc::string::String;
 
 use super::super::ParserEngine;
 use super::parse::{
-    CalendarParseOpts, days_to_ymd, parse_calendar_with_pattern_opts, parse_xs_date_time_wall_ms,
+    CalendarParseOpts, days_to_ymd, parse_calendar_with_compiled_opts, parse_xs_date_time_wall_ms,
 };
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::DfdlSimpleType;
-use crate::io::traits::{ByteOrder, ByteSource};
-use crate::schema::ir::ResolvedProperties;
+use crate::io::traits::ByteOrder;
+use crate::schema::ir::{CompiledCalendarPattern, ResolvedProperties};
 
-/// Counts expected digit placeholders in a calendar pattern outside quoted literals.
-fn count_pattern_digits(pattern: &str) -> usize {
-    let chars: alloc::vec::Vec<char> = pattern.chars().collect();
-    let mut i = 0usize;
-    let mut count = 0usize;
-    let mut in_quote = false;
-    while i < chars.len() {
-        let ch = chars.get(i).copied().unwrap_or('\0');
-        if ch == '\'' {
-            if i.checked_add(1).and_then(|n| chars.get(n)).copied() == Some('\'') {
-                i = i.saturating_add(2);
-                continue;
-            }
-            in_quote = !in_quote;
-            i = i.saturating_add(1);
-            continue;
-        }
-        if in_quote {
-            i = i.saturating_add(1);
-            continue;
-        }
-        if matches!(ch, 'M' | 'L' | 'e' | 'c') {
-            let mut run = 0usize;
-            while chars.get(i).copied() == Some(ch) {
-                run = run.saturating_add(1);
-                i = i.saturating_add(1);
-            }
-            if run < 3 {
-                count = count.saturating_add(run);
-            }
-            continue;
-        }
-        if matches!(
-            ch,
-            'y' | 'Y' | 'u' | 'r' | 'd' | 'D' | 'H' | 'h' | 'K' | 'k' | 'm' | 's' | 'S' | 'w' | 'W' | 'F'
-        ) {
-            count = count.saturating_add(1);
-        }
-        i = i.saturating_add(1);
-    }
-    count
-}
-
-impl<'a, S: ByteSource> ParserEngine<'a, S> {
+impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_calendar_from_digits(
+        &self,
         digits: &str,
         props: &ResolvedProperties,
         simple_type: DfdlSimpleType,
@@ -67,15 +25,55 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             DfdlSimpleType::Time => "xs:time",
             _ => "calendar",
         };
-        let pattern = props
-            .calendar_pattern_str()
-            .filter(|p| !p.is_empty())
-            .unwrap_or(match simple_type {
-                DfdlSimpleType::Date => "yyyyMMdd",
-                DfdlSimpleType::Time => "HHmmss",
-                _ => "yyyyMMddHHmmss",
-            });
-        let expected_digits = count_pattern_digits(pattern);
+        if props.calendar_pattern_kind_explicit()
+            && props.calendar_pattern_str().is_none_or(str::is_empty)
+        {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
+            ));
+        }
+        let cal_rep = props.binary_calendar_rep();
+        let compiled_owned: alloc::borrow::Cow<'_, CompiledCalendarPattern>;
+        let (pattern, compiled_pat): (&str, &CompiledCalendarPattern) =
+            if let Some(explicit_pat) = props.calendar_pattern_str().filter(|p| !p.is_empty()) {
+                compiled_owned = match props.compiled_calendar_pattern() {
+                    Some(c) if c.raw == explicit_pat => alloc::borrow::Cow::Borrowed(c),
+                    _ => alloc::borrow::Cow::Owned(
+                        CompiledCalendarPattern::parse_lenient(explicit_pat),
+                    ),
+                };
+                if matches!(
+                    cal_rep,
+                    crate::schema::ir::BinaryCalendarRep::Packed
+                        | crate::schema::ir::BinaryCalendarRep::Bcd
+                        | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                ) {
+                    let rep_name = match cal_rep {
+                        crate::schema::ir::BinaryCalendarRep::Packed => "packed",
+                        crate::schema::ir::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+                        _ => "bcd",
+                    };
+                    compiled_owned.validate_binary_tokens(simple_type, rep_name)?;
+                }
+                if let Some(c) = props.compiled_calendar_pattern().filter(|c| c.raw == explicit_pat)
+                {
+                    c.validate_for_type(simple_type)?;
+                } else {
+                    let _ = CompiledCalendarPattern::compile(explicit_pat, Some(simple_type))?;
+                }
+                (explicit_pat, compiled_owned.as_ref())
+            } else {
+                let default_pat = match simple_type {
+                    DfdlSimpleType::Date => "yyyyMMdd",
+                    DfdlSimpleType::Time => "HHmmss",
+                    _ => "yyyyMMddHHmmss",
+                };
+                compiled_owned =
+                    alloc::borrow::Cow::Owned(CompiledCalendarPattern::parse_lenient(default_pat));
+                (default_pat, compiled_owned.as_ref())
+            };
+        let expected_digits = compiled_pat.binary_digit_count;
         let mut padded;
         let normalized: &str = if expected_digits > 0 && digits.len() < expected_digits {
             padded = String::with_capacity(expected_digits);
@@ -97,20 +95,57 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         } else {
             digits
         };
+        // Apache Daffodil TDML ground truth (SimpleTypes.tdml / TestFakeTDL.tdml):
+        // default calendarTimeZone is applied only for packed binary calendars, not bcd/ibm4690Packed.
+        let eff_tz = self
+            .dynamic_overrides
+            .calendar_time_zone
+            .as_deref()
+            .or_else(|| props.calendar_time_zone_str());
         let default_tz =
-            if props.binary_calendar_rep() == crate::schema::ir::BinaryCalendarRep::Packed {
-                props.calendar_time_zone_str()
+            if cal_rep == crate::schema::ir::BinaryCalendarRep::Packed {
+                eff_tz
             } else {
                 None
             };
+        let calendar_language = self
+            .dynamic_overrides
+            .calendar_language
+            .as_deref()
+            .or_else(|| props.calendar_language_str());
+        if let Some(lang) = calendar_language {
+            super::validate_calendar_language_syntax(lang)?;
+        }
         let opts = CalendarParseOpts {
             default_tz,
             days_in_first_week: props.calendar_days_in_first_week(),
             century_start: props.calendar_century_start(),
+            calendar_language,
+            calendar_observe_dst: props.calendar_observe_dst(),
+            trim_kind: crate::schema::ir::TextTrimKind::None,
         };
-        if let Some(parsed) = parse_calendar_with_pattern_opts(
+        if let Some(tz) = eff_tz {
+            super::validate_calendar_time_zone(tz)?;
+            if !tz.trim().is_empty()
+                && super::parse::normalize_calendar_tz_for_date(
+                    tz,
+                    2000,
+                    1,
+                    1,
+                    opts.calendar_observe_dst,
+                    props.calendar_check_policy(),
+                )
+                .is_none()
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
+                ));
+            }
+        }
+        if let Some(parsed) = parse_calendar_with_compiled_opts(
             normalized,
-            pattern,
+            compiled_pat,
             simple_type,
             props.calendar_check_policy(),
             props.calendar_first_day_of_week(),
@@ -132,8 +167,9 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         bytes: &[u8],
         props: &ResolvedProperties,
         simple_type: DfdlSimpleType,
+        eff_byte_order: ByteOrder,
     ) -> DFDLResult<String> {
-        let is_be = props.byte_order == ByteOrder::BigEndian;
+        let is_be = eff_byte_order == ByteOrder::BigEndian;
         let raw_val: i64 = match bytes.len() {
             0 => 0,
             1 => (*bytes.first().unwrap_or(&0) as i8) as i64,
@@ -199,38 +235,72 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
             }
         };
 
-        let millis_offset: i64 = match props.binary_calendar_rep() {
-            crate::schema::ir::BinaryCalendarRep::BinarySeconds => {
-                raw_val.checked_mul(1000).ok_or_else(|| {
+        let millis_offset: i128 = match props.binary_calendar_rep() {
+            crate::schema::ir::BinaryCalendarRep::BinarySeconds => i128::from(raw_val)
+                .checked_mul(1000)
+                .ok_or_else(|| {
                     let msg = if raw_val < 0 {
                         "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value less than lower bounds for a Calendar"
                     } else {
                         "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value greater than upper bounds for a Calendar"
                     };
                     DFDLError::new_static(DFDLErrorKind::Parse, msg)
-                })?
-            }
-            _ => raw_val,
+                })?,
+            _ => i128::from(raw_val),
         };
 
         let (epoch_wall_ms, tz_str) = parse_xs_date_time_wall_ms(
             props
                 .binary_calendar_epoch()
                 .unwrap_or("1970-01-01T00:00:00+00:00"),
-        )?;
+        )
+        .map_err(|e| DFDLError::new(DFDLErrorKind::SchemaDefinition, e.message.as_str()))?;
+        let epoch_tz_offset_ms = if tz_str.is_empty() {
+            0i64
+        } else {
+            let mins = super::parse_tz_offset_minutes(tz_str).ok_or_else(|| {
+                DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Invalid binaryCalendarEpoch timezone '{}'",
+                        tz_str
+                    ),
+                )
+            })?;
+            i64::from(mins).saturating_mul(60_000)
+        };
 
-        const UNIX_EPOCH_WALL_MS: i64 = 62_135_596_800_000;
-        const UPPER_BOUND_MILLIS: i64 = 183_882_168_921_600_000;
-        const LOWER_BOUND_MILLIS: i64 = -184_303_902_528_000_000;
+        const UNIX_EPOCH_WALL_MS: i128 = 62_135_596_800_000;
+        const UPPER_BOUND_MILLIS: i128 = 183_882_168_921_600_000;
+        const LOWER_BOUND_MILLIS: i128 = -184_303_902_528_000_000;
 
-        let epoch_unix_ms = epoch_wall_ms.wrapping_sub(UNIX_EPOCH_WALL_MS);
-        let target_unix_ms = epoch_unix_ms.wrapping_add(millis_offset);
+        let epoch_unix_ms = i128::from(epoch_wall_ms)
+            .checked_sub(UNIX_EPOCH_WALL_MS)
+            .and_then(|v| v.checked_sub(i128::from(epoch_tz_offset_ms)))
+            .ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values",
+                )
+            })?;
+        let target_unix_ms = epoch_unix_ms.checked_add(millis_offset).ok_or_else(|| {
+            let msg = if millis_offset < 0 {
+                "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value less than lower bounds for a Calendar"
+            } else {
+                "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value greater than upper bounds for a Calendar"
+            };
+            DFDLError::new_static(DFDLErrorKind::Parse, msg)
+        })?;
 
         if target_unix_ms > UPPER_BOUND_MILLIS {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
-                "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value greater than upper bounds for a Calendar",
-            ));
+            // TDML parity (SimpleTypes.tdml::dateTimeBin11): JVM Long positive overflow of
+            // epoch + i64::MAX (> i64::MAX) is reported as lower-bounds error.
+            let msg = if target_unix_ms > i128::from(i64::MAX) {
+                "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value less than lower bounds for a Calendar"
+            } else {
+                "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value greater than upper bounds for a Calendar"
+            };
+            return Err(DFDLError::new_static(DFDLErrorKind::Parse, msg));
         }
         if target_unix_ms < LOWER_BOUND_MILLIS {
             return Err(DFDLError::new_static(
@@ -238,7 +308,21 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
                 "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values: millis value less than lower bounds for a Calendar",
             ));
         }
-        let target_wall_ms = target_unix_ms.wrapping_add(UNIX_EPOCH_WALL_MS);
+        let target_wall_ms_i128 = target_unix_ms
+            .checked_add(UNIX_EPOCH_WALL_MS)
+            .and_then(|v| v.checked_add(i128::from(epoch_tz_offset_ms)))
+            .ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values",
+                )
+            })?;
+        let target_wall_ms = i64::try_from(target_wall_ms_i128).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: milliseconds from the binaryCalendarEpoch is out of range of valid values",
+            )
+        })?;
 
         let total_sec = target_wall_ms.div_euclid(1000);
         let frac_ms = target_wall_ms.rem_euclid(1000);

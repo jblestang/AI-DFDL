@@ -44,11 +44,10 @@ pub mod schemas {
     pub const FAKETDL_ENUM_XSD: &str =
         include_str!("../assets/schemas/fakeTDL-enum-entityTypeDetail.dfdl.xsd");
     /// Apache Daffodil general format definition.
-    pub const GENERAL_FORMAT_XSD: &str =
-        include_str!("../assets/schemas/DFDLGeneralFormat.dfdl.xsd");
+    pub const GENERAL_FORMAT_XSD: &str = dfdl_schema::resolver::BUILTIN_GENERAL_FORMAT_XSD;
     /// Apache Daffodil general format base definitions.
     pub const GENERAL_FORMAT_BASE_XSD: &str =
-        include_str!("../assets/schemas/DFDLGeneralFormatBase.dfdl.xsd");
+        dfdl_schema::resolver::BUILTIN_GENERAL_FORMAT_BASE_XSD;
 }
 
 /// Embedded FakeTDL binary test data and reference XML infosets.

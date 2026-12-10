@@ -873,7 +873,7 @@ use super::*;
             err_zoned
                 .message
                 .as_str()
-                .contains("textNumberRep=\"zoned\" is not allowed for Float"),
+                .contains("textNumberRep=\"zoned\" cannot be used with xs:float"),
             "Error must identify invalid zoned float: {}",
             err_zoned.message.as_str()
         );
@@ -914,7 +914,7 @@ use super::*;
     <xs:element name="Root">
         <xs:complexType>
             <xs:sequence>
-                <xs:element name="val" type="Min5" dfdl:lengthKind="explicit" dfdl:length="2"/>
+                <xs:element name="val" type="Min5" dfdl:lengthKind="explicit" dfdl:length="2" dfdl:fillByte="%SP;"/>
             </xs:sequence>
         </xs:complexType>
     </xs:element>

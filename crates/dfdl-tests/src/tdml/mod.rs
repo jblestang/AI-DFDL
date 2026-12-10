@@ -36,18 +36,27 @@ pub struct TdmlDocumentPart {
 /// (requireEncodingErrorPolicyProperty, requireTextBidiProperty, requireFloatingProperty,
 ///  escalateWarnings, allowExpressionResultCoercion, checkDelimiterEncoding),
 /// unqualifiedPathStepPolicy, maxHexBinaryLengthInBytes, invalidRestrictionPolicy)`.
-type SchemaCacheKey = (
-    String,
-    Option<String>,
-    bool,
-    Option<usize>,
-    (bool, bool, bool, bool, bool, bool, bool, bool, bool),
-    Vec<String>,
-    dfdl_core::types::UnqualifiedPathStepPolicy,
-    Option<usize>,
-    dfdl_schema::InvalidRestrictionPolicy,
-    Option<String>,
-);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SchemaCacheKey {
+    pub(super) schema_xml: String,
+    pub(super) inferred_root: Option<String>,
+    pub(super) allow_signed_len1: bool,
+    pub(super) max_occurs_bounds: Option<usize>,
+    pub(super) require_encoding_error_policy: bool,
+    pub(super) require_text_bidi: bool,
+    pub(super) require_floating: bool,
+    pub(super) warn_encoding_error_policy: bool,
+    pub(super) warn_text_bidi: bool,
+    pub(super) warn_floating: bool,
+    pub(super) escalate_warnings: bool,
+    pub(super) allow_expression_result_coercion: bool,
+    pub(super) check_delimiter_encoding: bool,
+    pub(super) suppressed_warnings: Vec<String>,
+    pub(super) unqualified_path_step_policy: dfdl_core::types::UnqualifiedPathStepPolicy,
+    pub(super) max_hex_binary_length_in_bytes: Option<usize>,
+    pub(super) invalid_restriction_policy: dfdl_schema::InvalidRestrictionPolicy,
+    pub(super) schema_source_name: Option<String>,
+}
 
 /// TDML error/warning matching mode (`match="all"` default vs `match="any"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -256,7 +265,11 @@ mod document;
 mod error_match;
 mod infoset;
 mod parser;
+mod roundtrip;
 mod runner;
+mod schema_resolver;
+mod udfs;
+mod upstream_defects;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]

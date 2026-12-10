@@ -11,7 +11,35 @@ use crate::optimizer::{JitOptimizationLevel, JitOptimizer, OptimizedOp};
 
 use super::binary::{emit_decode_field, emit_decode_fused_bitfields, emit_encode_field, emit_encode_fused_bitfields};
 use super::text::emit_chunked_copy;
-use super::{unaligned_mem_flags, JitDecoder, JitEncoder, UNKNOWN_BRANCH_ERR_BASE};
+use super::{
+    unaligned_mem_flags, JitCodecFn, JitDecoder, JitEncoder, UNKNOWN_BRANCH_ERR_BASE,
+};
+
+/// Builds the Cranelift ABI signature for `extern "C" fn(*const u8, usize, *mut u8, usize) -> i64`
+/// matching `ptr_type` for both pointer arguments and `usize` length parameters.
+pub(super) fn build_codec_signature_for_ptr(
+    ptr_type: Type,
+    call_conv: cranelift::codegen::isa::CallConv,
+) -> Signature {
+    let mut sig = Signature::new(call_conv);
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.params.push(AbiParam::new(ptr_type));
+    sig.returns.push(AbiParam::new(types::I64));
+    sig
+}
+
+fn ensure_ptr_width_parity(ptr_type: Type) -> JitResult<()> {
+    if usize::BITS != ptr_type.bits() {
+        return Err(JitError::CompilationFailed(format!(
+            "host usize width ({}) does not match JIT pointer width ({})",
+            usize::BITS,
+            ptr_type.bits()
+        )));
+    }
+    Ok(())
+}
 
 /// Compiles a [`JitRecordLayout`] into an executable [`JitDecoder`] with specified optimization level.
 ///
@@ -44,14 +72,10 @@ pub fn compile_record_with_options(
     let mut func_ctx = FunctionBuilderContext::new();
 
     let ptr_type = module.target_config().pointer_type();
+    ensure_ptr_width_parity(ptr_type)?;
 
     // Signature: fn(src: *const u8, src_len: usize, dst: *mut u8, dst_len: usize) -> i64
-    let mut sig = module.make_signature();
-    sig.params.push(AbiParam::new(ptr_type));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(ptr_type));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.returns.push(AbiParam::new(types::I64));
+    let sig = build_codec_signature_for_ptr(ptr_type, module.isa().default_call_conv());
 
     let func_name = format!("dfdl_jit_decode_{}", layout.root_name);
     let func_id = module
@@ -94,12 +118,12 @@ pub fn compile_record_with_options(
             // Hoist entry checks: safe Rust wrapper (JitDecoder::decode) already checks slice lengths
             bcx.ins().jump(decode_body_block, &[]);
         } else {
-            let min_src = bcx.ins().iconst(types::I64, layout.min_wire_bytes as i64);
+            let min_src = bcx.ins().iconst(ptr_type, layout.min_wire_bytes as i64);
             let is_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, min_src);
             bcx.ins().brif(is_short, fail_short_block, &[], check_dst_block, &[]);
 
             bcx.switch_to_block(check_dst_block);
-            let min_dst = bcx.ins().iconst(types::I64, layout.record_size as i64);
+            let min_dst = bcx.ins().iconst(ptr_type, layout.record_size as i64);
             let is_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, min_dst);
             bcx.ins().brif(is_small, fail_small_block, &[], decode_body_block, &[]);
         }
@@ -112,7 +136,7 @@ pub fn compile_record_with_options(
             };
             // Always verify the tag byte itself is within `src_len` before loading it.
             let load_tag_block = bcx.create_block();
-            let need_tag = bcx.ins().iconst(types::I64, i64::from(tag_offset).saturating_add(1));
+            let need_tag = bcx.ins().iconst(ptr_type, i64::from(tag_offset).saturating_add(1));
             let is_tag_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, need_tag);
             bcx.ins()
                 .brif(is_tag_short, fail_short_block, &[], load_tag_block, &[]);
@@ -187,7 +211,7 @@ pub fn compile_record_with_options(
 
                 // Verify full wire length required by this specific branch before reading branch fields.
                 let branch_decode_block = bcx.create_block();
-                let branch_min_src = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
+                let branch_min_src = bcx.ins().iconst(ptr_type, branch.min_wire_bytes as i64);
                 let is_branch_short =
                     bcx.ins()
                         .icmp(IntCC::UnsignedLessThan, src_len, branch_min_src);
@@ -212,7 +236,7 @@ pub fn compile_record_with_options(
                     opt_level,
                 );
                 for op in &plan.ops {
-                    emit_decode_op(&mut bcx, src, dst, op);
+                    emit_decode_op(&mut bcx, src, dst, op, branch.min_wire_bytes);
                 }
                 let branch_consumed = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
                 bcx.ins().return_(&[branch_consumed]);
@@ -232,7 +256,7 @@ pub fn compile_record_with_options(
                 opt_level,
             );
             for op in &plan.ops {
-                emit_decode_op(&mut bcx, src, dst, op);
+                emit_decode_op(&mut bcx, src, dst, op, layout.min_wire_bytes);
             }
 
             // Jump to success
@@ -271,8 +295,9 @@ pub fn compile_record_with_options(
         .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
 
     let code = module.get_finalized_function(func_id);
-    let decode_fn: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i64 =
-        unsafe { core::mem::transmute(code) };
+    // SAFETY: `ensure_ptr_width_parity` verified `usize::BITS == ptr_type.bits()`, and `sig`
+    // matches `JitCodecFn` (`(*const u8, usize, *mut u8, usize) -> i64`) in C calling convention.
+    let decode_fn = unsafe { core::mem::transmute::<*const u8, JitCodecFn>(code) };
 
     Ok(JitDecoder {
         _module: module,
@@ -313,14 +338,10 @@ pub fn compile_encoder_with_options(
     let mut func_ctx = FunctionBuilderContext::new();
 
     let ptr_type = module.target_config().pointer_type();
+    ensure_ptr_width_parity(ptr_type)?;
 
     // Signature: fn(src: *const u8, src_len: usize, dst: *mut u8, dst_len: usize) -> i64
-    let mut sig = module.make_signature();
-    sig.params.push(AbiParam::new(ptr_type));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(ptr_type));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.returns.push(AbiParam::new(types::I64));
+    let sig = build_codec_signature_for_ptr(ptr_type, module.isa().default_call_conv());
 
     let func_name = format!("dfdl_jit_encode_{}", layout.root_name);
     let func_id = module
@@ -363,12 +384,12 @@ pub fn compile_encoder_with_options(
             // Hoist entry checks: safe Rust wrapper (JitEncoder::encode) already checks slice lengths
             bcx.ins().jump(encode_body_block, &[]);
         } else {
-            let min_src = bcx.ins().iconst(types::I64, layout.record_size as i64);
+            let min_src = bcx.ins().iconst(ptr_type, layout.record_size as i64);
             let is_short = bcx.ins().icmp(IntCC::UnsignedLessThan, src_len, min_src);
             bcx.ins().brif(is_short, fail_short_block, &[], check_dst_block, &[]);
 
             bcx.switch_to_block(check_dst_block);
-            let min_dst = bcx.ins().iconst(types::I64, layout.min_wire_bytes as i64);
+            let min_dst = bcx.ins().iconst(ptr_type, layout.min_wire_bytes as i64);
             let is_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, min_dst);
             bcx.ins().brif(is_small, fail_small_block, &[], encode_body_block, &[]);
         }
@@ -394,12 +415,15 @@ pub fn compile_encoder_with_options(
                 bcx.switch_to_block(branch_body);
 
                 // Check destination buffer capacity for this specific branch
-                let branch_min_dst = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
+                let branch_min_dst = bcx.ins().iconst(ptr_type, branch.min_wire_bytes as i64);
                 let is_branch_small = bcx.ins().icmp(IntCC::UnsignedLessThan, dst_len, branch_min_dst);
                 let branch_encode_block = bcx.create_block();
                 bcx.ins().brif(is_branch_small, fail_small_block, &[], branch_encode_block, &[]);
 
                 bcx.switch_to_block(branch_encode_block);
+
+                // Pre-fill wire buffer bytes with schema fillByte before encoding branch tag/fields.
+                emit_fill_wire_bytes(&mut bcx, dst, branch.min_wire_bytes, layout.fill_byte);
 
                 // Store tag byte to wire buffer dst
                 let tag_offset = (branch.tag_bit_offset / 8) as i32;
@@ -413,7 +437,7 @@ pub fn compile_encoder_with_options(
                     opt_level,
                 );
                 for op in &plan.ops {
-                    emit_encode_op(&mut bcx, src, dst, op);
+                    emit_encode_op(&mut bcx, src, dst, op, branch.min_wire_bytes);
                 }
                 let branch_consumed = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
                 bcx.ins().return_(&[branch_consumed]);
@@ -430,6 +454,8 @@ pub fn compile_encoder_with_options(
             let err_branch = bcx.ins().isub(err_base, disc_ext);
             bcx.ins().return_(&[err_branch]);
         } else {
+            // Pre-fill wire buffer bytes with schema fillByte before encoding flat fields.
+            emit_fill_wire_bytes(&mut bcx, dst, layout.min_wire_bytes, layout.fill_byte);
             // Encode flat fields via optimizer plan
             let plan = JitOptimizer::optimize_fields(
                 &layout.fields,
@@ -438,7 +464,7 @@ pub fn compile_encoder_with_options(
                 opt_level,
             );
             for op in &plan.ops {
-                emit_encode_op(&mut bcx, src, dst, op);
+                emit_encode_op(&mut bcx, src, dst, op, layout.min_wire_bytes);
             }
             bcx.ins().jump(success_block, &[]);
         }
@@ -475,8 +501,9 @@ pub fn compile_encoder_with_options(
         .map_err(|e| JitError::CompilationFailed(e.to_string()))?;
 
     let code = module.get_finalized_function(func_id);
-    let encode_fn: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i64 =
-        unsafe { core::mem::transmute(code) };
+    // SAFETY: `ensure_ptr_width_parity` verified `usize::BITS == ptr_type.bits()`, and `sig`
+    // matches `JitCodecFn` (`(*const u8, usize, *mut u8, usize) -> i64`) in C calling convention.
+    let encode_fn = unsafe { core::mem::transmute::<*const u8, JitCodecFn>(code) };
 
     Ok(JitEncoder {
         _module: module,
@@ -484,6 +511,37 @@ pub fn compile_encoder_with_options(
         layout,
         raw_code,
     })
+}
+
+/// Initializes `dst[0..wire_bytes]` with repeated `fill_byte` prior to JIT field encoding.
+fn emit_fill_wire_bytes(
+    bcx: &mut FunctionBuilder<'_>,
+    dst: Value,
+    wire_bytes: usize,
+    fill_byte: u8,
+) {
+    let mut offset = 0usize;
+    let fill_word = i64::from_ne_bytes([fill_byte; 8]);
+    let fill_word_val = if wire_bytes >= 8 {
+        Some(bcx.ins().iconst(types::I64, fill_word))
+    } else {
+        None
+    };
+    while offset.saturating_add(8) <= wire_bytes {
+        if let Some(word_val) = fill_word_val {
+            bcx.ins()
+                .store(unaligned_mem_flags(), word_val, dst, offset as i32);
+        }
+        offset = offset.saturating_add(8);
+    }
+    if offset < wire_bytes {
+        let byte_val = bcx.ins().iconst(types::I8, i64::from(fill_byte));
+        while offset < wire_bytes {
+            bcx.ins()
+                .store(unaligned_mem_flags(), byte_val, dst, offset as i32);
+            offset = offset.saturating_add(1);
+        }
+    }
 }
 
 /// Dispatches execution of an optimized decoding operation.
@@ -495,10 +553,11 @@ fn emit_decode_op(
     src: Value,
     dst: Value,
     op: &OptimizedOp,
+    min_wire_bytes: usize,
 ) {
     match op {
         OptimizedOp::Scalar(field) => {
-            emit_decode_field(bcx, src, dst, field);
+            emit_decode_field(bcx, src, dst, field, min_wire_bytes);
         }
         OptimizedOp::ChunkedBytes {
             wire_byte_offset,
@@ -542,10 +601,11 @@ fn emit_encode_op(
     src: Value,
     dst: Value,
     op: &OptimizedOp,
+    min_wire_bytes: usize,
 ) {
     match op {
         OptimizedOp::Scalar(field) => {
-            emit_encode_field(bcx, src, dst, field);
+            emit_encode_field(bcx, src, dst, field, min_wire_bytes);
         }
         OptimizedOp::ChunkedBytes {
             wire_byte_offset,
@@ -576,6 +636,25 @@ fn emit_encode_op(
                 *byte_order,
                 fields,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cranelift::codegen::isa::CallConv;
+
+    #[test]
+    fn test_codec_signature_uses_pointer_width_for_usize_len_params() {
+        for ptr_ty in [types::I32, types::I64] {
+            let sig = build_codec_signature_for_ptr(ptr_ty, CallConv::SystemV);
+            assert_eq!(sig.params.len(), 4);
+            for param in &sig.params {
+                assert_eq!(param.value_type, ptr_ty);
+            }
+            assert_eq!(sig.returns.len(), 1);
+            assert_eq!(sig.returns.first().map(|r| r.value_type), Some(types::I64));
         }
     }
 }

@@ -28,27 +28,45 @@ pub fn swap_four_bytes(bytes: &mut [u8]) {
     }
 }
 
+/// Word size supported by [`ByteSwapLayer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwapWordSize {
+    /// 2-byte (16-bit) word byte swap (`twoByteSwap` / `byteSwap`).
+    Two = 2,
+    /// 4-byte (32-bit) word byte swap (`fourByteSwap`).
+    Four = 4,
+}
+
+impl SwapWordSize {
+    /// Returns the number of bytes per swapped word (`2` or `4`).
+    #[inline]
+    #[must_use]
+    pub const fn bytes(self) -> usize {
+        self as usize
+    }
+}
+
 /// Layer implementation for 2-byte and 4-byte endianness swapping.
 pub struct ByteSwapLayer {
-    /// Number of bytes per word: 2 for `twoByteSwap`/`byteSwap`, 4 for `fourByteSwap`.
-    pub word_size: usize,
+    /// Word width swapped per block (`SwapWordSize::Two` or `SwapWordSize::Four`).
+    pub word_size: SwapWordSize,
 }
 
 impl Layer for ByteSwapLayer {
     fn name(&self) -> &'static str {
-        if self.word_size == 4 {
-            "fourByteSwap"
-        } else {
-            "twoByteSwap"
+        match self.word_size {
+            SwapWordSize::Four => "fourByteSwap",
+            SwapWordSize::Two => "twoByteSwap",
         }
     }
 
     fn matches_name(&self, name: &str) -> bool {
         let clean = name.split(':').next_back().unwrap_or(name);
-        if self.word_size == 4 {
-            clean.eq_ignore_ascii_case("fourbyteswap")
-        } else {
-            clean.eq_ignore_ascii_case("twobyteswap") || clean.eq_ignore_ascii_case("byteswap")
+        match self.word_size {
+            SwapWordSize::Four => clean.eq_ignore_ascii_case("fourbyteswap"),
+            SwapWordSize::Two => {
+                clean.eq_ignore_ascii_case("twobyteswap") || clean.eq_ignore_ascii_case("byteswap")
+            }
         }
     }
 
@@ -67,13 +85,18 @@ impl Layer for ByteSwapLayer {
                 _ => false,
             });
 
-        if req_words && !raw_bytes.len().is_multiple_of(self.word_size) {
+        let word_bytes = self.word_size.bytes();
+        if req_words && !raw_bytes.len().is_multiple_of(word_bytes) {
             let msg = alloc::format!(
                 "Parse Error: Data length is not a multiple of {} for {} layer",
-                self.word_size,
+                word_bytes,
                 self.name()
             );
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            let mut err = DFDLError::new(DFDLErrorKind::Parse, &msg);
+            if self.word_size == SwapWordSize::Two {
+                err = err.with_code(dfdl_core::DFDLErrorCode::TwoByteSwapOddLength);
+            }
+            return Err(err);
         }
 
         let mut swapped = Vec::new();
@@ -84,16 +107,16 @@ impl Layer for ByteSwapLayer {
             )
         })?;
         swapped.extend_from_slice(raw_bytes);
-        if self.word_size == 4 {
-            swap_four_bytes(&mut swapped);
-        } else {
-            swap_two_bytes(&mut swapped);
+        match self.word_size {
+            SwapWordSize::Four => swap_four_bytes(&mut swapped),
+            SwapWordSize::Two => swap_two_bytes(&mut swapped),
         }
 
         Ok(LayerParseInput::Transformed {
             data: swapped,
             orig_byte_offsets: None,
             orig_consumed_bytes: Some(raw_bytes.len()),
+            data_bit_limit: None,
         })
     }
 
@@ -112,19 +135,23 @@ impl Layer for ByteSwapLayer {
                 _ => false,
             });
 
-        if req_words && !buffer.len().is_multiple_of(self.word_size) {
+        let word_bytes = self.word_size.bytes();
+        if req_words && !buffer.len().is_multiple_of(word_bytes) {
             let msg = alloc::format!(
                 "Unparse Error: not a multiple of {} for {} layer",
-                self.word_size,
+                word_bytes,
                 self.name()
             );
-            return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
+            let mut err = DFDLError::new(DFDLErrorKind::Unparse, &msg);
+            if self.word_size == SwapWordSize::Two {
+                err = err.with_code(dfdl_core::DFDLErrorCode::TwoByteSwapOddLength);
+            }
+            return Err(err);
         }
 
-        if self.word_size == 4 {
-            swap_four_bytes(buffer);
-        } else {
-            swap_two_bytes(buffer);
+        match self.word_size {
+            SwapWordSize::Four => swap_four_bytes(buffer),
+            SwapWordSize::Two => swap_two_bytes(buffer),
         }
 
         Ok(())

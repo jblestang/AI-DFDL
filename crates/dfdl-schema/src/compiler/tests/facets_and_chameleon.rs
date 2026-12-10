@@ -350,13 +350,9 @@ fn test_schema_compiler_extended_coverage() {
   <xs:annotation>
     <xs:appinfo source="http://www.ogf.org/dfdl/">
       <dfdl:defineVariable name="myVar" type="xs:string" defaultValue="init"/>
-      <dfdl:format representation="text" encoding="ASCII" lengthUnits="bytes" alignment="1" alignmentUnits="bytes" fillByte="0" occursCountKind="implicit" lengthKind="delimited" initiator="" terminator="" separator="">
+      <dfdl:format representation="text" encoding="ASCII" lengthUnits="bytes" alignment="1" alignmentUnits="bytes" fillByte="0" occursCountKind="implicit" lengthKind="delimited" initiator="" terminator="">
         <dfdl:property name="separator">,</dfdl:property>
-        <dfdl:setVariable ref="ex:myVar" value="init_val"/>
       </dfdl:format>
-      <dfdl:customAnnotation attr1="val1">
-        <nestedChild>data</nestedChild>
-      </dfdl:customAnnotation>
     </xs:appinfo>
   </xs:annotation>
   <xs:element name="root">
@@ -365,6 +361,7 @@ fn test_schema_compiler_extended_coverage() {
         <xs:element name="patElem" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5">
           <xs:annotation>
             <xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:setVariable ref="ex:myVar" value="init_val"/>
               <dfdl:assert testKind="pattern" testPattern="^[0-9]+$"/>
             </xs:appinfo>
           </xs:annotation>
@@ -827,7 +824,7 @@ fn test_schema_doc_define_format_and_properties() {
       </dfdl:defineFormat>
       <dfdl:defineFormat name="childFmt">
         <dfdl:format ref="baseFmt">
-          <dfdl:property name="encoding" value="UTF-8"/>
+          <dfdl:property name="encoding">UTF-8</dfdl:property>
           <dfdl:property name="textStringJustification">left</dfdl:property>
         </dfdl:format>
       </dfdl:defineFormat>
@@ -865,7 +862,7 @@ fn test_schema_doc_variables_and_directions() {
       <dfdl:defineVariable name="v1" type="xs:int" defaultValue="10" direction="parseOnly"/>
       <dfdl:defineVariable name="v2" type="xs:string" direction="unparseOnly">hello</dfdl:defineVariable>
       <dfdl:defineVariable name="v3" type="xs:boolean" defaultValue="true" direction="both"/>
-      <xs:element name="root" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="2">
+      <xs:element name="root" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="2" dfdl:representation="text">
         <xs:annotation>
           <xs:appinfo source="http://www.ogf.org/dfdl/">
             <dfdl:setVariable ref="v1" value="20"/>

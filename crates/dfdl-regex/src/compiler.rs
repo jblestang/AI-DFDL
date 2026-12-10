@@ -167,35 +167,62 @@ pub fn compile_ast(root: &AstNode, capture_count: usize) -> Result<Program, Rege
 
 /// Validates that `node` conforms to W3C XML Schema 1.0 Part 2 Appendix F (as used by `xs:pattern`).
 ///
-/// Rejects lookarounds, atomic groups, possessive quantifiers, and backreferences.
+/// Validates W3C XML Schema 1.0 Part 2 Appendix F rules on `xs:pattern` ASTs and converts
+/// unescaped `^`/`$` into literal characters (XSD patterns have no line/input anchors).
+///
+/// Rejects lookarounds, atomic groups, non-capturing groups, possessive/reluctant quantifiers,
+/// boundary/input anchors (`\b`, `\B`, `\A`, `\z`, `\Z`, `\G`), and backreferences.
 ///
 /// # Errors
 /// Returns [`RegexError`] with [`crate::RegexErrorKind::DisallowedConstruct`] on forbidden constructs.
-pub fn validate_xsd_pattern(node: &AstNode) -> Result<(), RegexError> {
+pub fn validate_xsd_pattern(node: &mut AstNode) -> Result<(), RegexError> {
     let mut stack = Vec::new();
     stack.push(node);
     while let Some(curr) = stack.pop() {
         match curr {
-            AstNode::Empty
-            | AstNode::Literal { .. }
-            | AstNode::Class(_)
-            | AstNode::Anchor(_) => {}
-            AstNode::Concat(subs) | AstNode::Alternation(subs) => {
-                for s in subs {
-                    stack.push(s);
+            AstNode::Empty | AstNode::Literal { .. } | AstNode::Class(_) => {}
+            AstNode::Anchor(kind) => match kind {
+                AnchorKind::StartOfLine { .. } => {
+                    *curr = AstNode::Literal {
+                        ch: '^',
+                        case_insensitive: false,
+                    };
                 }
-            }
-            AstNode::Group { sub, .. } | AstNode::NonCapturingGroup(sub) => {
-                stack.push(sub.as_ref());
-            }
-            AstNode::Repetition { sub, kind, .. } => {
-                if *kind == QuantifierKind::Possessive {
+                AnchorKind::EndOfLine { .. } => {
+                    *curr = AstNode::Literal {
+                        ch: '$',
+                        case_insensitive: false,
+                    };
+                }
+                _ => {
                     return Err(RegexError::disallowed(
-                        "Possessive quantifiers are not supported in W3C XML Schema xs:pattern facets",
+                        "Boundary and input anchors are not supported in W3C XML Schema xs:pattern facets",
                         0,
                     ));
                 }
-                stack.push(sub.as_ref());
+            },
+            AstNode::Concat(subs) | AstNode::Alternation(subs) => {
+                for s in subs.iter_mut() {
+                    stack.push(s);
+                }
+            }
+            AstNode::Group { sub, .. } => {
+                stack.push(sub.as_mut());
+            }
+            AstNode::NonCapturingGroup(_) => {
+                return Err(RegexError::disallowed(
+                    "Non-capturing or flag groups are not supported in W3C XML Schema xs:pattern facets",
+                    0,
+                ));
+            }
+            AstNode::Repetition { sub, kind, .. } => {
+                if matches!(*kind, QuantifierKind::Possessive | QuantifierKind::Reluctant) {
+                    return Err(RegexError::disallowed(
+                        "Possessive and reluctant quantifiers are not supported in W3C XML Schema xs:pattern facets",
+                        0,
+                    ));
+                }
+                stack.push(sub.as_mut());
             }
             AstNode::AtomicGroup(_) => {
                 return Err(RegexError::disallowed(

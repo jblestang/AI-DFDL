@@ -4,9 +4,11 @@ use super::*;
     fn test_eval_new_functions() {
         let path = crate::types::InfosetPath::root();
         let ctx = ExprContext::new(None, &path, &[]);
+        let dfdl = |l: &str| QName::new(l, Some(alloc::string::String::from("dfdl")), None);
+        let dfdlx = |l: &str| QName::new(l, Some(alloc::string::String::from("dfdlx")), None);
 
         let res_inc = eval_fn_call(
-            &QName::local("checkRangeInclusive"),
+            &dfdl("checkRangeInclusive"),
             &[DfdlValue::Int(5), DfdlValue::Int(1), DfdlValue::Int(10)],
             &ctx,
         )
@@ -14,7 +16,7 @@ use super::*;
         assert_eq!(res_inc, DfdlValue::Boolean(true));
 
         let res_exc = eval_fn_call(
-            &QName::local("checkRangeExclusive"),
+            &dfdl("checkRangeExclusive"),
             &[DfdlValue::Int(10), DfdlValue::Int(1), DfdlValue::Int(10)],
             &ctx,
         )
@@ -22,7 +24,7 @@ use super::*;
         assert_eq!(res_exc, DfdlValue::Boolean(false));
 
         let res_hex = eval_fn_call(
-            &QName::local("hexBinary"),
+            &dfdl("hexBinary"),
             &[DfdlValue::String(alloc::string::String::from("A1B2"))],
             &ctx,
         )
@@ -38,7 +40,7 @@ use super::*;
         assert_eq!(res_round, DfdlValue::Double(2.0));
 
         let res_trace = eval_fn_call(
-            &QName::local("trace"),
+            &dfdlx("trace"),
             &[
                 DfdlValue::Int(42),
                 DfdlValue::String(alloc::string::String::from("label")),
@@ -63,11 +65,12 @@ use super::*;
     fn test_constructor_function_range_and_errors() {
         let path = crate::types::InfosetPath::root();
         let ctx = ExprContext::new(None, &path, &[]);
+        let xs = |l: &str| QName::new(l, Some(alloc::string::String::from("xs")), None);
 
         // Valid conversions
         assert_eq!(
             eval_fn_call(
-                &QName::local("short"),
+                &xs("short"),
                 &[DfdlValue::String(alloc::string::String::from("32767"))],
                 &ctx
             )
@@ -77,30 +80,30 @@ use super::*;
 
         // Out of range errors
         assert!(eval_fn_call(
-            &QName::local("short"),
+            &xs("short"),
             &[DfdlValue::String(alloc::string::String::from("-32769"))],
             &ctx
         )
         .is_err());
 
         assert!(eval_fn_call(
-            &QName::local("byte"),
+            &xs("byte"),
             &[DfdlValue::String(alloc::string::String::from("128"))],
             &ctx
         )
         .is_err());
 
         assert!(eval_fn_call(
-            &QName::local("unsignedByte"),
+            &xs("unsignedByte"),
             &[DfdlValue::String(alloc::string::String::from("-1"))],
             &ctx
         )
         .is_err());
 
-        assert!(eval_fn_call(&QName::local("unsignedInt"), &[DfdlValue::Long(-5)], &ctx).is_err());
+        assert!(eval_fn_call(&xs("unsignedInt"), &[DfdlValue::Long(-5)], &ctx).is_err());
 
         assert!(eval_fn_call(
-            &QName::local("int"),
+            &xs("int"),
             &[DfdlValue::Long(5_000_000_000)],
             &ctx
         )
@@ -108,14 +111,14 @@ use super::*;
 
         // Invalid string formats
         assert!(eval_fn_call(
-            &QName::local("int"),
+            &xs("int"),
             &[DfdlValue::String(alloc::string::String::from("abc"))],
             &ctx
         )
         .is_err());
 
         assert!(eval_fn_call(
-            &QName::local("double"),
+            &xs("double"),
             &[DfdlValue::String(alloc::string::String::from(
                 "not_a_number"
             ))],
@@ -128,10 +131,11 @@ use super::*;
     fn test_bitwise_functions_validation() {
         let path = crate::types::InfosetPath::root();
         let ctx = ExprContext::new(None, &path, &[]);
+        let dfdlx = |l: &str| QName::new(l, Some(alloc::string::String::from("dfdlx")), None);
 
         // Matching signed integers
         let or_res = eval_fn_call(
-            &QName::local("bitOr"),
+            &dfdlx("bitOr"),
             &[DfdlValue::Byte(1), DfdlValue::Short(256)],
             &ctx,
         )
@@ -140,7 +144,7 @@ use super::*;
 
         // Matching unsigned integers
         let and_res = eval_fn_call(
-            &QName::local("bitAnd"),
+            &dfdlx("bitAnd"),
             &[DfdlValue::UnsignedInt(0xF0), DfdlValue::UnsignedByte(0x33)],
             &ctx,
         )
@@ -149,7 +153,7 @@ use super::*;
 
         // Signedness mismatch error
         let err = eval_fn_call(
-            &QName::local("bitOr"),
+            &dfdlx("bitOr"),
             &[DfdlValue::Long(1), DfdlValue::UnsignedLong(1)],
             &ctx,
         )
@@ -158,7 +162,7 @@ use super::*;
 
         // Unbounded integer rejection
         let err2 = eval_fn_call(
-            &QName::local("bitOr"),
+            &dfdlx("bitOr"),
             &[
                 DfdlValue::Decimal(alloc::string::String::from("1")),
                 DfdlValue::Long(1),
@@ -174,7 +178,8 @@ use super::*;
     fn test_bit_not_preserves_operand_width() {
         let path = crate::types::InfosetPath::root();
         let ctx = ExprContext::new(None, &path, &[]);
-        let not = |v: DfdlValue| eval_fn_call(&QName::local("bitNot"), &[v], &ctx).unwrap();
+        let dfdlx = |l: &str| QName::new(l, Some(alloc::string::String::from("dfdlx")), None);
+        let not = |v: DfdlValue| eval_fn_call(&dfdlx("bitNot"), &[v], &ctx).unwrap();
         assert_eq!(
             not(DfdlValue::UnsignedByte(1)),
             DfdlValue::UnsignedByte(254)
@@ -215,10 +220,11 @@ use super::*;
         let path = crate::types::InfosetPath::root();
         let doc = crate::infoset::InfosetDocument::new();
         let ctx = ExprContext::new(Some(&doc), &path, &[]);
+        let dfdlx_la = QName::new("lookAhead", Some(alloc::string::String::from("dfdlx")), None);
 
         // 1. Negative offset
         let err1 = eval_fn_call(
-            &QName::local("lookAhead"),
+            &dfdlx_la,
             &[DfdlValue::Int(-1), DfdlValue::Int(8)],
             &ctx,
         )
@@ -228,7 +234,7 @@ use super::*;
 
         // 2. Negative bitLength
         let err2 = eval_fn_call(
-            &QName::local("lookAhead"),
+            &dfdlx_la,
             &[DfdlValue::Int(0), DfdlValue::Int(-1)],
             &ctx,
         )
@@ -319,16 +325,17 @@ use super::*;
         .unwrap();
         assert_eq!(res_sa, DfdlValue::String(String::from("168.1.1")));
 
+        let xs = |l: &str| QName::new(l, Some(String::from("xs")), None);
         // date constructor
         let res_date = eval_fn_call(
-            &QName::local("date"),
+            &xs("date"),
             &[DfdlValue::String(String::from("2026-10-03"))],
             &ctx,
         )
         .unwrap();
         assert_eq!(res_date, DfdlValue::Date(String::from("2026-10-03")));
 
-        // boolean constructor
+        // boolean EBV function
         let res_b1 = eval_fn_call(&QName::local("boolean"), &[DfdlValue::Int(1)], &ctx).unwrap();
         assert_eq!(res_b1, DfdlValue::Boolean(true));
         let res_b0 = eval_fn_call(&QName::local("boolean"), &[DfdlValue::Int(0)], &ctx).unwrap();
@@ -377,6 +384,8 @@ use super::*;
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
+            term_can_suspend: Vec::new(),
+            needs_unparsed_start_bits: false,
             warnings: Vec::new(),
             source_name: None,
         };
@@ -391,17 +400,27 @@ use super::*;
     fn test_decode_and_encode_dfdl_entities_eval() {
         let path = crate::types::InfosetPath::root();
         let ctx = ExprContext::new(None, &path, &[]);
+        let dfdl = |l: &str| QName::new(l, Some(String::from("dfdl")), None);
 
+        // decodeDFDLEntities allows single-char entities (%SP;, %LF;, %NEL;) and %%
         let decoded = eval_fn_call(
-            &QName::local("decodeDFDLEntities"),
+            &dfdl("decodeDFDLEntities"),
             &[DfdlValue::String("%NEL;%LF;".to_string())],
             &ctx,
         )
         .unwrap();
         assert_eq!(decoded, DfdlValue::String("\u{0085}\n".to_string()));
 
+        // Multi/zero-char entity %NL; or %ES; is rejected in dfdl:decodeDFDLEntities
+        assert!(eval_fn_call(
+            &dfdl("decodeDFDLEntities"),
+            &[DfdlValue::String("%NL;".to_string())],
+            &ctx,
+        )
+        .is_err());
+
         let encoded = eval_fn_call(
-            &QName::local("encodeDFDLEntities"),
+            &dfdl("encodeDFDLEntities"),
             &[DfdlValue::String("\u{0085}\n".to_string())],
             &ctx,
         )
@@ -413,10 +432,11 @@ use super::*;
     fn test_left_and_right_shift_operations() {
         let path = crate::types::InfosetPath::root();
         let ctx = ExprContext::new(None, &path, &[]);
+        let dfdlx = |l: &str| QName::new(l, Some(String::from("dfdlx")), None);
 
         // Int shifts
         let res_ls_int = eval_fn_call(
-            &QName::local("leftShift"),
+            &dfdlx("leftShift"),
             &[DfdlValue::Int(4), DfdlValue::Int(2)],
             &ctx,
         )
@@ -424,7 +444,7 @@ use super::*;
         assert_eq!(res_ls_int, DfdlValue::Int(16));
 
         let res_rs_int = eval_fn_call(
-            &QName::local("rightShift"),
+            &dfdlx("rightShift"),
             &[DfdlValue::Int(16), DfdlValue::Int(2)],
             &ctx,
         )
@@ -433,7 +453,7 @@ use super::*;
 
         // UnsignedByte shifts
         let res_ls_ub = eval_fn_call(
-            &QName::local("leftShift"),
+            &dfdlx("leftShift"),
             &[DfdlValue::UnsignedByte(4), DfdlValue::Int(2)],
             &ctx,
         )
@@ -442,7 +462,7 @@ use super::*;
 
         // Out of bounds shift amount rejected with bit width in message
         let err_ls_byte = eval_fn_call(
-            &QName::local("leftShift"),
+            &dfdlx("leftShift"),
             &[DfdlValue::Byte(2), DfdlValue::Int(8)],
             &ctx,
         )
@@ -450,7 +470,7 @@ use super::*;
         assert!(err_ls_byte.message.to_string().contains("8"));
 
         let err_rs_int = eval_fn_call(
-            &QName::local("rightShift"),
+            &dfdlx("rightShift"),
             &[DfdlValue::Int(2), DfdlValue::Int(32)],
             &ctx,
         )
@@ -459,7 +479,7 @@ use super::*;
 
         // Non-integer operand rejected
         let err_float = eval_fn_call(
-            &QName::local("leftShift"),
+            &dfdlx("leftShift"),
             &[DfdlValue::Float(1.0), DfdlValue::Int(1)],
             &ctx,
         )
@@ -727,11 +747,23 @@ use super::*;
             DfdlValue::Decimal(String::from("10.5"))
         );
 
-        // Negation overflow errors
-        assert!(eval_unary(UnaryOp::Negate, DfdlValue::Int(i32::MIN)).is_err());
-        assert!(eval_unary(UnaryOp::Negate, DfdlValue::Long(i64::MIN)).is_err());
-        assert!(eval_unary(UnaryOp::Negate, DfdlValue::Short(i16::MIN)).is_err());
-        assert!(eval_unary(UnaryOp::Negate, DfdlValue::Byte(i8::MIN)).is_err());
+        // Negation of signed MIN values widens instead of overflowing (P2-38)
+        assert_eq!(
+            eval_unary(UnaryOp::Negate, DfdlValue::Int(i32::MIN)).unwrap(),
+            DfdlValue::Long(i64::from(i32::MIN).wrapping_neg())
+        );
+        assert_eq!(
+            eval_unary(UnaryOp::Negate, DfdlValue::Long(i64::MIN)).unwrap(),
+            DfdlValue::Decimal(String::from("9223372036854775808"))
+        );
+        assert_eq!(
+            eval_unary(UnaryOp::Negate, DfdlValue::Short(i16::MIN)).unwrap(),
+            DfdlValue::Int(i32::from(i16::MIN).wrapping_neg())
+        );
+        assert_eq!(
+            eval_unary(UnaryOp::Negate, DfdlValue::Byte(i8::MIN)).unwrap(),
+            DfdlValue::Short(i16::from(i8::MIN).wrapping_neg())
+        );
 
         // Invalid type for unary negate
         let err_neg = eval_unary(UnaryOp::Negate, DfdlValue::Boolean(true)).unwrap_err();
@@ -770,23 +802,92 @@ use super::*;
         );
         assert_eq!(
             coerce_numeric(DfdlValue::UnsignedLong(5)),
-            DfdlValue::Long(5)
+            DfdlValue::UnsignedLong(5)
         );
         assert_eq!(
             coerce_numeric(DfdlValue::Float(1.5)),
-            DfdlValue::Double(1.5)
+            DfdlValue::Float(1.5)
         );
         assert_eq!(
             coerce_numeric(DfdlValue::String(String::from("100"))),
-            DfdlValue::Long(100)
+            DfdlValue::String(String::from("100"))
         );
         assert_eq!(
             coerce_numeric(DfdlValue::String(String::from("2.5"))),
-            DfdlValue::Double(2.5)
+            DfdlValue::String(String::from("2.5"))
         );
         assert_eq!(
             coerce_numeric(DfdlValue::String(String::from("not_num"))),
             DfdlValue::String(String::from("not_num"))
+        );
+    }
+
+    #[test]
+    fn test_exact_decimal_scale_above_38_canonical_formatting() {
+        let tiny = DfdlValue::Decimal(String::from("0.00000000000000000001"));
+        let res = eval_binary(BinaryOp::Mul, tiny.clone(), tiny).unwrap();
+        assert_eq!(
+            res,
+            DfdlValue::Decimal(String::from("0.0000000000000000000000000000000000000001"))
+        );
+
+        // P1-9: IEEE float/double mod 0.0 returns NaN
+        match eval_binary(BinaryOp::Mod, DfdlValue::Double(5.0), DfdlValue::Double(0.0)).unwrap() {
+            DfdlValue::Double(v) => assert!(v.is_nan()),
+            other => panic!("expected NaN Double, got {:?}", other),
+        }
+        match eval_mod(DfdlValue::Float(5.0), DfdlValue::Float(-0.0)).unwrap() {
+            DfdlValue::Float(v) => assert!(v.is_nan()),
+            other => panic!("expected NaN Float, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_wave_pu11_eq_hexbinary_and_exact_rounding() {
+        // P0-28: hexBinary == string is a TypeError (must NOT cross-coerce).
+        let eq_err = eval_binary(
+            BinaryOp::Eq,
+            DfdlValue::HexBinary(alloc::vec![0xAB, 0xCD]),
+            DfdlValue::String(String::from("ABCD")),
+        )
+        .unwrap_err();
+        assert_eq!(eq_err.kind, DFDLErrorKind::SchemaDefinition);
+
+        // P0-30: Exact base-10 rounding for xs:decimal and IEEE floats without f64 drift.
+        let doc = InfosetDocument::with_root(InfosetElement::complex(QName::local("root")));
+        let path = InfosetPath::parse("/root");
+        let mut ctx = ExprContext::new(Some(&doc), &path, &[]);
+        assert_eq!(
+            eval_expr(
+                &crate::expr::parse_expr("fn:round-half-to-even(xs:decimal('1.005'), 2)").unwrap(),
+                &mut ctx
+            )
+            .unwrap(),
+            DfdlValue::Decimal(String::from("1"))
+        );
+        assert_eq!(
+            eval_expr(
+                &crate::expr::parse_expr("fn:round-half-to-even(xs:decimal('1.015'), 2)").unwrap(),
+                &mut ctx
+            )
+            .unwrap(),
+            DfdlValue::Decimal(String::from("1.02"))
+        );
+        assert_eq!(
+            eval_expr(
+                &crate::expr::parse_expr("fn:ceiling(xs:decimal('9007199254740993.1'))").unwrap(),
+                &mut ctx
+            )
+            .unwrap(),
+            DfdlValue::Decimal(String::from("9007199254740994"))
+        );
+        assert_eq!(
+            eval_expr(
+                &crate::expr::parse_expr("fn:floor(xs:decimal('-9007199254740993.1'))").unwrap(),
+                &mut ctx
+            )
+            .unwrap(),
+            DfdlValue::Decimal(String::from("-9007199254740994"))
         );
     }
 

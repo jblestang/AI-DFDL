@@ -220,7 +220,9 @@ impl<S: ByteSource> ByteSource for BoundedSource<S> {
             .map(|b| b.0)
             .unwrap_or(self.start_pos);
         let elapsed = current_pos.saturating_sub(self.start_pos);
-        self.max_bytes.saturating_sub(elapsed)
+        self.max_bytes
+            .saturating_sub(elapsed)
+            .min(self.inner.remaining_bytes())
     }
 
     fn peek_slice(&self, max_bytes: usize) -> Option<&[u8]> {

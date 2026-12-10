@@ -133,6 +133,9 @@ impl ExprAst {
                     || name.local_name == "namespace-uri"
                     || name.local_name == "local-name"
                     || name.local_name == "nilled"
+                    || name.local_name == "property"
+                    || (args.is_empty()
+                        && matches!(name.local_name.as_str(), "string" | "string-length"))
                 {
                     return true;
                 }
@@ -180,6 +183,9 @@ impl ExprAst {
                     || name.local_name == "namespace-uri"
                     || name.local_name == "local-name"
                     || name.local_name == "nilled"
+                    || name.local_name == "property"
+                    || (args.is_empty()
+                        && matches!(name.local_name.as_str(), "string" | "string-length"))
                 {
                     return false;
                 }
@@ -191,7 +197,41 @@ impl ExprAst {
     /// Returns `true` if evaluating this expression AST requires constructing the full current path.
     #[must_use]
     pub fn needs_full_current_path(&self) -> bool {
-        self.needs_infoset_doc() && !self.is_pure_local_or_self()
+        self.needs_infoset_doc()
+    }
+
+    /// Returns `true` if evaluating this AST reads any DFDL variable or calls `dfdl:property`.
+    #[must_use]
+    pub(crate) fn has_variable_or_property_ref(&self) -> bool {
+        match self {
+            Self::Variable(_) => true,
+            Self::Literal(_) => false,
+            Self::Path(path) => path.steps().iter().any(|s| {
+                if let Some(ast) = s.predicate_ast.as_deref() {
+                    ast.has_variable_or_property_ref()
+                } else {
+                    s.predicate_expr.as_deref().is_some_and(|pred| {
+                        super::parse_expr(pred).is_ok_and(|ast| ast.has_variable_or_property_ref())
+                    })
+                }
+            }),
+            Self::IfThenElse {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                cond.has_variable_or_property_ref()
+                    || then_expr.has_variable_or_property_ref()
+                    || else_expr.has_variable_or_property_ref()
+            }
+            Self::Unary { expr, .. } => expr.has_variable_or_property_ref(),
+            Self::Binary { left, right, .. } => {
+                left.has_variable_or_property_ref() || right.has_variable_or_property_ref()
+            }
+            Self::FnCall { name, args } => {
+                name.local_name == "property" || args.iter().any(Self::has_variable_or_property_ref)
+            }
+        }
     }
 }
 
@@ -251,11 +291,11 @@ mod tests {
 
         let sibling = ExprAst::Path(InfosetPath::parse("fieldA"));
         assert!(sibling.is_pure_local_or_self());
-        assert!(!sibling.needs_full_current_path());
+        assert!(sibling.needs_full_current_path());
 
         let prefixed_sibling = ExprAst::Path(InfosetPath::parse("ms:WordFormat"));
         assert!(prefixed_sibling.is_pure_local_or_self());
-        assert!(!prefixed_sibling.needs_full_current_path());
+        assert!(prefixed_sibling.needs_full_current_path());
 
         let multi_step = ExprAst::Path(InfosetPath::parse("header/len"));
         assert!(!multi_step.is_pure_local_or_self());
@@ -275,6 +315,6 @@ mod tests {
             right: Box::new(ExprAst::Literal(DfdlValue::Int(0))),
         };
         assert!(comp.is_pure_local_or_self());
-        assert!(!comp.needs_full_current_path());
+        assert!(comp.needs_full_current_path());
     }
 }

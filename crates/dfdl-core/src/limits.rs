@@ -64,6 +64,13 @@ impl ResourceLimits {
     pub const fn check_skip_length(&self, skip_bytes: usize) -> bool {
         skip_bytes <= self.max_skip_length_in_bytes
     }
+
+    /// Checks if a proposed Infoset node count exceeds configured limits.
+    #[inline]
+    #[must_use]
+    pub const fn check_infoset_nodes(&self, count: usize) -> bool {
+        count <= self.max_infoset_nodes
+    }
 }
 
 #[cfg(test)]
@@ -79,5 +86,7 @@ mod tests {
         assert!(!limits.check_nesting(257));
         assert!(limits.check_array_occurrences(65_536));
         assert!(!limits.check_array_occurrences(65_537));
+        assert!(limits.check_infoset_nodes(500_000));
+        assert!(!limits.check_infoset_nodes(500_001));
     }
 }

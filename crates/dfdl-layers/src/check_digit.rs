@@ -26,6 +26,26 @@ pub fn compute_check_digit(bytes: &[u8]) -> u16 {
 #[derive(Default)]
 pub struct CheckDigitLayer;
 
+/// Reads the checkDigit `length` variable across signed, unsigned, and decimal integer types,
+/// falling back to `10` when unset or non-positive per DFDL layer conventions.
+fn read_check_digit_length(variable_map: &dfdl_core::expr::variables::VariableMap) -> usize {
+    variable_map
+        .get_variable("length")
+        .and_then(|v| match v {
+            DfdlValue::Byte(b) if *b > 0 => Some(*b as usize),
+            DfdlValue::Short(s) if *s > 0 => Some(*s as usize),
+            DfdlValue::Int(i) if *i > 0 => Some(*i as usize),
+            DfdlValue::Long(l) if *l > 0 => usize::try_from(*l).ok(),
+            DfdlValue::UnsignedByte(b) if *b > 0 => Some(usize::from(*b)),
+            DfdlValue::UnsignedShort(s) if *s > 0 => Some(usize::from(*s)),
+            DfdlValue::UnsignedInt(i) if *i > 0 => usize::try_from(*i).ok(),
+            DfdlValue::UnsignedLong(l) if *l > 0 => usize::try_from(*l).ok(),
+            DfdlValue::Decimal(s) => s.trim().parse::<usize>().ok().filter(|&n| n > 0),
+            _ => None,
+        })
+        .unwrap_or(10)
+}
+
 impl Layer for CheckDigitLayer {
     fn name(&self) -> &'static str {
         "checkDigit"
@@ -38,18 +58,7 @@ impl Layer for CheckDigitLayer {
     }
 
     fn max_input_bytes(&self, variable_map: &dfdl_core::expr::variables::VariableMap) -> Option<usize> {
-        let layer_len = variable_map
-            .get_variable("length")
-            .and_then(|v| match v {
-                DfdlValue::Short(s) if *s > 0 => Some(*s as usize),
-                DfdlValue::Int(i) if *i > 0 => Some(*i as usize),
-                DfdlValue::Long(l) if *l > 0 => Some(*l as usize),
-                DfdlValue::UnsignedShort(s) if *s > 0 => Some(*s as usize),
-                DfdlValue::UnsignedInt(i) if *i > 0 => Some(*i as usize),
-                _ => None,
-            })
-            .unwrap_or(10);
-        Some(layer_len)
+        Some(read_check_digit_length(variable_map))
     }
 
     fn parse_wrap(
@@ -57,18 +66,7 @@ impl Layer for CheckDigitLayer {
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let layer_len = ctx
-            .variable_map
-            .get_variable("length")
-            .and_then(|v| match v {
-                DfdlValue::Short(s) if *s > 0 => Some(*s as usize),
-                DfdlValue::Int(i) if *i > 0 => Some(*i as usize),
-                DfdlValue::Long(l) if *l > 0 => Some(*l as usize),
-                DfdlValue::UnsignedShort(s) if *s > 0 => Some(*s as usize),
-                DfdlValue::UnsignedInt(i) if *i > 0 => Some(*i as usize),
-                _ => None,
-            })
-            .unwrap_or(10);
+        let layer_len = read_check_digit_length(ctx.variable_map);
 
         if raw_bytes.len() < layer_len {
             let msg = alloc::format!(

@@ -5,14 +5,13 @@
 
 use std::collections::BTreeSet;
 
-use dfdl_core::error::DFDLResult;
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
-use dfdl_core::infoset::value::DfdlValue;
+use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::io::VecByteSink;
-use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::kernel::UnparserEngine;
 use dfdl_core::schema::ir::{CompiledElement, CompiledSchema, CompiledTerm, CompiledType, NodeId, TermKind};
 use dfdl_core::types::QName;
@@ -44,12 +43,35 @@ impl Default for GenerationConfig {
     }
 }
 
+/// NATO STANAG 5602 (SIMPLE) wire framing post-processor for Wireshark `packet-simple` parity.
+pub fn stanag5602_wire_fixup(bytes: &mut [u8]) {
+    if bytes.len() >= 16 && bytes.first() == Some(&0x49) && bytes.get(1) == Some(&0x36) {
+        let total_len = (bytes.len().min(usize::from(u16::MAX))) as u16;
+        if let Some(len_slot) = bytes.get_mut(2..4) {
+            len_slot.copy_from_slice(&total_len.to_le_bytes());
+        }
+        let packet_words = ((bytes.len().saturating_sub(8) / 2).min(usize::from(u8::MAX))) as u8;
+        if let Some(words_slot) = bytes.get_mut(10) {
+            *words_slot = packet_words.max(4);
+        }
+        let csum_offset = bytes.len().saturating_sub(2);
+        if let Some((prefix, csum_slot)) = bytes.split_at_mut_checked(csum_offset) {
+            let mut sum: u16 = 0;
+            for &b in prefix.iter() {
+                sum = sum.wrapping_add(u16::from(b));
+            }
+            csum_slot.copy_from_slice(&sum.to_le_bytes());
+        }
+    }
+}
+
 /// Synthesizes valid Infoset trees and serializes them using the DFDL UnparserEngine.
 pub struct ValidPayloadBuilder<'a> {
     schema: &'a CompiledSchema,
     analysis: &'a SchemaAnalysis,
     prng: FastPrng,
     config: GenerationConfig,
+    post_processor: Option<fn(&mut [u8])>,
 }
 
 impl<'a> ValidPayloadBuilder<'a> {
@@ -65,7 +87,15 @@ impl<'a> ValidPayloadBuilder<'a> {
             analysis,
             prng,
             config,
+            post_processor: None,
         }
+    }
+
+    /// Attaches an optional protocol-specific wire post-processor executed after unparsing.
+    #[must_use]
+    pub fn with_post_processor(mut self, post_processor: Option<fn(&mut [u8])>) -> Self {
+        self.post_processor = post_processor;
+        self
     }
 
     /// Returns the schema analysis context used by this builder.
@@ -79,14 +109,14 @@ impl<'a> ValidPayloadBuilder<'a> {
         let root_term = self
             .schema
             .get_term(root_id)
-            .ok_or_else(|| dfdl_core::error::DFDLError::new(
-                dfdl_core::error::DFDLErrorKind::SchemaDefinition,
+            .ok_or_else(|| DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
                 "Root element not found in schema graph",
             ))?;
 
         let TermKind::Element(ref elem) = root_term.kind else {
-            return Err(dfdl_core::error::DFDLError::new(
-                dfdl_core::error::DFDLErrorKind::SchemaDefinition,
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
                 "Root term is not an Element",
             ));
         };
@@ -107,7 +137,7 @@ impl<'a> ValidPayloadBuilder<'a> {
         let mut unparser = UnparserEngine::new(self.schema, &mut writer);
 
         unparser.unparse_document(doc)?;
-        let _ = writer.flush();
+        writer.flush()?;
         let mut bytes = writer.into_sink().into_vec();
         if let Some(max_len) = self.config.max_payload_size {
             if bytes.len() > max_len {
@@ -115,18 +145,8 @@ impl<'a> ValidPayloadBuilder<'a> {
             }
         }
 
-        // STANAG 5602 wire framing reconciliation for Wireshark packet-simple dissector
-        if bytes.len() >= 16 && bytes[0] == 0x49 && bytes[1] == 0x36 {
-            let total_len = bytes.len() as u16;
-            bytes[2..4].copy_from_slice(&total_len.to_le_bytes());
-            let packet_words = ((bytes.len().saturating_sub(8)) / 2) as u8;
-            bytes[10] = packet_words.max(4);
-            let csum_offset = bytes.len() - 2;
-            let mut sum: u16 = 0;
-            for &b in &bytes[..csum_offset] {
-                sum = sum.wrapping_add(b as u16);
-            }
-            bytes[csum_offset..].copy_from_slice(&sum.to_le_bytes());
+        if let Some(hook) = self.post_processor {
+            hook(&mut bytes);
         }
 
         Ok(bytes)
@@ -207,9 +227,17 @@ impl<'a> ValidPayloadBuilder<'a> {
             }
             CompiledType::Complex(type_term_id) => {
                 let mut complex_elem = InfosetElement::complex(name);
-                if let Some(child_term) = self.schema.get_term(type_term_id) {
-                    self.populate_complex_children(child_term, &mut complex_elem, visited)?;
+                // Active-ancestor guard terminates recursive schema cycles without blocking DAG reuse.
+                if !visited.insert(type_term_id) {
+                    return Ok(complex_elem);
                 }
+                let pop_res = if let Some(child_term) = self.schema.get_term(type_term_id) {
+                    self.populate_complex_children(child_term, &mut complex_elem, visited)
+                } else {
+                    Ok(())
+                };
+                visited.remove(&type_term_id);
+                pop_res?;
                 Self::reconcile_element_consistency(&mut complex_elem);
                 Ok(complex_elem)
             }
@@ -232,16 +260,15 @@ impl<'a> ValidPayloadBuilder<'a> {
                 }
             }
             TermKind::Choice(choice) => {
-                let branch_idx = self
-                    .config
-                    .preferred_branch_index
-                    .unwrap_or_else(|| (self.prng.next_u64() % (choice.branches.len() as u64)) as usize);
-
-                let selected_branch_id = choice
-                    .branches
-                    .get(branch_idx)
-                    .or_else(|| choice.branches.first())
-                    .copied();
+                let selected_branch_id = if let Some(idx) = self.config.preferred_branch_index {
+                    choice
+                        .branches
+                        .get(idx)
+                        .or_else(|| choice.branches.first())
+                        .copied()
+                } else {
+                    self.prng.choose(&choice.branches).copied()
+                };
 
                 if let Some(branch_id) = selected_branch_id {
                     if let Some(branch_term) = self.schema.get_term(branch_id) {
@@ -367,14 +394,15 @@ impl<'a> ValidPayloadBuilder<'a> {
             DfdlSimpleType::Float => {
                 let min = min_inc.and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
                 let max = max_inc.and_then(|s| s.parse::<f32>().ok()).unwrap_or(1000.0);
-                let norm = (self.prng.next_u32() % 1000) as f32 / 1000.0;
+                let norm = (self.prng.next_u32().checked_rem(1000).unwrap_or(0)) as f32 / 1000.0;
                 let val = min + norm * (max - min);
                 DfdlValue::Float(val)
             }
             DfdlSimpleType::Double => {
                 let min = min_inc.and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
                 let max = max_inc.and_then(|s| s.parse::<f64>().ok()).unwrap_or(1000.0);
-                let norm = (self.prng.next_u32() % 1000) as f64 / 1000.0;
+                let norm =
+                    f64::from(self.prng.next_u32().checked_rem(1000).unwrap_or(0)) / 1000.0;
                 let val = min + norm * (max - min);
                 DfdlValue::Double(val)
             }
@@ -385,7 +413,8 @@ impl<'a> ValidPayloadBuilder<'a> {
                 let len = term.properties.length.unwrap_or(5).min(32);
                 let mut s = String::with_capacity(len);
                 for _ in 0..len {
-                    let ch = (b'A'.saturating_add((self.prng.next_u32() % 26) as u8)) as char;
+                    let letter_idx = self.prng.next_u32().checked_rem(26).unwrap_or(0) as u8;
+                    let ch = b'A'.saturating_add(letter_idx) as char;
                     s.push(ch);
                 }
                 DfdlValue::String(s)
@@ -406,7 +435,10 @@ impl<'a> ValidPayloadBuilder<'a> {
                 DfdlValue::String("2026-11-02T12:00:00Z".into())
             }
             DfdlSimpleType::Decimal => {
-                DfdlValue::Double(42.0)
+                DfdlValue::Decimal("42.0".into())
+            }
+            DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger => {
+                DfdlValue::Decimal("42".into())
             }
         }
     }

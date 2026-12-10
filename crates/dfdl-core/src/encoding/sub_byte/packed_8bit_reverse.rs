@@ -43,12 +43,13 @@ impl Encoding for Packed8BitReverseEncoding {
 
     /// Encodes characters by inverting each byte (`255 - c`).
     fn encode_text_string(&self, text: &str) -> Vec<u8> {
+        let replacement = self.sub_byte_replacement_code() as u8;
         text.chars()
             .map(|c| {
                 if (c as u32) <= 255 {
                     255u8.saturating_sub(c as u8)
                 } else {
-                    b'?'
+                    replacement
                 }
             })
             .collect()

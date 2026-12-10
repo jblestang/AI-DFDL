@@ -63,9 +63,10 @@ use super::*;
             resolve_path(&InfosetPath::parse("/root/complex_child"), &ctx).unwrap_err();
         assert!(err_complex.message.as_str().contains("Complex element"));
 
-        // 6. Path not found
+        // 6. Path not found (DFDL §23.3: runtime missing node is a backtrackable ExpressionError)
         let err_notfound = resolve_path(&InfosetPath::parse("/root/missing"), &ctx).unwrap_err();
-        assert_eq!(err_notfound.kind, DFDLErrorKind::SchemaDefinition);
+        assert_eq!(err_notfound.kind, DFDLErrorKind::ExpressionError);
+        assert!(!err_notfound.is_fatal());
 
         // 7. Self referencing without value
         let noval_path = InfosetPath::parse("/root/noval_child");
@@ -219,9 +220,10 @@ use super::*;
             DfdlValue::Boolean(true)
         );
 
-        // trace on simple value
+        // dfdlx:trace on simple value (fn:trace is prohibited)
+        let dfdlx = |l: &str| QName::new(l, Some(String::from("dfdlx")), None);
         let ast_trace_simple = ExprAst::FnCall {
-            name: QName::local("trace"),
+            name: dfdlx("trace"),
             args: alloc::vec![ExprAst::Path(InfosetPath::parse("/root/item[1]"))],
         };
         assert_eq!(
@@ -229,9 +231,9 @@ use super::*;
             DfdlValue::Int(1)
         );
 
-        // trace on complex element returns element name string
+        // dfdlx:trace on complex element returns element name string
         let ast_trace_complex = ExprAst::FnCall {
-            name: QName::local("trace"),
+            name: dfdlx("trace"),
             args: alloc::vec![ExprAst::Path(InfosetPath::parse("/root/subgroup"))],
         };
         assert_eq!(
@@ -248,8 +250,9 @@ use super::*;
         )];
         let mut ctx_enc = ExprContext::new(Some(&doc), &path, &[])
             .with_enclosing_lengths(&enc_lengths);
+        let dfdl_vl = QName::new("valueLength", Some(String::from("dfdl")), None);
         let ast_vl_bits = ExprAst::FnCall {
-            name: QName::local("valueLength"),
+            name: dfdl_vl.clone(),
             args: alloc::vec![
                 ExprAst::Path(InfosetPath::parse("/root")),
                 ExprAst::Literal(DfdlValue::String(String::from("bits"))),
@@ -260,7 +263,7 @@ use super::*;
             DfdlValue::Long(16)
         );
         let ast_vl_bytes = ExprAst::FnCall {
-            name: QName::local("valueLength"),
+            name: dfdl_vl,
             args: alloc::vec![
                 ExprAst::Path(InfosetPath::parse("/root")),
                 ExprAst::Literal(DfdlValue::String(String::from("bytes"))),
@@ -382,7 +385,7 @@ use super::*;
         assert_eq!(res_low, DfdlValue::String("abc".into()));
 
         let res_rep = eval_fn_call(
-            &QName::local("replace"),
+            &QName::with_namespace("urn:example:com:javaudfs:stringfunctions", "replace", Some("str")),
             &[
                 DfdlValue::String("a-b-c".into()),
                 DfdlValue::String("-".into()),
@@ -478,30 +481,32 @@ use super::*;
         .unwrap();
         assert_eq!(res_sec, DfdlValue::Decimal("15".into()));
 
-        // Casts
+        // xs casts (use xs: prefix)
+        let xs = |l: &str| QName::new(l, Some(String::from("xs")), None);
+        let dfdlx = |l: &str| QName::new(l, Some(String::from("dfdlx")), None);
         let res_i = eval_fn_call(
-            &QName::local("int"),
+            &xs("int"),
             &[DfdlValue::String("123".into())],
             &ctx,
         )
         .unwrap();
         assert_eq!(res_i, DfdlValue::Int(123));
 
-        let res_l = eval_fn_call(&QName::local("long"), &[DfdlValue::Int(123)], &ctx).unwrap();
+        let res_l = eval_fn_call(&xs("long"), &[DfdlValue::Int(123)], &ctx).unwrap();
         assert_eq!(res_l, DfdlValue::Long(123));
 
-        let res_sh = eval_fn_call(&QName::local("short"), &[DfdlValue::Int(123)], &ctx).unwrap();
+        let res_sh = eval_fn_call(&xs("short"), &[DfdlValue::Int(123)], &ctx).unwrap();
         assert_eq!(res_sh, DfdlValue::Short(123));
 
-        let res_by = eval_fn_call(&QName::local("byte"), &[DfdlValue::Int(123)], &ctx).unwrap();
+        let res_by = eval_fn_call(&xs("byte"), &[DfdlValue::Int(123)], &ctx).unwrap();
         assert_eq!(res_by, DfdlValue::Byte(123));
 
         let res_ub =
-            eval_fn_call(&QName::local("unsignedByte"), &[DfdlValue::Int(250)], &ctx).unwrap();
+            eval_fn_call(&xs("unsignedByte"), &[DfdlValue::Int(250)], &ctx).unwrap();
         assert_eq!(res_ub, DfdlValue::UnsignedByte(250));
 
         let res_us = eval_fn_call(
-            &QName::local("unsignedShort"),
+            &xs("unsignedShort"),
             &[DfdlValue::Int(60000)],
             &ctx,
         )
@@ -509,7 +514,7 @@ use super::*;
         assert_eq!(res_us, DfdlValue::UnsignedShort(60000));
 
         let res_ui = eval_fn_call(
-            &QName::local("unsignedInt"),
+            &xs("unsignedInt"),
             &[DfdlValue::Long(100000)],
             &ctx,
         )
@@ -517,7 +522,7 @@ use super::*;
         assert_eq!(res_ui, DfdlValue::UnsignedInt(100000));
 
         let res_ul = eval_fn_call(
-            &QName::local("unsignedLong"),
+            &xs("unsignedLong"),
             &[DfdlValue::Long(100000)],
             &ctx,
         )
@@ -525,7 +530,7 @@ use super::*;
         assert_eq!(res_ul, DfdlValue::UnsignedLong(100000));
 
         let res_flt = eval_fn_call(
-            &QName::local("float"),
+            &xs("float"),
             &[DfdlValue::String("1.5".into())],
             &ctx,
         )
@@ -535,9 +540,9 @@ use super::*;
         let res_str = eval_fn_call(&QName::local("string"), &[DfdlValue::Int(99)], &ctx).unwrap();
         assert_eq!(res_str, DfdlValue::String("99".into()));
 
-        // Bitwise operations
+        // Bitwise operations (use dfdlx: prefix)
         let res_band = eval_fn_call(
-            &QName::local("bitAnd"),
+            &dfdlx("bitAnd"),
             &[DfdlValue::Long(0b1100), DfdlValue::Long(0b1010)],
             &ctx,
         )
@@ -545,7 +550,7 @@ use super::*;
         assert_eq!(res_band, DfdlValue::Long(0b1000));
 
         let res_bor = eval_fn_call(
-            &QName::local("bitOr"),
+            &dfdlx("bitOr"),
             &[DfdlValue::Long(0b1100), DfdlValue::Long(0b1010)],
             &ctx,
         )
@@ -553,18 +558,18 @@ use super::*;
         assert_eq!(res_bor, DfdlValue::Long(0b1110));
 
         let res_bxor = eval_fn_call(
-            &QName::local("bitXor"),
+            &dfdlx("bitXor"),
             &[DfdlValue::Long(0b1100), DfdlValue::Long(0b1010)],
             &ctx,
         )
         .unwrap();
         assert_eq!(res_bxor, DfdlValue::Long(0b0110));
 
-        let res_bnot = eval_fn_call(&QName::local("bitNot"), &[DfdlValue::Byte(0)], &ctx).unwrap();
+        let res_bnot = eval_fn_call(&dfdlx("bitNot"), &[DfdlValue::Byte(0)], &ctx).unwrap();
         assert_eq!(res_bnot, DfdlValue::Byte(-1));
 
         let res_shl = eval_fn_call(
-            &QName::local("leftShift"),
+            &dfdlx("leftShift"),
             &[DfdlValue::Int(1), DfdlValue::Int(3)],
             &ctx,
         )
@@ -572,7 +577,7 @@ use super::*;
         assert_eq!(res_shl, DfdlValue::Int(8));
 
         let res_shr = eval_fn_call(
-            &QName::local("rightShift"),
+            &dfdlx("rightShift"),
             &[DfdlValue::Int(8), DfdlValue::Int(3)],
             &ctx,
         )
@@ -581,18 +586,32 @@ use super::*;
 
         // Entities & Helpers
         let res_ent = eval_fn_call(
-            &QName::local("decodeDFDLEntities"),
+            &QName::new("decodeDFDLEntities", Some(String::from("dfdl")), None),
             &[DfdlValue::String("%SP;".into())],
             &ctx,
         )
         .unwrap();
         assert_eq!(res_ent, DfdlValue::String(" ".into()));
 
-        let res_hello = eval_fn_call(&QName::local("sayHello"), &[], &ctx).unwrap();
+        let sudf = |l: &str| {
+            QName::with_namespace(
+                "http://example.com/scala/sudfs",
+                l,
+                Some("sgsu"),
+            )
+        };
+        let udf_q = |l: &str| {
+            QName::with_namespace(
+                "http://example.com/scala/iudfs",
+                l,
+                Some("udf"),
+            )
+        };
+        let res_hello = eval_fn_call(&sudf("sayHello"), &[], &ctx).unwrap();
         assert_eq!(res_hello, DfdlValue::String("Hello".into()));
 
         let res_add = eval_fn_call(
-            &QName::local("addPrimitive"),
+            &udf_q("addPrimitive"),
             &[DfdlValue::Int(10), DfdlValue::Int(20)],
             &ctx,
         )
@@ -621,5 +640,116 @@ use super::*;
         )
         .unwrap();
         assert_eq!(res_cmp_udf, DfdlValue::Boolean(true));
+    }
+
+    #[test]
+    fn test_wave_pu29_empty_typed_path_and_exactly_one() {
+        use crate::infoset::{DfdlSimpleType, ElementState, InfosetDocument, InfosetElement, InfosetNode};
+        use crate::schema::builder::SchemaBuilder;
+        use crate::schema::ir::{CompiledElement, CompiledSequence, CompiledType, TermKind};
+
+        let mut sb = SchemaBuilder::new();
+        let hb_id = sb
+            .add_term(
+                QName::local("hb"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("hb"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::HexBinary),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        let num_id = sb
+            .add_term(
+                QName::local("num"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("num"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        let s_id = sb
+            .add_term(
+                QName::local("s"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("s"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        let seq_id = sb
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![hb_id, num_id, s_id],
+                }),
+            )
+            .unwrap();
+        let root_id = sb
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root_id);
+        let sch = sb.build().unwrap();
+
+        let mut root_el = InfosetElement::complex(QName::local("root"));
+        root_el.children.push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("hb"),
+            ElementState::Empty,
+        )));
+        root_el.children.push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("num"),
+            ElementState::Empty,
+        )));
+        root_el.children.push(InfosetNode::Element(InfosetElement::simple(
+            QName::local("s"),
+            ElementState::Empty,
+        )));
+        let doc = InfosetDocument::with_root(root_el);
+        let cur = InfosetPath::parse("/root");
+        let mut ctx = ExprContext::new(Some(&doc), &cur, &[]).with_schema(&sch);
+
+        // P1-37: Empty xs:hexBinary resolves to HexBinary([]), allowing eq xs:hexBinary('').
+        let ast_eq = crate::expr::parse_expr("./hb eq xs:hexBinary('')").unwrap();
+        assert_eq!(eval_expr(&ast_eq, &mut ctx).unwrap(), DfdlValue::Boolean(true));
+
+        let ast_exo_hb = crate::expr::parse_expr("fn:exactly-one(./hb)").unwrap();
+        assert_eq!(eval_expr(&ast_exo_hb, &mut ctx).unwrap(), DfdlValue::HexBinary(alloc::vec![]));
+
+        // Empty xs:string resolves to "".
+        let ast_s = crate::expr::parse_expr("./s").unwrap();
+        assert_eq!(eval_expr(&ast_s, &mut ctx).unwrap(), DfdlValue::String(String::new()));
+
+        // Empty xs:int raises ExpressionError instead of returning "".
+        let ast_num = crate::expr::parse_expr("./num").unwrap();
+        assert_eq!(
+            eval_expr(&ast_num, &mut ctx).unwrap_err().kind,
+            DFDLErrorKind::ExpressionError
+        );
+        let ast_exo_num = crate::expr::parse_expr("fn:exactly-one(./num)").unwrap();
+        assert_eq!(
+            eval_expr(&ast_exo_num, &mut ctx).unwrap_err().kind,
+            DFDLErrorKind::ExpressionError
+        );
     }
 

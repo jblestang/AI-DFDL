@@ -17,15 +17,31 @@ const fn bit_mask_u64(n: usize) -> u64 {
 }
 
 /// Transactional bit-addressable reader backed by a 64-bit shift-register accumulator.
-#[derive(Debug)]
-pub struct BitReader<S: ByteSource> {
-    source: S,
+pub struct BitReader<S: ByteSource + ?Sized> {
     bit_order: BitOrder,
     byte_order: ByteOrder,
     bit_buf: u64,
     bits_in_buf: usize,
     sequence: u64,
     bit_limit: Option<usize>,
+    not_document_eof: bool,
+    // Tail DST field enables unsized coercion (`&mut BitReader<S>` -> `&mut BitReader<dyn ByteSource>`).
+    source: S,
+}
+
+impl<S: ByteSource + core::fmt::Debug + ?Sized> core::fmt::Debug for BitReader<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BitReader")
+            .field("bit_order", &self.bit_order)
+            .field("byte_order", &self.byte_order)
+            .field("bit_buf", &self.bit_buf)
+            .field("bits_in_buf", &self.bits_in_buf)
+            .field("sequence", &self.sequence)
+            .field("bit_limit", &self.bit_limit)
+            .field("not_document_eof", &self.not_document_eof)
+            .field("source", &&self.source)
+            .finish()
+    }
 }
 
 impl<S: ByteSource> BitReader<S> {
@@ -33,14 +49,24 @@ impl<S: ByteSource> BitReader<S> {
     #[inline]
     pub fn new(source: S, bit_order: BitOrder, byte_order: ByteOrder) -> Self {
         Self {
-            source,
             bit_order,
             byte_order,
             bit_buf: 0,
             bits_in_buf: 0,
             sequence: 0,
             bit_limit: None,
+            not_document_eof: false,
+            source,
         }
+    }
+}
+
+impl<S: ByteSource + ?Sized> BitReader<S> {
+
+    /// Marks this reader as a mid-document bounded sub-stream so `is_document_eof()` returns `false`.
+    #[inline]
+    pub(crate) fn set_not_document_eof(&mut self, not_doc_eof: bool) {
+        self.not_document_eof = not_doc_eof;
     }
 
     /// Returns the active bit ordering mode.
@@ -251,7 +277,7 @@ impl<S: ByteSource> BitReader<S> {
             needed,
             available
         );
-        DFDLError::new(DFDLErrorKind::Parse, &msg)
+        DFDLError::new(DFDLErrorKind::Parse, &msg).with_shortage_bits(needed)
     }
 
     /// Reads up to 64 bits from the stream as an unsigned integer value.
@@ -344,32 +370,26 @@ impl<S: ByteSource> BitReader<S> {
             return Ok(self.pop_buffered_bits(num_bits));
         }
 
+        if self.available_bits() < num_bits {
+            return Err(self.insufficient_bits_err(num_bits));
+        }
+
         // Only reachable when `bits_in_buf > 0` had fractional bits and `num_bits > bits_in_buf`
         // (e.g. reading 57..=64 bits while unaligned). Drain first chunk, read final tail byte, combine.
         if self.bits_in_buf == 0 {
             return Err(self.insufficient_bits_err(num_bits));
         }
+        let cp = self.checkpoint();
         let first_bits = self.bits_in_buf;
         let rem_bits = num_bits.saturating_sub(first_bits);
         let first_val = self.pop_buffered_bits(first_bits);
-        self.refill_bits()?;
+        if let Err(err) = self.refill_bits() {
+            let _ = self.rollback(cp);
+            return Err(err);
+        }
         if rem_bits > self.bits_in_buf {
-            let mut available = self
-                .source
-                .remaining_bytes()
-                .saturating_mul(8)
-                .saturating_add(self.bits_in_buf)
-                .saturating_add(first_bits);
-            if let Some(limit) = self.bit_limit {
-                available = available.min(
-                    limit.saturating_sub(self.position().0.saturating_sub(first_bits)),
-                );
-            }
-            let msg = alloc::format!(
-                "Parse Error: Insufficient bits in data. Needed {} bit(s) but found only {} available (Insufficient binary data for primitive scalar)",
-                num_bits, available
-            );
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+            let _ = self.rollback(cp);
+            return Err(self.insufficient_bits_err(num_bits));
         }
         let second_val = self.pop_buffered_bits(rem_bits);
         let combined = match self.bit_order {
@@ -385,15 +405,14 @@ impl<S: ByteSource> BitReader<S> {
             return Ok(());
         }
 
-        if let Some(limit) = self.bit_limit {
-            if self.position().0.saturating_add(bits) > limit {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
-                    "Insufficient binary data to skip bits",
-                ));
-            }
+        if bits > self.available_bits() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Insufficient binary data to skip bits",
+            ));
         }
 
+        let cp = self.checkpoint();
         if self.bits_in_buf > 0 {
             let take = bits.min(self.bits_in_buf);
             let _ = self.pop_buffered_bits(take);
@@ -405,17 +424,28 @@ impl<S: ByteSource> BitReader<S> {
             let whole_bytes = bits / 8;
             let whole_bits = whole_bytes.saturating_mul(8);
             let cur = self.source.position();
-            let target = cur
-                .checked_add(crate::types::BitOffset(whole_bits))
-                .ok_or_else(|| {
-                    DFDLError::new(DFDLErrorKind::Parse, "Bit position overflow during skip")
-                })?;
-            self.source.set_position(target)?;
+            let target = match cur.checked_add(crate::types::BitOffset(whole_bits)) {
+                Some(t) => t,
+                None => {
+                    let _ = self.rollback(cp);
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Bit position overflow during skip",
+                    ));
+                }
+            };
+            if let Err(err) = self.source.set_position(target) {
+                let _ = self.rollback(cp);
+                return Err(err);
+            }
             bits = bits.saturating_sub(whole_bits);
         }
 
         if bits > 0 {
-            let _ = self.read_bits(bits)?;
+            if let Err(err) = self.read_bits(bits) {
+                let _ = self.rollback(cp);
+                return Err(err);
+            }
         }
         Ok(())
     }
@@ -443,21 +473,45 @@ impl<S: ByteSource> BitReader<S> {
         if self.bits_in_buf == 0 {
             self.source.read_bytes(buf)
         } else {
+            if total_bits > self.available_bits() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Insufficient binary data for byte block",
+                ));
+            }
+            let cp = self.checkpoint();
             for b in buf.iter_mut() {
-                *b = self.read_bits(8)? as u8;
+                match self.read_bits(8) {
+                    Ok(v) => *b = v as u8,
+                    Err(err) => {
+                        let _ = self.rollback(cp);
+                        return Err(err);
+                    }
+                }
             }
             Ok(())
         }
     }
 
-    /// Aligns reader to next whole byte boundary, discarding any unread bits in current partial byte.
+    /// Aligns reader to next whole byte boundary, discarding any unread bits in current partial byte
+    /// while respecting an active `bit_limit`.
     pub fn align_to_byte(&mut self) {
         let _ = self.rewind_unread_whole_bytes();
-        self.bits_in_buf = 0;
-        self.bit_buf = 0;
+        if self.bits_in_buf > 0 {
+            let drop_bits = match self.bit_limit {
+                Some(limit) => self.bits_in_buf.min(limit.saturating_sub(self.position().0)),
+                None => self.bits_in_buf,
+            };
+            if drop_bits == self.bits_in_buf {
+                self.bits_in_buf = 0;
+                self.bit_buf = 0;
+            } else if drop_bits > 0 {
+                let _ = self.pop_buffered_bits(drop_bits);
+            }
+        }
     }
 
-    /// Returns true if no more bits are available in the reader.
+    /// Returns true if no more bits are available within the active stream or enclosing limit.
     #[must_use]
     pub fn is_eof(&self) -> bool {
         if let Some(limit) = self.bit_limit {
@@ -468,22 +522,46 @@ impl<S: ByteSource> BitReader<S> {
         self.bits_in_buf == 0 && self.source.remaining_bytes() == 0
     }
 
-    /// Returns the estimated remaining bytes available in the reader.
+    /// Returns true only when the underlying document source is at EOF (ignoring bounded parent limits).
+    #[inline]
+    #[must_use]
+    pub fn is_document_eof(&self) -> bool {
+        if self.not_document_eof {
+            return false;
+        }
+        self.bits_in_buf == 0 && self.source.remaining_bytes() == 0
+    }
+
+    /// Returns `true` if consuming `consumed_bytes` from the current position reaches
+    /// the end of the underlying document source (ignoring `bit_limit`).
+    #[inline]
+    #[must_use]
+    pub fn reaches_document_eof_after_bytes(&self, consumed_bytes: usize) -> bool {
+        if self.not_document_eof {
+            return false;
+        }
+        let total_doc_bits = self
+            .source
+            .remaining_bytes()
+            .saturating_mul(8)
+            .saturating_add(self.bits_in_buf);
+        consumed_bytes.saturating_mul(8) >= total_doc_bits
+    }
+
+    /// Returns the estimated whole remaining bytes available in the reader.
     #[inline]
     #[must_use]
     pub fn remaining_bytes(&self) -> usize {
+        let source_whole = self
+            .source
+            .remaining_bytes()
+            .saturating_add(self.bits_in_buf / 8);
         if let Some(limit) = self.bit_limit {
             let cur = self.position().0;
-            let limit_rem = limit.saturating_sub(cur).checked_div(8).unwrap_or(0);
-            let source_rem = self
-                .source
-                .remaining_bytes()
-                .saturating_add(self.bits_in_buf.div_ceil(8));
-            limit_rem.min(source_rem)
+            let limit_rem = limit.saturating_sub(cur) / 8;
+            limit_rem.min(source_whole)
         } else {
-            self.source
-                .remaining_bytes()
-                .saturating_add(self.bits_in_buf.div_ceil(8))
+            source_whole
         }
     }
 
@@ -509,12 +587,15 @@ impl<S: ByteSource> BitReader<S> {
         Checkpoint {
             bit_position: self.position(),
             sequence: self.sequence,
+            bit_order: self.bit_order,
+            writer_bit_buf: 0,
+            writer_bits_in_buf: 0,
         }
     }
 
     /// Rolls back the reader state to a checkpoint.
     pub fn rollback(&mut self, cp: Checkpoint) -> DFDLResult<()> {
-        if cp.bit_position == self.position() {
+        if cp.bit_position == self.position() && cp.bit_order == self.bit_order {
             self.sequence = cp.sequence;
             return Ok(());
         }
@@ -522,6 +603,7 @@ impl<S: ByteSource> BitReader<S> {
         let byte_pos = bit_pos.checked_div(8).unwrap_or(0);
         let rem_bits = bit_pos.checked_rem(8).unwrap_or(0);
 
+        self.bit_order = cp.bit_order;
         self.bit_buf = 0;
         self.bits_in_buf = 0;
         self.source.set_position(BitOffset(byte_pos.saturating_mul(8)))?;
@@ -543,9 +625,18 @@ impl<S: ByteSource> BitReader<S> {
                 self.read_bits(num_bits).map(|v| v as u128)
             } else if num_bits <= 128 {
                 let high_count = num_bits.saturating_sub(64);
-                let high = self.read_bits(high_count)? as u128;
-                let low = self.read_bits(64)? as u128;
-                Ok((high << 64) | low)
+                match self.bit_order {
+                    BitOrder::MostSignificantBitFirst => {
+                        let high = self.read_bits(high_count)? as u128;
+                        let low = self.read_bits(64)? as u128;
+                        Ok((high << 64) | low)
+                    }
+                    BitOrder::LeastSignificantBitFirst => {
+                        let low = self.read_bits(64)? as u128;
+                        let high = self.read_bits(high_count)? as u128;
+                        Ok((high << 64) | low)
+                    }
+                }
             } else {
                 Err(DFDLError::new(
                     DFDLErrorKind::ImplementationLimit,
@@ -568,14 +659,27 @@ impl<S: ByteSource> BitReader<S> {
 }
 
 /// Transactional bit-addressable writer.
-#[derive(Debug)]
-pub struct BitWriter<W: ByteSink> {
-    sink: W,
+pub struct BitWriter<W: ByteSink + ?Sized> {
     bit_order: BitOrder,
     byte_order: ByteOrder,
     bit_buf: u8,
     bits_in_buf: usize,
     bit_offset_base: usize,
+    // Tail DST field enables unsized coercion (`&mut BitWriter<W>` -> `&mut BitWriter<dyn ByteSink>`).
+    sink: W,
+}
+
+impl<W: ByteSink + core::fmt::Debug + ?Sized> core::fmt::Debug for BitWriter<W> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BitWriter")
+            .field("bit_order", &self.bit_order)
+            .field("byte_order", &self.byte_order)
+            .field("bit_buf", &self.bit_buf)
+            .field("bits_in_buf", &self.bits_in_buf)
+            .field("bit_offset_base", &self.bit_offset_base)
+            .field("sink", &&self.sink)
+            .finish()
+    }
 }
 
 impl<W: ByteSink> BitWriter<W> {
@@ -585,7 +689,8 @@ impl<W: ByteSink> BitWriter<W> {
         Self::with_bit_offset(sink, bit_order, byte_order, 0)
     }
 
-    /// Creates a new [`BitWriter`] with a logical starting bit offset (used for suspended segments).
+    /// Creates a new [`BitWriter`] with a logical starting bit offset (used for suspended segments),
+    /// seeding `bits_in_buf` to maintain `bits_in_buf == position() % 8`.
     #[inline]
     pub fn with_bit_offset(
         sink: W,
@@ -593,26 +698,30 @@ impl<W: ByteSink> BitWriter<W> {
         byte_order: ByteOrder,
         bit_offset_base: usize,
     ) -> Self {
+        let initial_pad_bits = bit_offset_base % 8;
         Self {
-            sink,
             bit_order,
             byte_order,
             bit_buf: 0,
-            bits_in_buf: 0,
-            bit_offset_base,
+            bits_in_buf: initial_pad_bits,
+            bit_offset_base: bit_offset_base.saturating_sub(initial_pad_bits),
+            sink,
         }
-    }
-    /// Returns a reference to the underlying byte sink.
-    #[inline]
-    #[must_use]
-    pub const fn sink(&self) -> &W {
-        &self.sink
     }
 
     /// Consumes the writer and returns the inner byte sink.
     #[inline]
     pub fn into_sink(self) -> W {
         self.sink
+    }
+}
+
+impl<W: ByteSink + ?Sized> BitWriter<W> {
+    /// Returns a reference to the underlying byte sink.
+    #[inline]
+    #[must_use]
+    pub const fn sink(&self) -> &W {
+        &self.sink
     }
 
     /// Returns the active byte ordering mode.
@@ -644,11 +753,11 @@ impl<W: ByteSink> BitWriter<W> {
         )
     }
 
-    /// Returns whether the writer is currently byte-aligned (no buffered unwritten bits).
+    /// Returns whether the writer is currently byte-aligned across its logical bit position.
     #[inline]
     #[must_use]
     pub fn is_byte_aligned(&self) -> bool {
-        self.bits_in_buf == 0
+        self.position().0.checked_rem(8).unwrap_or(0) == 0
     }
 
     /// Writes up to 64 bits to the stream.
@@ -843,15 +952,20 @@ impl<W: ByteSink> BitWriter<W> {
         Checkpoint {
             bit_position: self.position(),
             sequence: 0,
+            bit_order: self.bit_order,
+            writer_bit_buf: self.bit_buf,
+            writer_bits_in_buf: self.bits_in_buf.min(7) as u8,
         }
     }
 
-    /// Rolls back the writer state to a checkpoint.
+    /// Rolls back the writer state to a checkpoint, restoring partial sub-byte bit buffering.
     pub fn rollback(&mut self, cp: Checkpoint) -> DFDLResult<()> {
-        let rel_pos = BitOffset(cp.bit_position.0.saturating_sub(self.bit_offset_base));
-        self.sink.set_position(rel_pos)?;
-        self.bit_buf = 0;
-        self.bits_in_buf = 0;
+        let rel_bits = cp.bit_position.0.saturating_sub(self.bit_offset_base);
+        let sink_bits = rel_bits.saturating_sub(usize::from(cp.writer_bits_in_buf));
+        self.sink.set_position(crate::types::BitOffset(sink_bits))?;
+        self.bit_order = cp.bit_order;
+        self.bit_buf = cp.writer_bit_buf;
+        self.bits_in_buf = usize::from(cp.writer_bits_in_buf);
         Ok(())
     }
 }
@@ -1163,6 +1277,125 @@ mod tests {
         let mut read_back_lsb = [0u8; 17];
         r_lsb.read_bytes(&mut read_back_lsb).unwrap();
         assert_eq!(read_back_lsb, payload_bytes);
+    }
+
+    #[test]
+    fn test_bit_writer_subbyte_checkpoint_rollback() {
+        // MSBF sub-byte rollback at 4 bits after flushing downstream bytes
+        let mut w_msb = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        w_msb.write_bits(0b1010, 4).unwrap();
+        let cp_msb = w_msb.checkpoint();
+        w_msb.write_bits(0xDEAD, 16).unwrap();
+        w_msb.rollback(cp_msb).unwrap();
+        assert_eq!(w_msb.position().0, 4);
+        w_msb.write_bits(0b0101, 4).unwrap();
+        w_msb.flush().unwrap();
+        assert_eq!(w_msb.into_sink().into_vec(), [0b1010_0101]);
+
+        // LSBF sub-byte rollback at 4 bits after flushing downstream bytes
+        let mut w_lsb = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::LeastSignificantBitFirst,
+            ByteOrder::LittleEndian,
+        );
+        w_lsb.write_bits(0x3, 4).unwrap();
+        let cp_lsb = w_lsb.checkpoint();
+        w_lsb.write_bits(0xBEEF, 16).unwrap();
+        w_lsb.rollback(cp_lsb).unwrap();
+        assert_eq!(w_lsb.position().0, 4);
+        w_lsb.write_bits(0xC, 4).unwrap();
+        w_lsb.flush().unwrap();
+        assert_eq!(w_lsb.into_sink().into_vec(), [0xC3]);
+    }
+
+    #[test]
+    fn test_wave_pu6_bitreader_bitwriter_and_bounded_source() {
+        use crate::io::source::BoundedSource;
+
+        // P0-2: BitReader::read_bits does not consume buffered bits when insufficient bits remain.
+        let src_ab = SliceByteSource::new(&[0b1010_1011]);
+        let mut r_6 = BitReader::new(src_ab, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        assert_eq!(r_6.read_bits(6).unwrap(), 0b101010);
+        assert_eq!(r_6.position().0, 6);
+        assert!(r_6.read_bits(6).is_err());
+        assert_eq!(r_6.position().0, 6);
+        assert!(!r_6.is_eof());
+        assert_eq!(r_6.read_bits(2).unwrap(), 0b11);
+        assert!(r_6.is_eof());
+
+        // P2-3: skip_bits leaves position intact on error; align_to_byte respects mid-byte bit_limit.
+        let mut r_skip = BitReader::new(
+            SliceByteSource::new(&[0xAB, 0xCD]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        assert_eq!(r_skip.read_bits(3).unwrap(), 0b101);
+        assert!(r_skip.skip_bits(100).is_err());
+        assert_eq!(r_skip.position().0, 3);
+        r_skip.set_bit_limit(Some(6));
+        r_skip.align_to_byte();
+        assert_eq!(r_skip.position().0, 6);
+        r_skip.set_bit_limit(None);
+        assert_eq!(r_skip.available_bits(), 10);
+
+        // P2-3: BoundedSource::remaining_bytes clamps to inner.remaining_bytes().
+        let bounded = BoundedSource::new(SliceByteSource::new(&[1, 2]), 10).unwrap();
+        assert_eq!(bounded.remaining_bytes(), 2);
+
+        // P0-3: BitWriter::with_bit_offset maintains bits_in_buf == position % 8 across bitOrder switch.
+        let mut sub_w = BitWriter::with_bit_offset(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+            3,
+        );
+        sub_w.write_bits(0b1_1010, 5).unwrap();
+        assert_eq!(sub_w.position().0, 8);
+        assert!(sub_w.is_byte_aligned());
+        sub_w.set_bit_order(BitOrder::LeastSignificantBitFirst);
+        sub_w.write_bits(0b1011, 4).unwrap();
+        assert_eq!(sub_w.position().0, 12);
+        sub_w.flush().unwrap();
+        let raw = sub_w.into_sink().into_vec();
+        assert_eq!(raw, alloc::vec![0b0001_1010, 0x0B]);
+
+        let mut dst = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        dst.write_bits(0b101, 3).unwrap();
+        crate::kernel::unparser::suspensions::write_bit_chunk(
+            &mut dst,
+            &raw,
+            9,
+            3,
+            BitOrder::MostSignificantBitFirst,
+            BitOrder::LeastSignificantBitFirst,
+        )
+        .unwrap();
+        assert_eq!(dst.bit_order(), BitOrder::LeastSignificantBitFirst);
+        dst.flush().unwrap();
+        assert_eq!(dst.into_sink().into_vec(), alloc::vec![0b1011_1010, 0x0B]);
+    }
+
+    #[test]
+    fn test_wave_pu36_read_bytes_unaligned_atomic_eof() {
+        let mut r = BitReader::new(
+            SliceByteSource::new(&[0xAB, 0xCD]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        assert_eq!(r.read_bits(3).unwrap(), 0b101);
+        assert!(r.read_bytes(&mut [0u8; 2]).is_err());
+        assert_eq!(r.position().0, 3);
+        assert_eq!(r.available_bits(), 13);
+        assert_eq!(r.read_bits(5).unwrap(), 0b0_1011);
+        assert_eq!(r.read_bits(8).unwrap(), 0xCD);
     }
 }
 

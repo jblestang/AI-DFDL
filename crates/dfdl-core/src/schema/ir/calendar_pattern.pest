@@ -1,0 +1,23 @@
+// ICU SimpleDateFormat / DFDL calendarPattern grammar (§13.11).
+
+calendar_pattern = { SOI ~ cal_item* ~ EOI }
+cal_item = _{
+    escaped_quote
+    | quoted_literal
+    | unclosed_quote
+    | field_run
+    | invalid_letter
+    | literal_char
+}
+
+escaped_quote = @{ "''" }
+quoted_literal = @{ "'" ~ ("''" | !"'" ~ ANY)* ~ "'" }
+unclosed_quote = @{ "'" ~ ("''" | !"'" ~ ANY)* }
+field_run = @{
+    "G"+ | "y"+ | "Y"+ | "u"+ | "U"+ | "Q"+ | "q"+ | "M"+ | "L"+
+    | "w"+ | "W"+ | "D"+ | "d"+ | "F"+ | "g"+ | "E"+ | "e"+ | "c"+
+    | "a"+ | "b"+ | "B"+ | "h"+ | "H"+ | "K"+ | "k"+ | "m"+ | "s"+ | "S"+ | "A"+
+    | "z"+ | "Z"+ | "O"+ | "v"+ | "V"+ | "X"+ | "x"+
+}
+invalid_letter = @{ ASCII_ALPHA }
+literal_char = @{ !("'" | ASCII_ALPHA) ~ ANY }

@@ -20,7 +20,8 @@ impl Layer for MockTwoByteSwap {
             return Err(DFDLError::new(
                 DFDLErrorKind::Parse,
                 "Data length is not a multiple of 2 for twoByteSwap layer",
-            ));
+            )
+            .with_code(crate::error::DFDLErrorCode::TwoByteSwapOddLength));
         }
         Ok(LayerParseInput::InPlace {
             bit_limit: None,
@@ -39,7 +40,8 @@ impl Layer for MockTwoByteSwap {
             return Err(DFDLError::new(
                 DFDLErrorKind::Unparse,
                 "Data length is not a multiple of 2 for twoByteSwap layer",
-            ));
+            )
+            .with_code(crate::error::DFDLErrorCode::TwoByteSwapOddLength));
         }
         let (chunks, _) = buffer.as_chunks_mut::<2>();
         for chunk in chunks {
@@ -258,6 +260,30 @@ pub struct MockBase64Layer;
 impl Layer for MockBase64Layer {
     fn name(&self) -> &'static str {
         "base64_mime"
+    }
+    fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
+        Ok(())
+    }
+}
+
+/// Test-only identity layer returning `LayerParseInput::Transformed` to exercise transformed sub-readers.
+pub struct MockIdentityTransformedLayer;
+
+impl Layer for MockIdentityTransformedLayer {
+    fn name(&self) -> &'static str {
+        "identityTransformed"
+    }
+    fn parse_wrap(
+        &self,
+        raw_bytes: &[u8],
+        _ctx: &mut LayerParseContext<'_>,
+    ) -> DFDLResult<LayerParseInput> {
+        Ok(LayerParseInput::Transformed {
+            data: raw_bytes.to_vec(),
+            orig_byte_offsets: None,
+            orig_consumed_bytes: Some(raw_bytes.len()),
+            data_bit_limit: None,
+        })
     }
     fn unparse_transform(&self, _buf: &mut Vec<u8>, _ctx: &mut LayerUnparseContext<'_>) -> DFDLResult<()> {
         Ok(())

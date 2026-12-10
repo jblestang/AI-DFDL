@@ -5,9 +5,13 @@
 
 extern crate alloc;
 
+mod calendar_pattern;
 mod delimiter;
 mod enums;
 mod escape;
+mod facets;
+mod number_pattern;
+mod path_validation;
 mod properties;
 mod schema;
 
@@ -20,8 +24,11 @@ mod schema;
 )]
 mod tests;
 
+pub use calendar_pattern::*;
 pub use delimiter::*;
 pub use enums::*;
 pub use escape::*;
+pub use facets::*;
+pub use number_pattern::*;
 pub use properties::*;
 pub use schema::*;

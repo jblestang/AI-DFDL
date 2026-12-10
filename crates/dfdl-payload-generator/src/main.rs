@@ -3,14 +3,6 @@
 //! Command-line tool to synthesize valid and anomalous PCAP captures
 //! from any compiled DFDL schema.
 
-#![allow(
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic
-)]
-
 use std::env;
 use std::fs::{self, File};
 use std::net::Ipv4Addr;
@@ -19,7 +11,8 @@ use std::process::ExitCode;
 
 use dfdl_example::compile_simple_schema;
 use dfdl_payload_generator::{
-    GenerationLimits, NetworkConfig, PayloadGenerator, SyntaxAnomaly, TransportProtocol,
+    stanag5602_wire_fixup, GenerationLimits, NetworkConfig, PayloadGenerator, SyntaxAnomaly,
+    TransportProtocol,
 };
 use dfdl_schema::compiler::SchemaCompiler;
 
@@ -82,8 +75,8 @@ fn parse_mac(s: &str) -> Option<[u8; 6]> {
         return None;
     }
     let mut mac = [0u8; 6];
-    for (i, p) in parts.iter().enumerate() {
-        mac[i] = u8::from_str_radix(p.trim(), 16).ok()?;
+    for (slot, p) in mac.iter_mut().zip(parts.iter()) {
+        *slot = u8::from_str_radix(p.trim(), 16).ok()?;
     }
     Some(mac)
 }
@@ -91,6 +84,17 @@ fn parse_mac(s: &str) -> Option<[u8; 6]> {
 fn parse_ip(s: &str) -> Option<[u8; 4]> {
     let ip: Ipv4Addr = s.parse().ok()?;
     Some(ip.octets())
+}
+
+fn scale_float_to_usize(val: f64, multiplier: f64) -> Option<usize> {
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    let scaled = val * multiplier;
+    if !scaled.is_finite() || scaled < 0.0 || scaled > (usize::MAX as f64) {
+        return None;
+    }
+    Some(scaled as usize)
 }
 
 /// Parses a human-readable size string (e.g. "1200", "500KB", "1.5MB", "2GB") into bytes.
@@ -102,13 +106,13 @@ fn parse_byte_size(s: &str) -> Option<usize> {
     let lower = trimmed.to_lowercase();
     if let Some(num_str) = lower.strip_suffix("kb").or_else(|| lower.strip_suffix('k')) {
         let val: f64 = num_str.trim().parse().ok()?;
-        Some((val * 1024.0) as usize)
+        scale_float_to_usize(val, 1024.0)
     } else if let Some(num_str) = lower.strip_suffix("mb").or_else(|| lower.strip_suffix('m')) {
         let val: f64 = num_str.trim().parse().ok()?;
-        Some((val * 1024.0 * 1024.0) as usize)
+        scale_float_to_usize(val, 1024.0 * 1024.0)
     } else if let Some(num_str) = lower.strip_suffix("gb").or_else(|| lower.strip_suffix('g')) {
         let val: f64 = num_str.trim().parse().ok()?;
-        Some((val * 1024.0 * 1024.0 * 1024.0) as usize)
+        scale_float_to_usize(val, 1024.0 * 1024.0 * 1024.0)
     } else if let Some(num_str) = lower.strip_suffix('b') {
         num_str.trim().parse::<usize>().ok()
     } else {
@@ -116,9 +120,15 @@ fn parse_byte_size(s: &str) -> Option<usize> {
     }
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+fn next_arg_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, ()> {
+    let Some(val) = args.next() else {
+        eprintln!("Missing value for option '{flag}'");
+        return Err(());
+    };
+    Ok(val)
+}
 
+fn main() -> ExitCode {
     let mut schema_path: Option<String> = None;
     let mut root_name: Option<String> = None;
     let mut output_path = String::from("capture.pcap");
@@ -135,111 +145,138 @@ fn main() -> ExitCode {
     let mut src_mac = [0x00, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E];
     let mut dst_mac = [0x00, 0x50, 0x56, 0xC0, 0x00, 0x01];
 
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
+    let mut args = env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
             "--help" | "-h" => {
                 print_help();
                 return ExitCode::SUCCESS;
             }
             "--schema" => {
-                i += 1;
-                if i < args.len() {
-                    schema_path = Some(args[i].clone());
-                }
+                let Ok(val) = next_arg_value(&mut args, "--schema") else {
+                    return ExitCode::FAILURE;
+                };
+                schema_path = Some(val);
             }
             "--root" => {
-                i += 1;
-                if i < args.len() {
-                    root_name = Some(args[i].clone());
-                }
+                let Ok(val) = next_arg_value(&mut args, "--root") else {
+                    return ExitCode::FAILURE;
+                };
+                root_name = Some(val);
             }
             "--output" | "-o" => {
-                i += 1;
-                if i < args.len() {
-                    output_path = args[i].clone();
-                }
+                let Ok(val) = next_arg_value(&mut args, &arg) else {
+                    return ExitCode::FAILURE;
+                };
+                output_path = val;
             }
             "--mode" => {
-                i += 1;
-                if i < args.len() {
-                    mode = args[i].to_lowercase();
-                }
+                let Ok(val) = next_arg_value(&mut args, "--mode") else {
+                    return ExitCode::FAILURE;
+                };
+                mode = val.to_lowercase();
             }
             "--count" | "-n" => {
-                i += 1;
-                if i < args.len() {
-                    if let Ok(c) = args[i].parse::<usize>() {
-                        count = c;
-                        count_explicitly_set = true;
-                    }
-                }
+                let Ok(val) = next_arg_value(&mut args, &arg) else {
+                    return ExitCode::FAILURE;
+                };
+                let Ok(c) = val.parse::<usize>() else {
+                    eprintln!("Invalid integer for {arg}: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                count = c;
+                count_explicitly_set = true;
             }
             "--max-size" => {
-                i += 1;
-                if i < args.len() {
-                    max_total_size = parse_byte_size(&args[i]);
-                }
+                let Ok(val) = next_arg_value(&mut args, "--max-size") else {
+                    return ExitCode::FAILURE;
+                };
+                let Some(parsed) = parse_byte_size(&val) else {
+                    eprintln!("Invalid byte size for --max-size: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                max_total_size = Some(parsed);
             }
             "--max-payload-size" => {
-                i += 1;
-                if i < args.len() {
-                    max_payload_size = parse_byte_size(&args[i]);
-                }
+                let Ok(val) = next_arg_value(&mut args, "--max-payload-size") else {
+                    return ExitCode::FAILURE;
+                };
+                let Some(parsed) = parse_byte_size(&val) else {
+                    eprintln!("Invalid byte size for --max-payload-size: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                max_payload_size = Some(parsed);
             }
             "--seed" => {
-                i += 1;
-                if i < args.len() {
-                    if let Ok(s) = args[i].parse::<u64>() {
-                        seed = s;
-                    }
-                }
+                let Ok(val) = next_arg_value(&mut args, "--seed") else {
+                    return ExitCode::FAILURE;
+                };
+                let Ok(s) = val.parse::<u64>() else {
+                    eprintln!("Invalid integer for --seed: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                seed = s;
             }
             "--transport" => {
-                i += 1;
-                if i < args.len() {
-                    transport_name = args[i].to_lowercase();
+                let Ok(val) = next_arg_value(&mut args, "--transport") else {
+                    return ExitCode::FAILURE;
+                };
+                let lowered = val.to_lowercase();
+                if !matches!(lowered.as_str(), "udp" | "raw") {
+                    eprintln!("Invalid --transport '{val}'. Expected 'udp' or 'raw'.");
+                    return ExitCode::FAILURE;
                 }
+                transport_name = lowered;
             }
             "--port" => {
-                i += 1;
-                if i < args.len() {
-                    if let Ok(p) = args[i].parse::<u16>() {
-                        port = p;
-                    }
-                }
+                let Ok(val) = next_arg_value(&mut args, "--port") else {
+                    return ExitCode::FAILURE;
+                };
+                let Ok(p) = val.parse::<u16>() else {
+                    eprintln!("Invalid UDP port for --port: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                port = p;
             }
             "--src-ip" => {
-                i += 1;
-                if i < args.len() {
-                    if let Some(ip) = parse_ip(&args[i]) {
-                        src_ip = ip;
-                    }
-                }
+                let Ok(val) = next_arg_value(&mut args, "--src-ip") else {
+                    return ExitCode::FAILURE;
+                };
+                let Some(ip) = parse_ip(&val) else {
+                    eprintln!("Invalid IPv4 address for --src-ip: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                src_ip = ip;
             }
             "--dst-ip" => {
-                i += 1;
-                if i < args.len() {
-                    if let Some(ip) = parse_ip(&args[i]) {
-                        dst_ip = ip;
-                    }
-                }
+                let Ok(val) = next_arg_value(&mut args, "--dst-ip") else {
+                    return ExitCode::FAILURE;
+                };
+                let Some(ip) = parse_ip(&val) else {
+                    eprintln!("Invalid IPv4 address for --dst-ip: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                dst_ip = ip;
             }
             "--src-mac" => {
-                i += 1;
-                if i < args.len() {
-                    if let Some(mac) = parse_mac(&args[i]) {
-                        src_mac = mac;
-                    }
-                }
+                let Ok(val) = next_arg_value(&mut args, "--src-mac") else {
+                    return ExitCode::FAILURE;
+                };
+                let Some(mac) = parse_mac(&val) else {
+                    eprintln!("Invalid MAC address for --src-mac: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                src_mac = mac;
             }
             "--dst-mac" => {
-                i += 1;
-                if i < args.len() {
-                    if let Some(mac) = parse_mac(&args[i]) {
-                        dst_mac = mac;
-                    }
-                }
+                let Ok(val) = next_arg_value(&mut args, "--dst-mac") else {
+                    return ExitCode::FAILURE;
+                };
+                let Some(mac) = parse_mac(&val) else {
+                    eprintln!("Invalid MAC address for --dst-mac: '{val}'");
+                    return ExitCode::FAILURE;
+                };
+                dst_mac = mac;
             }
             unknown => {
                 eprintln!("Unknown argument: {unknown}");
@@ -247,7 +284,6 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        i += 1;
     }
 
     println!("==================================================================");
@@ -297,8 +333,10 @@ fn main() -> ExitCode {
         limits.max_messages = Some(count);
     }
 
-    let mut generator = PayloadGenerator::new(&compiled_schema, seed)
-        .with_limits(limits);
+    let mut generator = PayloadGenerator::new(&compiled_schema, seed).with_limits(limits);
+    if schema_path.is_none() {
+        generator = generator.with_post_processor(stanag5602_wire_fixup);
+    }
 
     println!(
         "[2/4] Schema analysis: discovered {} choice branches, {} enum fields, {} bounded fields",
@@ -466,4 +504,19 @@ fn main() -> ExitCode {
     println!("Capture is ready for inspection with Wireshark and DFDL dissectors.");
 
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_byte_size;
+
+    #[test]
+    fn test_parse_byte_size_edge_cases() {
+        assert_eq!(parse_byte_size("512"), Some(512));
+        assert_eq!(parse_byte_size("1.5kb"), Some(1536));
+        assert_eq!(parse_byte_size("-5kb"), None);
+        assert_eq!(parse_byte_size("NaNkb"), None);
+        assert_eq!(parse_byte_size("infmb"), None);
+        assert_eq!(parse_byte_size("9999999999999999999gb"), None);
+    }
 }

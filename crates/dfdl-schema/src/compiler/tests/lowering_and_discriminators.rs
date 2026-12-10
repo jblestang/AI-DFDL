@@ -27,7 +27,7 @@ fn test_schema_doc_imports_and_chameleon_includes() {
       </dfdl:defineFormat>
       <xs:group name="chamGroup">
         <xs:sequence>
-          <xs:element name="gElem" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="2"/>
+          <xs:element name="gElem" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="2" dfdl:representation="text"/>
         </xs:sequence>
       </xs:group>
       <xs:complexType name="chamComplex">
@@ -227,14 +227,14 @@ fn test_groups_validation_and_errors() {
 #[test]
 fn test_lower_choice_dispatch_keys_and_ranges() {
     // Choice with choiceDispatchKey and branches with choiceBranchKey / choiceBranchKeyRanges
-    let schema_dispatch = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    let schema_dispatch = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:dfdlx="urn:ogf:dfdl:2013:imp:daffodil.apache.org:2018:ext">
       <xs:element name="root">
         <xs:complexType>
           <xs:sequence>
-            <xs:element name="tag" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="1"/>
-            <xs:choice dfdl:choiceDispatchKey="{ xs:string(../tag) }">
+            <xs:element name="tag" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="1" dfdl:representation="text"/>
+            <xs:choice dfdl:choiceDispatchKey="{ xs:string(./tag) }">
               <xs:element name="branchA" type="xs:string" dfdl:choiceBranchKey="1" dfdl:lengthKind="explicit" dfdl:length="4"/>
-              <xs:element name="branchB" type="xs:string" dfdl:choiceBranchKeyRanges="2 5" dfdl:lengthKind="explicit" dfdl:length="4"/>
+              <xs:element name="branchB" type="xs:string" dfdlx:choiceBranchKeyRanges="2 5" dfdl:lengthKind="explicit" dfdl:length="4"/>
               <xs:element name="branchC" type="xs:string" dfdl:choiceBranchKey="6" dfdl:lengthKind="explicit" dfdl:length="4"/>
             </xs:choice>
           </xs:sequence>
@@ -342,7 +342,7 @@ fn test_lower_binary_types_and_representations() {
         <xs:complexType>
           <xs:sequence>
             <xs:element name="p1" type="xs:int" dfdl:representation="binary" dfdl:binaryNumberRep="packed"
-              dfdl:lengthKind="explicit" dfdl:length="4"/>
+              dfdl:binaryPackedSignCodes="C D F C" dfdl:lengthKind="explicit" dfdl:length="4"/>
             <xs:element name="b1" type="xs:unsignedInt" dfdl:representation="binary" dfdl:binaryNumberRep="bcd"
               dfdl:lengthKind="explicit" dfdl:length="4"/>
             <xs:element name="i1" type="xs:int" dfdl:representation="binary" dfdl:binaryNumberRep="ibm4690Packed"
@@ -417,8 +417,10 @@ fn test_lower_validation_error_paths() {
 
 #[test]
 fn test_link16_j12_7_sequence_reproduction() {
+    // Bind default `xmlns` to targetNamespace so unqualified discriminator path `../Word_J12.7I/continuation` resolves under PreferDefaultNamespace.
     let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                    xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                   xmlns="urn:nato:stanag:5516:test"
                    targetNamespace="urn:nato:stanag:5516:test"
                    xmlns:ms="urn:nato:stanag:5516:test"
                    elementFormDefault="qualified">
@@ -757,4 +759,119 @@ fn test_circular_define_format_cycle_rejected() {
         alloc::format!("{}", err).to_ascii_lowercase().contains("cycle"),
         "expected cycle diagnostic, got: {err}"
     );
+}
+
+#[test]
+fn test_section8_1_local_property_non_leakage_and_policy_check() {
+    let compiler = SchemaCompiler::new();
+
+    // Local encoding / byteOrder / ignoreCase on parent complex element & sequence must NOT leak to child
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format encoding="UTF-8" byteOrder="bigEndian" ignoreCase="no"
+            representation="text" lengthKind="delimited"/>
+        <xs:element name="root" dfdl:lengthKind="implicit"
+            dfdl:encoding="EBCDIC-CP-US" dfdl:byteOrder="littleEndian" dfdl:ignoreCase="yes">
+            <xs:complexType>
+                <xs:sequence dfdl:encoding="EBCDIC-CP-US" dfdl:ignoreCase="yes">
+                    <xs:element name="child" type="xs:string" dfdl:terminator=";"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let compiled = compiler.compile_str(schema_xml).unwrap();
+    let root_id = compiled.root_element_id;
+    let child_term = compiled
+        .terms
+        .iter()
+        .find(|t| t.name.local_name == "child" && t.id != root_id)
+        .unwrap();
+    assert_eq!(
+        child_term.properties.encoding,
+        dfdl_core::encoding::EncodingKind::Utf8
+    );
+    assert_eq!(
+        child_term.properties.byte_order,
+        dfdl_core::io::ByteOrder::BigEndian
+    );
+    assert!(!child_term.properties.ignore_case);
+
+    // Hierarchical parseUnparsePolicy compatibility check must remain enforced
+    let bad_policy_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+        <dfdl:format encoding="UTF-8" representation="text" lengthKind="delimited"/>
+        <xs:element name="root" dfdl:lengthKind="implicit" dfdlx:parseUnparsePolicy="both">
+            <xs:complexType>
+                <xs:sequence>
+                    <xs:element name="child" type="xs:string" dfdlx:parseUnparsePolicy="parseOnly"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let err = compiler.compile_str(bad_policy_xml).unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+    assert!(alloc::format!("{err}").contains("Incompatible parseUnparsePolicy"));
+}
+
+#[test]
+fn test_strict_root_and_ref_lookup_no_case_or_ns_fallback() {
+    let compiler = SchemaCompiler::new();
+    let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:tns="urn:real"
+        targetNamespace="urn:real"
+        elementFormDefault="qualified">
+        <dfdl:format encoding="UTF-8" representation="text" lengthKind="delimited"/>
+        <xs:element name="root" type="xs:string"/>
+    </xs:schema>"#;
+
+    // 1. Exact local root succeeds
+    assert!(compiler.compile_str_with_root(schema_xml, Some("root")).is_ok());
+    // 2. Wrong case root fails (no eq_ignore_ascii_case fallback)
+    let err_case = compiler.compile_str_with_root(schema_xml, Some("Root")).unwrap_err();
+    assert_eq!(err_case.kind, DFDLErrorKind::SchemaDefinition);
+    // 3. Wrong namespace root fails (no namespace-dropping fallback)
+    let err_ns = compiler
+        .compile_str_with_root(schema_xml, Some("{urn:other}root"))
+        .unwrap_err();
+    assert_eq!(err_ns.kind, DFDLErrorKind::SchemaDefinition);
+
+    // 4. Mismatched named simpleType / complexType namespace fails cleanly (no namespace dropping)
+    let bad_type_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:tns="urn:real"
+        xmlns:other="urn:other"
+        targetNamespace="urn:real"
+        elementFormDefault="qualified">
+        <dfdl:format encoding="UTF-8" representation="text" lengthKind="delimited"/>
+        <xs:simpleType name="MyInt">
+            <xs:restriction base="xs:int"/>
+        </xs:simpleType>
+        <xs:element name="wrapper" type="other:MyInt"/>
+    </xs:schema>"#;
+    let err_type = compiler
+        .compile_str_with_root(bad_type_xml, Some("wrapper"))
+        .unwrap_err();
+    assert_eq!(err_type.kind, DFDLErrorKind::SchemaDefinition);
+
+    // 5. Unresolved element/@ref fails with SchemaDefinition instead of cross-binding to targetNamespace
+    let bad_ref_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:tns="urn:real"
+        xmlns:other="urn:other"
+        targetNamespace="urn:real"
+        elementFormDefault="qualified">
+        <dfdl:format encoding="UTF-8" representation="text" lengthKind="delimited"/>
+        <xs:element name="target" type="xs:int"/>
+        <xs:element name="wrapper">
+            <xs:complexType><xs:sequence>
+                <xs:element ref="other:target"/>
+            </xs:sequence></xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let err_ref = compiler
+        .compile_str_with_root(bad_ref_xml, Some("wrapper"))
+        .unwrap_err();
+    assert_eq!(err_ref.kind, DFDLErrorKind::SchemaDefinition);
 }

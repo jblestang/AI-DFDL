@@ -6,7 +6,8 @@
 
 use dfdl_example::compile_simple_schema;
 use dfdl_payload_generator::{
-    NetworkConfig, PayloadGenerator, PayloadMode, PcapFile, TransportProtocol,
+    stanag5602_wire_fixup, NetworkConfig, PayloadGenerator, PayloadMode, PcapFile,
+    TransportProtocol,
 };
 use std::fs;
 
@@ -23,7 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2. Initialize generator
     let seed = 42;
-    let mut generator = PayloadGenerator::new(&schema, seed);
+    let mut generator = PayloadGenerator::new(&schema, seed)
+        .with_post_processor(stanag5602_wire_fixup);
 
     println!("\n[2/5] Inspecting schema structure for exhaustiveness coverage:");
     println!("      - Discovered {} choice branches", generator.analysis().choice_branches.len());

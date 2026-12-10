@@ -250,6 +250,25 @@ impl Encoding for SubByteEncoding {
     }
 
     #[inline]
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        match self.variant {
+            SubByteVariant::Bits => BitsEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Base4 => Base4Encoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Octal => OctalEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Hex => HexEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Packed5Bit => Packed5BitEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Packed6Bit => Packed6BitEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Icao => IcaoEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Packed7Bit => Packed7BitEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Packed8Bit => Packed8BitEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::Packed8BitReverse => Packed8BitReverseEncoding.decode_sub_byte_char_strict(code),
+            SubByteVariant::DfiAlpha { bit_width, table } => DfiAlphaEncoding { bit_width, table }.decode_sub_byte_char_strict(code),
+            SubByteVariant::Dfi264Dui001 { bit_width } => Dfi264Dui001Encoding { bit_width }.decode_sub_byte_char_strict(code),
+            SubByteVariant::Dfi1661Dui001 { bit_width } => Dfi1661Dui001Encoding { bit_width }.decode_sub_byte_char_strict(code),
+        }
+    }
+
+    #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
         match self.variant {
             SubByteVariant::Bits => BitsEncoding.decode_sub_byte_char(code),
@@ -429,6 +448,10 @@ mod tests {
         assert_eq!(enc.decode_sub_byte_char(255), '\0');
         assert_eq!(enc.strict_sub_byte_code('\u{FF}'), Some(0));
         assert_eq!(enc.strict_sub_byte_code('\0'), Some(255));
+        assert_eq!(
+            enc.encode_text_string("A\u{100}"),
+            alloc::vec![255u8 - b'A', enc.sub_byte_replacement_code() as u8]
+        );
     }
 
     #[test]

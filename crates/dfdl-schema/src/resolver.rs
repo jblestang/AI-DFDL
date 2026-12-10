@@ -95,7 +95,7 @@ impl SchemaResolver for MapResolver {
 #[derive(Debug, Clone, Default)]
 pub struct CachingResolver<R> {
     inner: R,
-    cache: BTreeMap<String, Option<String>>,
+    cache: BTreeMap<(Option<String>, String), Option<String>>,
 }
 
 impl<R: SchemaResolver> CachingResolver<R> {
@@ -131,12 +131,33 @@ impl<R: SchemaResolver> CachingResolver<R> {
 
 impl<R: SchemaResolver> SchemaResolver for CachingResolver<R> {
     fn resolve_schema(&mut self, location: &str, base_uri: Option<&str>) -> Option<String> {
-        if let Some(cached) = self.cache.get(location) {
+        let key = (base_uri.map(String::from), String::from(location));
+        if let Some(cached) = self.cache.get(&key) {
             return cached.clone();
         }
         let resolved = self.inner.resolve_schema(location, base_uri);
-        self.cache.insert(String::from(location), resolved.clone());
+        self.cache.insert(key, resolved.clone());
         resolved
+    }
+}
+
+/// Built-in Apache Daffodil `DFDLGeneralFormat.dfdl.xsd` definition.
+pub const BUILTIN_GENERAL_FORMAT_XSD: &str =
+    include_str!("../assets/DFDLGeneralFormat.dfdl.xsd");
+
+/// Built-in Apache Daffodil `DFDLGeneralFormatBase.dfdl.xsd` definition.
+pub const BUILTIN_GENERAL_FORMAT_BASE_XSD: &str =
+    include_str!("../assets/DFDLGeneralFormatBase.dfdl.xsd");
+
+/// Resolves Apache Daffodil built-in `DFDLGeneralFormat*.dfdl.xsd` schema paths.
+#[must_use]
+pub fn resolve_builtin_schema(location: &str) -> Option<&'static str> {
+    if location.ends_with("DFDLGeneralFormat.dfdl.xsd") {
+        Some(BUILTIN_GENERAL_FORMAT_XSD)
+    } else if location.ends_with("DFDLGeneralFormatBase.dfdl.xsd") {
+        Some(BUILTIN_GENERAL_FORMAT_BASE_XSD)
+    } else {
+        None
     }
 }
 
@@ -167,6 +188,11 @@ mod tests {
         assert_eq!(res_miss, None);
         assert_eq!(caching.len(), 2);
 
+        // Same relative location under a different base_uri must not collide in cache.
+        let res_base = caching.resolve_schema("foo.xsd", Some("dir_a/main.xsd"));
+        assert_eq!(res_base, Some(String::from("<xs:schema/>")));
+        assert_eq!(caching.len(), 3);
+
         caching.clear();
         assert!(caching.is_empty());
     }
@@ -178,7 +204,7 @@ mod tests {
         let main_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <xs:include schemaLocation="sub.xsd"/>
-    <xs:element name="Root" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="4"/>
+    <xs:element name="Root" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="4" dfdl:representation="binary" dfdl:byteOrder="bigEndian"/>
 </xs:schema>"#;
 
         let sub_xml = r#"<?xml version="1.0" encoding="UTF-8"?>

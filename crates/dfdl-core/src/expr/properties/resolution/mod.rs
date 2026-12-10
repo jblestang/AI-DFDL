@@ -44,15 +44,15 @@ pub use framing::parse_byte_order;
 #[inline]
 pub(super) fn parse_optional_prop_str(
     raw: Option<&str>,
-) -> Option<crate::schema::ir::DfdlProp<alloc::string::String>> {
+) -> DFDLResult<Option<crate::schema::ir::DfdlProp<alloc::string::String>>> {
     raw.map(|s| {
         if s.is_empty() {
-            crate::schema::ir::DfdlProp::constant(alloc::string::String::new())
+            Ok(crate::schema::ir::DfdlProp::constant(alloc::string::String::new()))
         } else {
             crate::schema::ir::DfdlProp::parse_str(s)
-                .unwrap_or_else(|_| crate::schema::ir::DfdlProp::constant(alloc::string::String::from(s)))
         }
     })
+    .transpose()
 }
 
 impl PropertyStore {
@@ -78,7 +78,7 @@ impl PropertyStore {
         let s = string::resolve_string(self, parent)?;
         let meta = calc::resolve_asserts_and_discriminator_meta(self)?;
         let nt = number_text::resolve_number_text(self, parent)?;
-        let nb = number_binary::resolve_number_binary(self, parent);
+        let nb = number_binary::resolve_number_binary(self, parent)?;
         let b = boolean::resolve_boolean(self, parent)?;
         let cal = calendar::resolve_calendar(self, parent)?;
         let ext = extensions::resolve_extensions(self, parent)?;
@@ -104,8 +104,11 @@ impl PropertyStore {
 
         let extras_candidate = TextNumberExtras {
             text_number_pattern: nt.text_number_pattern,
+            compiled_number_pattern: nt.compiled_number_pattern,
             text_standard_decimal_separator_prop: nt.text_standard_decimal_separator_prop,
+            text_standard_decimal_separator_explicit: nt.text_standard_decimal_separator_explicit,
             text_standard_grouping_separator_prop: nt.text_standard_grouping_separator_prop,
+            text_standard_grouping_separator_explicit: nt.text_standard_grouping_separator_explicit,
             text_standard_exponent_rep_prop: nt.text_standard_exponent_rep_prop,
             text_number_pad_character: nt.text_number_pad_character,
             text_standard_nan_rep: nt.text_standard_nan_rep,
@@ -138,6 +141,7 @@ impl PropertyStore {
 
         let cal_candidate = CalendarProperties {
             calendar_pattern_prop: cal.calendar_pattern_prop,
+            compiled_calendar_pattern: cal.compiled_calendar_pattern,
             calendar_language_prop: cal.calendar_language_prop,
             calendar_time_zone_prop: cal.calendar_time_zone_prop,
             calendar_check_policy: cal.calendar_check_policy,
@@ -148,6 +152,8 @@ impl PropertyStore {
             binary_calendar_epoch: cal.binary_calendar_epoch,
             calendar_days_in_first_week: cal.calendar_days_in_first_week,
             calendar_century_start: cal.calendar_century_start,
+            calendar_observe_dst: cal.calendar_observe_dst,
+            calendar_pattern_kind_explicit: cal.calendar_pattern_kind_explicit,
         };
         let calendar = if cal_candidate != CalendarProperties::default() {
             Some(alloc::boxed::Box::new(cal_candidate))
@@ -158,11 +164,9 @@ impl PropertyStore {
         let set_variable_lines: alloc::vec::Vec<Option<usize>> = if c.set_variables_compiled.is_empty() {
             alloc::vec::Vec::new()
         } else {
+            let raw_lines = &self.meta().set_variable_lines;
             let lines: alloc::vec::Vec<Option<usize>> = (0..c.set_variables_compiled.len())
-                .map(|idx| {
-                    let key = alloc::format!("__dfdl_set_var_line_{}", idx);
-                    self.get_property(&key).and_then(|s| s.parse::<usize>().ok())
-                })
+                .map(|idx| raw_lines.get(idx).copied().flatten())
                 .collect();
             if lines.iter().any(Option::is_some) {
                 lines
@@ -174,11 +178,9 @@ impl PropertyStore {
             if c.new_variable_instances_compiled.is_empty() {
                 alloc::vec::Vec::new()
             } else {
+                let raw_lines = &self.meta().new_variable_instance_lines;
                 let lines: alloc::vec::Vec<Option<usize>> = (0..c.new_variable_instances_compiled.len())
-                    .map(|idx| {
-                        let key = alloc::format!("__dfdl_nvi_line_{}", idx);
-                        self.get_property(&key).and_then(|s| s.parse::<usize>().ok())
-                    })
+                    .map(|idx| raw_lines.get(idx).copied().flatten())
                     .collect();
                 if lines.iter().any(Option::is_some) {
                     lines
@@ -191,6 +193,8 @@ impl PropertyStore {
             binary_packed_sign_codes: nb.binary_packed_sign_codes,
             layer: ext.layer,
             hidden_group_ref: g.hidden_group_ref,
+            escape_scheme_ref: t.escape_scheme_ref,
+            text_bidi: t.text_bidi,
             rep_type: ext.rep_type,
             rep_simple_type: ext.rep_simple_type,
             fill_byte_raw: f.fill_byte_raw,
@@ -200,6 +204,16 @@ impl PropertyStore {
             is_blob: ext.is_blob,
             set_variable_lines,
             new_variable_instance_lines,
+            use_nil_for_default: n.use_nil_for_default,
+            occurs_stop_value: g.occurs_stop_value,
+            utf16_width: f.utf16_width,
+            binary_float_rep: nb.binary_float_rep,
+            binary_float_rep_prop: nb.binary_float_rep_prop,
+            binary_number_check_policy: nb.binary_number_check_policy,
+            fixed_value: None,
+            alignment_is_implicit: f.alignment_is_implicit,
+            implicit_alignment_bits: f.implicit_alignment_bits,
+            unsignaled_utf_bits: f.unsignaled_utf_bits,
         };
         let cold_ext = if ext_candidate != crate::schema::ir::ColdExtProperties::default() {
             Some(alloc::boxed::Box::new(ext_candidate))

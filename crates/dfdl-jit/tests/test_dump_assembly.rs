@@ -7,7 +7,49 @@ use std::io::Write;
 use std::process::Command;
 
 use dfdl_benchmark::compile_faketdl_schema;
-use dfdl_jit::JitCompiler;
+use dfdl_jit::{JitCompiler, JitError};
+use dfdl_schema::SchemaCompiler;
+
+const JIT_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+    <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+                 alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                 encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+                 binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep="1"
+                 fillByte="X" lengthKind="implicit"/>
+    <xs:element name="fakeTDL">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 8)) }">
+                    <xs:element name="track" dfdl:choiceBranchKey="84" dfdl:initiator="T">
+                        <xs:complexType>
+                            <xs:sequence>
+                                <xs:element name="source" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"/>
+                                <xs:element name="sendTime" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="3"/>
+                                <xs:element name="mustAck" type="xs:boolean" dfdl:lengthKind="explicit" dfdl:length="1"/>
+                                <xs:element name="messageID" type="xs:unsignedInt"/>
+                                <xs:element name="sourceLat" type="xs:float"/>
+                                <xs:element name="sourceLon" type="xs:float"/>
+                                <xs:element name="sourceElev" type="xs:short"/>
+                                <xs:element name="trackNum" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"/>
+                                <xs:element name="time" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="3"/>
+                                <xs:element name="lat" type="xs:float"/>
+                                <xs:element name="lon" type="xs:float"/>
+                                <xs:element name="elev" type="xs:short"/>
+                                <xs:element name="pointType" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"/>
+                                <xs:element name="quality" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"/>
+                                <xs:element name="course" type="xs:unsignedShort"/>
+                                <xs:element name="speed" type="xs:unsignedShort"/>
+                            </xs:sequence>
+                        </xs:complexType>
+                    </xs:element>
+                </xs:choice>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
 
 fn disassemble_bytes(bytes: &[u8], name: &str) -> String {
     let mut asm_src = String::new();
@@ -38,7 +80,15 @@ fn disassemble_bytes(bytes: &[u8], name: &str) -> String {
 
 #[test]
 fn test_dump_and_compare_assembly() {
-    let schema = compile_faketdl_schema("fakeTDL").expect("schema");
+    let full_schema = compile_faketdl_schema("fakeTDL").expect("schema");
+    assert!(matches!(
+        JitCompiler::compile(&full_schema, Some("fakeTDL")),
+        Err(JitError::UnsupportedSchema(_))
+    ));
+
+    let schema = SchemaCompiler::new()
+        .compile_str(JIT_FAKETDL_TRACK_XSD)
+        .expect("jit track schema");
     let decoder = JitCompiler::compile(&schema, Some("fakeTDL")).expect("JIT decode compile");
     let encoder = JitCompiler::compile_encoder(&schema, Some("fakeTDL")).expect("JIT encode compile");
 

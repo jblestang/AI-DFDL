@@ -122,13 +122,23 @@ impl Encoding for DfiAlphaEncoding {
         1
     }
 
+    /// Strictly decodes integer code using the configured DFI lookup table (`None` if unmapped).
+    #[inline]
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        if let Some(tbl) = self.table.lookup_slice() {
+            return tbl.get(code as usize).copied().map(char::from);
+        }
+        if code < 26 {
+            Some((b'A'.saturating_add(code as u8)) as char)
+        } else {
+            None
+        }
+    }
+
     /// Decodes integer code using the configured DFI lookup table.
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
-        if let Some(tbl) = self.table.lookup_slice() {
-            return tbl.get(code as usize).map_or('\u{FFFD}', |&b| b as char);
-        }
-        (b'A'.saturating_add(code as u8)) as char
+        self.decode_sub_byte_char_strict(code).unwrap_or('\u{FFFD}')
     }
 
     /// Strictly maps character to code according to the configured DFI table.

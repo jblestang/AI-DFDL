@@ -9,10 +9,11 @@ use alloc::vec::Vec;
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
-/// Decodes ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor into packed binary bytes.
+/// Decodes ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor into packed binary bytes
+/// and returns `(decoded_bytes, exact_bit_length)`.
 ///
 /// Each armored character maps to a 6-bit value (`0..=63`) and is packed MSBF into output bytes.
-pub fn dearmor_ais_payload(raw_bytes: &[u8]) -> DFDLResult<Vec<u8>> {
+pub fn dearmor_ais_payload_with_bits(raw_bytes: &[u8]) -> DFDLResult<(Vec<u8>, usize)> {
     let out_cap = raw_bytes.len().saturating_mul(6).div_ceil(8);
     let mut out = Vec::new();
     out.try_reserve_exact(out_cap).map_err(|_| {
@@ -48,14 +49,20 @@ pub fn dearmor_ais_payload(raw_bytes: &[u8]) -> DFDLResult<Vec<u8>> {
         let pad_shift = 8u8.saturating_sub(bits_in_acc);
         out.push(((acc << pad_shift) & 0xFF) as u8);
     }
-    Ok(out)
+    Ok((out, raw_bytes.len().saturating_mul(6)))
 }
 
-/// Encodes binary bytes into ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor.
-pub fn armor_ais_payload(bytes: &[u8]) -> DFDLResult<Vec<u8>> {
-    let out_cap = bytes.len().saturating_mul(8).div_ceil(6);
+/// Decodes ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor into packed binary bytes.
+pub fn dearmor_ais_payload(raw_bytes: &[u8]) -> DFDLResult<Vec<u8>> {
+    dearmor_ais_payload_with_bits(raw_bytes).map(|(bytes, _)| bytes)
+}
+
+/// Encodes binary bytes with an exact `bit_len` into ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor.
+pub fn armor_ais_payload_bits(bytes: &[u8], bit_len: usize) -> DFDLResult<Vec<u8>> {
+    let valid_bits = bit_len.min(bytes.len().saturating_mul(8));
+    let target_chars = valid_bits.div_ceil(6);
     let mut out = Vec::new();
-    out.try_reserve_exact(out_cap).map_err(|_| {
+    out.try_reserve_exact(target_chars).map_err(|_| {
         DFDLError::new_static(
             DFDLErrorKind::ImplementationLimit,
             "Implementation Limit: Memory allocation failed encoding AIS payload armor",
@@ -74,9 +81,12 @@ pub fn armor_ais_payload(bytes: &[u8]) -> DFDLResult<Vec<u8>> {
     let mut acc: u16 = 0;
     let mut bits_in_acc: u8 = 0;
     for &b in bytes {
+        if out.len() >= target_chars {
+            break;
+        }
         acc = (acc << 8) | u16::from(b);
         bits_in_acc = bits_in_acc.saturating_add(8);
-        while bits_in_acc >= 6 {
+        while bits_in_acc >= 6 && out.len() < target_chars {
             bits_in_acc = bits_in_acc.saturating_sub(6);
             let sym = ((acc >> bits_in_acc) & 0x3F) as u8;
             out.push(encode_6bit(sym));
@@ -84,12 +94,17 @@ pub fn armor_ais_payload(bytes: &[u8]) -> DFDLResult<Vec<u8>> {
             acc &= keep_mask;
         }
     }
-    if bits_in_acc > 0 {
+    if bits_in_acc > 0 && out.len() < target_chars {
         let pad_shift = 6u8.saturating_sub(bits_in_acc);
         let sym = ((acc << pad_shift) & 0x3F) as u8;
         out.push(encode_6bit(sym));
     }
     Ok(out)
+}
+
+/// Encodes binary bytes into ITU-R M.1371 / NMEA 0183 6-bit ASCII payload armor.
+pub fn armor_ais_payload(bytes: &[u8]) -> DFDLResult<Vec<u8>> {
+    armor_ais_payload_bits(bytes, bytes.len().saturating_mul(8))
 }
 
 /// Layer implementation for AIS payload armoring.
@@ -112,20 +127,26 @@ impl Layer for AisPayloadArmorLayer {
         raw_bytes: &[u8],
         _ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let decoded = dearmor_ais_payload(raw_bytes)?;
+        let (decoded, exact_bits) = dearmor_ais_payload_with_bits(raw_bytes)?;
         Ok(LayerParseInput::Transformed {
             data: decoded,
             orig_byte_offsets: None,
             orig_consumed_bytes: Some(raw_bytes.len()),
+            data_bit_limit: Some(exact_bits),
         })
     }
 
     fn unparse_transform(
         &self,
         buffer: &mut Vec<u8>,
-        _ctx: &mut LayerUnparseContext<'_>,
+        ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        *buffer = armor_ais_payload(buffer)?;
+        let bit_len = if ctx.bit_length == 0 && !buffer.is_empty() {
+            buffer.len().saturating_mul(8)
+        } else {
+            ctx.bit_length
+        };
+        *buffer = armor_ais_payload_bits(buffer, bit_len)?;
         Ok(())
     }
 }

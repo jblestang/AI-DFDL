@@ -47,9 +47,12 @@ impl FastPrng {
         if min >= max {
             return min;
         }
-        let range = max.saturating_sub(min).saturating_add(1);
-        let rem = self.next_u64() % range;
-        min.saturating_add(rem)
+        let span = max.saturating_sub(min);
+        let Some(width) = span.checked_add(1) else {
+            return self.next_u64();
+        };
+        let offset = self.next_u64().checked_rem(width).unwrap_or(0);
+        min.saturating_add(offset)
     }
 
     /// Generates an integer in the closed interval `[min, max]`.
@@ -57,19 +60,21 @@ impl FastPrng {
         if min >= max {
             return min;
         }
-        let diff = (max as i128).saturating_sub(min as i128).saturating_add(1) as u64;
-        let rem = (self.next_u64() % diff) as i64;
-        min.saturating_add(rem)
+        let span = max.abs_diff(min);
+        let Some(width) = span.checked_add(1) else {
+            return self.next_u64() as i64;
+        };
+        let offset = self.next_u64().checked_rem(width).unwrap_or(0);
+        min.wrapping_add_unsigned(offset)
     }
 
     /// Fills buffer with pseudorandom bytes.
     pub fn fill_bytes(&mut self, dest: &mut [u8]) {
-        let mut chunks = dest.chunks_exact_mut(8);
-        for chunk in chunks.by_ref() {
+        let (chunks, remainder) = dest.as_chunks_mut::<8>();
+        for chunk in chunks {
             let val = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&val);
         }
-        let remainder = chunks.into_remainder();
         if !remainder.is_empty() {
             let val = self.next_u64().to_le_bytes();
             for (dest_byte, src_byte) in remainder.iter_mut().zip(val.iter()) {
@@ -85,18 +90,38 @@ impl FastPrng {
         } else if p >= 1.0 {
             true
         } else {
-            let threshold = (p * (u32::MAX as f64)) as u32;
+            let threshold = (p * f64::from(u32::MAX)) as u32;
             self.next_u32() < threshold
         }
     }
 
     /// Selects an element randomly from a non-empty slice.
     pub fn choose<'a, T>(&mut self, slice: &'a [T]) -> Option<&'a T> {
-        if slice.is_empty() {
-            None
-        } else {
-            let idx = (self.next_u64() % (slice.len() as u64)) as usize;
-            slice.get(idx)
+        let len = u64::try_from(slice.len()).ok()?;
+        let idx = self.next_u64().checked_rem(len).and_then(|v| usize::try_from(v).ok())?;
+        slice.get(idx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FastPrng;
+
+    #[test]
+    fn test_range_bounds_and_empty_choose_no_panic() {
+        let mut prng = FastPrng::new(42);
+        for _ in 0..64 {
+            let full_i = prng.next_range_i64(i64::MIN, i64::MAX);
+            let wide_i = prng.next_range_i64(-10, i64::MAX);
+            assert!(wide_i >= -10, "value {wide_i} fell below min -10");
+            let full_u = prng.next_range_u64(0, u64::MAX);
+            let _ = (full_i, full_u);
         }
+        assert_eq!(prng.next_range_i64(5, 5), 5);
+        assert_eq!(prng.next_range_i64(9, 5), 9);
+        assert_eq!(prng.next_range_u64(7, 7), 7);
+        assert_eq!(prng.next_range_u64(10, 7), 10);
+        let empty: [u8; 0] = [];
+        assert_eq!(prng.choose(&empty), None);
     }
 }

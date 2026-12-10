@@ -74,6 +74,7 @@ pub(crate) fn value_to_f64(val: &DfdlValue) -> f64 {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn value_to_bool(val: &DfdlValue) -> bool {
     match val {
         DfdlValue::Boolean(b) => *b,
@@ -98,7 +99,7 @@ pub(crate) fn value_to_bool(val: &DfdlValue) -> bool {
 /// - Preserves NaN, ±0.0, and ±INF.
 /// - Handles all values |x| >= 2^52 without i64 saturation (since they have no fractional bits).
 pub(crate) fn xpath_floor_f64(x: f64) -> f64 {
-    if x.is_infinite() || x == 0.0 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 {
         return x;
     }
     // IEEE 754 binary64 has 52 mantissa bits; values >= 2^52 are already exact integers.
@@ -121,7 +122,7 @@ pub(crate) fn xpath_floor_f64(x: f64) -> f64 {
 /// - Preserves NaN, ±0.0, and ±INF.
 /// - Handles all values |x| >= 2^23 without i64 saturation.
 pub(crate) fn xpath_floor_f32(x: f32) -> f32 {
-    if x.is_infinite() || x == 0.0 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 {
         return x;
     }
     // IEEE 754 binary32 has 23 mantissa bits; values >= 2^23 are already exact integers.
@@ -144,7 +145,7 @@ pub(crate) fn xpath_floor_f32(x: f32) -> f32 {
 /// - Preserves NaN, ±INF, and sign of zero (-0.0 for -0.5 < x <= -0.0).
 /// - Handles all values |x| >= 2^52 without i64 saturation.
 pub(crate) fn xpath_ceil_f64(x: f64) -> f64 {
-    if x.is_infinite() || x == 0.0 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 {
         return x;
     }
     if x >= 4503599627370496.0 || x <= -4503599627370496.0 {
@@ -171,7 +172,7 @@ pub(crate) fn xpath_ceil_f64(x: f64) -> f64 {
 /// - Preserves NaN, ±INF, and sign of zero (-0.0 for -0.5 < x <= -0.0).
 /// - Handles all values |x| >= 2^23 without i64 saturation.
 pub(crate) fn xpath_ceil_f32(x: f32) -> f32 {
-    if x.is_infinite() || x == 0.0 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 {
         return x;
     }
     if x >= 8388608.0 || x <= -8388608.0 {
@@ -198,7 +199,7 @@ pub(crate) fn xpath_ceil_f32(x: f32) -> f32 {
 /// - For -0.5 <= x < 0.0, fn:round returns -0.0.
 /// - Handles all values |x| >= 2^52 without i64 saturation.
 pub(crate) fn xpath_round_f64(x: f64) -> f64 {
-    if x.is_infinite() || x == 0.0 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 {
         return x;
     }
     if x >= 4503599627370496.0 || x <= -4503599627370496.0 {
@@ -208,7 +209,12 @@ pub(crate) fn xpath_round_f64(x: f64) -> f64 {
     if (-0.5..0.0).contains(&x) {
         return -0.0;
     }
-    xpath_floor_f64(x + 0.5)
+    let fl = xpath_floor_f64(x);
+    if x - fl >= 0.5 {
+        fl + 1.0
+    } else {
+        fl
+    }
 }
 
 /// Computes round for f32 according to XPath 2.0 §6.4.4 (no_std compatible).
@@ -218,7 +224,7 @@ pub(crate) fn xpath_round_f64(x: f64) -> f64 {
 /// - For -0.5 <= x < 0.0, fn:round returns -0.0.
 /// - Handles all values |x| >= 2^23 without i64 saturation.
 pub(crate) fn xpath_round_f32(x: f32) -> f32 {
-    if x.is_infinite() || x == 0.0 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 {
         return x;
     }
     if x >= 8388608.0 || x <= -8388608.0 {
@@ -227,49 +233,56 @@ pub(crate) fn xpath_round_f32(x: f32) -> f32 {
     if (-0.5..0.0).contains(&x) {
         return -0.0;
     }
-    xpath_floor_f32(x + 0.5)
-}
-
-/// Computes round-half-to-even according to XPath 2.0 §6.4.5 (no_std compatible).
-///
-/// Implements Banker's rounding: if equidistant between two integers, round to the even one.
-pub(crate) fn xpath_round_half_to_even_f64(num: f64, precision: i32) -> f64 {
-    if num.is_infinite() || num == 0.0 {
-        return num;
-    }
-    let mut factor = 1.0f64;
-    if precision > 0 {
-        for _ in 0..precision.min(15) {
-            factor *= 10.0;
-        }
-    } else if precision < 0 {
-        for _ in 0..precision.saturating_neg().min(15) {
-            factor /= 10.0;
-        }
-    }
-    let scaled = num * factor;
-    if scaled >= 4503599627370496.0 || scaled <= -4503599627370496.0 {
-        return num;
-    }
-    let floor_val = xpath_floor_f64(scaled);
-    let diff = scaled - floor_val;
-    let rounded = if (diff - 0.5).abs() < 1e-9 {
-        let fl_int = floor_val as i64;
-        if fl_int & 1 == 0 {
-            floor_val
-        } else {
-            floor_val + 1.0
-        }
-    } else if diff > 0.5 {
-        floor_val + 1.0
+    let fl = xpath_floor_f32(x);
+    if x - fl >= 0.5 {
+        fl + 1.0
     } else {
-        floor_val
-    };
-    rounded / factor
+        fl
+    }
 }
 
-/// Exact base-10 half-to-even rounding for XPath `fn:round-half-to-even` on decimal strings (`#![no_std]`).
+/// Computes `fn:round-half-to-even` on `f64` via shortest exact base-10 decimal representation (§23.5.2).
+pub(crate) fn xpath_round_half_to_even_f64(num: f64, precision: i32) -> f64 {
+    if num.is_nan() || num.is_infinite() || num == 0.0 {
+        return num;
+    }
+    let dec_str = alloc::format!("{:e}", num);
+    let rounded_str = round_decimal_str_half_to_even_ex(&dec_str, precision, true);
+    let res: f64 = rounded_str.parse().unwrap_or(num);
+    if num.is_sign_negative() && res == 0.0 {
+        -0.0
+    } else {
+        res
+    }
+}
+
+/// Computes `fn:round-half-to-even` on `f32` via shortest exact base-10 decimal representation (§23.5.2).
+pub(crate) fn xpath_round_half_to_even_f32(num: f32, precision: i32) -> f32 {
+    if num.is_nan() || num.is_infinite() || num == 0.0 {
+        return num;
+    }
+    let dec_str = alloc::format!("{:e}", num);
+    let rounded_str = round_decimal_str_half_to_even_ex(&dec_str, precision, true);
+    let res: f32 = rounded_str.parse().unwrap_or(num);
+    if num.is_sign_negative() && res == 0.0 {
+        -0.0
+    } else {
+        res
+    }
+}
+
+/// Exact base-10 half-to-even rounding for XPath `fn:round-half-to-even` on `xs:decimal` (`#![no_std]`).
+#[allow(dead_code)]
 pub(crate) fn round_decimal_str_half_to_even(raw: &str, precision: i32) -> alloc::string::String {
+    round_decimal_str_half_to_even_ex(raw, precision, false)
+}
+
+/// Exact base-10 half-to-even rounding with configurable negative-zero preservation (`#![no_std]`).
+pub(crate) fn round_decimal_str_half_to_even_ex(
+    raw: &str,
+    precision: i32,
+    preserve_neg_zero: bool,
+) -> alloc::string::String {
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -277,7 +290,10 @@ pub(crate) fn round_decimal_str_half_to_even(raw: &str, precision: i32) -> alloc
     if trimmed.eq_ignore_ascii_case("nan") {
         return String::from("NaN");
     }
-    if trimmed.eq_ignore_ascii_case("inf") || trimmed.eq_ignore_ascii_case("+inf") || trimmed.eq_ignore_ascii_case("infinity") {
+    if trimmed.eq_ignore_ascii_case("inf")
+        || trimmed.eq_ignore_ascii_case("+inf")
+        || trimmed.eq_ignore_ascii_case("infinity")
+    {
         return String::from("INF");
     }
     if trimmed.eq_ignore_ascii_case("-inf") || trimmed.eq_ignore_ascii_case("-infinity") {
@@ -292,9 +308,17 @@ pub(crate) fn round_decimal_str_half_to_even(raw: &str, precision: i32) -> alloc
         (false, trimmed)
     };
 
+    let zero_str = || {
+        if neg && preserve_neg_zero {
+            String::from("-0")
+        } else {
+            String::from("0")
+        }
+    };
+
     let (mantissa, exp) = match body.split_once(['e', 'E']) {
-        Some((m, e_str)) => (m, e_str.trim().parse::<isize>().unwrap_or(0)),
-        None => (body, 0isize),
+        Some((m, e_str)) => (m, e_str.trim().parse::<i64>().unwrap_or(0)),
+        None => (body, 0i64),
     };
     let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
 
@@ -304,60 +328,53 @@ pub(crate) fn round_decimal_str_half_to_even(raw: &str, precision: i32) -> alloc
             raw_digits.push(b.saturating_sub(b'0'));
         }
     }
-    if raw_digits.is_empty() || raw_digits.iter().all(|&d| d == 0) {
-        return if neg { String::from("-0") } else { String::from("0") };
+    let mut lead_zeros = 0i64;
+    for &d in &raw_digits {
+        if d == 0 {
+            lead_zeros = lead_zeros.saturating_add(1);
+        } else {
+            break;
+        }
     }
-
-    // Effective number of integer digits before the decimal point.
-    let mut int_len = (int_part.len() as isize).saturating_add(exp);
-    while raw_digits.first() == Some(&0) {
-        let _ = raw_digits.remove(0);
-        int_len = int_len.saturating_sub(1);
+    let first_nz = lead_zeros as usize;
+    if first_nz >= raw_digits.len() {
+        return zero_str();
     }
+    raw_digits.drain(..first_nz);
     while raw_digits.last() == Some(&0) {
         let _ = raw_digits.pop();
     }
 
-    // Pad with leading zeros if value < 1 (int_len <= 0) so digits start at integer index 0.
-    let mut digits: Vec<u8> = Vec::new();
-    let eff_int_len: usize = if int_len <= 0 {
-        digits.resize(1usize.saturating_add(int_len.saturating_neg() as usize), 0);
-        digits.extend_from_slice(&raw_digits);
-        1
-    } else {
-        digits.extend_from_slice(&raw_digits);
-        if (digits.len() as isize) < int_len {
-            digits.resize(int_len as usize, 0);
-        }
-        int_len as usize
-    };
-
-    let cut = (eff_int_len as isize).saturating_add(precision as isize);
-    if cut < 0 {
-        return String::from("0");
+    // Place count of digits >= 10^0 when first non-zero digit sits at `10^(int_len - 1)`.
+    let int_len = (int_part.len() as i64)
+        .saturating_add(exp)
+        .saturating_sub(lead_zeros);
+    let keep = int_len.saturating_add(i64::from(precision));
+    if keep < 0 {
+        return zero_str();
     }
 
-    let mut out_int_len = eff_int_len;
-    let cut_u = cut as usize;
-    let kept: Vec<u8> = if cut_u == 0 {
-        let first = digits.first().copied().unwrap_or(0);
-        let has_tail = digits.get(1..).is_some_and(|s| s.iter().any(|&d| d != 0));
+    let mut out_int_len = int_len;
+    let kept: Vec<u8> = if keep == 0 {
+        let first = raw_digits.first().copied().unwrap_or(0);
+        let has_tail = raw_digits.get(1..).is_some_and(|s| s.iter().any(|&d| d != 0));
         if first > 5 || (first == 5 && has_tail) {
-            out_int_len = eff_int_len.saturating_add(1);
+            out_int_len = 1i64.saturating_sub(i64::from(precision));
             alloc::vec![1]
         } else {
-            return String::from("0");
+            return zero_str();
         }
-    } else if cut_u >= digits.len() {
-        digits
+    } else if (keep as u128) >= (raw_digits.len() as u128) {
+        raw_digits
     } else {
-        let next = digits.get(cut_u).copied().unwrap_or(0);
-        let has_tail = digits
-            .get(cut_u.saturating_add(1)..)
+        let cut = keep as usize;
+        let next = raw_digits.get(cut).copied().unwrap_or(0);
+        let has_tail = raw_digits
+            .get(cut.saturating_add(1)..)
             .is_some_and(|s| s.iter().any(|&d| d != 0));
-        let prev = digits.get(cut_u.saturating_sub(1)).copied().unwrap_or(0);
+        let prev = raw_digits.get(cut.saturating_sub(1)).copied().unwrap_or(0);
         let round_up = next > 5 || (next == 5 && (has_tail || (prev & 1) == 1));
-        let mut prefix = digits.get(..cut_u).unwrap_or(&[]).to_vec();
+        let mut prefix = raw_digits.get(..cut).unwrap_or(&[]).to_vec();
         if round_up {
             let mut carry = 1u8;
             for d in prefix.iter_mut().rev() {
@@ -379,34 +396,119 @@ pub(crate) fn round_decimal_str_half_to_even(raw: &str, precision: i32) -> alloc
         prefix
     };
 
-    if kept.iter().all(|&d| d == 0) {
-        return String::from("0");
+    let trimmed_len = kept
+        .iter()
+        .rposition(|&d| d != 0)
+        .map_or(0, |idx| idx.saturating_add(1));
+    if trimmed_len == 0 {
+        return zero_str();
     }
+    let final_digits = kept.get(..trimmed_len).unwrap_or(&[]);
 
     let mut out = String::new();
     if neg {
         out.push('-');
     }
-    let int_present = kept.len().min(out_int_len);
-    for &d in kept.get(..int_present).unwrap_or(&[]) {
-        out.push((b'0'.saturating_add(d)) as char);
-    }
-    for _ in int_present..out_int_len {
-        out.push('0');
-    }
-    if let Some(frac) = kept.get(out_int_len..) {
-        let trimmed_len = frac
-            .iter()
-            .rposition(|&d| d != 0)
-            .map_or(0, |idx| idx.saturating_add(1));
-        if trimmed_len > 0 {
-            out.push('.');
-            for &d in frac.get(..trimmed_len).unwrap_or(&[]) {
-                out.push((b'0'.saturating_add(d)) as char);
+    if out_int_len <= 0 {
+        out.push_str("0.");
+        let zeros = out_int_len.saturating_neg() as usize;
+        for _ in 0..zeros {
+            out.push('0');
+        }
+        for &d in final_digits {
+            out.push((b'0'.saturating_add(d)) as char);
+        }
+    } else {
+        let il = out_int_len as usize;
+        let int_present = final_digits.len().min(il);
+        for &d in final_digits.get(..int_present).unwrap_or(&[]) {
+            out.push((b'0'.saturating_add(d)) as char);
+        }
+        for _ in int_present..il {
+            out.push('0');
+        }
+        if let Some(frac) = final_digits.get(il..) {
+            if !frac.is_empty() {
+                out.push('.');
+                for &d in frac {
+                    out.push((b'0'.saturating_add(d)) as char);
+                }
             }
         }
     }
     out
+}
+
+/// Shared arbitrary-precision integer rounding helper for `xs:decimal`.
+fn decimal_round_to_int(
+    raw: &str,
+    should_inc: impl FnOnce(bool, bool, u8, bool) -> bool,
+) -> Option<alloc::string::String> {
+    let (neg, int_part, frac_part) = parse_decimal_lexical(raw)?;
+    let trimmed_int = int_part.trim_start_matches('0');
+    let first_frac = frac_part
+        .as_bytes()
+        .first()
+        .map_or(0, |&b| b.saturating_sub(b'0'));
+    let has_nonzero_frac = frac_part.bytes().any(|b| b != b'0');
+    let has_tail = frac_part
+        .as_bytes()
+        .get(1..)
+        .is_some_and(|rest| rest.iter().any(|&b| b != b'0'));
+    let mut digits: alloc::vec::Vec<u8> = if trimmed_int.is_empty() {
+        alloc::vec![0]
+    } else {
+        trimmed_int.bytes().map(|b| b.saturating_sub(b'0')).collect()
+    };
+    if should_inc(neg, has_nonzero_frac, first_frac, has_tail) {
+        let mut carry = 1u8;
+        for d in digits.iter_mut().rev() {
+            let sum = d.saturating_add(carry);
+            if sum >= 10 {
+                *d = sum.saturating_sub(10);
+                carry = 1;
+            } else {
+                *d = sum;
+                carry = 0;
+                break;
+            }
+        }
+        if carry > 0 {
+            digits.insert(0, 1);
+        }
+    }
+    if digits.iter().all(|&d| d == 0) {
+        return Some(alloc::string::String::from("0"));
+    }
+    let mut out = alloc::string::String::with_capacity(digits.len().saturating_add(1));
+    if neg {
+        out.push('-');
+    }
+    for &d in &digits {
+        out.push((b'0'.saturating_add(d)) as char);
+    }
+    Some(out)
+}
+
+/// Computes exact `fn:ceiling` on an `xs:decimal` lexical string.
+pub(crate) fn decimal_ceil(raw: &str) -> Option<alloc::string::String> {
+    decimal_round_to_int(raw, |neg, has_nz, _, _| !neg && has_nz)
+}
+
+/// Computes exact `fn:floor` on an `xs:decimal` lexical string.
+pub(crate) fn decimal_floor(raw: &str) -> Option<alloc::string::String> {
+    decimal_round_to_int(raw, |neg, has_nz, _, _| neg && has_nz)
+}
+
+/// Computes exact `fn:round` (XPath half toward +infinity) on an `xs:decimal` lexical string.
+pub(crate) fn decimal_round(raw: &str) -> Option<alloc::string::String> {
+    decimal_round_to_int(raw, |neg, _, first, tail| {
+        if !neg {
+            first >= 5
+        } else {
+            first > 5 || (first == 5 && tail)
+        }
+    })
 }
 
 /// Validates `[+-]?(\d+(\.\d*)?|\.\d+)` and splits optional sign + digits around `'.'`.
@@ -515,7 +617,7 @@ pub(crate) fn parse_date_components(s: &str) -> Option<(i64, i64, i64)> {
     Some((year, month, day))
 }
 
-pub(crate) fn parse_time_components(s: &str) -> Option<(i64, i64, DfdlValue)> {
+fn parse_time_components_raw(s: &str) -> Option<(i64, i64, DfdlValue, bool)> {
     let s = s.trim();
     let mut parts = s.split(':');
     let hours_str = parts.next()?;
@@ -524,23 +626,52 @@ pub(crate) fn parse_time_components(s: &str) -> Option<(i64, i64, DfdlValue)> {
     let sec_str = sec_rem.split(['+', '-', 'Z']).next()?;
     let hours: i64 = hours_str.parse().ok()?;
     let minutes: i64 = minutes_str.parse().ok()?;
-    let sec_val = if let Some((whole, frac)) = sec_str.split_once('.') {
+    let (sec_is_zero, sec_val) = if let Some((whole, frac)) = sec_str.split_once('.') {
         let whole_num: u64 = whole.parse().ok()?;
-        let dec_str = alloc::format!("{}.{}", whole_num, frac);
-        DfdlValue::Decimal(dec_str)
+        let frac_trim = frac.trim_end_matches('0');
+        let dec_str = if frac_trim.is_empty() {
+            alloc::format!("{}", whole_num)
+        } else {
+            alloc::format!("{}.{}", whole_num, frac_trim)
+        };
+        (whole_num == 0 && frac_trim.is_empty(), DfdlValue::Decimal(dec_str))
     } else {
         let sec_num: u64 = sec_str.parse().ok()?;
-        DfdlValue::Decimal(alloc::format!("{}", sec_num))
+        (sec_num == 0, DfdlValue::Decimal(alloc::format!("{}", sec_num)))
     };
-    Some((hours, minutes, sec_val))
+    let is_midnight_24 = hours == 24 && minutes == 0 && sec_is_zero;
+    Some((
+        if is_midnight_24 { 0 } else { hours },
+        minutes,
+        sec_val,
+        is_midnight_24,
+    ))
+}
+
+pub(crate) fn parse_time_components(s: &str) -> Option<(i64, i64, DfdlValue)> {
+    let (h, m, sec, _) = parse_time_components_raw(s)?;
+    Some((h, m, sec))
 }
 
 pub(crate) fn parse_datetime_components(s: &str) -> Option<(i64, i64, i64, i64, i64, DfdlValue)> {
     let s = s.trim();
     let (d_str, t_str) = s.split_once('T')?;
     let (y, m, d) = parse_date_components(d_str)?;
-    let (hh, mm, ss) = parse_time_components(t_str)?;
-    Some((y, m, d, hh, mm, ss))
+    let (hh, mm, ss, rolled) = parse_time_components_raw(t_str)?;
+    if rolled {
+        let m_idx = usize::try_from(m).ok()?;
+        let astro_y = if y < 0 { y.saturating_add(1) } else { y };
+        let days = crate::kernel::shared::iso_calendar::ymd_to_days(astro_y, m_idx, d).saturating_add(1);
+        let (ny_astro, nm, nd) = crate::kernel::shared::iso_calendar::days_to_ymd(days);
+        let ny = if y != 0 && ny_astro <= 0 {
+            ny_astro.saturating_sub(1)
+        } else {
+            ny_astro
+        };
+        Some((ny, nm as i64, nd, hh, mm, ss))
+    } else {
+        Some((y, m, d, hh, mm, ss))
+    }
 }
 
 pub(crate) fn extract_date_str<'a>(arg: &'a DfdlValue, target_kind: &str) -> DFDLResult<&'a str> {
@@ -581,45 +712,13 @@ pub(crate) fn extract_date_str<'a>(arg: &'a DfdlValue, target_kind: &str) -> DFD
             }
             Ok(s.as_str())
         }
-        DfdlValue::String(s) => {
-            let s_trim = s.trim();
-            if target_kind == "Date" && s_trim.contains('T') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: DateTime cannot be converted to Date",
-                ));
-            }
-            if target_kind == "Date" && !s_trim.contains('-') && s_trim.contains(':') {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: Time cannot be converted to Date",
-                ));
-            }
-            if target_kind == "Time"
-                && s_trim.contains('-')
-                && !s_trim.starts_with('-')
-                && !s_trim.contains(':')
-            {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: Date cannot be converted to Time",
-                ));
-            }
-            if target_kind == "DateTime" && !s_trim.contains('T') {
-                if s_trim.contains('-') {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: Date cannot be converted to DateTime",
-                    ));
-                } else if s_trim.contains(':') {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: Time cannot be converted to DateTime",
-                    ));
-                }
-            }
-            Ok(s_trim)
-        }
+        DfdlValue::String(_) => Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            &alloc::format!(
+                "Schema Definition Error: String cannot be converted to {}",
+                target_kind
+            ),
+        )),
         other => Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             &alloc::format!(

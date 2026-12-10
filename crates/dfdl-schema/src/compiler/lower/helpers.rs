@@ -2,133 +2,61 @@
 
 use alloc::string::String;
 
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::variables::VariableMap;
+use dfdl_core::expr::PropertyStore;
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
-use dfdl_core::schema::ir::CompiledType;
 use dfdl_core::types::QName;
 
-pub(crate) fn compute_implicit_alignment(
-    compiled_type: &CompiledType,
-    representation: dfdl_core::schema::ir::Representation,
-    encoding: &dfdl_core::encoding::EncodingKind,
-    alignment_units: dfdl_core::schema::ir::AlignmentUnits,
-) -> usize {
-    use dfdl_core::schema::ir::{AlignmentUnits, Representation};
-
-    let is_numeric = matches!(
-        compiled_type,
-        CompiledType::Simple(st) if st.is_numeric()
-    );
-    if is_numeric && representation == Representation::Text {
-        return if alignment_units == AlignmentUnits::Bits { 8 } else { 1 };
-    }
-
-    let is_string = matches!(compiled_type, CompiledType::Simple(DfdlSimpleType::String));
-    if representation == Representation::Text || is_string {
-        if alignment_units == AlignmentUnits::Bits {
-            encoding.mandatory_alignment_bits()
-        } else {
-            match encoding {
-                dfdl_core::encoding::EncodingKind::Utf16Be
-                | dfdl_core::encoding::EncodingKind::Utf16Le => 2,
-                dfdl_core::encoding::EncodingKind::Utf32Be
-                | dfdl_core::encoding::EncodingKind::Utf32Le => 4,
-                _ => 1,
-            }
-        }
-    } else {
-        match compiled_type {
-            CompiledType::Simple(st) => match st {
-                DfdlSimpleType::Boolean => 1,
-                DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => {
-                    if alignment_units == AlignmentUnits::Bits {
-                        8
-                    } else {
-                        1
-                    }
-                }
-                DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
-                    if alignment_units == AlignmentUnits::Bits {
-                        16
-                    } else {
-                        2
-                    }
-                }
-                DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt | DfdlSimpleType::Float => {
-                    if alignment_units == AlignmentUnits::Bits {
-                        32
-                    } else {
-                        4
-                    }
-                }
-                DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong | DfdlSimpleType::Double => {
-                    if alignment_units == AlignmentUnits::Bits {
-                        64
-                    } else {
-                        8
-                    }
-                }
-                DfdlSimpleType::HexBinary | DfdlSimpleType::Decimal => {
-                    if alignment_units == AlignmentUnits::Bits {
-                        8
-                    } else {
-                        1
-                    }
-                }
-                DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
-                    if alignment_units == AlignmentUnits::Bits {
-                        32
-                    } else {
-                        4
-                    }
-                }
-                DfdlSimpleType::String => {
-                    if alignment_units == AlignmentUnits::Bits {
-                        8
-                    } else {
-                        1
-                    }
-                }
-            },
-            CompiledType::Complex(_) => {
-                if alignment_units == AlignmentUnits::Bits {
-                    8
-                } else {
-                    1
-                }
-            }
+/// Rejects duplicate `setVariable` or `newVariableInstance` declarations sharing a variable QName
+/// across combined component layers (OGF DFDL v1.0 §8.3, §7.8).
+pub(in crate::compiler::lower) fn check_var_distinctness(
+    a: &PropertyStore,
+    b: &PropertyStore,
+) -> DFDLResult<()> {
+    for (qa, _) in a.set_variables() {
+        if b.set_variables()
+            .iter()
+            .any(|(qb, _)| qa.namespace == qb.namespace && qa.local_name == qb.local_name)
+        {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Variables set by setVariable must be distinct at the same location: {}",
+                    qa.local_name
+                ),
+            ));
         }
     }
+    for (qa, _) in a.new_variable_instances() {
+        if b.new_variable_instances()
+            .iter()
+            .any(|(qb, _)| qa.namespace == qb.namespace && qa.local_name == qb.local_name)
+        {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: newVariableInstances must all be distinct within the same scope: {}",
+                    qa.local_name
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
-pub(crate) fn coerce_dfdl_value(val: &DfdlValue, simple_type: DfdlSimpleType) -> Option<DfdlValue> {
-    let s = alloc::string::ToString::to_string(val);
-    let trimmed = s.trim();
-
-    match simple_type {
-        DfdlSimpleType::Int => trimmed.parse::<i32>().ok().map(DfdlValue::Int),
-        DfdlSimpleType::Long => trimmed.parse::<i64>().ok().map(DfdlValue::Long),
-        DfdlSimpleType::Short => trimmed.parse::<i16>().ok().map(DfdlValue::Short),
-        DfdlSimpleType::Byte => trimmed.parse::<i8>().ok().map(DfdlValue::Byte),
-        DfdlSimpleType::UnsignedLong => trimmed.parse::<u64>().ok().map(DfdlValue::UnsignedLong),
-        DfdlSimpleType::UnsignedInt => trimmed.parse::<u32>().ok().map(DfdlValue::UnsignedInt),
-        DfdlSimpleType::UnsignedShort => trimmed.parse::<u16>().ok().map(DfdlValue::UnsignedShort),
-        DfdlSimpleType::UnsignedByte => trimmed.parse::<u8>().ok().map(DfdlValue::UnsignedByte),
-        DfdlSimpleType::Boolean => match trimmed {
-            "true" | "1" => Some(DfdlValue::Boolean(true)),
-            "false" | "0" => Some(DfdlValue::Boolean(false)),
-            _ => None,
-        },
-        DfdlSimpleType::Float => trimmed.parse::<f32>().ok().map(DfdlValue::Float),
-        DfdlSimpleType::Double => trimmed.parse::<f64>().ok().map(DfdlValue::Double),
-        DfdlSimpleType::String | DfdlSimpleType::HexBinary => {
-            Some(DfdlValue::String(String::from(trimmed)))
-        }
-        DfdlSimpleType::DateTime => Some(DfdlValue::DateTime(String::from(trimmed))),
-        DfdlSimpleType::Date => Some(DfdlValue::Date(String::from(trimmed))),
-        DfdlSimpleType::Time => Some(DfdlValue::Time(String::from(trimmed))),
-        DfdlSimpleType::Decimal => Some(DfdlValue::Decimal(String::from(trimmed))),
+/// Parses an XSD `default` / `fixed` attribute value on an element declaration.
+/// Unlike `parse_default_value` (used for DFDL variable defaults), `{...}` is never
+/// evaluated as an expression and `xs:string` whitespace is preserved verbatim.
+pub(crate) fn parse_element_default_value(
+    val_str: &str,
+    simple_type: DfdlSimpleType,
+) -> Option<DfdlValue> {
+    if simple_type == DfdlSimpleType::String {
+        return Some(DfdlValue::String(String::from(val_str)));
     }
+    let fallback_val = DfdlValue::String(String::from(val_str));
+    simple_type.coerce_value(&fallback_val)
 }
 
 pub(crate) fn parse_default_value(
@@ -136,33 +64,30 @@ pub(crate) fn parse_default_value(
     simple_type: DfdlSimpleType,
     vmap: Option<&VariableMap>,
 ) -> Option<DfdlValue> {
-    let trimmed = val_str.trim();
-
-    if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-        if let Ok(ast) = dfdl_core::expr::parse_expr(trimmed) {
-            let root_path = dfdl_core::types::InfosetPath::root();
-            let mut ctx = dfdl_core::expr::ExprContext::with_variable_map(
-                None,
-                &root_path,
-                &[],
-                vmap,
-            );
-            if let Ok(val) = dfdl_core::expr::eval_expr(&ast, &mut ctx) {
-                if let Some(coerced) = coerce_dfdl_value(&val, simple_type) {
-                    return Some(coerced);
+    match dfdl_core::expr::PropertySyntax::parse(val_str) {
+        dfdl_core::expr::PropertySyntax::Expression(body) => {
+            if let Ok(ast) = dfdl_core::expr::parse_expr(body) {
+                let root_path = dfdl_core::types::InfosetPath::root();
+                let mut ctx = dfdl_core::expr::ExprContext::with_variable_map(
+                    None,
+                    &root_path,
+                    &[],
+                    vmap,
+                );
+                if let Ok(val) = dfdl_core::expr::eval_expr(&ast, &mut ctx) {
+                    if let Some(coerced) = simple_type.coerce_value(&val) {
+                        return Some(coerced);
+                    }
                 }
             }
+            None
         }
-        return None;
+        dfdl_core::expr::PropertySyntax::Literal(lit) => {
+            let fallback_val = DfdlValue::String(String::from(lit.trim()));
+            simple_type.coerce_value(&fallback_val)
+        }
+        dfdl_core::expr::PropertySyntax::UnterminatedExpression(_) => None,
     }
-
-    let unescaped = if let Some(rest) = trimmed.strip_prefix("{{") {
-        alloc::format!("{{{rest}")
-    } else {
-        String::from(trimmed)
-    };
-    let fallback_val = DfdlValue::String(unescaped);
-    coerce_dfdl_value(&fallback_val, simple_type)
 }
 
 /// Returns whether the given layer transform name is a supported/registered DFDL layer.
@@ -176,4 +101,69 @@ pub fn is_known_layer(layer_name: &str) -> bool {
     let parsed = QName::parse(layer_name);
     let clean = parsed.local_name.as_str();
     dfdl_core::kernel::layer::is_known_layer(clean)
+}
+
+/// Derives the `parent_props` passed to child components under DFDL §8.1 lexical scoping:
+/// preserves the enclosing schema default format (`parent_props`), document-key / namespace
+/// metadata, structural `is_hidden` / `hiddenGroupRef` / `parseUnparsePolicy` propagation, and
+/// (for separated sequences) the immediate enclosing `separator` for escape-conflict validation
+/// — without leaking local component format properties (`encoding`, `byteOrder`, `ignoreCase`,
+/// `length`, etc.).
+pub(super) fn lexical_child_parent_props(
+    parent_props: &dfdl_core::expr::PropertyStore,
+    local_props: &dfdl_core::expr::PropertyStore,
+    enclosing_separator: Option<&str>,
+) -> dfdl_core::expr::PropertyStore {
+    let mut out = parent_props.clone();
+    if let Some(ref dk) = local_props.meta().doc_key {
+        out.meta_mut().doc_key = Some(dk.clone());
+    }
+    if let Some(ref tns) = local_props.meta().target_ns {
+        out.meta_mut().target_ns = Some(tns.clone());
+    }
+    for meta_key in [
+        "hiddenGroupRef",
+        "hidden",
+        "is_hidden_group",
+        "is_hidden",
+        "parseUnparsePolicy",
+    ] {
+        if let Some(val) = local_props.get_property(meta_key) {
+            let _ = out.set_property(meta_key, val);
+        }
+    }
+    if !local_props.in_scope_namespaces().is_empty() {
+        out.update_namespaces(local_props.in_scope_namespaces());
+    }
+    if let Some(sep) = enclosing_separator {
+        let _ = out.set_property("separator", sep);
+    } else {
+        out.remove_property("separator");
+    }
+    out
+}
+
+/// Extracts only non-format structural parent context (`hiddenGroupRef`, `hidden`,
+/// `is_hidden_group`, `is_hidden`, `parseUnparsePolicy`, and `in_scope_namespaces`)
+/// for `to_resolved_properties_with_limits` without leaking `separator` or any
+/// DFDL formatting property into descendant resolution.
+pub(super) fn structural_parent_context(
+    parent_props: &dfdl_core::expr::PropertyStore,
+) -> dfdl_core::expr::PropertyStore {
+    let mut ctx = dfdl_core::expr::PropertyStore::new();
+    for key in [
+        "hiddenGroupRef",
+        "hidden",
+        "is_hidden_group",
+        "is_hidden",
+        "parseUnparsePolicy",
+    ] {
+        if let Some(val) = parent_props.get_property(key) {
+            let _ = ctx.set_property(key, val);
+        }
+    }
+    if !parent_props.in_scope_namespaces().is_empty() {
+        ctx.update_namespaces(parent_props.in_scope_namespaces());
+    }
+    ctx
 }

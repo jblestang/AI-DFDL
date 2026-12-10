@@ -6,12 +6,12 @@ use super::*;
         use crate::schema::ir::{BinaryBooleanRep, BinaryCalendarRep, BinaryNumberRep, LengthUnits};
 
         // 1. format_virtual_decimal
-        assert_eq!(ParserEngine::<SliceByteSource>::format_virtual_decimal(12345, 0), "12345");
-        assert_eq!(ParserEngine::<SliceByteSource>::format_virtual_decimal(12345, -2), "1234500");
-        assert_eq!(ParserEngine::<SliceByteSource>::format_virtual_decimal(12345, 2), "123.45");
-        assert_eq!(ParserEngine::<SliceByteSource>::format_virtual_decimal(12, 4), "0.0012");
-        assert_eq!(ParserEngine::<SliceByteSource>::format_virtual_decimal(-12345, 2), "-123.45");
-        assert_eq!(ParserEngine::<SliceByteSource>::format_virtual_decimal(-5, 3), "-0.005");
+        assert_eq!(ParserEngine::format_virtual_decimal(12345, 0), "12345");
+        assert_eq!(ParserEngine::format_virtual_decimal(12345, -2), "1234500");
+        assert_eq!(ParserEngine::format_virtual_decimal(12345, 2), "123.45");
+        assert_eq!(ParserEngine::format_virtual_decimal(12, 4), "0.0012");
+        assert_eq!(ParserEngine::format_virtual_decimal(-12345, 2), "-123.45");
+        assert_eq!(ParserEngine::format_virtual_decimal(-5, 3), "-0.005");
 
         let schema = dummy_schema();
 
@@ -102,7 +102,19 @@ use super::*;
         let mut props_pack = ResolvedProperties::default();
         props_pack.binary_number_rep = BinaryNumberRep::Packed;
         props_pack.decimal_signed = false;
-        assert!(engine_pack.parse_binary_value(DfdlSimpleType::Int, &props_pack, Some(2)).is_err());
+        assert!(engine_pack.parse_binary_value(DfdlSimpleType::Decimal, &props_pack, Some(2)).is_err());
+        let mut reader_pack_int = BitReader::new(
+            SliceByteSource::new(&neg_packed),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut engine_pack_int = ParserEngine::new(&schema, &mut reader_pack_int);
+        assert_eq!(
+            engine_pack_int
+                .parse_binary_value(DfdlSimpleType::Int, &props_pack, Some(2))
+                .unwrap(),
+            DfdlValue::Int(-123)
+        );
 
         // 7. Packed decimal valid conversions across types
         let parse_bin = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
@@ -180,6 +192,7 @@ use super::*;
         let mut props_cal = ResolvedProperties::default();
         props_cal.representation = Representation::Binary;
         props_cal.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Packed;
+        props_cal.calendar_mut().calendar_pattern_kind_explicit = true;
         props_cal.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         let cal_bytes = [0x02, 0x02, 0x61, 0x00, 0x7C]; // 020261007 + C -> digits ends with 20261007
         let v_date = parse_bin(&cal_bytes, DfdlSimpleType::Date, &props_cal, Some(5));
@@ -241,7 +254,7 @@ use super::*;
             DfdlValue::Decimal("-18446744073709551616".into())
         );
 
-        // 14. Binary Boolean LittleEndian (16, 64-bit)
+        // 14. Binary Boolean LittleEndian (16, 32-bit; > 32 bits rejected per DFDL §13.10)
         let mut props_bool2 = ResolvedProperties::default();
         props_bool2.representation = Representation::Binary;
         props_bool2.byte_order = ByteOrder::LittleEndian;
@@ -251,7 +264,13 @@ use super::*;
 
         assert_eq!(parse_bin(&[0x01, 0x00], DfdlSimpleType::Boolean, &props_bool2, Some(16)).unwrap(), DfdlValue::Boolean(true));
         assert_eq!(parse_bin(&[0x00, 0x00], DfdlSimpleType::Boolean, &props_bool2, Some(16)).unwrap(), DfdlValue::Boolean(false));
-        assert_eq!(parse_bin(&[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], DfdlSimpleType::Boolean, &props_bool2, Some(64)).unwrap(), DfdlValue::Boolean(true));
+        assert_eq!(parse_bin(&[0x01, 0x00, 0x00, 0x00], DfdlSimpleType::Boolean, &props_bool2, Some(32)).unwrap(), DfdlValue::Boolean(true));
+        assert_eq!(
+            parse_bin(&[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], DfdlSimpleType::Boolean, &props_bool2, Some(64))
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
 
         // 15. Binary Integers with LittleEndian
         let mut props_int = ResolvedProperties::default();
@@ -330,6 +349,7 @@ use super::*;
         let mut props_cal_date = ResolvedProperties::default();
         props_cal_date.representation = Representation::Binary;
         props_cal_date.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Bcd;
+        props_cal_date.calendar_mut().calendar_pattern_kind_explicit = true;
         props_cal_date.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         let date_bcd = parse_bin(&[0x20, 0x26, 0x10, 0x08], DfdlSimpleType::Date, &props_cal_date, Some(4)).unwrap();
         assert!(matches!(date_bcd, DfdlValue::Date(_)));
@@ -337,6 +357,7 @@ use super::*;
         let mut props_cal_time = ResolvedProperties::default();
         props_cal_time.representation = Representation::Binary;
         props_cal_time.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Bcd;
+        props_cal_time.calendar_mut().calendar_pattern_kind_explicit = true;
         props_cal_time.calendar_mut().calendar_pattern_prop = Some("HHmmss".into());
         let time_bcd = parse_bin(&[0x14, 0x30, 0x00], DfdlSimpleType::Time, &props_cal_time, Some(3)).unwrap();
         assert!(matches!(time_bcd, DfdlValue::Time(_)));
@@ -345,6 +366,7 @@ use super::*;
         let mut props_neg_cal = ResolvedProperties::default();
         props_neg_cal.representation = Representation::Binary;
         props_neg_cal.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Packed;
+        props_neg_cal.calendar_mut().calendar_pattern_kind_explicit = true;
         props_neg_cal.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         let neg_packed_data = [0x02, 0x02, 0x61, 0x00, 0x8D];
         assert!(parse_bin(&neg_packed_data, DfdlSimpleType::Date, &props_neg_cal, Some(5)).is_err());
@@ -382,12 +404,24 @@ use super::*;
         props_bool_le32.boolean_mut().binary_boolean_true_rep = BinaryBooleanRep::Value(1);
         assert_eq!(parse_bin(&[0x01, 0x00, 0x00, 0x00], DfdlSimpleType::Boolean, &props_bool_le32, Some(32)).unwrap(), DfdlValue::Boolean(true));
 
-        let mut props_bool_be64 = ResolvedProperties::default();
-        props_bool_be64.representation = Representation::Binary;
-        props_bool_be64.byte_order = ByteOrder::BigEndian;
-        props_bool_be64.length_units = LengthUnits::Bits;
-        props_bool_be64.boolean_mut().binary_boolean_true_rep = BinaryBooleanRep::Value(-1);
-        assert_eq!(parse_bin(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], DfdlSimpleType::Boolean, &props_bool_be64, Some(64)).unwrap(), DfdlValue::Boolean(true));
+        let mut props_bool_be32 = ResolvedProperties::default();
+        props_bool_be32.representation = Representation::Binary;
+        props_bool_be32.byte_order = ByteOrder::BigEndian;
+        props_bool_be32.length_units = LengthUnits::Bits;
+        props_bool_be32.boolean_mut().binary_boolean_true_rep = BinaryBooleanRep::Value(-1);
+        assert!(parse_bin(&[0xFF, 0xFF, 0xFF, 0xFF], DfdlSimpleType::Boolean, &props_bool_be32, Some(32)).is_err());
+        props_bool_be32.boolean_mut().binary_boolean_true_rep = BinaryBooleanRep::Value(i64::MAX);
+        assert_eq!(
+            parse_bin(&[0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], DfdlSimpleType::Boolean, &props_bool_be32, Some(64))
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        props_bool_be32.boolean_mut().binary_boolean_true_rep = BinaryBooleanRep::Value(i64::from(u32::MAX));
+        assert_eq!(
+            parse_bin(&[0xFF, 0xFF, 0xFF, 0xFF], DfdlSimpleType::Boolean, &props_bool_be32, Some(32)).unwrap(),
+            DfdlValue::Boolean(true)
+        );
 
         let mut props_bool_def = ResolvedProperties::default();
         props_bool_def.representation = Representation::Binary;
@@ -481,6 +515,8 @@ use super::*;
         let mut props_packed_cal = ResolvedProperties::default();
         props_packed_cal.representation = Representation::Binary;
         props_packed_cal.calendar_mut().binary_calendar_rep = crate::schema::ir::BinaryCalendarRep::Packed;
+        props_packed_cal.calendar_mut().calendar_pattern_kind_explicit = true;
+        props_packed_cal.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         props_packed_cal.length_units = LengthUnits::Bytes;
 
         let neg_packed_date = [0x20, 0x26, 0x01, 0x0D]; // ends in 0x0D (negative)
@@ -559,6 +595,8 @@ use super::*;
         let mut props_packed_cal = ResolvedProperties::default();
         props_packed_cal.representation = Representation::Binary;
         props_packed_cal.calendar_mut().binary_calendar_rep = crate::schema::ir::BinaryCalendarRep::Packed;
+        props_packed_cal.calendar_mut().calendar_pattern_kind_explicit = true;
+        props_packed_cal.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         props_packed_cal.length_units = LengthUnits::Bytes;
         let err_dt = parse_bin(&[0x12, 0x3D], DfdlSimpleType::DateTime, &props_packed_cal, Some(2)).unwrap_err();
         assert!(err_dt.message.as_str().contains("Unable to parse xs:dateTime from negative packed number"));
@@ -573,6 +611,8 @@ use super::*;
         let mut props_bcd_cal = ResolvedProperties::default();
         props_bcd_cal.representation = Representation::Binary;
         props_bcd_cal.calendar_mut().binary_calendar_rep = crate::schema::ir::BinaryCalendarRep::Bcd;
+        props_bcd_cal.calendar_mut().calendar_pattern_kind_explicit = true;
+        props_bcd_cal.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         props_bcd_cal.length_units = LengthUnits::Bytes;
 
         let err_high = parse_bin(&[0xA0], DfdlSimpleType::DateTime, &props_bcd_cal, Some(1)).unwrap_err();
@@ -609,7 +649,9 @@ use super::*;
 
         let mut props_delim_cal = ResolvedProperties::default();
         props_delim_cal.representation = Representation::Binary;
+        props_delim_cal.length_kind = LengthKind::Delimited;
         props_delim_cal.calendar_mut().binary_calendar_rep = crate::schema::ir::BinaryCalendarRep::Packed;
+        props_delim_cal.calendar_mut().calendar_pattern_kind_explicit = true;
         props_delim_cal.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         props_delim_cal.terminator_prop = Some(";".into());
         let delim_cal_bytes = [0x02, 0x02, 0x61, 0x00, 0x7C, b';'];
@@ -719,10 +761,15 @@ use super::*;
             eng.parse_text_value(st, p, len, &builder, None)
         };
 
-        // 1. Incomplete multi-byte UTF-8 sequence error (lines 47-50 in text.rs)
+        // 1. Incomplete multi-byte UTF-8 sequence: replace yields U+FFFD, error policy fails (§11)
         let mut props_u8 = ResolvedProperties::default();
         props_u8.encoding = "UTF-8".into();
         props_u8.length_units = LengthUnits::Characters;
+        assert_eq!(
+            parse_text(&[0xC3], DfdlSimpleType::String, &props_u8, Some(1)).unwrap(),
+            DfdlValue::String("\u{FFFD}".into())
+        );
+        props_u8.encoding_error_policy_error = true;
         assert!(parse_text(&[0xC3], DfdlSimpleType::String, &props_u8, Some(1)).is_err());
 
         // 2. UTF-32 parsing with Characters lengthUnits and EOF branch (lines 197-208 in text.rs)
@@ -732,6 +779,14 @@ use super::*;
         let u32_bytes = [0x00, 0x00, 0x00, 0x41];
         let val_u32 = parse_text(&u32_bytes, DfdlSimpleType::String, &props_u32, Some(1)).unwrap();
         assert_eq!(val_u32, DfdlValue::String("A".into()));
+        // Empty input still fails even under replace, truncated 2-byte UTF-32 code unit emits U+FFFD
+        // under replace (DFDL §11.1 / P2-2) and fails under encodingErrorPolicy="error".
+        assert!(parse_text(&[], DfdlSimpleType::String, &props_u32, Some(1)).is_err());
+        assert_eq!(
+            parse_text(&[0x00, 0x00], DfdlSimpleType::String, &props_u32, Some(1)).unwrap(),
+            DfdlValue::String("\u{FFFD}".into())
+        );
+        props_u32.encoding_error_policy_error = true;
         assert!(parse_text(&[0x00, 0x00], DfdlSimpleType::String, &props_u32, Some(1)).is_err());
 
         // 3. LengthUnits::Bits text parsing and EOF (lines 209-218 in text.rs)
@@ -754,6 +809,7 @@ use super::*;
             escape_block_start: None,
             escape_block_end: None,
             generate_escape_block: crate::schema::ir::GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         };
         props_esc_char.escape_scheme = Some(alloc::boxed::Box::new(esc_scheme_char));
         let val_doubled = parse_text(b"foo//bar,", DfdlSimpleType::String, &props_esc_char, None).unwrap();
@@ -771,6 +827,7 @@ use super::*;
             escape_block_start: Some("[".into()),
             escape_block_end: Some("]".into()),
             generate_escape_block: crate::schema::ir::GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         };
         props_esc_block.escape_scheme = Some(alloc::boxed::Box::new(esc_scheme_block));
         let val_block = parse_text(b"[foo#]bar],", DfdlSimpleType::String, &props_esc_block, None).unwrap();
@@ -788,6 +845,7 @@ use super::*;
             escape_block_start: None,
             escape_block_end: None,
             generate_escape_block: crate::schema::ir::GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         }));
         let val_eec_char = parse_text(b"a%%/b,", DfdlSimpleType::String, &props_eec_char, None).unwrap();
         assert_eq!(val_eec_char, DfdlValue::String("a%/b".into()));
@@ -803,17 +861,18 @@ use super::*;
             escape_block_start: Some("[".into()),
             escape_block_end: Some("]".into()),
             generate_escape_block: crate::schema::ir::GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         }));
         let val_eec_block = parse_text(b"[a%%]b],", DfdlSimpleType::String, &props_eec_block, None).unwrap();
         assert_eq!(val_eec_block, DfdlValue::String("a%]b".into()));
 
-        // 6. Facet validations: fraction_digits = 0 and nonNegativeInteger out of range (lines 1371-1392)
+        // 6. Integer fractional and nonNegativeInteger range checks
         let mut props_facet = ResolvedProperties::default();
         props_facet.facets.fraction_digits = Some(0);
-        assert!(parse_text(b"42.5", DfdlSimpleType::Decimal, &props_facet, Some(4)).is_err());
+        assert!(parse_text(b"42.5", DfdlSimpleType::Integer, &props_facet, Some(4)).is_err());
 
         props_facet.facets.min_inclusive = Some("0".into());
-        assert!(parse_text(b"-5", DfdlSimpleType::Decimal, &props_facet, Some(2)).is_err());
+        assert!(parse_text(b"-5", DfdlSimpleType::NonNegativeInteger, &props_facet, Some(2)).is_err());
 
         // 7. Dynamic decimal and grouping separators with invalid length (lines 582-588, 607-610)
         let mut props_bad_dec = ResolvedProperties::default();
@@ -889,6 +948,12 @@ use super::*;
         let mut props_u16_eof = ResolvedProperties::default();
         props_u16_eof.encoding = "UTF-16BE".into();
         props_u16_eof.length_units = LengthUnits::Characters;
+        assert!(parse_text(b"", DfdlSimpleType::String, &props_u16_eof, Some(1)).is_err());
+        assert_eq!(
+            parse_text(&[0x00], DfdlSimpleType::String, &props_u16_eof, Some(1)).unwrap(),
+            DfdlValue::String("\u{FFFD}".into())
+        );
+        props_u16_eof.encoding_error_policy_error = true;
         assert!(parse_text(&[0x00], DfdlSimpleType::String, &props_u16_eof, Some(1)).is_err());
 
         // 17. text_standard_zero_rep across numeric types (lines 828-842)
@@ -913,4 +978,1191 @@ use super::*;
         let err_zdbl = parse_text(b"123", DfdlSimpleType::Double, &props_zoned_flt, Some(3)).unwrap_err();
         assert!(err_zdbl.message.as_str().contains("textNumberRep=\"zoned\" is not allowed for Double"));
     }
+
+    #[test]
+    fn test_wave_pu4b_binary_numbers_booleans_and_calendars() {
+        use crate::infoset::state::ElementState;
+        use crate::kernel::unparser::UnparserEngine;
+        use crate::schema::ir::{
+            BinaryBooleanRep, BinaryCalendarRep, BinaryNumberCheckPolicy, BinaryNumberRep,
+            CalendarFirstDayOfWeek, DfdlProp, LengthKind,
+        };
+
+        let mut sb = SchemaBuilder::new();
+        let root_id = sb
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        sb.set_root(root_id);
+        let schema = sb.build().unwrap();
+
+        let parse_bin = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
+            let mut r = BitReader::new(SliceByteSource::new(bytes), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+            ParserEngine::new(&schema, &mut r).parse_binary_value(st, p, len)
+        };
+        let unparse_bin = |val: &DfdlValue, st: DfdlSimpleType, p: &ResolvedProperties| -> DFDLResult<Vec<u8>> {
+            let mut w = crate::io::bitstream::BitWriter::new(
+                crate::io::VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut u = UnparserEngine::new(&schema, &mut w);
+            u.unparse_binary_value_for_type(val, p, Some(st))?;
+            w.flush()?;
+            Ok(w.into_sink().into_vec())
+        };
+
+        // P0-25: binaryDecimalVirtualPoint ignored on xs:integer & xs:nonNegativeInteger; scaled in bit-bounds on xs:decimal.
+        let mut p_vp = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(1),
+            length_units: LengthUnits::Bytes,
+            binary_decimal_virtual_point: 2,
+            ..Default::default()
+        };
+        assert_eq!(parse_bin(&[100], DfdlSimpleType::Integer, &p_vp, Some(1)).unwrap(), DfdlValue::Decimal("100".into()));
+        assert_eq!(parse_bin(&[200], DfdlSimpleType::NonNegativeInteger, &p_vp, Some(1)).unwrap(), DfdlValue::Decimal("200".into()));
+        assert_eq!(unparse_bin(&DfdlValue::Decimal("100".into()), DfdlSimpleType::Integer, &p_vp).unwrap(), &[100]);
+        p_vp.binary_decimal_virtual_point = -2;
+        assert!(crate::kernel::unparser::element::validate_unparse_value(
+            &DfdlValue::Decimal("500".into()),
+            &DfdlSimpleType::Decimal,
+            &p_vp,
+            Some(1024),
+        ).is_ok());
+        assert_eq!(unparse_bin(&DfdlValue::Decimal("500".into()), DfdlSimpleType::Decimal, &p_vp).unwrap(), &[5]);
+
+        // P1-33: Unsigned binary & packed types ignore decimalSigned=true; NonNegativeInteger reads 0xFF as 255.
+        let mut p_u = ResolvedProperties {
+            representation: Representation::Binary,
+            decimal_signed: true,
+            ..Default::default()
+        };
+        assert_eq!(parse_bin(&[0xFF], DfdlSimpleType::NonNegativeInteger, &p_u, Some(1)).unwrap(), DfdlValue::Decimal("255".into()));
+        p_u.binary_number_rep = BinaryNumberRep::Packed;
+        p_u.length_kind = LengthKind::Explicit;
+        p_u.length = Some(2);
+        assert_eq!(unparse_bin(&DfdlValue::UnsignedInt(12), DfdlSimpleType::UnsignedInt, &p_u).unwrap(), &[0x01, 0x2F]);
+
+        // P1-34 & P2-28: binaryPackedSignCodes accepts '0' for zero code; strict signed zero accepts z or p; lax rejects cz when non-zero.
+        let mut store = crate::expr::PropertyStore::new();
+        store.set_property("binaryPackedSignCodes", "C D F 0").unwrap();
+        assert!(store.to_resolved_properties(None).is_ok());
+        assert!(crate::util::validate_packed_sign_nibble(0x00, true, Some("C D F 0"), BinaryNumberCheckPolicy::Strict, true).is_ok());
+        assert!(crate::util::validate_packed_sign_nibble(0x0C, true, Some("C D F 0"), BinaryNumberCheckPolicy::Strict, true).is_ok());
+        assert!(crate::util::validate_packed_sign_nibble(0x00, false, Some("C D F 0"), BinaryNumberCheckPolicy::Lax, true).is_err());
+
+        // P2-16: 0xDF12 ibm4690 filler after sign rejected; lengthKind="implicit" SDE; length=0 BCD calendar rejected.
+        assert!(crate::util::decode_ibm4690_packed_str(&[0xDF, 0x12]).is_err());
+        let p_imp_pack = ResolvedProperties {
+            representation: Representation::Binary,
+            binary_number_rep: BinaryNumberRep::Packed,
+            length_kind: LengthKind::Implicit,
+            ..Default::default()
+        };
+        assert!(parse_bin(&[0x12, 0x3C], DfdlSimpleType::Decimal, &p_imp_pack, None).is_err());
+        assert!(unparse_bin(&DfdlValue::Decimal("123".into()), DfdlSimpleType::Decimal, &p_imp_pack).is_err());
+
+        // P1-35: Binary boolean validation gaps.
+        let mut b_store = crate::expr::PropertyStore::new();
+        b_store.set_property("binaryBooleanTrueRep", "1").unwrap();
+        b_store.set_property("binaryBooleanFalseRep", "1").unwrap();
+        assert!(b_store.to_resolved_properties(None).is_err());
+        let mut p_bool_bad = ResolvedProperties {
+            representation: Representation::Binary,
+            length: Some(1),
+            length_units: LengthUnits::Bits,
+            ..Default::default()
+        };
+        p_bool_bad.boolean_mut().binary_boolean_true_rep = BinaryBooleanRep::Value(2);
+        assert!(parse_bin(&[0], DfdlSimpleType::Boolean, &p_bool_bad, Some(1)).is_err());
+        assert!(unparse_bin(&DfdlValue::Boolean(true), DfdlSimpleType::Boolean, &p_bool_bad).is_err());
+        assert!(parse_bin(&[0; 10], DfdlSimpleType::Boolean, &p_bool_bad, Some(65)).is_err());
+
+        // P0-26 & P0-27: unparse_binary_calendar ("hhmmss", odd-nibble bits, overflow, implicit, >32B) & binarySeconds i32 overflow.
+        let mut p_hh = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(3),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        p_hh.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Bcd;
+        p_hh.calendar_mut().calendar_pattern_kind_explicit = true;
+        p_hh.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("hhmmss".into()));
+        assert_eq!(unparse_bin(&DfdlValue::Time("15:30:00".into()), DfdlSimpleType::Time, &p_hh).unwrap(), &[0x03, 0x30, 0x00]);
+        assert_eq!(unparse_bin(&DfdlValue::Time("00:30:00".into()), DfdlSimpleType::Time, &p_hh).unwrap(), &[0x12, 0x30, 0x00]);
+
+        let mut p_odd = p_hh.clone();
+        p_odd.length = Some(28);
+        p_odd.length_units = LengthUnits::Bits;
+        p_odd.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyMMdd".into()));
+        let mut w_odd = crate::io::bitstream::BitWriter::new(crate::io::VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        UnparserEngine::new(&schema, &mut w_odd).unparse_binary_value_for_type(&DfdlValue::Date("2023-05-15".into()), &p_odd, Some(DfdlSimpleType::Date)).unwrap();
+        assert_eq!(w_odd.position().0, 28);
+        w_odd.write_bits(0, 4).unwrap();
+        w_odd.flush().unwrap();
+        assert_eq!(w_odd.into_sink().into_vec(), &[0x02, 0x30, 0x51, 0x50]);
+
+        p_odd.length = Some(4);
+        p_odd.length_units = LengthUnits::Bytes;
+        assert_eq!(
+            unparse_bin(&DfdlValue::Date("2023-05-15+02:00".into()), DfdlSimpleType::Date, &{
+                let mut p_exp = p_odd.clone();
+                p_exp.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyyyMMdd".into()));
+                p_exp
+            }).unwrap(),
+            [0x20, 0x23, 0x05, 0x15]
+        );
+        assert_eq!(
+            unparse_bin(&DfdlValue::Date("2023-05-15".into()), DfdlSimpleType::Date, &{
+                let mut p_imp = p_odd.clone();
+                p_imp.calendar_mut().calendar_pattern_kind_explicit = false;
+                p_imp.calendar_mut().calendar_pattern_prop = None;
+                p_imp
+            }).unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert!(unparse_bin(&DfdlValue::Date("2023-05-15".into()), DfdlSimpleType::Date, &{
+            let mut p_ov = p_odd.clone();
+            p_ov.length = Some(2);
+            p_ov
+        }).is_err());
+
+        // >32 byte BCD calendar no longer truncates
+        let mut p_big_cal = p_hh.clone();
+        p_big_cal.length = Some(35);
+        p_big_cal.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyyyMMdd".into()));
+        let big_bytes = unparse_bin(&DfdlValue::Date("2023-05-15".into()), DfdlSimpleType::Date, &p_big_cal).unwrap();
+        assert_eq!(big_bytes.len(), 35);
+
+        // binarySeconds overflow & length=0 BCD error
+        let mut p_sec = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        p_sec.calendar_mut().binary_calendar_rep = BinaryCalendarRep::BinarySeconds;
+        p_sec.calendar_mut().binary_calendar_epoch = Some("1970-01-01T00:00:00+00:00".into());
+        assert!(unparse_bin(&DfdlValue::DateTime("2100-01-01T00:00:00+00:00".into()), DfdlSimpleType::DateTime, &p_sec).is_err());
+        assert!(parse_bin(&[], DfdlSimpleType::Date, &p_hh, Some(0)).is_err());
+
+        // Wave PU10 tests: P0-23, P1-47, P2-27, P2-29, P2-32, P0-25
+        // P0-23: binaryNumberRep="packed|bcd|ibm4690Packed" does not hijack Float/Double/Boolean/HexBinary
+        let mut p_pack_scope = ResolvedProperties {
+            representation: Representation::Binary,
+            binary_number_rep: BinaryNumberRep::Packed,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_bin(&1.5f32.to_be_bytes(), DfdlSimpleType::Float, &p_pack_scope, Some(4)).unwrap(),
+            DfdlValue::Float(1.5)
+        );
+        p_pack_scope.binary_number_rep = BinaryNumberRep::Bcd;
+        assert_eq!(
+            unparse_bin(&DfdlValue::Float(1.5), DfdlSimpleType::Float, &p_pack_scope).unwrap(),
+            1.5f32.to_be_bytes()
+        );
+
+        // P2-27: ibm4690Packed negative zero (0xD0) rejected on unsigned / decimalSigned="no"
+        let mut p_ibm_u = ResolvedProperties {
+            representation: Representation::Binary,
+            binary_number_rep: BinaryNumberRep::Ibm4690Packed,
+            length_kind: LengthKind::Explicit,
+            length: Some(1),
+            length_units: LengthUnits::Bytes,
+            decimal_signed: false,
+            ..Default::default()
+        };
+        assert!(parse_bin(&[0xD0], DfdlSimpleType::UnsignedInt, &p_ibm_u, Some(1)).is_err());
+        assert!(parse_bin(&[0xD0], DfdlSimpleType::Decimal, &p_ibm_u, Some(1)).is_err());
+        p_ibm_u.decimal_signed = true;
+        assert_eq!(parse_bin(&[0xD0], DfdlSimpleType::Decimal, &p_ibm_u, Some(1)).unwrap(), DfdlValue::Decimal("0".into()));
+
+        // P1-47: binaryCalendarRep="packed" ignores decimalSigned="no" on parse & unparse
+        let mut p_pcal_nosign = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(5),
+            length_units: LengthUnits::Bytes,
+            decimal_signed: false,
+            ..Default::default()
+        };
+        p_pcal_nosign.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Packed;
+        p_pcal_nosign.calendar_mut().calendar_pattern_kind_explicit = true;
+        p_pcal_nosign.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyyyMMdd".into()));
+        assert_eq!(
+            parse_bin(&[0x02, 0x02, 0x61, 0x00, 0x7C], DfdlSimpleType::Date, &p_pcal_nosign, Some(5)).unwrap(),
+            DfdlValue::Date("2026-10-07".into())
+        );
+        assert_eq!(
+            unparse_bin(&DfdlValue::Date("2026-10-07".into()), DfdlSimpleType::Date, &p_pcal_nosign).unwrap(),
+            [0x02, 0x02, 0x61, 0x00, 0x7C]
+        );
+
+        // P2-29: binarySeconds with endOfParent and packed/BCD calendar with lengthKind="implicit" are SDE
+        let mut p_eop_sec = p_sec.clone();
+        p_eop_sec.length_kind = LengthKind::EndOfParent;
+        assert_eq!(
+            parse_bin(&[0, 0, 0, 0], DfdlSimpleType::DateTime, &p_eop_sec, None).unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        let mut p_imp_bcd_cal = p_pcal_nosign.clone();
+        p_imp_bcd_cal.length_kind = LengthKind::Implicit;
+        p_imp_bcd_cal.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Bcd;
+        assert_eq!(
+            parse_bin(&[0x20, 0x26, 0x10, 0x07], DfdlSimpleType::Date, &p_imp_bcd_cal, None).unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+
+        // P2-32: runtime-expression/prefixed out-of-range int lengths emit Parse/Unparse instead of SchemaDefinition
+        let mut p_dyn_int = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length_units: LengthUnits::Bits,
+            length_prop: Some(DfdlProp::expression("{ 33 }", crate::expr::parser::parse_expr("33").unwrap())),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_bin(&[0; 8], DfdlSimpleType::Int, &p_dyn_int, Some(33)).unwrap_err().kind,
+            DFDLErrorKind::Parse
+        );
+        assert_eq!(
+            unparse_bin(&DfdlValue::Int(1), DfdlSimpleType::Int, &p_dyn_int).unwrap_err().kind,
+            DFDLErrorKind::Unparse
+        );
+        p_dyn_int.length_kind = LengthKind::Prefixed;
+        assert_eq!(
+            parse_bin(&[0; 8], DfdlSimpleType::Int, &p_dyn_int, Some(33)).unwrap_err().kind,
+            DFDLErrorKind::Parse
+        );
+
+        // P0-25: binarySeconds with zoned epoch TZ round-trip + truncating div on negative subsecond delta + error kinds
+        let mut p_zsec = p_sec.clone();
+        p_zsec.calendar_mut().binary_calendar_epoch = Some("1970-01-01T00:00:00+02:00".into());
+        assert_eq!(
+            parse_bin(&[0, 0, 0, 0], DfdlSimpleType::DateTime, &p_zsec, Some(4)).unwrap(),
+            DfdlValue::DateTime("1970-01-01T00:00:00+02:00".into())
+        );
+        // P1-27 Part 1: -500ms relative to 1970-01-01T00:00:00+00:00 floors to -1s via div_euclid.
+        assert_eq!(
+            unparse_bin(&DfdlValue::DateTime("1969-12-31T23:59:59.500+00:00".into()), DfdlSimpleType::DateTime, &p_sec).unwrap(),
+            [255, 255, 255, 255]
+        );
+        assert_eq!(
+            unparse_bin(&DfdlValue::DateTime("1970-01-01T99:00:00+00:00".into()), DfdlSimpleType::DateTime, &p_sec).unwrap_err().kind,
+            DFDLErrorKind::Unparse
+        );
+        let _ = (ElementState::NoValue, CalendarFirstDayOfWeek::Sunday);
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_wave_pu16_binary_numbers_and_calendars() {
+        use crate::infoset::state::ElementState;
+        use crate::kernel::unparser::UnparserEngine;
+        use crate::schema::ir::{
+            BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep, CalendarFirstDayOfWeek, DfdlProp,
+        };
+        let mut sb = SchemaBuilder::new();
+        let root_id = sb
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        sb.set_root(root_id);
+        let schema = sb.build().unwrap();
+
+        let parse_bin = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
+            let mut r = BitReader::new(
+                SliceByteSource::new(bytes),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            ParserEngine::new(&schema, &mut r).parse_binary_value(st, p, len)
+        };
+        let unparse_bin = |val: &DfdlValue, st: DfdlSimpleType, p: &ResolvedProperties| -> DFDLResult<Vec<u8>> {
+            let mut w = crate::io::bitstream::BitWriter::new(
+                crate::io::VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut u = UnparserEngine::new(&schema, &mut w);
+            u.unparse_binary_value_for_type(val, p, Some(st))?;
+            w.flush()?;
+            Ok(w.into_sink().into_vec())
+        };
+
+        // P0-12: empty delimited BCD must fail with Parse Error instead of returning 0.
+        let p_bcd = ResolvedProperties {
+            representation: Representation::Binary,
+            binary_number_rep: BinaryNumberRep::Bcd,
+            length_kind: LengthKind::Delimited,
+            ..Default::default()
+        };
+        assert_eq!(parse_bin(b"", DfdlSimpleType::Int, &p_bcd, None).unwrap_err().kind, DFDLErrorKind::Parse);
+
+        // P0-13: non-OVC signed binary integer overflow must still be rejected.
+        let p_s4 = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bits,
+            ..Default::default()
+        };
+        assert_eq!(
+            unparse_bin(&DfdlValue::Int(10), DfdlSimpleType::Int, &p_s4).unwrap_err().kind,
+            DFDLErrorKind::Unparse
+        );
+
+        // P1-30: static invalid explicit length (4 bits) on packed number & packed calendar -> SchemaDefinition.
+        let p_packed4 = ResolvedProperties {
+            representation: Representation::Binary,
+            binary_number_rep: BinaryNumberRep::Packed,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bits,
+            ..Default::default()
+        };
+        assert_eq!(parse_bin(&[0xC0], DfdlSimpleType::Int, &p_packed4, Some(4)).unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+        assert_eq!(unparse_bin(&DfdlValue::Int(0), DfdlSimpleType::Int, &p_packed4).unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+
+        let mut p_pcal4 = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bits,
+            ..Default::default()
+        };
+        p_pcal4.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Packed;
+        p_pcal4.calendar_mut().calendar_pattern_kind_explicit = true;
+        p_pcal4.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("HHmmss".into()));
+        assert_eq!(
+            parse_bin(&[0xC0], DfdlSimpleType::Time, &p_pcal4, Some(4)).unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            unparse_bin(&DfdlValue::Time("00:00:00".into()), DfdlSimpleType::Time, &p_pcal4).unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+
+        // P1-33: BCE negative date unparse under binaryCalendarRep="bcd" must return Unparse Error.
+        let mut p_bcd_date = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        p_bcd_date.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Bcd;
+        p_bcd_date.calendar_mut().calendar_pattern_kind_explicit = true;
+        p_bcd_date.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyyyMMdd".into()));
+        assert_eq!(
+            unparse_bin(&DfdlValue::Date("-0044-03-15".into()), DfdlSimpleType::Date, &p_bcd_date).unwrap_err().kind,
+            DFDLErrorKind::Unparse
+        );
+
+        // P2-19: IBM390 short float overflow returns Parse Error instead of Infinity.
+        let mut p_ibm_f32 = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        p_ibm_f32.ext_mut().binary_float_rep = BinaryFloatRep::Ibm390Hex;
+        assert_eq!(
+            parse_bin(&[0x7F, 0xFF, 0xFF, 0xFF], DfdlSimpleType::Float, &p_ibm_f32, Some(4)).unwrap_err().kind,
+            DFDLErrorKind::Parse
+        );
+
+        // P2-20: runtime/prefixed invalid lengths return Parse/Unparse Error, not SchemaDefinition.
+        let p_dyn_flt = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length_prop: Some(DfdlProp::expression("{ ../len }", crate::expr::parse_expr("../len").unwrap())),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_bin(&[0; 2], DfdlSimpleType::Float, &p_dyn_flt, Some(2)).unwrap_err().kind,
+            DFDLErrorKind::Parse
+        );
+        let mut p_dyn_sec = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length_prop: Some(DfdlProp::expression("{ ../len }", crate::expr::parse_expr("../len").unwrap())),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        p_dyn_sec.calendar_mut().binary_calendar_rep = BinaryCalendarRep::BinarySeconds;
+        assert_eq!(
+            parse_bin(&[0; 2], DfdlSimpleType::DateTime, &p_dyn_sec, Some(2)).unwrap_err().kind,
+            DFDLErrorKind::Parse
+        );
+        let _ = (ElementState::NoValue, CalendarFirstDayOfWeek::Sunday);
+    }
+
+    /// Regression tests for Wave PU22 (Domain 5: binary booleans <= 32b / u32, packed sign codes, i128 calendar overflow, BCD 'A'/'Q'/'q').
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::panic)]
+    fn test_wave_pu22_domain5_binary() {
+        use crate::expr::properties::PropertyStore;
+        use crate::expr::properties::resolution::calendar::validate_binary_calendar_pattern;
+        use crate::kernel::unparser::UnparserEngine;
+        use crate::schema::ir::{
+            BinaryBooleanRep, BinaryCalendarRep, BinaryNumberRep, DfdlProp,
+        };
+
+        let mut sb = SchemaBuilder::new();
+        let root_id = sb
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        sb.set_root(root_id);
+        let schema = sb.build().unwrap();
+
+        let parse_bin = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
+            let mut r = BitReader::new(
+                SliceByteSource::new(bytes),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            ParserEngine::new(&schema, &mut r).parse_binary_value(st, p, len)
+        };
+        let unparse_bin = |val: &DfdlValue, st: DfdlSimpleType, p: &ResolvedProperties| -> DFDLResult<Vec<u8>> {
+            let mut w = crate::io::bitstream::BitWriter::new(
+                crate::io::VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut u = UnparserEngine::new(&schema, &mut w);
+            u.unparse_binary_value_for_type(val, p, Some(st))?;
+            w.flush()?;
+            Ok(w.into_sink().into_vec())
+        };
+
+        // P1-31: Binary xs:boolean limited to 1..=32 bits and xs:unsignedInt rep values.
+        let mut s_bool_over = PropertyStore::new();
+        s_bool_over.set_property("binaryBooleanTrueRep", "4294967296").unwrap();
+        assert_eq!(
+            s_bool_over.to_resolved_properties(None).unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+
+        let p_bool_64 = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(64),
+            length_units: LengthUnits::Bits,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_bin(&[0; 8], DfdlSimpleType::Boolean, &p_bool_64, Some(64))
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            unparse_bin(&DfdlValue::Boolean(true), DfdlSimpleType::Boolean, &p_bool_64)
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+
+        let mut p_bool_dyn = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length_prop: Some(DfdlProp::expression("{ 33 }", crate::expr::parse_expr("33").unwrap())),
+            length_units: LengthUnits::Bits,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_bin(&[0; 5], DfdlSimpleType::Boolean, &p_bool_dyn, Some(33))
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::Parse
+        );
+        assert_eq!(
+            unparse_bin(&DfdlValue::Boolean(true), DfdlSimpleType::Boolean, &p_bool_dyn)
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::Unparse
+        );
+
+        p_bool_dyn = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(32),
+            length_units: LengthUnits::Bits,
+            boolean: Some(alloc::boxed::Box::new(crate::schema::ir::BooleanProperties {
+                binary_boolean_true_rep: BinaryBooleanRep::Value(i64::from(u32::MAX)),
+                binary_boolean_false_rep: BinaryBooleanRep::Value(0),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_bin(&[0xFF; 4], DfdlSimpleType::Boolean, &p_bool_dyn, Some(32)).unwrap(),
+            DfdlValue::Boolean(true)
+        );
+        assert_eq!(
+            unparse_bin(&DfdlValue::Boolean(true), DfdlSimpleType::Boolean, &p_bool_dyn).unwrap(),
+            alloc::vec![0xFF; 4]
+        );
+
+        // P1-32: dfdl:binaryPackedSignCodes enforces 4 uppercase slot nibbles.
+        for bad_sc in ["D C D D", "c d f c", "C D C C", "C D F"] {
+            let mut st = PropertyStore::new();
+            st.set_property("binaryPackedSignCodes", bad_sc).unwrap();
+            assert_eq!(
+                st.to_resolved_properties(None).unwrap_err().kind,
+                DFDLErrorKind::SchemaDefinition,
+                "sign codes '{}' must fail",
+                bad_sc
+            );
+            assert_eq!(
+                crate::util::parse_packed_sign_codes(Some(bad_sc)).unwrap_err().kind,
+                DFDLErrorKind::SchemaDefinition
+            );
+        }
+        for ok_sc in ["A B F 0", "C D F C", "E D F F"] {
+            let mut st = PropertyStore::new();
+            st.set_property("binaryPackedSignCodes", ok_sc).unwrap();
+            assert!(st.to_resolved_properties(None).is_ok(), "sign codes '{}' should succeed", ok_sc);
+            assert!(crate::util::parse_packed_sign_codes(Some(ok_sc)).unwrap().is_some());
+        }
+
+        // P1-33: checked i128 arithmetic prevents epoch wraparound into 1..=9999.
+        let mut p_overflow = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(8),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        p_overflow.calendar_mut().binary_calendar_rep = BinaryCalendarRep::BinaryMilliseconds;
+        p_overflow.calendar_mut().binary_calendar_epoch = Some(String::from("292277000-01-01T00:00:00Z"));
+        let err_ov = ParserEngine::parse_binary_seconds_or_millis(
+            &0i64.to_be_bytes(),
+            &p_overflow,
+            DfdlSimpleType::DateTime,
+            ByteOrder::BigEndian,
+        )
+        .unwrap_err();
+        assert_eq!(err_ov.kind, DFDLErrorKind::Parse);
+
+        // P1-39: validate_binary_calendar_pattern & count_pattern_digits support 'A', 'Q', 'QQ', 'q', 'qq'.
+        assert!(validate_binary_calendar_pattern("AAAAAAAA", DfdlSimpleType::Time, "bcd").is_ok());
+        assert!(validate_binary_calendar_pattern("yyyyQQdd", DfdlSimpleType::Date, "bcd").is_ok());
+        assert!(validate_binary_calendar_pattern("yyyyqqdd", DfdlSimpleType::Date, "bcd").is_ok());
+        assert_eq!(
+            validate_binary_calendar_pattern("QQQ", DfdlSimpleType::Date, "bcd")
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+
+        let mut p_bcd_a = ResolvedProperties {
+            representation: Representation::Binary,
+            binary_number_rep: BinaryNumberRep::Bcd,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        p_bcd_a.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Bcd;
+        p_bcd_a.calendar_mut().calendar_pattern_kind_explicit = true;
+        p_bcd_a.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("AAAAAAAA".into()));
+        assert_eq!(
+            parse_bin(&[0x03, 0x60, 0x00, 0x00], DfdlSimpleType::Time, &p_bcd_a, Some(4)).unwrap(),
+            DfdlValue::Time(String::from("01:00:00"))
+        );
+
+        let mut p_bcd_q = p_bcd_a.clone();
+        p_bcd_q.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyyyQQdd".into()));
+        assert_eq!(
+            parse_bin(&[0x20, 0x24, 0x03, 0x01], DfdlSimpleType::Date, &p_bcd_q, Some(4)).unwrap(),
+            DfdlValue::Date(String::from("2024-07-01"))
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_wave_pu28_domain5_binary() {
+        use crate::infoset::{ElementState, InfosetDocument, InfosetElement};
+        use crate::io::sink::VecByteSink;
+        use crate::io::BitWriter;
+        use crate::kernel::unparser::UnparserEngine;
+        use crate::schema::ir::{
+            BinaryCalendarRep, BinaryNumberRep, CompiledElement, CompiledSequence, CompiledType,
+            DfdlProp, LengthKind, LengthUnits, Representation, TermKind,
+        };
+        use crate::schema::SchemaBuilder;
+        use crate::types::QName;
+
+        // P0-5: Packed/BCD/IBM4690 binary calendar with lengthKind="endOfParent" uses eff_units=Bits.
+        {
+            let mut b = SchemaBuilder::new();
+            let mut d_props = ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::EndOfParent,
+                length_units: LengthUnits::Bytes,
+                ..Default::default()
+            };
+            d_props.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Bcd;
+            d_props.calendar_mut().calendar_pattern_kind_explicit = true;
+            d_props.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyyyMMdd".into()));
+            let d = b
+                .add_term_with_props(
+                    QName::local("d"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("d"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Date),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    d_props,
+                )
+                .unwrap();
+            let seq = b
+                .add_term(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: alloc::vec![d],
+                    }),
+                )
+                .unwrap();
+            let root = b
+                .add_term_with_props(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(seq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Binary,
+                        length_kind: LengthKind::Explicit,
+                        length_units: LengthUnits::Bytes,
+                        length: Some(4),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            b.set_root(root);
+            let sch = b.build().unwrap();
+            let mut rd = BitReader::new(
+                SliceByteSource::new(&[0x20, 0x26, 0x10, 0x07]),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
+            let InfosetNode::Element(el) = &doc.root.as_ref().unwrap().children[0];
+            assert_eq!(el.state, ElementState::Value(DfdlValue::Date("2026-10-07".into())));
+        }
+
+        // P1-25: Unparser ignores dfdl:length when lengthKind != "explicit".
+        {
+            let mut b = SchemaBuilder::new();
+            let props = ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                length_units: LengthUnits::Bytes,
+                length: Some(1),
+                length_prop: Some(DfdlProp::Constant(1)),
+                ..Default::default()
+            };
+            let n = b
+                .add_term_with_props(
+                    QName::local("n"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("n"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    props,
+                )
+                .unwrap();
+            b.set_root(n);
+            let sch = b.build().unwrap();
+            let doc = InfosetDocument::with_root(InfosetElement::simple(
+                QName::local("n"),
+                ElementState::Value(DfdlValue::Int(300)),
+            ));
+            let mut wr = BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            UnparserEngine::new(&sch, &mut wr).unparse_document(&doc).unwrap();
+            wr.flush().unwrap();
+            assert_eq!(wr.into_sink().into_vec(), [0x00, 0x00, 0x01, 0x2C]);
+        }
+
+        // P1-26: lengthUnits="characters" rejected as SDE for non-String binary types on parse & unparse.
+        {
+            let mut b = SchemaBuilder::new();
+            let props = ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Explicit,
+                length_units: LengthUnits::Characters,
+                length: Some(4),
+                length_prop: Some(DfdlProp::Constant(4)),
+                ..Default::default()
+            };
+            let n = b
+                .add_term_with_props(
+                    QName::local("n"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("n"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    props,
+                )
+                .unwrap();
+            b.set_root(n);
+            let sch = b.build().unwrap();
+            let mut rd = BitReader::new(
+                SliceByteSource::new(&[0, 0, 0, 1]),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            assert_eq!(
+                ParserEngine::new(&sch, &mut rd).parse_document().unwrap_err().kind,
+                DFDLErrorKind::SchemaDefinition
+            );
+            let doc = InfosetDocument::with_root(InfosetElement::simple(
+                QName::local("n"),
+                ElementState::Value(DfdlValue::Int(1)),
+            ));
+            let mut wr = BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            assert_eq!(
+                UnparserEngine::new(&sch, &mut wr).unparse_document(&doc).unwrap_err().kind,
+                DFDLErrorKind::SchemaDefinition
+            );
+        }
+
+        // P1-27: lengthKind="delimited" and "endOfParent" rejected as SDE for binary Int/Float/Boolean.
+        for lk in [LengthKind::Delimited, LengthKind::EndOfParent] {
+            for st in [DfdlSimpleType::Int, DfdlSimpleType::Float, DfdlSimpleType::Boolean] {
+                let mut b = SchemaBuilder::new();
+                let mut props = ResolvedProperties {
+                    representation: Representation::Binary,
+                    binary_number_rep: BinaryNumberRep::Binary,
+                    length_kind: lk,
+                    ..Default::default()
+                };
+                if lk == LengthKind::Delimited {
+                    props.terminator_prop = Some(DfdlProp::Constant(",".into()));
+                }
+                let el = b
+                    .add_term_with_props(
+                        QName::local("x"),
+                        TermKind::Element(CompiledElement {
+                            name: QName::local("x"),
+                            type_ir: CompiledType::Simple(st),
+                            min_occurs: 1,
+                            max_occurs: Some(1),
+                            is_nillable: false,
+                            default_value: None,
+                        }),
+                        props,
+                    )
+                    .unwrap();
+                b.set_root(el);
+                let sch = b.build().unwrap();
+                let mut rd = BitReader::new(
+                    SliceByteSource::new(&[0, 0, 0, 1, b',']),
+                    BitOrder::MostSignificantBitFirst,
+                    ByteOrder::BigEndian,
+                );
+                assert_eq!(
+                    ParserEngine::new(&sch, &mut rd).parse_document().unwrap_err().kind,
+                    DFDLErrorKind::SchemaDefinition
+                );
+                let val = match st {
+                    DfdlSimpleType::Int => DfdlValue::Int(1),
+                    DfdlSimpleType::Float => DfdlValue::Float(1.0),
+                    _ => DfdlValue::Boolean(true),
+                };
+                let doc = InfosetDocument::with_root(InfosetElement::simple(
+                    QName::local("x"),
+                    ElementState::Value(val),
+                ));
+                let mut wr = BitWriter::new(
+                    VecByteSink::new(),
+                    BitOrder::MostSignificantBitFirst,
+                    ByteOrder::BigEndian,
+                );
+                assert_eq!(
+                    UnparserEngine::new(&sch, &mut wr).unparse_document(&doc).unwrap_err().kind,
+                    DFDLErrorKind::SchemaDefinition
+                );
+            }
+        }
+
+        // P1-28: Dynamic runtime binaryFloatRep expression selects IBM390 vs IEEE on parse & unparse.
+        {
+            let mut b = SchemaBuilder::new();
+            let rep_sel = b
+                .add_term_with_props(
+                    QName::local("rep"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("rep"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Text,
+                        length_kind: LengthKind::Delimited,
+                        terminator_prop: Some(DfdlProp::Constant(":".into())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let mut f_st = crate::expr::properties::PropertyStore::new();
+            f_st.set_property("representation", "binary").unwrap();
+            f_st.set_property("binaryFloatRep", "{ ../rep }").unwrap();
+            let mut f_props = f_st.to_resolved_properties(None).unwrap();
+            f_props.length_kind = LengthKind::Implicit;
+            let f_el = b
+                .add_term_with_props(
+                    QName::local("val"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("val"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Float),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    f_props,
+                )
+                .unwrap();
+            let seq = b
+                .add_term(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: alloc::vec![rep_sel, f_el],
+                    }),
+                )
+                .unwrap();
+            let root = b
+                .add_term(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(seq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            b.set_root(root);
+            let sch = b.build().unwrap();
+            // IBM 390 hex float for 1.0 is 0x4110_0000
+            let input = [b'i', b'b', b'm', b'3', b'9', b'0', b'H', b'e', b'x', b':', 0x41, 0x10, 0x00, 0x00];
+            let mut rd = BitReader::new(
+                SliceByteSource::new(&input),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
+            let InfosetNode::Element(val_el) = &doc.root.as_ref().unwrap().children[1];
+            assert_eq!(val_el.state, ElementState::Value(DfdlValue::Float(1.0)));
+
+            let mut wr = BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            UnparserEngine::new(&sch, &mut wr).unparse_document(&doc).unwrap();
+            wr.flush().unwrap();
+            assert_eq!(wr.into_sink().into_vec(), input);
+        }
+    }
+
+#[test]
+#[allow(clippy::unwrap_used, clippy::panic)]
+fn test_wave_pu40_binary_numbers_and_pattern_guards() {
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{
+        BinaryNumberRep, CompiledElement, CompiledSequence, CompiledType, LengthKind, LengthUnits,
+        ResolvedProperties, TermKind,
+    };
+
+    // 1. P1-26: Binary EndOfParent packed decimal errors classify as Parse Error (runtime_or_prefixed_len).
+    {
+        let mut sb = SchemaBuilder::new();
+        let eop_packed = sb
+            .add_term_with_props(
+                QName::local("p"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("p"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Decimal),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    binary_number_rep: BinaryNumberRep::Packed,
+                    length_kind: LengthKind::EndOfParent,
+                    length_units: LengthUnits::Bits,
+                    alignment_kind: crate::schema::ir::AlignmentKind::Manual,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq = sb
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![eop_packed],
+                }),
+            )
+            .unwrap();
+        let root = sb
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let sch = sb.build().unwrap();
+        let mut rd = BitReader::new(
+            SliceByteSource::new(&[]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        assert_eq!(
+            ParserEngine::new(&sch, &mut rd).parse_document().unwrap_err().kind,
+            DFDLErrorKind::Parse
+        );
+    }
+
+    // 2. P1-30: lengthKind="pattern" on non-string/hexBinary binary types returns SchemaDefinition.
+    let sch = dummy_schema();
+    let mut pat_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Pattern,
+        ..Default::default()
+    };
+    pat_props.ext_mut().length_pattern = Some("[0-9]+".into());
+    for st in [
+        DfdlSimpleType::Int,
+        DfdlSimpleType::Float,
+        DfdlSimpleType::Boolean,
+        DfdlSimpleType::Date,
+    ] {
+        let mut rd = BitReader::new(
+            SliceByteSource::new(&[0u8; 8]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err = ParserEngine::new(&sch, &mut rd)
+            .parse_binary_value(st, &pat_props, None)
+            .unwrap_err();
+        assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+    }
+
+    // 3. P2-12: Packed decimal length == 4 bits triggers min 8-bit SDE BEFORE read_nibble_bytes
+    //    (even when no data bytes exist), while 7 bits preserves unaligned packedCharset09 path.
+    let packed_4_props = ResolvedProperties {
+        representation: Representation::Binary,
+        binary_number_rep: BinaryNumberRep::Packed,
+        length_kind: LengthKind::Explicit,
+        length_units: LengthUnits::Bits,
+        length: Some(4),
+        alignment_kind: crate::schema::ir::AlignmentKind::Manual,
+        ..Default::default()
+    };
+    let mut rd_empty = BitReader::new(
+        SliceByteSource::new(&[]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err4 = ParserEngine::new(&sch, &mut rd_empty)
+        .parse_binary_value(DfdlSimpleType::Decimal, &packed_4_props, Some(4))
+        .unwrap_err();
+    assert_eq!(err4.kind, DFDLErrorKind::SchemaDefinition);
+    assert!(err4.message.as_str().contains("at least 8 bits"));
+}
+
+#[test]
+fn test_wave3_p1_10_bcd_end_of_parent_skips_enclosing_delimiter() {
+    use crate::infoset::{tree::InfosetNode, ElementState};
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{
+        BinaryNumberRep, CompiledElement, CompiledSequence, CompiledType, LengthKind, LengthUnits,
+        ResolvedProperties, SeparatorPosition, SeparatorSuppressionPolicy, TermKind,
+    };
+
+    // Packed/BCD lengthKind="endOfParent" inside a fixed-length parent with an enclosing
+    // separator '4' (0x34) reads all bytes up to end-of-parent without stopping on 0x34.
+    let mut sb = SchemaBuilder::new();
+    let item = sb
+        .add_term_with_props(
+            QName::local("bcd_eop"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("bcd_eop"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Integer),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                binary_number_rep: BinaryNumberRep::Bcd,
+                length_kind: LengthKind::EndOfParent,
+                alignment_kind: crate::schema::ir::AlignmentKind::Manual,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let inner_seq = sb
+        .add_term(
+            QName::local("inner"),
+            TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![item],
+            }),
+        )
+        .unwrap();
+    let parent_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length_units: LengthUnits::Bytes,
+        length: Some(3),
+        alignment_kind: crate::schema::ir::AlignmentKind::Manual,
+        ..Default::default()
+    };
+    let parent_el = sb
+        .add_term_with_props(
+            QName::local("item"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("item"),
+                type_ir: CompiledType::Complex(inner_seq),
+                min_occurs: 1,
+                max_occurs: Some(2),
+                is_nillable: false,
+                default_value: None,
+            }),
+            parent_props,
+        )
+        .unwrap();
+    let outer_props = ResolvedProperties {
+        separator_prop: Some("4".into()),
+        separator_position: SeparatorPosition::Infix,
+        separator_suppression_policy: SeparatorSuppressionPolicy::AnyEmpty,
+        alignment_kind: crate::schema::ir::AlignmentKind::Manual,
+        ..Default::default()
+    };
+    let outer_seq = sb
+        .add_term_with_props(
+            QName::local("outer"),
+            TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![parent_el],
+            }),
+            outer_props,
+        )
+        .unwrap();
+    let root = sb
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(outer_seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    sb.set_root(root);
+    let sch = sb.build().unwrap();
+    // Bytes: [0x12, 0x34 ('4'), 0x56] = BCD 123456 inside fixed 3-byte parent, followed by separator '4' and [0x78, 0x90, 0x12]
+    let data = [0x12u8, 0x34, 0x56, b'4', 0x78, 0x90, 0x12];
+    let mut rd = BitReader::new(
+        SliceByteSource::new(&data),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let doc = ParserEngine::new(&sch, &mut rd).parse_document().unwrap();
+    let root_node = doc.root.unwrap();
+    assert_eq!(root_node.children.len(), 2);
+    let InfosetNode::Element(el0) = &root_node.children[0];
+    let InfosetNode::Element(inner0) = &el0.children[0];
+    assert_eq!(inner0.state, ElementState::Value(DfdlValue::Decimal("123456".into())));
+    let InfosetNode::Element(el1) = &root_node.children[1];
+    let InfosetNode::Element(inner1) = &el1.children[0];
+    assert_eq!(inner1.state, ElementState::Value(DfdlValue::Decimal("789012".into())));
+}
+
 

@@ -1,0 +1,36 @@
+// Compile-time DFDL calendar property grammars:
+// - BCP-47 language tag (DFDL §13.11)
+// - ISO-8601 xs:dateTime epoch (DFDL §13.13)
+// - calendarTimeZone property syntax (DFDL §13.11)
+
+bcp47_lang = { SOI ~ ASCII_ALPHA{1,8} ~ (("-" | "_") ~ ASCII_ALPHANUMERIC{1,8})* ~ EOI }
+
+xs_date_time = {
+    SOI ~ neg_sign? ~ year ~ "-" ~ two_digits ~ "-" ~ two_digits
+    ~ "T" ~ two_digits ~ ":" ~ two_digits ~ ":" ~ two_digits
+    ~ ("." ~ frac_digits)? ~ xs_tz? ~ EOI
+}
+neg_sign = { "-" }
+year = @{ ASCII_DIGIT{4,} }
+two_digits = @{ ASCII_DIGIT{2} }
+frac_digits = @{ ASCII_DIGIT+ }
+xs_tz = { "Z" | tz_sign ~ two_digits ~ ":" ~ two_digits }
+tz_sign = { "+" | "-" }
+
+tz_property = {
+    SOI ~ (
+        etc_gmt_offset ~ EOI
+        | prefixed_offset ~ EOI
+        | bare_offset ~ EOI
+        | utc_z ~ EOI
+        | iana_name ~ EOI
+    )
+}
+etc_gmt_offset = ${ "Etc/GMT" ~ tz_sign ~ tz_hour_1_2 }
+prefixed_offset = ${ ("UTC" | "utc" | "GMT" | "gmt") ~ (tz_sign ~ tz_hm_spec)? }
+bare_offset = ${ tz_sign ~ tz_hm_spec }
+tz_hm_spec = _{ tz_hour_1_2 ~ ":" ~ two_digits | four_digits | tz_hour_1_2 }
+tz_hour_1_2 = @{ ASCII_DIGIT{1,2} }
+four_digits = @{ ASCII_DIGIT{4} }
+utc_z = @{ "Z" }
+iana_name = @{ (ASCII_ALPHANUMERIC | "/" | "_" | "-" | "+" | " ")+ }

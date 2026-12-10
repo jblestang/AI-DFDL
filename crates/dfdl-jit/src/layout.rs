@@ -4,8 +4,10 @@ use dfdl_core::encoding::EncodingKind;
 use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::schema::ir::{
-    AlignmentUnits, BinaryNumberRep, CompiledElement, CompiledSchema, CompiledTerm, CompiledType,
-    LengthKind, LengthUnits, NodeId, Representation, ResolvedProperties, TermKind,
+    AlignmentKind, AlignmentUnits, BinaryBooleanRep, BinaryFloatRep, BinaryNumberRep,
+    CompiledElement, CompiledSchema, CompiledTerm, CompiledType, LengthKind, LengthUnits, NodeId,
+    ParseUnparsePolicy, Representation, ResolvedProperties, SequenceKind, TermKind, TextPadKind,
+    TextTrimKind,
 };
 
 use crate::error::{JitError, JitResult};
@@ -63,6 +65,8 @@ pub struct JitRecordLayout {
     pub record_size: usize,
     /// Minimum wire bytes required to parse the record.
     pub min_wire_bytes: usize,
+    /// Fill byte used to initialize gap/alignment/skip bytes during JIT encoding.
+    pub fill_byte: u8,
 }
 
 impl JitRecordLayout {
@@ -120,6 +124,10 @@ impl JitRecordLayout {
         let mut branches = Vec::new();
         let mut wire_bit_cursor = 0usize;
         let mut dst_byte_cursor = 4usize; // Reserve 4 bytes for discriminant tag
+        let mut record_fill_byte: Option<u8> = None;
+        if root_term.properties.fill_byte_defined {
+            Self::record_fill_byte(&mut record_fill_byte, root_term.properties.fill_byte)?;
+        }
 
         Self::flatten_term(
             schema,
@@ -129,6 +137,7 @@ impl JitRecordLayout {
             &mut wire_bit_cursor,
             &mut dst_byte_cursor,
             false,
+            &mut record_fill_byte,
         )?;
 
         let (min_wire_bytes, record_size) = if branches.is_empty() {
@@ -153,7 +162,57 @@ impl JitRecordLayout {
             choice_branches: branches,
             record_size,
             min_wire_bytes,
+            fill_byte: record_fill_byte.unwrap_or(0),
         })
+    }
+
+    fn record_fill_byte(slot: &mut Option<u8>, fill_byte: u8) -> JitResult<()> {
+        if let Some(prev) = *slot {
+            if prev != fill_byte {
+                return Err(JitError::UnsupportedSchema(
+                    "mixed fillByte values require interpreter".to_string(),
+                ));
+            }
+        } else {
+            *slot = Some(fill_byte);
+        }
+        Ok(())
+    }
+
+    fn apply_framing_alignment(
+        wire_bit_cursor: &mut usize,
+        props: &ResolvedProperties,
+        label: &str,
+        record_fill_byte: &mut Option<u8>,
+    ) -> JitResult<bool> {
+        let align_bits = match props.alignment_units {
+            AlignmentUnits::Bits => props.alignment,
+            AlignmentUnits::Bytes => props.alignment.saturating_mul(8),
+        };
+        if align_bits <= 1 {
+            return Ok(false);
+        }
+        match props.alignment_kind {
+            AlignmentKind::Manual => {
+                if !(*wire_bit_cursor).is_multiple_of(align_bits) {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "term '{label}' uses alignmentKind='manual' with unaligned cursor (requires interpreter)"
+                    )));
+                }
+                Ok(false)
+            }
+            AlignmentKind::Automatic => {
+                let rem = wire_bit_cursor.checked_rem(align_bits).unwrap_or(0);
+                if rem > 0 {
+                    let pad = align_bits.saturating_sub(rem);
+                    *wire_bit_cursor = wire_bit_cursor.saturating_add(pad);
+                    Self::record_fill_byte(record_fill_byte, props.fill_byte)?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
     }
 
     fn check_common_unsupported_props(
@@ -161,6 +220,21 @@ impl JitRecordLayout {
         props: &ResolvedProperties,
         allow_framing: bool,
     ) -> JitResult<()> {
+        if !props.byte_order_prop.is_constant() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses dynamic byteOrder expression (requires interpreter)"
+            )));
+        }
+        if !props.encoding_prop.is_constant() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses dynamic encoding expression (requires interpreter)"
+            )));
+        }
+        if props.length_expr_str().is_some() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses dynamic length expression (requires interpreter)"
+            )));
+        }
         if props.layer().is_some() {
             return Err(JitError::UnsupportedSchema(format!(
                 "term '{label}' uses dfdlx:layer transform (requires interpreter)"
@@ -198,6 +272,21 @@ impl JitRecordLayout {
                 "term '{label}' uses terminator framing (requires interpreter)"
             )));
         }
+        if props.is_hidden {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses hiddenGroupRef (requires interpreter)"
+            )));
+        }
+        if props.parse_unparse_policy != ParseUnparsePolicy::Both {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses parseUnparsePolicy != both (requires interpreter)"
+            )));
+        }
+        if props.rep_type().is_some() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "term '{label}' uses dfdlx:repType (requires interpreter)"
+            )));
+        }
         if !allow_framing {
             if props.separator_str().is_some_and(|s| !s.is_empty()) {
                 return Err(JitError::UnsupportedSchema(format!(
@@ -218,6 +307,7 @@ impl JitRecordLayout {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn flatten_term(
         schema: &CompiledSchema,
         node_id: NodeId,
@@ -226,15 +316,35 @@ impl JitRecordLayout {
         wire_bit_cursor: &mut usize,
         dst_byte_cursor: &mut usize,
         is_choice_branch_root: bool,
+        record_fill_byte: &mut Option<u8>,
     ) -> JitResult<()> {
         let term = schema.get_term(node_id).ok_or_else(|| {
-            JitError::UnsupportedSchema(format!("node {node_id:?} not found in schema graph"))
+            JitError::UnsupportedSchema("node not found in schema graph".to_string())
         })?;
+        if term.properties.fill_byte_defined {
+            Self::record_fill_byte(record_fill_byte, term.properties.fill_byte)?;
+        }
 
         match &term.kind {
             TermKind::Sequence(seq) => {
                 Self::check_common_unsupported_props("sequence", &term.properties, false)?;
+                if term.properties.sequence_kind != SequenceKind::Ordered {
+                    return Err(JitError::UnsupportedSchema(
+                        "sequenceKind='unordered' requires interpreter".to_string(),
+                    ));
+                }
+                Self::apply_framing_alignment(
+                    wire_bit_cursor,
+                    &term.properties,
+                    "sequence",
+                    record_fill_byte,
+                )?;
                 for &member_id in &seq.members {
+                    if !branches.is_empty() {
+                        return Err(JitError::UnsupportedSchema(
+                            "fields after choice require interpreter".to_string(),
+                        ));
+                    }
                     Self::flatten_term(
                         schema,
                         member_id,
@@ -243,6 +353,7 @@ impl JitRecordLayout {
                         wire_bit_cursor,
                         dst_byte_cursor,
                         false,
+                        record_fill_byte,
                     )?;
                 }
                 Ok(())
@@ -302,17 +413,43 @@ impl JitRecordLayout {
                         elem.name.local_name
                     )));
                 }
-                if matches!(elem.type_ir, CompiledType::Simple(DfdlSimpleType::String))
-                    && (term.properties.encoding_char_bits.is_some()
-                        || !matches!(
-                            term.properties.encoding,
-                            EncodingKind::Utf8 | EncodingKind::Ascii | EncodingKind::Iso8859_1
-                        ))
+                if matches!(
+                    elem.type_ir,
+                    CompiledType::Simple(DfdlSimpleType::Float | DfdlSimpleType::Double)
+                ) && term.properties.binary_float_rep() != BinaryFloatRep::Ieee
                 {
                     return Err(JitError::UnsupportedSchema(format!(
-                        "string element '{}' uses multi-byte/sub-byte encoding {:?} (requires interpreter)",
-                        elem.name.local_name, term.properties.encoding
+                        "element '{}' uses non-IEEE binaryFloatRep (requires interpreter)",
+                        elem.name.local_name
                     )));
+                }
+                if matches!(
+                    elem.type_ir,
+                    CompiledType::Simple(
+                        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
+                    )
+                ) {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "calendar element '{}' requires interpreter",
+                        elem.name.local_name
+                    )));
+                }
+                if matches!(elem.type_ir, CompiledType::Simple(DfdlSimpleType::String)) {
+                    let enc_ok = term.properties.encoding == EncodingKind::Ascii
+                        || (term.properties.encoding == EncodingKind::Utf8
+                            && term.properties.length_units != LengthUnits::Characters);
+                    if !enc_ok
+                        || term.properties.encoding_char_bits.is_some()
+                        || term.properties.encoding_error_policy_error
+                        || term.properties.text_trim_kind != TextTrimKind::None
+                        || term.properties.text_pad_kind != TextPadKind::None
+                        || term.properties.truncate_specified_length_string
+                    {
+                        return Err(JitError::UnsupportedSchema(format!(
+                            "string element '{}' text formatting/encoding {:?} requires interpreter",
+                            elem.name.local_name, term.properties.encoding
+                        )));
+                    }
                 }
                 if matches!(elem.type_ir, CompiledType::Simple(st) if st.is_numeric())
                     && term.properties.binary_number_rep != BinaryNumberRep::Binary
@@ -323,26 +460,22 @@ impl JitRecordLayout {
                     )));
                 }
 
-                // Check alignment
-                let align_bits = match term.properties.alignment_units {
-                    AlignmentUnits::Bits => term.properties.alignment,
-                    AlignmentUnits::Bytes => term.properties.alignment.saturating_mul(8),
-                };
-                if align_bits > 1 {
-                    let rem = wire_bit_cursor.checked_rem(align_bits).unwrap_or(0);
-                    if rem > 0 {
-                        let pad = align_bits.saturating_sub(rem);
-                        *wire_bit_cursor = wire_bit_cursor.saturating_add(pad);
-                    }
-                }
-
+                // DFDL §12.1 framing order: leadingSkip -> alignment -> initiator.
                 if term.properties.leading_skip > 0 {
                     let skip_bits = match term.properties.alignment_units {
                         AlignmentUnits::Bits => term.properties.leading_skip,
                         AlignmentUnits::Bytes => term.properties.leading_skip.saturating_mul(8),
                     };
                     *wire_bit_cursor = wire_bit_cursor.saturating_add(skip_bits);
+                    Self::record_fill_byte(record_fill_byte, term.properties.fill_byte)?;
                 }
+
+                Self::apply_framing_alignment(
+                    wire_bit_cursor,
+                    &term.properties,
+                    &elem.name.local_name,
+                    record_fill_byte,
+                )?;
 
                 if let Some(init) = term.properties.initiator_str() {
                     if !init.is_empty() {
@@ -354,7 +487,76 @@ impl JitRecordLayout {
                 match &elem.type_ir {
                     CompiledType::Simple(st) => {
                         let bit_len = Self::get_simple_type_bit_length(elem, term, *st)?;
+                        if *st == DfdlSimpleType::Boolean {
+                            let valid_true = matches!(
+                                term.properties.binary_boolean_true_rep(),
+                                BinaryBooleanRep::NotSpecified
+                                    | BinaryBooleanRep::Empty
+                                    | BinaryBooleanRep::Value(1)
+                            );
+                            let valid_false = matches!(
+                                term.properties.binary_boolean_false_rep(),
+                                BinaryBooleanRep::NotSpecified | BinaryBooleanRep::Value(0)
+                            );
+                            if !valid_true || !valid_false {
+                                return Err(JitError::UnsupportedSchema(format!(
+                                    "boolean element '{}' uses custom binaryBooleanTrueRep/FalseRep (requires interpreter)",
+                                    elem.name.local_name
+                                )));
+                            }
+                            if bit_len == 0 || bit_len > 64 {
+                                return Err(JitError::UnsupportedSchema(format!(
+                                    "boolean element '{}' bit length {} out of range (requires interpreter)",
+                                    elem.name.local_name, bit_len
+                                )));
+                            }
+                        }
                         let (dst_size, is_signed, is_float) = Self::get_dst_storage_info(*st, bit_len);
+                        let is_byte_aligned =
+                            wire_bit_cursor.is_multiple_of(8) && bit_len.is_multiple_of(8);
+                        if !is_byte_aligned {
+                            let bit_in_byte = *wire_bit_cursor % 8;
+                            if bit_in_byte.saturating_add(bit_len) > 64 {
+                                return Err(JitError::UnsupportedSchema(format!(
+                                    "sub-byte element '{}' spans {} bits (>64, requires interpreter)",
+                                    elem.name.local_name,
+                                    bit_in_byte.saturating_add(bit_len)
+                                )));
+                            }
+                            if term.properties.byte_order != ByteOrder::BigEndian {
+                                return Err(JitError::UnsupportedSchema(format!(
+                                    "little-endian sub-byte element '{}' requires interpreter",
+                                    elem.name.local_name
+                                )));
+                            }
+                        }
+                        if *st == DfdlSimpleType::Boolean
+                            && is_byte_aligned
+                            && !matches!(bit_len, 8 | 16 | 32 | 64)
+                        {
+                            return Err(JitError::UnsupportedSchema(format!(
+                                "byte-aligned boolean element '{}' bit length {} requires interpreter",
+                                elem.name.local_name, bit_len
+                            )));
+                        }
+                        if st.is_numeric() {
+                            let width_ok = match st {
+                                DfdlSimpleType::Float => bit_len == 32,
+                                DfdlSimpleType::Double => bit_len == 64,
+                                _ => {
+                                    bit_len > 0
+                                        && bit_len <= dst_size.saturating_mul(8)
+                                        && (!is_byte_aligned
+                                            || bit_len == dst_size.saturating_mul(8))
+                                }
+                            };
+                            if !width_ok {
+                                return Err(JitError::UnsupportedSchema(format!(
+                                    "numeric element '{}' width {} bits requires interpreter",
+                                    elem.name.local_name, bit_len
+                                )));
+                            }
+                        }
 
                         // Align destination cursor to natural scalar alignment (1, 2, 4, 8; byte arrays use 1)
                         let align = if matches!(dst_size, 1 | 2 | 4 | 8) {
@@ -389,16 +591,88 @@ impl JitRecordLayout {
                         wire_bit_cursor,
                         dst_byte_cursor,
                         false,
+                        record_fill_byte,
                     ),
                 }
             }
             TermKind::Choice(choice) => {
                 Self::check_common_unsupported_props("choice", &term.properties, false)?;
-                // Top-level choice branch layout: skip individual un-JITtable branches so fixed branches
-                // still compile and unsupported branches fail closed with `UnknownBranch` at runtime.
+                Self::apply_framing_alignment(
+                    wire_bit_cursor,
+                    &term.properties,
+                    "choice",
+                    record_fill_byte,
+                )?;
+                if !fields.is_empty() || !branches.is_empty() {
+                    return Err(JitError::UnsupportedSchema(
+                        "choice with sibling fields requires interpreter".to_string(),
+                    ));
+                }
+                let supported_dispatch_key = match term.properties.choice_dispatch_key.as_deref() {
+                    None => true,
+                    Some(expr) => {
+                        let compact: String =
+                            expr.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                        compact == "{xs:string(dfdlx:lookAhead(0,8))}"
+                    }
+                };
+                if !supported_dispatch_key
+                    || term.properties.choice_length_kind == LengthKind::Explicit
+                {
+                    return Err(JitError::UnsupportedSchema(
+                        "choice with choiceDispatchKey or explicit choiceLength requires interpreter"
+                            .to_string(),
+                    ));
+                }
                 let mut discriminant_counter = 0u32;
+                let mut seen_tags: Vec<u64> = Vec::new();
                 let mut last_err: Option<JitError> = None;
                 for &branch_id in &choice.branches {
+                    let b_term = schema.get_term(branch_id).ok_or_else(|| {
+                        JitError::UnsupportedSchema("choice branch term missing".to_string())
+                    })?;
+                    if b_term.properties.choice_branch_key_ranges.is_some() {
+                        return Err(JitError::UnsupportedSchema(
+                            "choiceBranchKeyRanges requires interpreter".to_string(),
+                        ));
+                    }
+
+                    // Extract and validate explicit single-byte tag before lowering branch fields so
+                    // any un-JITtable branch skipped below still fails closed with UnknownBranch.
+                    let tag_val = if let Some(ref bk) = b_term.properties.choice_branch_key {
+                        let trimmed = bk.trim();
+                        if let Ok(num) = trimmed.parse::<u8>() {
+                            u64::from(num)
+                        } else if let (true, Some(&b)) =
+                            (trimmed.len() == 1 && trimmed.is_ascii(), trimmed.as_bytes().first())
+                        {
+                            u64::from(b)
+                        } else {
+                            return Err(JitError::UnsupportedSchema(format!(
+                                "choiceBranchKey '{bk}' requires interpreter"
+                            )));
+                        }
+                    } else if let Some(init) = b_term.properties.initiator_str() {
+                        if let (1, Some(&b)) = (init.len(), init.as_bytes().first()) {
+                            u64::from(b)
+                        } else {
+                            return Err(JitError::UnsupportedSchema(
+                                "choice branch initiator must be 1 byte for JIT".to_string(),
+                            ));
+                        }
+                    } else {
+                        return Err(JitError::UnsupportedSchema(
+                            "choice branch missing single-byte choiceBranchKey or 1-byte initiator (requires interpreter)"
+                                .to_string(),
+                        ));
+                    };
+                    if seen_tags.contains(&tag_val) {
+                        return Err(JitError::UnsupportedSchema(format!(
+                            "duplicate choice branch tag {tag_val} requires interpreter"
+                        )));
+                    }
+                    seen_tags.push(tag_val);
+
                     let mut branch_fields = Vec::new();
                     let mut dummy_branches = Vec::new();
                     let mut branch_wire_cursor = *wire_bit_cursor;
@@ -412,46 +686,24 @@ impl JitRecordLayout {
                         &mut branch_wire_cursor,
                         &mut branch_dst_cursor,
                         true,
+                        record_fill_byte,
                     ) {
                         last_err = Some(err);
                         discriminant_counter = discriminant_counter.saturating_add(1);
                         continue;
                     }
-
-                    let b_term = schema.get_term(branch_id).ok_or_else(|| {
-                        JitError::UnsupportedSchema("choice branch term missing".to_string())
-                    })?;
-
-                    // Check for choiceBranchKey or initiator
-                    let tag_val = if let Some(ref bk) = b_term.properties.choice_branch_key {
-                        if let Ok(num) = bk.trim().parse::<u64>() {
-                            num
-                        } else if let Some(c) = bk.chars().next() {
-                            c as u64
-                        } else {
-                            discriminant_counter as u64
-                        }
-                    } else if let Some(init) = b_term.properties.initiator_str() {
-                        if !init.is_empty() {
-                            let bytes = init.as_bytes();
-                            let mut val = 0u64;
-                            for &b in bytes.iter().take(8) {
-                                val = (val << 8) | (b as u64);
-                            }
-                            val
-                        } else {
-                            discriminant_counter as u64
-                        }
-                    } else {
-                        discriminant_counter as u64
-                    };
+                    if !dummy_branches.is_empty() {
+                        return Err(JitError::UnsupportedSchema(
+                            "nested choice requires interpreter".to_string(),
+                        ));
+                    }
 
                     let min_bytes = branch_wire_cursor.saturating_add(7) / 8;
                     branches.push(JitBranchLayout {
                         discriminant: discriminant_counter,
                         tag_value: tag_val,
                         tag_bit_offset: *wire_bit_cursor,
-                        tag_bit_length: 8, // Standard byte initiator/tag
+                        tag_bit_length: 8,
                         fields: branch_fields,
                         min_wire_bytes: min_bytes,
                     });
@@ -467,15 +719,25 @@ impl JitRecordLayout {
                 }
                 Ok(())
             }
-            TermKind::GroupRef(target_id) => Self::flatten_term(
-                schema,
-                *target_id,
-                fields,
-                branches,
-                wire_bit_cursor,
-                dst_byte_cursor,
-                is_choice_branch_root,
-            ),
+            TermKind::GroupRef(target_id) => {
+                Self::check_common_unsupported_props("groupRef", &term.properties, false)?;
+                Self::apply_framing_alignment(
+                    wire_bit_cursor,
+                    &term.properties,
+                    "groupRef",
+                    record_fill_byte,
+                )?;
+                Self::flatten_term(
+                    schema,
+                    *target_id,
+                    fields,
+                    branches,
+                    wire_bit_cursor,
+                    dst_byte_cursor,
+                    is_choice_branch_root,
+                    record_fill_byte,
+                )
+            }
         }
     }
 
@@ -485,35 +747,52 @@ impl JitRecordLayout {
         st: DfdlSimpleType,
     ) -> JitResult<usize> {
         if term.properties.length_kind == LengthKind::Explicit {
-            if let Some(l) = term.properties.length {
-                return Ok(match term.properties.length_units {
-                    LengthUnits::Bits => l,
-                    LengthUnits::Bytes => l.saturating_mul(8),
-                    LengthUnits::Characters => l.saturating_mul(8),
-                });
-            }
+            let l = term.properties.length.ok_or_else(|| {
+                JitError::UnsupportedSchema(format!(
+                    "element '{}' has lengthKind='explicit' without constant length (requires interpreter)",
+                    elem.name.local_name
+                ))
+            })?;
+            return Ok(match term.properties.length_units {
+                LengthUnits::Bits => l,
+                LengthUnits::Bytes => l.saturating_mul(8),
+                LengthUnits::Characters => l.saturating_mul(8),
+            });
         }
 
         match st {
-            DfdlSimpleType::Boolean | DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => Ok(8),
+            DfdlSimpleType::Boolean => Ok(32),
+            DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => Ok(8),
             DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => Ok(16),
             DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt | DfdlSimpleType::Float => Ok(32),
             DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong | DfdlSimpleType::Double => Ok(64),
             DfdlSimpleType::String => {
-                if let Some(l) = term.properties.length {
+                if let Some(l) = term.properties.facets.length {
                     Ok(l.saturating_mul(8))
-                } else if let Some(ml) = term.properties.facets.max_length {
-                    Ok(ml.saturating_mul(8))
+                } else if let (Some(min_l), Some(max_l)) = (
+                    term.properties.facets.min_length,
+                    term.properties.facets.max_length,
+                ) {
+                    if min_l == max_l {
+                        Ok(min_l.saturating_mul(8))
+                    } else {
+                        Err(JitError::UnsupportedSchema(format!(
+                            "string element '{}' variable-length facets require interpreter",
+                            elem.name.local_name
+                        )))
+                    }
                 } else {
-                    Ok(8)
+                    Err(JitError::UnsupportedSchema(format!(
+                        "string element '{}' missing explicit length (requires interpreter)",
+                        elem.name.local_name
+                    )))
                 }
             }
-            DfdlSimpleType::Time | DfdlSimpleType::Date | DfdlSimpleType::DateTime => {
-                if let Some(l) = term.properties.length {
-                    Ok(l.saturating_mul(8))
-                } else {
-                    Ok(24) // 3 bytes BCD
-                }
+            DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
+                Err(JitError::UnsupportedSchema(format!(
+                    "calendar simple type '{:?}' requires interpreter",
+                    st
+                )))
             }
             DfdlSimpleType::HexBinary => {
                 if let Some(l) = term.properties.length {

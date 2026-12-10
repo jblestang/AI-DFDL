@@ -105,17 +105,21 @@ impl Layer for IPv4ChecksumLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        if buffer.len() >= 20 {
-            let chk = compute_ipv4_checksum(buffer.get(..20).unwrap_or(&[]));
-            set_ipv4_checksum_var(ctx.variable_map, chk, false)?;
+        if buffer.len() < 20 {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Unparse,
+                "Unparse Error: IPv4Checksum layer requires at least 20 bytes",
+            ));
+        }
+        let chk = compute_ipv4_checksum(buffer.get(..20).unwrap_or(&[]));
+        set_ipv4_checksum_var(ctx.variable_map, chk, false)?;
 
-            let be_bytes = chk.to_be_bytes();
-            if let Some(b10) = buffer.get_mut(10) {
-                *b10 = *be_bytes.first().unwrap_or(&0);
-            }
-            if let Some(b11) = buffer.get_mut(11) {
-                *b11 = *be_bytes.get(1).unwrap_or(&0);
-            }
+        let be_bytes = chk.to_be_bytes();
+        if let Some(b10) = buffer.get_mut(10) {
+            *b10 = *be_bytes.first().unwrap_or(&0);
+        }
+        if let Some(b11) = buffer.get_mut(11) {
+            *b11 = *be_bytes.get(1).unwrap_or(&0);
         }
         Ok(())
     }
@@ -153,5 +157,16 @@ mod tests {
                 Some(&DfdlValue::UnsignedShort(expected_chk))
             );
         }
+
+        let mut u_vars = VariableMap::new();
+        let mut u_ctx_short = LayerUnparseContext {
+            variable_map: &mut u_vars,
+            bit_length: 80,
+        };
+        let mut short_buf = alloc::vec![0u8; 10];
+        assert!(matches!(
+            layer.unparse_transform(&mut short_buf, &mut u_ctx_short),
+            Err(ref e) if e.kind == DFDLErrorKind::Unparse
+        ));
     }
 }

@@ -46,6 +46,27 @@ struct BacktrackFrame {
 /// Maximum lookaround nesting depth permitted during VM execution.
 const MAX_LOOKAROUND_DEPTH: usize = 32;
 
+/// Maximum backtrack choice frames permitted on `backtrack_stack` per VM frame (OOM guard).
+pub const DEFAULT_MAX_BACKTRACK_FRAMES: usize = 4_194_304;
+
+/// Maximum undo log entries permitted on `undo_log` per VM frame (OOM guard).
+pub const DEFAULT_MAX_UNDO_ENTRIES: usize = 8_388_608;
+
+#[inline]
+fn try_push_bounded<T>(
+    vec: &mut Vec<T>,
+    val: T,
+    max_len: usize,
+) -> Result<(), MatchError> {
+    if vec.len() >= max_len {
+        return Err(MatchError::BacktrackLimitExceeded { limit: max_len });
+    }
+    vec.try_reserve(1)
+        .map_err(|_| MatchError::BacktrackLimitExceeded { limit: vec.capacity() })?;
+    vec.push(val);
+    Ok(())
+}
+
 /// Reusable per-depth VM register buffers.
 #[derive(Debug, Clone, Default)]
 struct VmScratchFrame {
@@ -348,20 +369,28 @@ fn run_vm_at(
                     pc = *target;
                 }
                 Some(Instruction::Split { first, second }) => {
-                    backtrack_stack.push(BacktrackFrame {
-                        pc: *second,
-                        pos,
-                        undo_len: undo_log.len(),
-                        atomic_len: atomic_stack.len(),
-                    });
+                    try_push_bounded(
+                        backtrack_stack,
+                        BacktrackFrame {
+                            pc: *second,
+                            pos,
+                            undo_len: undo_log.len(),
+                            atomic_len: atomic_stack.len(),
+                        },
+                        DEFAULT_MAX_BACKTRACK_FRAMES,
+                    )?;
                     pc = *first;
                 }
                 Some(Instruction::SaveSlot(slot_idx)) => {
                     if let Some(slot) = slots.get_mut(*slot_idx) {
-                        undo_log.push(UndoEntry::Slot {
-                            slot: *slot_idx,
-                            prev: *slot,
-                        });
+                        try_push_bounded(
+                            undo_log,
+                            UndoEntry::Slot {
+                                slot: *slot_idx,
+                                prev: *slot,
+                            },
+                            DEFAULT_MAX_UNDO_ENTRIES,
+                        )?;
                         *slot = Some(pos);
                     }
                     pc = pc.saturating_add(1);
@@ -380,7 +409,7 @@ fn run_vm_at(
                     }
                 }
                 Some(Instruction::AtomicPush) => {
-                    atomic_stack.push(backtrack_stack.len());
+                    try_push_bounded(atomic_stack, backtrack_stack.len(), DEFAULT_MAX_BACKTRACK_FRAMES)?;
                     pc = pc.saturating_add(1);
                 }
                 Some(Instruction::AtomicPop) => {
@@ -393,10 +422,14 @@ fn run_vm_at(
                 }
                 Some(Instruction::CounterInit(cid)) => {
                     if let Some(counter) = counters.get_mut(*cid) {
-                        undo_log.push(UndoEntry::Counter {
-                            cid: *cid,
-                            prev: *counter,
-                        });
+                        try_push_bounded(
+                            undo_log,
+                            UndoEntry::Counter {
+                                cid: *cid,
+                                prev: *counter,
+                            },
+                            DEFAULT_MAX_UNDO_ENTRIES,
+                        )?;
                         *counter = 0;
                     }
                     pc = pc.saturating_add(1);
@@ -415,29 +448,41 @@ fn run_vm_at(
                     } else if max.is_some_and(|m| count >= m) {
                         pc = *next_pc;
                     } else if *reluctant {
-                        backtrack_stack.push(BacktrackFrame {
-                            pc: *body_pc,
-                            pos,
-                            undo_len: undo_log.len(),
-                            atomic_len: atomic_stack.len(),
-                        });
+                        try_push_bounded(
+                            backtrack_stack,
+                            BacktrackFrame {
+                                pc: *body_pc,
+                                pos,
+                                undo_len: undo_log.len(),
+                                atomic_len: atomic_stack.len(),
+                            },
+                            DEFAULT_MAX_BACKTRACK_FRAMES,
+                        )?;
                         pc = *next_pc;
                     } else {
-                        backtrack_stack.push(BacktrackFrame {
-                            pc: *next_pc,
-                            pos,
-                            undo_len: undo_log.len(),
-                            atomic_len: atomic_stack.len(),
-                        });
+                        try_push_bounded(
+                            backtrack_stack,
+                            BacktrackFrame {
+                                pc: *next_pc,
+                                pos,
+                                undo_len: undo_log.len(),
+                                atomic_len: atomic_stack.len(),
+                            },
+                            DEFAULT_MAX_BACKTRACK_FRAMES,
+                        )?;
                         pc = *body_pc;
                     }
                 }
                 Some(Instruction::ZeroWidthGuardStart { gid }) => {
                     if let Some(guard) = guards.get_mut(*gid) {
-                        undo_log.push(UndoEntry::Guard {
-                            gid: *gid,
-                            prev: *guard,
-                        });
+                        try_push_bounded(
+                            undo_log,
+                            UndoEntry::Guard {
+                                gid: *gid,
+                                prev: *guard,
+                            },
+                            DEFAULT_MAX_UNDO_ENTRIES,
+                        )?;
                         *guard = Some(pos);
                     }
                     pc = pc.saturating_add(1);
@@ -453,10 +498,14 @@ fn run_vm_at(
                 }
                 Some(Instruction::CounterIncJump { cid, loop_head_pc }) => {
                     if let Some(counter) = counters.get_mut(*cid) {
-                        undo_log.push(UndoEntry::Counter {
-                            cid: *cid,
-                            prev: *counter,
-                        });
+                        try_push_bounded(
+                            undo_log,
+                            UndoEntry::Counter {
+                                cid: *cid,
+                                prev: *counter,
+                            },
+                            DEFAULT_MAX_UNDO_ENTRIES,
+                        )?;
                         *counter = counter.saturating_add(1);
                     }
                     pc = *loop_head_pc;
@@ -641,11 +690,12 @@ fn eval_lookaround(
             child.prepare_for(call.sub_program, Some(&parent.slots));
         }
     };
-    let propagate_child_slots = |scratch: &mut VmScratch| {
+    let propagate_child_slots = |scratch: &mut VmScratch| -> Result<(), MatchError> {
         let (left, right) = scratch.frames.split_at_mut(child_depth);
         if let (Some(parent), Some(child)) = (left.last_mut(), right.first()) {
-            apply_slot_updates(&mut parent.slots, &child.slots, &mut parent.undo_log);
+            apply_slot_updates(&mut parent.slots, &child.slots, &mut parent.undo_log)?;
         }
+        Ok(())
     };
 
     let sub_env = VmRunEnv {
@@ -659,7 +709,7 @@ fn eval_lookaround(
         LookaroundKind::PositiveLookahead => {
             prepare_child(scratch);
             if run_vm_at(&sub_env, call.pos, None, child_depth, scratch, steps_remaining)? {
-                propagate_child_slots(scratch);
+                propagate_child_slots(scratch)?;
                 Ok(true)
             } else {
                 Ok(false)
@@ -706,7 +756,7 @@ fn eval_lookaround(
                     steps_remaining,
                 )? {
                     if is_positive {
-                        propagate_child_slots(scratch);
+                        propagate_child_slots(scratch)?;
                         return Ok(true);
                     }
                     return Ok(false);
@@ -722,16 +772,21 @@ fn apply_slot_updates(
     slots: &mut [Option<usize>],
     new_slots: &[Option<usize>],
     undo_log: &mut Vec<UndoEntry>,
-) {
+) -> Result<(), MatchError> {
     for (idx, (curr, &next)) in slots.iter_mut().zip(new_slots.iter()).enumerate() {
         if *curr != next {
-            undo_log.push(UndoEntry::Slot {
-                slot: idx,
-                prev: *curr,
-            });
+            try_push_bounded(
+                undo_log,
+                UndoEntry::Slot {
+                    slot: idx,
+                    prev: *curr,
+                },
+                DEFAULT_MAX_UNDO_ENTRIES,
+            )?;
             *curr = next;
         }
     }
+    Ok(())
 }
 
 /// Collects candidate start byte offsets ending at `pos` for char counts `min_chars..=max_chars`

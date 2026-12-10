@@ -65,6 +65,11 @@ pub trait Encoding: Send + Sync + 'static {
         core::char::from_u32(code as u32).unwrap_or('?')
     }
 
+    /// Strictly decodes an integer code point in a sub-byte encoding (`None` if unmapped).
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        Some(self.decode_sub_byte_char(code))
+    }
+
     /// Strictly maps a character to its code in a sub-byte encoding (`None` if unmappable).
     fn strict_sub_byte_code(&self, ch: char) -> Option<u64> {
         self.char_bits()?;

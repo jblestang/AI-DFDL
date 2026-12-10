@@ -11,9 +11,26 @@ use crate::io::traits::{ByteOrder, ByteSink};
 use crate::schema::ir::ResolvedProperties;
 use super::{value_into_string, UnparserEngine};
 
-/// `dfdl:fillByte` is needed (padding is actually emitted) but was never defined.
+/// `dfdl:fillByte` is needed (padding is actually emitted) — validate presence and representability.
 pub(crate) fn fill_byte_value(props: &crate::schema::ir::ResolvedProperties) -> DFDLResult<u64> {
     if props.fill_byte_defined {
+        if let Some(raw) = props.fill_byte_raw() {
+            let is_raw =
+                raw.starts_with("%#r") && raw.ends_with(';') && raw.matches(';').count() == 1;
+            if !is_raw && !props.encoding_prop.is_expression() {
+                let decoded =
+                    crate::expr::properties::entities::decode_dfdl_character_entities(raw);
+                if let Some(unmapped) = crate::encoding::find_unmappable_char(&decoded, &props.encoding)
+                {
+                    let msg = alloc::format!(
+                        "Schema Definition Error: fillByte character '{}' is not representable in encoding '{}'",
+                        unmapped,
+                        props.encoding.as_str()
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+            }
+        }
         Ok(u64::from(props.fill_byte))
     } else {
         Err(DFDLError::new_static(
@@ -23,10 +40,19 @@ pub(crate) fn fill_byte_value(props: &crate::schema::ir::ResolvedProperties) -> 
     }
 }
 
-/// Writes `pad_bits` bits of padding using the low `rem_bits` of `fillByte`
-/// (`fill_byte & mask`) when a partial byte is required, matching DFDL/Daffodil alignment-fill semantics.
-pub(crate) fn write_fill_padding<W: ByteSink>(
-    writer: &mut BitWriter<W>,
+/// Extracts the low `count` bits of `fill_byte` for sub-byte alignment/unused fill regions
+/// (matching Daffodil `DataOutputStreamImplMixin::skip` across MSBF and LSBF).
+/// Extracts the low `count` bits of `fill_byte` for sub-byte alignment and unused padding
+/// (Apache Daffodil / TDML low-bit `fillByte` parity).
+#[inline]
+fn fill_low_bits(fill_byte: u8, count: usize) -> u8 {
+    let mask = ((1u16 << count).saturating_sub(1)) as u8;
+    fill_byte & mask
+}
+
+/// Writes `pad_bits` bits of `fillByte` padding, splitting at byte boundaries so full bytes stay aligned.
+pub(crate) fn write_fill_padding(
+    writer: &mut BitWriter<dyn ByteSink + '_>,
     fill: u64,
     pad_bits: usize,
 ) -> DFDLResult<()> {
@@ -34,17 +60,95 @@ pub(crate) fn write_fill_padding<W: ByteSink>(
         return Ok(());
     }
     let fill_byte = (fill & 0xFF) as u8;
-    let full_bytes = pad_bits.checked_div(8).unwrap_or(0);
+    let mut remaining = pad_bits;
+
+    let byte_bit_off = writer.position().0 % 8;
+    if byte_bit_off != 0 {
+        let head = remaining.min(8usize.saturating_sub(byte_bit_off));
+        let val = fill_low_bits(fill_byte, head);
+        writer.write_bits(u64::from(val), head)?;
+        remaining = remaining.saturating_sub(head);
+    }
+
+    let full_bytes = remaining / 8;
     for _ in 0..full_bytes {
         writer.write_bits(u64::from(fill_byte), 8)?;
     }
-    let rem_bits = pad_bits.checked_rem(8).unwrap_or(0);
+
+    let rem_bits = remaining % 8;
     if rem_bits > 0 {
-        let mask = (1u16.checked_shl(rem_bits as u32).unwrap_or(256))
-            .saturating_sub(1) as u8;
-        writer.write_bits(u64::from(fill_byte & mask), rem_bits)?;
+        let val = fill_low_bits(fill_byte, rem_bits);
+        writer.write_bits(u64::from(val), rem_bits)?;
     }
     Ok(())
+}
+
+/// Decoded segment of an unparse DFDL string literal (either encoded text or an encoding-independent raw byte).
+pub(crate) enum UnparseDelimPiece {
+    Text(String),
+    RawByte(u8),
+}
+
+/// Decodes DFDL character and raw-byte (`%#rXX;`) entities in a delimiter string for unparsing.
+pub(crate) fn decode_unparse_delimiter_pieces(val: &str, output_new_line: &str) -> Vec<UnparseDelimPiece> {
+    use crate::expr::properties::entity_parser::{RawEntityToken, parse_delim_alt_tokens};
+
+    let mut pieces: Vec<UnparseDelimPiece> = Vec::new();
+    let mut text_buf = String::new();
+    let flush_text = |pieces: &mut Vec<UnparseDelimPiece>, buf: &mut String| {
+        if !buf.is_empty() {
+            pieces.push(UnparseDelimPiece::Text(core::mem::take(buf)));
+        }
+    };
+
+    for tok in parse_delim_alt_tokens(val) {
+        match tok {
+            RawEntityToken::Plain(s) => text_buf.push_str(s),
+            RawEntityToken::EscapedPercent | RawEntityToken::DanglingPercent { .. } => {
+                text_buf.push('%')
+            }
+            RawEntityToken::EscapedComma => text_buf.push(','),
+            RawEntityToken::Named("NL") => text_buf.push_str(output_new_line),
+            RawEntityToken::Named("ES" | "WSP*") => {}
+            RawEntityToken::Named("WSP" | "WSP+") => text_buf.push(' '),
+            RawEntityToken::RawByte { byte, .. } => {
+                flush_text(&mut pieces, &mut text_buf);
+                pieces.push(UnparseDelimPiece::RawByte(byte));
+            }
+            RawEntityToken::HexChar { raw_body, .. } | RawEntityToken::DecChar { raw_body, .. } => {
+                if let Some(ch) = tok.decode_char(true) {
+                    text_buf.push(ch);
+                } else {
+                    text_buf.push('%');
+                    text_buf.push_str(raw_body);
+                    text_buf.push(';');
+                }
+            }
+            RawEntityToken::Named(name) => {
+                if let Some(ch) = tok.decode_char(true) {
+                    text_buf.push(ch);
+                } else {
+                    text_buf.push('%');
+                    text_buf.push_str(name);
+                    text_buf.push(';');
+                }
+            }
+        }
+    }
+
+    flush_text(&mut pieces, &mut text_buf);
+    pieces
+}
+
+/// Returns `true` when delimiter `alt` contains an unescaped `%#rXX;` raw-byte entity.
+#[inline]
+pub(super) fn delimiter_has_raw_byte_entity(alt: &str) -> bool {
+    if !alt.contains("%#r") {
+        return false;
+    }
+    decode_unparse_delimiter_pieces(alt, "\n")
+        .into_iter()
+        .any(|p| matches!(p, UnparseDelimPiece::RawByte(_)))
 }
 
 /// Decodes DFDL character entities in a delimiter string for unparsing.
@@ -53,80 +157,19 @@ pub fn decode_unparse_delimiter<'a>(val: &'a str, output_new_line: &str) -> Cow<
         return Cow::Borrowed(val);
     }
     let mut out = String::with_capacity(val.len());
-    let bytes = val.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let rest = &val[i..];
-        if rest.starts_with("%%") {
-            out.push('%');
-            i = i.saturating_add(2);
-        } else if rest.starts_with("%,") {
-            out.push(',');
-            i = i.saturating_add(2);
-        } else if rest.starts_with("%NL;") {
-            out.push_str(output_new_line);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%CR;") {
-            out.push('\r');
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%LF;") {
-            out.push('\n');
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%NEL;") {
-            out.push('\u{0085}');
-            i = i.saturating_add(5);
-        } else if rest.starts_with("%LS;") {
-            out.push('\u{2028}');
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%FF;") {
-            out.push('\x0C');
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%VT;") {
-            out.push('\x0B');
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%SP;") {
-            out.push(' ');
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%HT;") {
-            out.push('\t');
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%NUL;") {
-            out.push('\0');
-            i = i.saturating_add(5);
-        } else if rest.starts_with("%ES;") {
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%WSP*;") {
-            i = i.saturating_add(6);
-        } else if rest.starts_with("%WSP+;") {
-            out.push(' ');
-            i = i.saturating_add(6);
-        } else if rest.starts_with("%WSP;") {
-            out.push(' ');
-            i = i.saturating_add(5);
-        } else if rest.starts_with('%') {
-            if let Some(semi_pos) = rest.find(';') {
-                let entity_token = &rest[..=semi_pos];
-                let decoded = crate::expr::properties::entities::decode_dfdl_character_entities(entity_token);
-                if decoded != entity_token {
-                    out.push_str(&decoded);
-                    i = i.saturating_add(semi_pos.saturating_add(1));
-                    continue;
-                }
-            }
-            let ch = val[i..].chars().next().unwrap_or('%');
-            out.push(ch);
-            i = i.saturating_add(ch.len_utf8());
-        } else {
-            let ch = val[i..].chars().next().unwrap_or(' ');
-            out.push(ch);
-            i = i.saturating_add(ch.len_utf8());
+    for piece in decode_unparse_delimiter_pieces(val, output_new_line) {
+        match piece {
+            UnparseDelimPiece::Text(t) => out.push_str(&t),
+            UnparseDelimPiece::RawByte(b) => out.push(char::from(b)),
         }
     }
     Cow::Owned(out)
 }
 
-impl<'a, S: ByteSink> UnparserEngine<'a, S> {
-    pub(crate) fn resolve_delimiter_string<'d>(
+impl<'a> UnparserEngine<'a> {
+    /// Evaluates a delimiter expression (if not a literal-only property such as `nilValue`)
+    /// and extracts its first whitespace-separated alternative for unparsing (§12.3).
+    pub(crate) fn eval_first_delimiter_alt<'d>(
         &mut self,
         raw_delim: &'d str,
         props: &'d ResolvedProperties,
@@ -134,92 +177,195 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         if raw_delim.is_empty() {
             return Ok(Cow::Borrowed(""));
         }
-        let matching_prop = if props.initiator_str() == Some(raw_delim) {
-            props.initiator_prop.as_ref()
+        if props.nil_value_str() == Some(raw_delim) {
+            return Ok(Cow::Borrowed(
+                crate::kernel::shared::delimiters::first_delimiter_alternative(raw_delim),
+            ));
+        }
+        let (prop_name, matching_prop) = if props.separator_str() == Some(raw_delim) {
+            ("separator", props.separator_prop.as_ref())
+        } else if props.initiator_str() == Some(raw_delim) {
+            ("initiator", props.initiator_prop.as_ref())
         } else if props.terminator_str() == Some(raw_delim) {
-            props.terminator_prop.as_ref()
-        } else if props.separator_str() == Some(raw_delim) {
-            props.separator_prop.as_ref()
-        } else if props.nil_value_str() == Some(raw_delim) {
-            props.nil_value_prop.as_ref()
+            ("terminator", props.terminator_prop.as_ref())
         } else {
-            None
+            ("delimiter", None)
         };
 
-        let eval_str: Cow<'d, str> = match matching_prop {
+        let (eval_str, was_expr): (Cow<'d, str>, bool) = match matching_prop {
+            Some(crate::schema::ir::DfdlProp::Constant(c)) => (Cow::Borrowed(c.as_str()), false),
+            Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
+                let mut ctx = self.make_expr_context();
+                let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
+                (Cow::Owned(value_into_string(val)), true)
+            }
+            None => match crate::expr::PropertySyntax::parse(raw_delim) {
+                crate::expr::PropertySyntax::Expression(body) => {
+                    let ast = crate::expr::parse_expr(body)?;
+                    let mut ctx = self.make_expr_context();
+                    let val = crate::expr::eval_expr(&ast, &mut ctx)?;
+                    (Cow::Owned(value_into_string(val)), true)
+                }
+                crate::expr::PropertySyntax::Literal(lit) => (Cow::Borrowed(lit), false),
+                crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                    return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
+                }
+            },
+        };
+        if was_expr {
+            crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+                prop_name,
+                eval_str.as_ref(),
+            )?;
+        }
+
+        // If delimiter contains alternatives, choose the first alternative for unparsing (DFDL §12.3)
+        match eval_str {
+            Cow::Borrowed(borrowed_str) => Ok(Cow::Borrowed(
+                crate::kernel::shared::delimiters::first_delimiter_alternative(borrowed_str),
+            )),
+            Cow::Owned(ref owned_str) => Ok(Cow::Owned(alloc::string::ToString::to_string(
+                crate::kernel::shared::delimiters::first_delimiter_alternative(owned_str.as_str()),
+            ))),
+        }
+    }
+
+/// Returns `true` if `s` contains an unescaped `%NL;` entity (skipping `%%` literal percent escapes).
+fn contains_unescaped_nl_entity(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            if bytes.get(i.saturating_add(1)) == Some(&b'%') {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if s.get(i..).is_some_and(|rest| rest.starts_with("%NL;")) {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
+    pub(crate) fn resolve_delimiter_string<'d>(
+        &mut self,
+        raw_delim: &'d str,
+        props: &'d ResolvedProperties,
+    ) -> DFDLResult<Cow<'d, str>> {
+        let first_alt = self.eval_first_delimiter_alt(raw_delim, props)?;
+        match first_alt {
+            Cow::Borrowed(s) => {
+                if Self::contains_unescaped_nl_entity(s) {
+                    let nl_replacement = self.resolve_output_new_line(props)?;
+                    Ok(Cow::Owned(decode_unparse_delimiter(s, &nl_replacement).into_owned()))
+                } else if s.contains('%') {
+                    Ok(Cow::Owned(decode_unparse_delimiter(s, "\n").into_owned()))
+                } else {
+                    Ok(Cow::Borrowed(s))
+                }
+            }
+            Cow::Owned(ref s) => {
+                if Self::contains_unescaped_nl_entity(s) {
+                    let nl_replacement = self.resolve_output_new_line(props)?;
+                    Ok(Cow::Owned(decode_unparse_delimiter(s.as_str(), &nl_replacement).into_owned()))
+                } else if s.contains('%') {
+                    Ok(Cow::Owned(decode_unparse_delimiter(s.as_str(), "\n").into_owned()))
+                } else {
+                    Ok(Cow::Owned(s.clone()))
+                }
+            }
+        }
+    }
+
+    /// Resolves the target newline string from `dfdl:outputNewLine`, evaluating dynamic expressions if present.
+    pub(crate) fn resolve_output_new_line(&mut self, props: &ResolvedProperties) -> DFDLResult<String> {
+        let eval_str: Cow<'_, str> = match props.output_new_line_prop() {
             Some(crate::schema::ir::DfdlProp::Constant(c)) => Cow::Borrowed(c.as_str()),
             Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
                 let mut ctx = self.make_expr_context();
                 let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
                 Cow::Owned(value_into_string(val))
             }
-            None => {
-                let trimmed = raw_delim.trim();
-                if trimmed.starts_with('{') && !trimmed.starts_with("{{") {
-                    let ast = crate::expr::parse_expr(trimmed)?;
-                    let mut ctx = self.make_expr_context();
-                    let val = crate::expr::eval_expr(&ast, &mut ctx)?;
-                    Cow::Owned(value_into_string(val))
-                } else if let Some(stripped) = trimmed.strip_prefix("{{") {
-                    Cow::Owned(alloc::format!("{{{stripped}"))
-                } else {
-                    Cow::Borrowed(raw_delim)
-                }
-            }
+            None => return Ok(String::from("\n")),
         };
 
-        // If delimiter contains alternatives, choose the first alternative for unparsing (DFDL §12.3)
-        let decoded = match eval_str {
-            Cow::Borrowed(borrowed_str) => {
-                let first_alt = crate::kernel::parser::delimiters::first_delimiter_alternative(borrowed_str);
-                if first_alt.contains("%NL;") {
-                    let nl_replacement = self.resolve_output_new_line(props);
-                    Cow::Owned(decode_unparse_delimiter(first_alt, &nl_replacement).into_owned())
-                } else if first_alt.contains('%') {
-                    Cow::Owned(decode_unparse_delimiter(first_alt, "\n").into_owned())
-                } else {
-                    Cow::Borrowed(first_alt)
-                }
-            }
-            Cow::Owned(ref owned_str) => {
-                let first_alt = crate::kernel::parser::delimiters::first_delimiter_alternative(owned_str.as_str());
-                if first_alt.contains("%NL;") {
-                    let nl_replacement = self.resolve_output_new_line(props);
-                    Cow::Owned(decode_unparse_delimiter(first_alt, &nl_replacement).into_owned())
-                } else if first_alt.contains('%') {
-                    Cow::Owned(decode_unparse_delimiter(first_alt, "\n").into_owned())
-                } else {
-                    Cow::Owned(alloc::string::ToString::to_string(first_alt))
-                }
-            }
-        };
-
-        Ok(decoded)
+        let decoded = crate::expr::properties::decode_dfdl_character_entities(eval_str.as_ref());
+        let has_disallowed =
+            eval_str.contains("%NL;") || eval_str.contains("%ES;") || eval_str.contains("%#r");
+        if !has_disallowed
+            && matches!(decoded.as_str(), "\r" | "\n" | "\r\n" | "\u{0085}" | "\u{2028}")
+        {
+            Ok(decoded)
+        } else {
+            Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Runtime Schema Definition Error: Invalid value '{}' for property 'outputNewLine'. Must be %CR;, %LF;, %CR;%LF;, %NEL;, or %LS;.",
+                    eval_str
+                ),
+            ))
+        }
     }
 
-    /// Resolves the target newline string from `dfdl:outputNewLine`, evaluating dynamic expressions if present.
-    pub(crate) fn resolve_output_new_line(&mut self, props: &ResolvedProperties) -> String {
-        let eval_str: Cow<'_, str> = match props.output_new_line_prop() {
-            Some(crate::schema::ir::DfdlProp::Constant(c)) => Cow::Borrowed(c.as_str()),
-            Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                let mut ctx = self.make_expr_context();
-                if let Ok(val) = crate::expr::eval_expr(&expr.ast, &mut ctx) {
-                    Cow::Owned(value_into_string(val))
-                } else {
-                    Cow::Borrowed(expr.raw.as_str())
-                }
+    /// Encodes a single text segment using `props` effective encoding and `encodingErrorPolicy`.
+    fn encode_delimiter_text_bytes(
+        &self,
+        text: &str,
+        props: &ResolvedProperties,
+    ) -> DFDLResult<Vec<u8>> {
+        let eff_encoding = self.eff_encoding_ref(props);
+        if props.encoding_error_policy_error {
+            if let Some(ch) = crate::encoding::find_unmappable_char(text, eff_encoding) {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                        ch,
+                        ch as u32,
+                        eff_encoding
+                    ),
+                ));
             }
-            None => return String::from("\n"),
-        };
-
-        match eval_str.as_ref() {
-            "%CR;%LF;" | "\r\n" => String::from("\r\n"),
-            "%LF;" | "\n" => String::from("\n"),
-            "%CR;" | "\r" => String::from("\r"),
-            "%NEL;" => String::from("\u{0085}"),
-            "%LS;" => String::from("\u{2028}"),
-            custom => crate::expr::properties::decode_dfdl_character_entities(custom),
         }
+        if *eff_encoding == crate::encoding::EncodingKind::Utf8
+            || (matches!(
+                eff_encoding,
+                crate::encoding::EncodingKind::Ascii | crate::encoding::EncodingKind::Iso8859_1
+            ) && text.is_ascii())
+        {
+            Ok(text.as_bytes().to_vec())
+        } else {
+            Ok(crate::encoding::encode_text_string(text, eff_encoding))
+        }
+    }
+
+    /// Encodes a DFDL string literal (preserving `%#rXX;` raw bytes) into wire bytes for `unparse_nil_payload`.
+    pub(crate) fn encode_unparse_delimiter_bytes(
+        &mut self,
+        first_alt: &str,
+        props: &ResolvedProperties,
+    ) -> DFDLResult<Vec<u8>> {
+        let nl = if Self::contains_unescaped_nl_entity(first_alt) {
+            self.resolve_output_new_line(props)?
+        } else {
+            String::from("\n")
+        };
+        let mut out = Vec::new();
+        for piece in decode_unparse_delimiter_pieces(first_alt, &nl) {
+            match piece {
+                UnparseDelimPiece::RawByte(b) => {
+                    let _ = crate::util::try_push(&mut out, b);
+                }
+                UnparseDelimPiece::Text(t) if !t.is_empty() => {
+                    let enc_bytes = self.encode_delimiter_text_bytes(&t, props)?;
+                    let _ = crate::util::try_extend_from_slice(&mut out, &enc_bytes);
+                }
+                UnparseDelimPiece::Text(_) => {}
+            }
+        }
+        Ok(out)
     }
 
     /// Evaluates a delimiter and writes its encoded bytes according to the target character set.
@@ -231,154 +377,240 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         if raw_delim.is_empty() {
             return Ok(());
         }
-        let decoded = self.resolve_delimiter_string(raw_delim, props)?;
+        let first_alt = self.eval_first_delimiter_alt(raw_delim, props)?.into_owned();
+        if first_alt.is_empty() {
+            return Ok(());
+        }
+        self.write_delimiter_first_alt(&first_alt, props)
+    }
+
+    /// Encodes and writes a single already-resolved delimiter alternative.
+    pub(super) fn write_delimiter_first_alt(
+        &mut self,
+        first_alt: &str,
+        props: &ResolvedProperties,
+    ) -> DFDLResult<()> {
+        let eff_char_bits = self.eff_encoding_char_bits(props);
+        if delimiter_has_raw_byte_entity(first_alt) {
+            let nl = if Self::contains_unescaped_nl_entity(first_alt) {
+                self.resolve_output_new_line(props)?
+            } else {
+                String::from("\n")
+            };
+            let pieces = decode_unparse_delimiter_pieces(first_alt, &nl);
+            if pieces.is_empty() {
+                return Ok(());
+            }
+            for piece in pieces {
+                match piece {
+                    UnparseDelimPiece::RawByte(b) => {
+                        // DFDL §6.3.1.3: %#rXX; emits raw byte XX independent of encoding.
+                        self.writer.write_bits(u64::from(b), 8)?;
+                    }
+                    UnparseDelimPiece::Text(t) if !t.is_empty() => {
+                        if let Some(cb) = eff_char_bits {
+                            let eff_encoding = self.eff_encoding(props);
+                            self.write_sub_byte_text(
+                                &t,
+                                &eff_encoding,
+                                cb,
+                                props.encoding_error_policy_error,
+                            )?;
+                        } else {
+                            let encoded = self.encode_delimiter_text_bytes(&t, props)?;
+                            self.writer.write_bytes(&encoded)?;
+                        }
+                    }
+                    UnparseDelimPiece::Text(_) => {}
+                }
+            }
+            return Ok(());
+        }
+
+        let nl = if Self::contains_unescaped_nl_entity(first_alt) {
+            self.resolve_output_new_line(props)?
+        } else {
+            String::from("\n")
+        };
+        let decoded = if first_alt.contains('%') {
+            decode_unparse_delimiter(first_alt, &nl)
+        } else {
+            Cow::Borrowed(first_alt)
+        };
         if decoded.is_empty() {
             return Ok(());
         }
 
-        let eff_char_bits = self.eff_encoding_char_bits(props);
-        let eff_encoding = self.dynamic_overrides.encoding.as_ref().unwrap_or(&props.encoding);
         if let Some(cb) = eff_char_bits {
-            for ch in decoded.chars() {
-                let code = match crate::encoding::strict_sub_byte_code(ch, eff_encoding) {
-                    Some(c) => c,
-                    None if props.encoding_error_policy_error => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Unparse,
-                            &alloc::format!(
-                                "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
-                                ch,
-                                ch as u32,
-                                eff_encoding
-                            ),
-                        ));
-                    }
-                    None => crate::encoding::sub_byte_replacement_code(eff_encoding),
-                };
-                self.writer.write_bits(code, cb)?;
-            }
-            return Ok(());
+            let eff_encoding = self.eff_encoding(props);
+            self.write_sub_byte_text(
+                decoded.as_ref(),
+                &eff_encoding,
+                cb,
+                props.encoding_error_policy_error,
+            )?;
+        } else {
+            let encoded = self.encode_delimiter_text_bytes(decoded.as_ref(), props)?;
+            self.writer.write_bytes(&encoded)?;
         }
-
-        // Fast-path: UTF-8/ASCII (and ASCII-only ISO-8859-1) map directly to byte slice.
-        if matches!(
-            eff_encoding,
-            crate::encoding::EncodingKind::Utf8 | crate::encoding::EncodingKind::Ascii
-        ) || (*eff_encoding == crate::encoding::EncodingKind::Iso8859_1 && decoded.is_ascii())
-        {
-            self.writer.write_bytes(decoded.as_bytes())?;
-            return Ok(());
-        }
-
-        let encoded_bytes = crate::encoding::encode_text_string(&decoded, eff_encoding);
-        self.writer.write_bytes(&encoded_bytes)?;
         Ok(())
     }
 
+    /// Evaluates a delimiter property and extracts non-empty delimiter alternatives with ignore-case flags.
     pub(crate) fn extract_delimiter_tokens(
         &mut self,
+        prop_name: &str,
         raw_delim: &str,
         props: &ResolvedProperties,
-    ) -> Vec<String> {
+    ) -> DFDLResult<Vec<(String, bool)>> {
         if raw_delim.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let matching_prop = if props.initiator_str() == Some(raw_delim) {
-            props.initiator_prop.as_ref()
-        } else if props.terminator_str() == Some(raw_delim) {
-            props.terminator_prop.as_ref()
-        } else if props.separator_str() == Some(raw_delim) {
-            props.separator_prop.as_ref()
-        } else if props.nil_value_str() == Some(raw_delim) {
-            props.nil_value_prop.as_ref()
-        } else {
-            None
+        let matching_prop = match prop_name {
+            "separator" => props.separator_prop.as_ref(),
+            "initiator" => props.initiator_prop.as_ref(),
+            "terminator" => props.terminator_prop.as_ref(),
+            _ => {
+                if props.initiator_str() == Some(raw_delim) {
+                    props.initiator_prop.as_ref()
+                } else if props.terminator_str() == Some(raw_delim) {
+                    props.terminator_prop.as_ref()
+                } else if props.separator_str() == Some(raw_delim) {
+                    props.separator_prop.as_ref()
+                } else {
+                    None
+                }
+            }
         };
 
-        let eval_str = match matching_prop {
-            Some(crate::schema::ir::DfdlProp::Constant(c)) => c.clone(),
+        let (eval_str, was_expr) = match matching_prop {
+            Some(crate::schema::ir::DfdlProp::Constant(c)) => (c.clone(), false),
             Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
                 let mut ctx = self.make_expr_context();
-                if let Ok(val) = crate::expr::eval_expr(&expr.ast, &mut ctx) {
-                    value_into_string(val)
-                } else {
-                    expr.raw.clone()
-                }
+                let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
+                (value_into_string(val), true)
             }
-            None => {
-                let trimmed = raw_delim.trim();
-                if trimmed.starts_with('{') && !trimmed.starts_with("{{") {
-                    if let Ok(ast) = crate::expr::parse_expr(trimmed) {
-                        let mut ctx = self.make_expr_context();
-                        if let Ok(val) = crate::expr::eval_expr(&ast, &mut ctx) {
-                            value_into_string(val)
+            None => match crate::expr::PropertySyntax::parse(raw_delim) {
+                crate::expr::PropertySyntax::Expression(body) => {
+                    let ast = crate::expr::parse_expr(body).map_err(|e| {
+                        if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
+                            e
                         } else {
-                            String::from(raw_delim)
+                            DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: Invalid delimiter expression '{}': {}",
+                                    raw_delim, e
+                                ),
+                            )
                         }
-                    } else {
-                        String::from(raw_delim)
-                    }
-                } else if let Some(stripped) = trimmed.strip_prefix("{{") {
-                    alloc::format!("{{{stripped}")
-                } else {
-                    String::from(raw_delim)
+                    })?;
+                    let mut ctx = self.make_expr_context();
+                    let val = crate::expr::eval_expr(&ast, &mut ctx)?;
+                    (value_into_string(val), true)
                 }
-            }
+                crate::expr::PropertySyntax::Literal(lit) => (String::from(lit), false),
+                crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                    return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
+                }
+            },
         };
+        if was_expr {
+            crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+                prop_name, &eval_str,
+            )?;
+        }
 
-        let nl_replacement = if eval_str.contains("%NL;") {
-            self.resolve_output_new_line(props)
-        } else {
-            String::from("\n")
-        };
-
-        let alts = crate::kernel::parser::delimiters::split_delimiter_alternatives(&eval_str);
+        let alts = crate::kernel::shared::delimiters::split_delimiter_alternatives(&eval_str);
         let mut tokens = Vec::with_capacity(alts.len());
         for alt in alts {
-            let decoded = decode_unparse_delimiter(&alt, &nl_replacement);
-            if !decoded.is_empty() {
-                tokens.push(decoded.into_owned());
+            if !alt.is_empty() && alt != "%ES;" {
+                tokens.push((alt, props.ignore_case));
             }
         }
-        tokens
+        Ok(tokens)
     }
 
+    /// Evaluates, entity-validates, decodes, and checks cardinality for a runtime escape char property.
+    pub(crate) fn eval_escape_char_prop(
+        &mut self,
+        raw: &str,
+        key: &str,
+        allow_empty: bool,
+    ) -> DFDLResult<String> {
+        if !crate::expr::is_expression(raw) {
+            let lit = match crate::expr::PropertySyntax::parse(raw) {
+                crate::expr::PropertySyntax::Literal(l) => l,
+                _ => raw,
+            };
+            return Ok(String::from(lit));
+        }
+        let evaluated = self.eval_runtime_prop_str(raw)?;
+        crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+            key,
+            &evaluated,
+        )?;
+        let decoded = crate::expr::properties::decode_dfdl_character_entities(&evaluated);
+        let char_len = decoded.chars().count();
+        if (!allow_empty && char_len != 1) || (allow_empty && char_len > 1) {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Property '{}' must evaluate to a single character, got '{}'",
+                    key, decoded
+                ),
+            ));
+        }
+        Ok(decoded)
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn apply_escape_scheme(
         &mut self,
         text: &str,
         scheme: &crate::schema::ir::CompiledEscapeScheme,
-    ) -> String {
-        let eval_ec = scheme
-            .escape_character
-            .as_deref()
-            .map(|s| self.eval_runtime_prop_str(s));
-        let eval_eec = scheme
-            .escape_escape_character
-            .as_deref()
-            .map(|s| self.eval_runtime_prop_str(s));
-        let eval_bs = scheme
-            .escape_block_start
-            .as_deref()
-            .map(|s| self.eval_runtime_prop_str(s));
-        let eval_be = scheme
-            .escape_block_end
-            .as_deref()
-            .map(|s| self.eval_runtime_prop_str(s));
+    ) -> DFDLResult<String> {
+        self.apply_escape_scheme_with_delims(text, scheme, true, None)
+    }
 
-        let delims: Vec<&str> = self
-            .active_delimiters
-            .iter()
-            .map(|s| s.as_str())
-            .filter(|s| !s.is_empty())
-            .collect();
+    pub(crate) fn apply_escape_scheme_with_delims(
+        &mut self,
+        text: &str,
+        scheme: &crate::schema::ir::CompiledEscapeScheme,
+        use_active_delims: bool,
+        encoding: Option<&crate::encoding::EncodingKind>,
+    ) -> DFDLResult<String> {
+        let eval_ec = match scheme.escape_character.as_deref() {
+            Some(s) => Some(self.eval_escape_char_prop(s, "escapeCharacter", false)?),
+            None => None,
+        };
+        let eval_eec = match scheme.escape_escape_character.as_deref() {
+            Some(s) => Some(self.eval_escape_char_prop(s, "escapeEscapeCharacter", true)?)
+                .filter(|v| !v.is_empty()),
+            None => None,
+        };
+        // escapeBlockStart and escapeBlockEnd are DFDL string literals decoded once at resolution.
+        let eval_bs = scheme.escape_block_start.as_deref();
+        let eval_be = scheme.escape_block_end.as_deref();
 
-        scheme.escape_text(
+        let delims: Vec<(&str, bool)> = if use_active_delims {
+            self.active_delimiters
+                .iter()
+                .filter(|(s, _, _)| !s.is_empty())
+                .map(|(s, ic, _)| (s.as_str(), *ic))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        scheme.escape_text_with_encoding(
             text,
             eval_ec.as_deref(),
             eval_eec.as_deref(),
-            eval_bs.as_deref(),
-            eval_be.as_deref(),
+            eval_bs,
+            eval_be,
             &delims,
+            encoding,
         )
     }
 
@@ -392,15 +624,175 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         let desc = if let Some(d) = props.prefix_length_type.as_deref() {
             d
         } else {
-            owned_fallback = crate::schema::ir::PrefixLengthDescriptor::from_legacy_desc("xs:unsignedShort");
+            owned_fallback = crate::schema::ir::PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
             &owned_fallback
         };
+        let parent_enc = self.eff_encoding_ref(props).clone();
         self.write_prefix_length_desc(
             val_len,
             desc,
             props,
             props.prefix_includes_prefix_length,
+            props.length_units,
+            &parent_enc,
         )
+    }
+
+    /// Writes sub-byte encoded text, temporarily switching to MSBF for inherently-MSBF encodings.
+    pub(crate) fn write_sub_byte_text(
+        &mut self,
+        text: &str,
+        eff_enc: &crate::encoding::EncodingKind,
+        cb: usize,
+        encoding_error_policy_error: bool,
+    ) -> DFDLResult<()> {
+        let req_bo = eff_enc.required_bit_order();
+        let prev_bit_order = self.writer.bit_order();
+        let switched_bo = req_bo.is_some_and(|bo| bo != prev_bit_order);
+        if let Some(bo) = req_bo.filter(|&bo| bo != prev_bit_order) {
+            self.ensure_bit_order(bo)?;
+        }
+        let write_res = (|| -> DFDLResult<()> {
+            for ch in text.chars() {
+                let code = match crate::encoding::strict_sub_byte_code(ch, eff_enc) {
+                    Some(c) => c,
+                    None if encoding_error_policy_error => {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Unparse,
+                            &alloc::format!(
+                                "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                                ch,
+                                ch as u32,
+                                eff_enc
+                            ),
+                        ));
+                    }
+                    None => crate::encoding::sub_byte_replacement_code(eff_enc),
+                };
+                self.writer.write_bits(code, cb)?;
+            }
+            Ok(())
+        })();
+        if switched_bo && self.writer.position().0.is_multiple_of(8) {
+            self.writer.set_bit_order(prev_bit_order);
+        }
+        write_res
+    }
+
+    /// Encodes a prefix-length text segment (handling sub-byte encodings and `encodingErrorPolicy="error"`).
+    fn write_prefix_text_segment(
+        &mut self,
+        s: &str,
+        eff_enc: &crate::encoding::EncodingKind,
+        encoding_error_policy_error: bool,
+    ) -> DFDLResult<()> {
+        if let Some(cb) = eff_enc.char_bits() {
+            return self.write_sub_byte_text(s, eff_enc, cb, encoding_error_policy_error);
+        }
+        if encoding_error_policy_error {
+            if let Some(ch) = crate::encoding::find_unmappable_char(s, eff_enc) {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                        ch,
+                        ch as u32,
+                        eff_enc
+                    ),
+                ));
+            }
+        }
+        let encoded = crate::encoding::encode_text_string(s, eff_enc);
+        self.writer.write_bytes(&encoded)
+    }
+
+    /// Formats a prefix length integer into its unpadded text representation according to `desc`.
+    fn format_prefix_text(
+        raw_val: u64,
+        desc: &crate::schema::ir::PrefixLengthDescriptor,
+        props: &ResolvedProperties,
+    ) -> String {
+        match desc.text_standard_base {
+            Some(2) => alloc::format!("{:b}", raw_val),
+            Some(8) => alloc::format!("{:o}", raw_val),
+            Some(16) => alloc::format!("{:x}", raw_val),
+            _ => {
+                if let Some(ref pat) = desc.text_number_pattern {
+                    crate::kernel::shared::numbers::format_text_number(
+                        &crate::infoset::value::DfdlValue::UnsignedLong(raw_val),
+                        Some(pat.as_str()),
+                        ".",
+                        ",",
+                        None,
+                        crate::kernel::shared::rounding::NumberRounding::from_props(props),
+                    )
+                } else {
+                    alloc::format!("{}", raw_val)
+                }
+            }
+        }
+    }
+
+    /// Measures actual encoded `(bits, chars)` emitted by formatting a non-nested text prefix value.
+    fn measure_prefix_text_wire_len(
+        raw_val: u64,
+        desc: &crate::schema::ir::PrefixLengthDescriptor,
+        props: &ResolvedProperties,
+        eff_enc: &crate::encoding::EncodingKind,
+        prefix_bits: usize,
+    ) -> (usize, usize) {
+        let s = Self::format_prefix_text(raw_val, desc, props);
+        let is_pad_none = desc.text_pad_kind == Some(crate::schema::ir::TextPadKind::None);
+        let pad_c = desc.pad_char.unwrap_or(' ');
+        let is_sub_byte = eff_enc.char_bits().is_some();
+        if desc.length_units == crate::schema::ir::LengthUnits::Characters || is_sub_byte {
+            let cb = eff_enc
+                .char_bits()
+                .unwrap_or_else(|| crate::encoding::encoding_char_width_bits(eff_enc))
+                .max(1);
+            let target_chars = prefix_bits.checked_div(cb).unwrap_or_else(|| prefix_bits.div_ceil(8));
+            let s_chars = s.chars().count();
+            if is_pad_none {
+                let written_bits = if is_sub_byte {
+                    s_chars.saturating_mul(cb)
+                } else {
+                    crate::encoding::encode_text_string(&s, eff_enc)
+                        .len()
+                        .saturating_mul(8)
+                };
+                (prefix_bits.max(written_bits), target_chars.max(s_chars))
+            } else if is_sub_byte {
+                let total_chars = target_chars.max(s_chars);
+                (prefix_bits.max(total_chars.saturating_mul(cb)), total_chars)
+            } else {
+                let pad_len = target_chars.saturating_sub(s_chars);
+                let mut pb = [0u8; 4];
+                let pad_b = crate::encoding::encode_text_string(pad_c.encode_utf8(&mut pb), eff_enc).len();
+                let total_b = crate::encoding::encode_text_string(&s, eff_enc)
+                    .len()
+                    .saturating_add(pad_len.saturating_mul(pad_b));
+                (total_b.saturating_mul(8), target_chars.max(s_chars))
+            }
+        } else {
+            let target_bytes = prefix_bits / 8;
+            let s_bytes = crate::encoding::encode_text_string(&s, eff_enc).len();
+            let actual_chars = if is_pad_none {
+                s.chars().count().saturating_add(target_bytes.saturating_sub(s_bytes))
+            } else {
+                let mut pb = [0u8; 4];
+                let pad_b = crate::encoding::encode_text_string(pad_c.encode_utf8(&mut pb), eff_enc)
+                    .len()
+                    .max(1);
+                let rem = target_bytes.saturating_sub(s_bytes);
+                let pad_slots = rem.checked_div(pad_b).unwrap_or(0);
+                let fill_bytes = rem.checked_rem(pad_b).unwrap_or(0);
+                s.chars()
+                    .count()
+                    .saturating_add(pad_slots)
+                    .saturating_add(fill_bytes)
+            };
+            (prefix_bits, actual_chars)
+        }
     }
 
     fn write_prefix_length_desc(
@@ -409,25 +801,270 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         desc: &crate::schema::ir::PrefixLengthDescriptor,
         props: &ResolvedProperties,
         include_prefix_len: bool,
+        parent_units: crate::schema::ir::LengthUnits,
+        parent_enc: &crate::encoding::EncodingKind,
     ) -> DFDLResult<()> {
         let is_text = desc.is_text();
-        let prefix_bits = desc.prefix_bits();
-        let prefix_units = match props.length_units {
-            crate::schema::ir::LengthUnits::Bits => prefix_bits,
-            crate::schema::ir::LengthUnits::Bytes
-            | crate::schema::ir::LengthUnits::Characters => prefix_bits.div_ceil(8),
+        let eff_enc = desc
+            .encoding
+            .as_ref()
+            .unwrap_or_else(|| self.eff_encoding_ref(props))
+            .clone();
+        let eff_bo = desc.byte_order.unwrap_or_else(|| self.eff_byte_order(props));
+        let prefix_bits = desc.prefix_bits_for_encoding(&eff_enc);
+        let raw_val = self.resolve_prefix_raw_value_and_bounds(
+            val_len,
+            desc,
+            props,
+            include_prefix_len,
+            parent_units,
+            parent_enc,
+            &eff_enc,
+            prefix_bits,
+        )?;
+        let nested_text = self.emit_nested_prefix_length(raw_val, desc, props, &eff_enc, prefix_bits)?;
+
+        if is_text && props.alignment_kind == crate::schema::ir::AlignmentKind::Automatic {
+            let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(&eff_enc);
+            if mta_bits > 1 {
+                let rem = self.writer.position().0.checked_rem(mta_bits).unwrap_or(0);
+                if rem > 0 {
+                    let fill = self.eff_fill_byte_value(props)?;
+                    write_fill_padding(self.writer, fill, mta_bits.saturating_sub(rem))?;
+                }
+            }
+        }
+        let prev_bit_order = self.writer.bit_order();
+        let switched_bit_order = if let Some(pfx_bo) = desc.bit_order {
+            if pfx_bo != prev_bit_order {
+                self.ensure_bit_order(pfx_bo)?;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
         };
-        let raw_val = if include_prefix_len && desc.nested.is_none() {
-            (val_len as u64).saturating_add(prefix_units as u64)
+        if is_text && props.alignment_kind == crate::schema::ir::AlignmentKind::Manual {
+            let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(&eff_enc);
+            if mta_bits > 1 {
+                let pos = self.writer.position().0;
+                if !pos.is_multiple_of(mta_bits) {
+                    if switched_bit_order && self.writer.is_byte_aligned() {
+                        self.writer.set_bit_order(prev_bit_order);
+                    }
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::Unparse,
+                        &alloc::format!(
+                            "Unparse Error: charset not byte aligned: current bit position is {}",
+                            pos.saturating_add(1)
+                        ),
+                    )
+                    .with_code(crate::error::DFDLErrorCode::NotByteAligned));
+                }
+            }
+        }
+        let write_res: DFDLResult<()> = (|| {
+            if let Some(ref prefix_text) = nested_text {
+                self.write_prefix_text_segment(
+                    prefix_text,
+                    &eff_enc,
+                    props.encoding_error_policy_error,
+                )?;
+                if desc.length_units == crate::schema::ir::LengthUnits::Bytes {
+                    if let Some(cb) = eff_enc.char_bits() {
+                        let written_bits = prefix_text.chars().count().saturating_mul(cb.max(1));
+                        let rem = written_bits
+                            .div_ceil(8)
+                            .saturating_mul(8)
+                            .saturating_sub(written_bits);
+                        if rem > 0 {
+                            let fill = desc
+                                .fill_byte
+                                .map_or_else(|| self.eff_fill_byte_value(props), |b| Ok(u64::from(b)))?;
+                            write_fill_padding(self.writer, fill, rem)?;
+                        }
+                    }
+                }
+            } else if is_text {
+                self.emit_prefix_text_payload(raw_val, desc, props, &eff_enc, prefix_bits)?;
+            } else {
+                self.emit_prefix_binary_payload(raw_val, desc, props, eff_bo, prefix_bits)?;
+            }
+            Ok(())
+        })();
+        if switched_bit_order {
+            if write_res.is_ok() {
+                self.ensure_bit_order(prev_bit_order)?;
+            } else if self.writer.position().0.is_multiple_of(8) {
+                self.writer.set_bit_order(prev_bit_order);
+            }
+        } else if is_text
+            && eff_enc.required_bit_order().is_some()
+            && self.writer.bit_order() != prev_bit_order
+            && self.writer.position().0.is_multiple_of(8)
+        {
+            self.writer.set_bit_order(prev_bit_order);
+        }
+        write_res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_prefix_raw_value_and_bounds(
+        &self,
+        val_len: usize,
+        desc: &crate::schema::ir::PrefixLengthDescriptor,
+        props: &ResolvedProperties,
+        include_prefix_len: bool,
+        parent_units: crate::schema::ir::LengthUnits,
+        parent_enc: &crate::encoding::EncodingKind,
+        eff_enc: &crate::encoding::EncodingKind,
+        prefix_bits: usize,
+    ) -> DFDLResult<u64> {
+        let is_text = desc.is_text();
+        let parent_cb = crate::encoding::encoding_char_width_bits(parent_enc);
+        let parent_is_var_chars = *parent_enc == crate::encoding::EncodingKind::Utf8
+            || (matches!(
+                parent_enc,
+                crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
+            ) && props.utf16_width() == crate::schema::ir::Utf16Width::Variable);
+        let units_from_bits = |bits: usize| -> DFDLResult<usize> {
+            match parent_units {
+                crate::schema::ir::LengthUnits::Bits => Ok(bits),
+                crate::schema::ir::LengthUnits::Bytes => {
+                    if !bits.is_multiple_of(8) {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of 8 bits for dfdl:lengthUnits=\"bytes\" (prefixLengthType '{}')",
+                                bits, desc.name
+                            ),
+                        ));
+                    }
+                    Ok(bits / 8)
+                }
+                crate::schema::ir::LengthUnits::Characters => {
+                    if parent_cb == 0 || !bits.is_multiple_of(parent_cb) {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: dfdl:prefixIncludesPrefixLength=\"yes\" requires prefix length ({} bits) to be a multiple of character width ({} bits) for dfdl:lengthUnits=\"characters\" (prefixLengthType '{}')",
+                                bits, parent_cb, desc.name
+                            ),
+                        ));
+                    }
+                    Ok(bits.checked_div(parent_cb).unwrap_or(0))
+                }
+            }
+        };
+        let units_from_wire = |bits: usize, chars: Option<usize>| -> DFDLResult<usize> {
+            if parent_units == crate::schema::ir::LengthUnits::Characters
+                && parent_is_var_chars
+                && *eff_enc == *parent_enc
+            {
+                if let Some(ch) = chars {
+                    return Ok(ch);
+                }
+            }
+            units_from_bits(bits)
+        };
+        let raw_val = if include_prefix_len {
+            if let Some(ref nested_desc) = desc.nested {
+                let nested_enc = nested_desc.encoding.as_ref().unwrap_or(eff_enc);
+                let nested_bits = nested_desc.prefix_bits_for_encoding(nested_enc);
+                let cb = eff_enc
+                    .char_bits()
+                    .unwrap_or_else(|| crate::encoding::encoding_char_width_bits(eff_enc))
+                    .max(1);
+                let mut total_val = val_len;
+                for _ in 0..4 {
+                    let (outer_bits, total_chars) = if is_text {
+                        let outer_txt = Self::format_prefix_text(total_val as u64, desc, props);
+                        let (ob, oc) = if eff_enc.char_bits().is_some() {
+                            let c = outer_txt.chars().count();
+                            let raw_bits = c.saturating_mul(cb);
+                            let ob = if desc.length_units == crate::schema::ir::LengthUnits::Bytes {
+                                raw_bits.div_ceil(8).saturating_mul(8)
+                            } else {
+                                raw_bits
+                            };
+                            (ob, c)
+                        } else {
+                            (
+                                crate::encoding::encode_text_string(&outer_txt, eff_enc)
+                                    .len()
+                                    .saturating_mul(8),
+                                outer_txt.chars().count(),
+                            )
+                        };
+                        let n_chars = if nested_desc.is_text()
+                            && *nested_enc == *parent_enc
+                            && *eff_enc == *parent_enc
+                        {
+                            Some(
+                                nested_bits
+                                    .checked_div(parent_cb.max(1))
+                                    .unwrap_or(0)
+                                    .saturating_add(oc),
+                            )
+                        } else {
+                            None
+                        };
+                        (ob, n_chars)
+                    } else {
+                        (prefix_bits, None)
+                    };
+                    let total_outer_bits = nested_bits.saturating_add(outer_bits);
+                    let self_units = units_from_wire(total_outer_bits, total_chars)?;
+                    let next_total = val_len.saturating_add(self_units);
+                    if next_total == total_val {
+                        break;
+                    }
+                    total_val = next_total;
+                }
+                total_val as u64
+            } else if is_text {
+                let mut total_val = val_len;
+                let mut converged = false;
+                for _ in 0..6 {
+                    let (actual_bits, actual_chars) = Self::measure_prefix_text_wire_len(
+                        total_val as u64,
+                        desc,
+                        props,
+                        eff_enc,
+                        prefix_bits,
+                    );
+                    let self_units = units_from_wire(actual_bits, Some(actual_chars))?;
+                    let next_total = val_len.saturating_add(self_units);
+                    if next_total == total_val {
+                        converged = true;
+                        break;
+                    }
+                    total_val = next_total;
+                }
+                if !converged {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::Unparse,
+                        &alloc::format!(
+                            "Unparse Error: Non-convergent prefixIncludesPrefixLength='yes' length for prefixLengthType '{}'",
+                            desc.name
+                        ),
+                    ));
+                }
+                total_val as u64
+            } else {
+                let prefix_units = units_from_bits(prefix_bits)?;
+                (val_len as u64).saturating_add(prefix_units as u64)
+            }
         } else {
             val_len as u64
         };
         if let Some(max) = desc.max_inclusive {
-            if (raw_val as i64) > max {
+            if i128::from(raw_val) > i128::from(max) {
                 let name = self
                     .path_stack
                     .last()
-                    .map(|&(seg, _)| seg)
+                    .map(|&(seg, _, _)| seg)
                     .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
                     .unwrap_or("element");
                 let msg = alloc::format!("Unparse Error: failed check {name} ({raw_val}) facet maxInclusive ({max})");
@@ -435,21 +1072,32 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
             }
         }
         if let Some(min) = desc.min_inclusive {
-            if (raw_val as i64) < min {
+            if i128::from(raw_val) < i128::from(min) {
                 let name = self
                     .path_stack
                     .last()
-                    .map(|&(seg, _)| seg)
+                    .map(|&(seg, _, _)| seg)
                     .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
                     .unwrap_or("element");
                 let msg = alloc::format!("Unparse Error: failed check {name} ({raw_val}) facet minInclusive ({min})");
                 return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
             }
         }
+        Ok(raw_val)
+    }
 
+    fn emit_nested_prefix_length(
+        &mut self,
+        raw_val: u64,
+        desc: &crate::schema::ir::PrefixLengthDescriptor,
+        props: &ResolvedProperties,
+        eff_enc: &crate::encoding::EncodingKind,
+        prefix_bits: usize,
+    ) -> DFDLResult<Option<String>> {
+        let is_text = desc.is_text();
+        let mut nested_text: Option<String> = None;
         if let Some(ref nested_desc) = desc.nested {
-            if !is_text
-                || !nested_desc.is_text()
+            if (!is_text && !nested_desc.is_text())
                 || desc.length_units == crate::schema::ir::LengthUnits::Bits
                 || nested_desc.length_units == crate::schema::ir::LengthUnits::Bits
                 || props.length_units == crate::schema::ir::LengthUnits::Bits
@@ -460,64 +1108,415 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                 );
                 return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
             }
-            let prefix_text = alloc::format!("{}", raw_val);
-            let eff_enc = self.eff_encoding_ref(props);
-            let encoded = crate::encoding::encode_text_string(&prefix_text, eff_enc);
-            let inner_len = match desc.length_units {
-                crate::schema::ir::LengthUnits::Characters => prefix_text.chars().count(),
-                crate::schema::ir::LengthUnits::Bytes => encoded.len(),
-                crate::schema::ir::LengthUnits::Bits => encoded.len().saturating_mul(8),
-            };
-            self.write_prefix_length_desc(inner_len, nested_desc, props, false)?;
-            self.writer.write_bytes(&encoded)?;
+            if is_text {
+                let prefix_text = Self::format_prefix_text(raw_val, desc, props);
+                if props.encoding_error_policy_error {
+                    if eff_enc.char_bits().is_some() {
+                        if let Some(ch) = prefix_text
+                            .chars()
+                            .find(|&c| crate::encoding::strict_sub_byte_code(c, eff_enc).is_none())
+                        {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::Unparse,
+                                &alloc::format!(
+                                    "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                                    ch,
+                                    ch as u32,
+                                    eff_enc
+                                ),
+                            ));
+                        }
+                    } else if let Some(ch) =
+                        crate::encoding::find_unmappable_char(&prefix_text, eff_enc)
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Unparse,
+                            &alloc::format!(
+                                "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                                ch,
+                                ch as u32,
+                                eff_enc
+                            ),
+                        ));
+                    }
+                }
+                let inner_len = if let Some(cb) = eff_enc.char_bits() {
+                    let cb = cb.max(1);
+                    match desc.length_units {
+                        crate::schema::ir::LengthUnits::Characters => prefix_text.chars().count(),
+                        crate::schema::ir::LengthUnits::Bytes => {
+                            prefix_text.chars().count().saturating_mul(cb).div_ceil(8)
+                        }
+                        crate::schema::ir::LengthUnits::Bits => {
+                            prefix_text.chars().count().saturating_mul(cb)
+                        }
+                    }
+                } else {
+                    let encoded = crate::encoding::encode_text_string(&prefix_text, eff_enc);
+                    match desc.length_units {
+                        crate::schema::ir::LengthUnits::Characters => prefix_text.chars().count(),
+                        crate::schema::ir::LengthUnits::Bytes => encoded.len(),
+                        crate::schema::ir::LengthUnits::Bits => encoded.len().saturating_mul(8),
+                    }
+                };
+                self.write_prefix_length_desc(
+                    inner_len,
+                    nested_desc,
+                    props,
+                    desc.prefix_includes_prefix_length,
+                    desc.length_units,
+                    eff_enc,
+                )?;
+                nested_text = Some(prefix_text);
+            } else {
+                let inner_len = match desc.length_units {
+                    crate::schema::ir::LengthUnits::Bits => prefix_bits,
+                    crate::schema::ir::LengthUnits::Bytes => {
+                        if !prefix_bits.is_multiple_of(8) {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: Binary prefix length ({} bits) is not byte-aligned for dfdl:lengthUnits='bytes' (prefixLengthType '{}')",
+                                    prefix_bits, desc.name
+                                ),
+                            ));
+                        }
+                        prefix_bits / 8
+                    }
+                    crate::schema::ir::LengthUnits::Characters => {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: Binary prefixLengthType '{}' cannot use dfdl:lengthUnits='characters'",
+                                desc.name
+                            ),
+                        ));
+                    }
+                };
+                self.write_prefix_length_desc(
+                    inner_len,
+                    nested_desc,
+                    props,
+                    desc.prefix_includes_prefix_length,
+                    desc.length_units,
+                    eff_enc,
+                )?;
+            }
+        }
+        Ok(nested_text)
+    }
+
+    fn emit_prefix_text_payload(
+        &mut self,
+        raw_val: u64,
+        desc: &crate::schema::ir::PrefixLengthDescriptor,
+        props: &ResolvedProperties,
+        eff_enc: &crate::encoding::EncodingKind,
+        prefix_bits: usize,
+    ) -> DFDLResult<()> {
+        let s = Self::format_prefix_text(raw_val, desc, props);
+        let is_pad_none = desc.text_pad_kind == Some(crate::schema::ir::TextPadKind::None);
+        let pad_c = desc.pad_char.unwrap_or(' ');
+        let just = desc
+            .text_number_justification
+            .unwrap_or(crate::schema::ir::TextJustification::Right);
+        let is_sub_byte = eff_enc.char_bits().is_some();
+        if desc.length_units == crate::schema::ir::LengthUnits::Characters || is_sub_byte {
+            let cb = eff_enc
+                .char_bits()
+                .unwrap_or_else(|| crate::encoding::encoding_char_width_bits(eff_enc))
+                .max(1);
+            let target_chars =
+                prefix_bits.checked_div(cb).unwrap_or_else(|| prefix_bits.div_ceil(8));
+            let s_chars = s.chars().count();
+            if s_chars > target_chars {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: Prefixed length value {} ({} chars) exceeds prefixLengthType '{}' width ({} chars)",
+                        raw_val, s_chars, desc.name, target_chars
+                    ),
+                ));
+            }
+            if is_pad_none {
+                self.write_prefix_text_segment(&s, eff_enc, props.encoding_error_policy_error)?;
+                let written_bits = if is_sub_byte {
+                    s_chars.saturating_mul(cb)
+                } else {
+                    crate::encoding::encode_text_string(&s, eff_enc)
+                        .len()
+                        .saturating_mul(8)
+                };
+                if prefix_bits > written_bits {
+                    let fill = desc
+                        .fill_byte
+                        .map_or_else(|| self.eff_fill_byte_value(props), |b| Ok(u64::from(b)))?;
+                    write_fill_padding(
+                        self.writer,
+                        fill,
+                        prefix_bits.saturating_sub(written_bits),
+                    )?;
+                }
+            } else {
+                let out = if s_chars < target_chars {
+                    let pad_len = target_chars.saturating_sub(s_chars);
+                    let (left_pad, right_pad) = match just {
+                        crate::schema::ir::TextJustification::Left => (0, pad_len),
+                        crate::schema::ir::TextJustification::Center => {
+                            let l = pad_len.div_ceil(2);
+                            (l, pad_len.saturating_sub(l))
+                        }
+                        crate::schema::ir::TextJustification::Right
+                        | crate::schema::ir::TextJustification::None => (pad_len, 0),
+                    };
+                    let mut padded = String::with_capacity(s.len().saturating_add(pad_len));
+                    for _ in 0..left_pad {
+                        padded.push(pad_c);
+                    }
+                    padded.push_str(&s);
+                    for _ in 0..right_pad {
+                        padded.push(pad_c);
+                    }
+                    padded
+                } else {
+                    s
+                };
+                let out_chars = out.chars().count();
+                self.write_prefix_text_segment(&out, eff_enc, props.encoding_error_policy_error)?;
+                if is_sub_byte {
+                    let written_bits = out_chars.saturating_mul(cb);
+                    if prefix_bits > written_bits {
+                        let fill = desc
+                            .fill_byte
+                            .map_or_else(|| self.eff_fill_byte_value(props), |b| Ok(u64::from(b)))?;
+                        write_fill_padding(
+                            self.writer,
+                            fill,
+                            prefix_bits.saturating_sub(written_bits),
+                        )?;
+                    }
+                }
+            }
             return Ok(());
         }
 
-        if is_text {
-            let s = alloc::format!("{}", raw_val);
-            let target_bytes = prefix_bits.div_ceil(8);
-            let pad_c = desc.pad_char.unwrap_or(' ');
-            let out = if s.len() < target_bytes {
-                let pad_len = target_bytes.saturating_sub(s.len());
-                let mut padded = String::with_capacity(target_bytes);
-                for _ in 0..pad_len {
-                    padded.push(pad_c);
+        let target_bytes = prefix_bits / 8;
+        if props.encoding_error_policy_error {
+            if let Some(ch) = crate::encoding::find_unmappable_char(&s, eff_enc) {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                        ch,
+                        ch as u32,
+                        eff_enc
+                    ),
+                ));
+            }
+        }
+        let mut encoded_s = crate::encoding::encode_text_string(&s, eff_enc);
+        if encoded_s.len() > target_bytes {
+            return Err(DFDLError::new(
+                DFDLErrorKind::Unparse,
+                &alloc::format!(
+                    "Unparse Error: Prefixed length value {} ({} bytes) exceeds prefixLengthType '{}' width ({} bytes)",
+                    raw_val,
+                    encoded_s.len(),
+                    desc.name,
+                    target_bytes
+                ),
+            ));
+        }
+        if !is_pad_none && encoded_s.len() < target_bytes {
+            let mut pad_str = String::new();
+            pad_str.push(pad_c);
+            if props.encoding_error_policy_error {
+                if let Some(ch) = crate::encoding::find_unmappable_char(&pad_str, eff_enc) {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::Unparse,
+                        &alloc::format!(
+                            "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                            ch,
+                            ch as u32,
+                            eff_enc
+                        ),
+                    ));
                 }
-                padded.push_str(&s);
-                padded
-            } else {
-                s
-            };
-            let eff_enc = self.eff_encoding_ref(props);
-            let encoded = crate::encoding::encode_text_string(&out, eff_enc);
-            self.writer.write_bytes(&encoded)?;
-        } else {
-            let prefix_val_u64 = self.order_prefix_bits(raw_val, prefix_bits, props);
-            self.writer.write_bits(prefix_val_u64, prefix_bits)?;
+            }
+            let pad_bytes = crate::encoding::encode_text_string(&pad_str, eff_enc);
+            if !pad_bytes.is_empty() {
+                let rem = target_bytes.saturating_sub(encoded_s.len());
+                let pad_slots = rem.checked_div(pad_bytes.len()).unwrap_or(0);
+                let (left_slots, right_slots) = match just {
+                    crate::schema::ir::TextJustification::Left => (0, pad_slots),
+                    crate::schema::ir::TextJustification::Center => {
+                        let l = pad_slots.div_ceil(2);
+                        (l, pad_slots.saturating_sub(l))
+                    }
+                    crate::schema::ir::TextJustification::Right
+                    | crate::schema::ir::TextJustification::None => (pad_slots, 0),
+                };
+                let mut full = Vec::with_capacity(target_bytes);
+                for _ in 0..left_slots {
+                    full.extend_from_slice(&pad_bytes);
+                }
+                full.extend_from_slice(&encoded_s);
+                for _ in 0..right_slots {
+                    full.extend_from_slice(&pad_bytes);
+                }
+                encoded_s = full;
+            }
+        }
+        self.writer.write_bytes(&encoded_s)?;
+        let written_bits = encoded_s.len().saturating_mul(8);
+        if prefix_bits > written_bits {
+            let fill = desc
+                .fill_byte
+                .map_or_else(|| self.eff_fill_byte_value(props), |b| Ok(u64::from(b)))?;
+            write_fill_padding(
+                self.writer,
+                fill,
+                prefix_bits.saturating_sub(written_bits),
+            )?;
         }
         Ok(())
     }
 
-    fn order_prefix_bits(
+    fn emit_prefix_binary_payload(
+        &mut self,
+        raw_val: u64,
+        desc: &crate::schema::ir::PrefixLengthDescriptor,
+        props: &ResolvedProperties,
+        eff_bo: crate::io::traits::ByteOrder,
+        prefix_bits: usize,
+    ) -> DFDLResult<()> {
+        match desc.binary_number_rep {
+            crate::schema::ir::BinaryNumberRep::Packed => {
+                let digits = alloc::format!("{}", raw_val);
+                let bytes = crate::util::encode_packed_decimal_with_signs(
+                    &digits,
+                    false,
+                    desc.binary_packed_sign_codes
+                        .as_deref()
+                        .or_else(|| props.binary_packed_sign_codes()),
+                    desc.is_signed,
+                )?;
+                self.write_nibble_packed_bytes(
+                    &bytes,
+                    Some(prefix_bits),
+                    8,
+                    0x00,
+                    0x00,
+                    "packed decimal",
+                    DFDLErrorKind::SchemaDefinition,
+                )
+            }
+            crate::schema::ir::BinaryNumberRep::Bcd => {
+                let bytes = crate::util::encode_bcd(raw_val, None)?;
+                self.write_nibble_packed_bytes(
+                    &bytes,
+                    Some(prefix_bits),
+                    4,
+                    0x00,
+                    0x00,
+                    "BCD",
+                    DFDLErrorKind::SchemaDefinition,
+                )
+            }
+            crate::schema::ir::BinaryNumberRep::Ibm4690Packed => {
+                let digits = alloc::format!("{}", raw_val);
+                let bytes = crate::util::encode_ibm4690_packed_digits(&digits, false);
+                self.write_nibble_packed_bytes(
+                    &bytes,
+                    Some(prefix_bits),
+                    4,
+                    0xFF,
+                    0x0F,
+                    "IBM 4690 packed decimal",
+                    DFDLErrorKind::SchemaDefinition,
+                )
+            }
+            crate::schema::ir::BinaryNumberRep::Binary => {
+                let max_val = if desc.is_signed {
+                    if prefix_bits == 0 {
+                        0
+                    } else if prefix_bits == 64 {
+                        i64::MAX as u64
+                    } else if prefix_bits > 64 {
+                        u64::MAX
+                    } else {
+                        (1_u64 << prefix_bits.saturating_sub(1)).saturating_sub(1)
+                    }
+                } else if prefix_bits == 0 {
+                    0
+                } else if prefix_bits >= 64 {
+                    u64::MAX
+                } else {
+                    (1_u64 << prefix_bits).saturating_sub(1)
+                };
+                if raw_val > max_val {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::Unparse,
+                        &alloc::format!(
+                            "Unparse Error: Prefix length value {} exceeds maximum for '{}' ({} bits)",
+                            raw_val, desc.name, prefix_bits
+                        ),
+                    ));
+                }
+                if prefix_bits <= 64 {
+                    let prefix_val_u64 =
+                        self.order_prefix_bits_with_bo(raw_val, prefix_bits, eff_bo);
+                    self.writer.write_bits(prefix_val_u64, prefix_bits)
+                } else {
+                    let total_bytes = prefix_bits.div_ceil(8);
+                    if total_bytes > 1024 {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: Binary prefix length bit width exceeds 8192-bit limit",
+                        ));
+                    }
+                    let rem8 = prefix_bits % 8;
+                    let full_bytes = prefix_bits / 8;
+                    let zero_full_bytes = full_bytes.saturating_sub(8);
+                    if eff_bo == crate::io::traits::ByteOrder::LittleEndian {
+                        for b in raw_val.to_le_bytes() {
+                            self.writer.write_bits(u64::from(b), 8)?;
+                        }
+                        for _ in 0..zero_full_bytes {
+                            self.writer.write_bits(0, 8)?;
+                        }
+                        if rem8 > 0 {
+                            self.writer.write_bits(0, rem8)?;
+                        }
+                    } else {
+                        if rem8 > 0 {
+                            self.writer.write_bits(0, rem8)?;
+                        }
+                        for _ in 0..zero_full_bytes {
+                            self.writer.write_bits(0, 8)?;
+                        }
+                        for b in raw_val.to_be_bytes() {
+                            self.writer.write_bits(u64::from(b), 8)?;
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    fn order_prefix_bits_with_bo(
         &mut self,
         raw_val: u64,
         prefix_bits: usize,
-        props: &ResolvedProperties,
+        byte_order: ByteOrder,
     ) -> u64 {
-        match self.eff_byte_order(props) {
-            ByteOrder::BigEndian => raw_val,
-            ByteOrder::LittleEndian => match prefix_bits {
-                16 => (raw_val as u16).swap_bytes() as u64,
-                24 => {
-                    let b0 = raw_val & 0xFF;
-                    let b1 = (raw_val >> 8) & 0xFF;
-                    let b2 = (raw_val >> 16) & 0xFF;
-                    (b0 << 16) | (b1 << 8) | b2
-                }
-                32 => (raw_val as u32).swap_bytes() as u64,
-                64 => raw_val.swap_bytes(),
-                _ => raw_val,
-            },
+        if byte_order == ByteOrder::LittleEndian
+            && self.writer.bit_order() != crate::io::traits::BitOrder::LeastSignificantBitFirst
+        {
+            crate::util::order_integer_bytes_unparse(raw_val, prefix_bits, ByteOrder::LittleEndian)
+        } else {
+            raw_val
         }
     }
 }

@@ -87,14 +87,20 @@ impl Encoding for Dfi1661Dui001Encoding {
         1
     }
 
+    /// Strictly decodes integer code into character according to DFI-1661-DUI-001 (`None` if unmapped).
+    #[inline]
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        match code {
+            0 => Some('\u{00A0}'),
+            1..=26 => Some((b'A'.saturating_add((code as u8).saturating_sub(1))) as char),
+            _ => None,
+        }
+    }
+
     /// Decodes integer code into character according to DFI-1661-DUI-001.
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
-        match code {
-            0 => '\u{00A0}',
-            1..=26 => (b'A'.saturating_add((code as u8).saturating_sub(1))) as char,
-            _ => '\u{FFFD}',
-        }
+        self.decode_sub_byte_char_strict(code).unwrap_or('\u{FFFD}')
     }
 
     /// Strictly maps non-breaking space or uppercase letter to DFI-1661-DUI-001 code.

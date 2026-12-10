@@ -98,7 +98,9 @@ impl JitOptimizer {
                     dfdl_core::infoset::value::DfdlSimpleType::String
                         | dfdl_core::infoset::value::DfdlSimpleType::HexBinary
                 );
-                if matches!(byte_len, 1 | 2 | 4 | 8) && !is_raw_bytes {
+                let is_bool =
+                    field.simple_type == dfdl_core::infoset::value::DfdlSimpleType::Boolean;
+                if is_bool || (matches!(byte_len, 1 | 2 | 4 | 8) && !is_raw_bytes) {
                     ops.push(OptimizedOp::Scalar(field.clone()));
                 } else {
                     ops.push(OptimizedOp::ChunkedBytes {
@@ -108,7 +110,9 @@ impl JitOptimizer {
                     });
                 }
                 idx = idx.saturating_add(1);
-            } else if opt_level == JitOptimizationLevel::Aggressive {
+            } else if opt_level == JitOptimizationLevel::Aggressive
+                && field.simple_type != dfdl_core::infoset::value::DfdlSimpleType::Boolean
+            {
                 // Try to fuse consecutive sub-byte bitfields into a single enclosing word
                 let start_byte = field.wire_bit_offset / 8;
                 let byte_order = field.byte_order;
@@ -124,7 +128,11 @@ impl JitOptimizer {
                     let next_is_aligned = next_field.wire_bit_offset.is_multiple_of(8)
                         && next_field.wire_bit_length.is_multiple_of(8);
 
-                    if next_is_aligned || next_field.byte_order != byte_order {
+                    if next_is_aligned
+                        || next_field.byte_order != byte_order
+                        || next_field.simple_type
+                            == dfdl_core::infoset::value::DfdlSimpleType::Boolean
+                    {
                         break;
                     }
 

@@ -5,7 +5,7 @@ use alloc::string::String;
 use crate::error::DFDLResult;
 use crate::schema::ir::TextJustification;
 
-use super::super::entities::decode_dfdl_character_entities;
+use super::super::entities::decode_pad_character;
 use super::super::store::PropertyStore;
 use super::text::parse_justification;
 
@@ -24,16 +24,24 @@ pub(super) fn resolve_string(
     let tsj_str = store.resolve_property(parent, "textStringJustification", "left");
     let text_string_justification = parse_justification("textStringJustification", tsj_str)?;
 
-    let text_pad_char_raw = store
-        .get_property("textStringPadCharacter")
-        .or_else(|| store.get_property("textPadChar"))
-        .or_else(|| parent.and_then(|p| p.get_property("textStringPadCharacter")))
-        .or_else(|| parent.and_then(|p| p.get_property("textPadChar")))
-        .unwrap_or(" ");
-    let text_pad_char = decode_dfdl_character_entities(text_pad_char_raw);
+    let text_pad_char_raw = store.resolve_property(parent, "textStringPadCharacter", " ");
+    let text_pad_char = decode_pad_character(text_pad_char_raw);
 
     let truncate_str = store.resolve_property(parent, "truncateSpecifiedLengthString", "no");
-    let truncate_specified_length_string = matches!(truncate_str, "yes");
+    let truncate_specified_length_string = match truncate_str {
+        "yes" => true,
+        "no" => false,
+        other => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property 'truncateSpecifiedLengthString'. Must be 'yes' or 'no'.",
+                other
+            );
+            return Err(crate::error::DFDLError::new(
+                crate::error::DFDLErrorKind::SchemaDefinition,
+                &msg,
+            ));
+        }
+    };
 
     Ok(StringProps {
         text_string_justification,

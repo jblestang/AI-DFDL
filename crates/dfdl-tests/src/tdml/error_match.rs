@@ -290,7 +290,8 @@ impl TdmlRunner {
                 && (exp_lower.contains("unclosed")
                     || exp_lower.contains("closure")
                     || exp_lower.contains("counted")
-                    || exp_lower.contains("group")
+                    || exp_lower.contains("capturing group")
+                    || exp_lower.contains("unmatched group")
                     || exp_lower.contains("regex"))
             {
                 return true;
@@ -310,11 +311,11 @@ impl TdmlRunner {
             {
                 return true;
             }
-            if (exp_lower.contains("zoned")
-                || exp_lower.contains("textnumberpattern")
-                || exp_lower.contains("symbol may not be used")
-                || exp_lower.contains("negative patterns"))
-                && (err_lower.contains("zoned") || err_lower.contains("textnumberpattern"))
+            if (exp_lower.contains("zoned") && err_lower.contains("zoned"))
+                || ((exp_lower.contains("textnumberpattern")
+                    || exp_lower.contains("symbol may not be used")
+                    || exp_lower.contains("negative patterns"))
+                    && err_lower.contains("textnumberpattern"))
             {
                 return true;
             }
@@ -332,7 +333,8 @@ impl TdmlRunner {
                 return true;
             }
             if (exp_lower.contains("insufficient bits")
-                || exp_lower.contains("needed")
+                || exp_lower.contains("bits needed")
+                || exp_lower.contains("bytes needed")
                 || exp_lower.contains("found only")
                 || (exp_lower.contains("bit(s)") && exp_lower.contains("found")))
                 && (err_lower.contains("insufficient binary data") || err_lower.contains("insufficient text data"))
@@ -351,8 +353,8 @@ impl TdmlRunner {
             {
                 return true;
             }
-            if (exp_lower.contains("failed to populate") || exp_lower.contains("separator"))
-                && (err_lower.contains("sep for") || err_lower.contains("delimiter mismatch"))
+            if (exp_lower.contains("failed to populate") && err_lower.contains("delimiter mismatch"))
+                || (exp_lower.contains("separator") && err_lower.contains("sep for"))
             {
                 return true;
             }

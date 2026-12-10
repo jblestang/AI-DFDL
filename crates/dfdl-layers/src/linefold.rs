@@ -6,16 +6,29 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
-use dfdl_core::error::DFDLResult;
+use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
-/// Unfolds input bytes according to RFC 2822 / RFC 5322 section 2.2.3.
+/// Unfolds input bytes according to RFC 2822 / RFC 5322 section 2.2.3 with checked allocation.
 ///
-/// Returns (unfolded_bytes, orig_offsets_mapping).
-#[must_use]
-pub fn unfold_imf(input: &[u8]) -> (Vec<u8>, Vec<usize>) {
-    let mut unfolded = Vec::with_capacity(input.len());
-    let mut orig_offsets = Vec::with_capacity(input.len().saturating_add(1));
+/// Returns `(unfolded_bytes, orig_offsets_mapping)`.
+pub fn try_unfold_imf(input: &[u8]) -> DFDLResult<(Vec<u8>, Vec<usize>)> {
+    let mut unfolded = Vec::new();
+    unfolded.try_reserve(input.len()).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed unfolding lineFolded_IMF layer",
+        )
+    })?;
+    let mut orig_offsets = Vec::new();
+    orig_offsets
+        .try_reserve(input.len().saturating_add(1))
+        .map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Memory allocation failed tracking lineFolded_IMF offsets",
+            )
+        })?;
     let mut i = 0;
     while i < input.len() {
         let b = match input.get(i).copied() {
@@ -45,17 +58,31 @@ pub fn unfold_imf(input: &[u8]) -> (Vec<u8>, Vec<usize>) {
         i = i.saturating_add(1);
     }
     orig_offsets.push(input.len());
-    (unfolded, orig_offsets)
+    Ok((unfolded, orig_offsets))
+}
+
+/// Unfolds input bytes according to RFC 2822 / RFC 5322 section 2.2.3.
+///
+/// Returns `(unfolded_bytes, orig_offsets_mapping)`.
+#[must_use]
+pub fn unfold_imf(input: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    try_unfold_imf(input).unwrap_or_default()
 }
 
 /// Maximum octets per line before RFC 2822 / 5322 IMF line folding inserts `\r\n `.
 pub const MAX_IMF_LINE_OCTETS: usize = 78;
 
-/// Folds lines longer than 78 octets according to RFC 2822 / RFC 5322 section 2.2.3.
-#[must_use]
-pub fn fold_imf_lines(input: &[u8]) -> Vec<u8> {
+/// Folds lines longer than 78 octets according to RFC 2822 / RFC 5322 section 2.2.3 with checked allocation.
+pub fn try_fold_imf_lines(input: &[u8]) -> DFDLResult<Vec<u8>> {
     let extra = (input.len() / MAX_IMF_LINE_OCTETS).saturating_mul(3);
-    let mut out = Vec::with_capacity(input.len().saturating_add(extra));
+    let mut out = Vec::new();
+    out.try_reserve(input.len().saturating_add(extra))
+        .map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit: Memory allocation failed folding lineFolded_IMF layer",
+            )
+        })?;
     let mut i = 0usize;
     while i < input.len() {
         // Find end of logical line (stopping before \r\n or \n or \r)
@@ -90,19 +117,36 @@ pub fn fold_imf_lines(input: &[u8]) -> Vec<u8> {
             }
 
             if let Some(sp) = split_at {
-                // Emit up to `sp`, then CRLF before the existing whitespace byte so unfolding strips CRLF only
+                // Emit up to `sp`, then CRLF before the existing whitespace byte so unfolding strips CRLF only.
                 if let Some(head) = input.get(seg_start..sp) {
                     out.extend_from_slice(head);
                 }
                 out.extend_from_slice(b"\r\n");
                 seg_start = sp;
             } else {
-                // No whitespace break opportunity within 78 octets: hard-fold with CRLF SP
-                if let Some(head) = input.get(seg_start..window_end) {
-                    out.extend_from_slice(head);
+                // Scan forward past MAX_IMF_LINE_OCTETS for the next whitespace break opportunity.
+                let mut forward_split: Option<usize> = None;
+                let mut scan_fwd = window_end;
+                while scan_fwd < line_end {
+                    if matches!(input.get(scan_fwd).copied(), Some(b' ' | b'\t')) {
+                        forward_split = Some(scan_fwd);
+                        break;
+                    }
+                    scan_fwd = scan_fwd.saturating_add(1);
                 }
-                out.extend_from_slice(b"\r\n ");
-                seg_start = window_end;
+                if let Some(sp) = forward_split {
+                    if let Some(head) = input.get(seg_start..sp) {
+                        out.extend_from_slice(head);
+                    }
+                    out.extend_from_slice(b"\r\n");
+                    seg_start = sp;
+                } else {
+                    // No whitespace break opportunity in remaining line: emit unmodified so unfold preserves bytes.
+                    if let Some(tail) = input.get(seg_start..line_end) {
+                        out.extend_from_slice(tail);
+                    }
+                    break;
+                }
             }
         }
 
@@ -119,7 +163,13 @@ pub fn fold_imf_lines(input: &[u8]) -> Vec<u8> {
             break;
         }
     }
-    out
+    Ok(out)
+}
+
+/// Folds lines longer than 78 octets according to RFC 2822 / RFC 5322 section 2.2.3.
+#[must_use]
+pub fn fold_imf_lines(input: &[u8]) -> Vec<u8> {
+    try_fold_imf_lines(input).unwrap_or_default()
 }
 
 /// Layer implementation for IMF line folding.
@@ -141,11 +191,12 @@ impl Layer for LineFoldedImfLayer {
         raw_bytes: &[u8],
         _ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let (unfolded, orig_offsets) = unfold_imf(raw_bytes);
+        let (unfolded, orig_offsets) = try_unfold_imf(raw_bytes)?;
         Ok(LayerParseInput::Transformed {
             data: unfolded,
             orig_byte_offsets: Some(orig_offsets),
             orig_consumed_bytes: None,
+            data_bit_limit: None,
         })
     }
 
@@ -154,7 +205,7 @@ impl Layer for LineFoldedImfLayer {
         buffer: &mut Vec<u8>,
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        *buffer = fold_imf_lines(buffer);
+        *buffer = try_fold_imf_lines(buffer)?;
         Ok(())
     }
 }

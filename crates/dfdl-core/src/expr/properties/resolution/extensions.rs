@@ -7,6 +7,7 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::DfdlSimpleType;
 use crate::schema::ir::{ParseUnparsePolicy, SimpleTypeFacets};
 
+use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
 
 /// Intermediate resolved properties for extensions (`dfdlx:`, `daf:`) and XSD facets.
@@ -23,15 +24,36 @@ pub(super) struct ExtensionProps {
 
 /// Recursively converts XSD facets and `xs:union` members from a [`PropertyStore`].
 fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
+    let mut pattern_iter = store
+        .bindings
+        .iter()
+        .filter(|b| b.key == "pattern")
+        .map(|b| b.value.as_str());
+    let primary_pattern = pattern_iter.next().map(String::from);
+    let compiled_pattern = primary_pattern.as_deref().and_then(|pat| {
+        crate::pattern::DfdlRegex::new_xsd_pattern(pat)
+            .ok()
+            .map(alloc::sync::Arc::new)
+    });
+    let extra_patterns: alloc::boxed::Box<
+        [(String, Option<alloc::sync::Arc<crate::pattern::DfdlRegex>>)],
+    > = pattern_iter
+        .map(|pat| {
+            let compiled = crate::pattern::DfdlRegex::new_xsd_pattern(pat)
+                .ok()
+                .map(alloc::sync::Arc::new);
+            (String::from(pat), compiled)
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
     SimpleTypeFacets {
         min_inclusive: store.get_property("minInclusive").map(String::from),
         max_inclusive: store.get_property("maxInclusive").map(String::from),
         min_exclusive: store.get_property("minExclusive").map(String::from),
         max_exclusive: store.get_property("maxExclusive").map(String::from),
-        pattern: store.get_property("pattern").map(String::from),
-        compiled_pattern: store
-            .get_property("pattern")
-            .and_then(|pat| crate::pattern::DfdlRegex::new_xsd_pattern(pat).ok().map(alloc::sync::Arc::new)),
+        pattern: primary_pattern,
+        compiled_pattern,
+        extra_patterns,
         enumeration: store
             .bindings
             .iter()
@@ -41,8 +63,7 @@ fn facets_from_store(store: &PropertyStore) -> SimpleTypeFacets {
         min_length: store.get_property("minLength").and_then(|s| s.parse().ok()),
         max_length: store.get_property("maxLength").and_then(|s| s.parse().ok()),
         length: store
-            .get_property("xsdLength")
-            .or_else(|| store.get_property("facetLength"))
+            .get_property_or_alternative("xsdLength", "facetLength")
             .and_then(|s| s.parse().ok()),
         total_digits: store
             .get_property("totalDigits")
@@ -88,10 +109,7 @@ pub(super) fn resolve_extensions(
 ) -> DFDLResult<ExtensionProps> {
     let facets = facets_from_store(store);
 
-    let pup_str = store
-        .get_property("parseUnparsePolicy")
-        .or_else(|| parent.and_then(|p| p.get_property("parseUnparsePolicy")))
-        .unwrap_or("both");
+    let pup_str = store.resolve_property(parent, PropertyKey::ParseUnparsePolicy, "both");
     let parse_unparse_policy = match pup_str {
         "both" => ParseUnparsePolicy::Both,
         "parseOnly" => ParseUnparsePolicy::ParseOnly,
@@ -118,33 +136,29 @@ pub(super) fn resolve_extensions(
         }
     }
 
-    let effective_ns: &[(String, String)] = if store.in_scope_namespaces.is_empty() {
-        parent.map(|p| p.in_scope_namespaces.as_slice()).unwrap_or(&[])
-    } else {
-        &store.in_scope_namespaces
-    };
+    let mut effective_ns: Vec<(String, String)> = store.in_scope_namespaces.clone();
+    if let Some(p) = parent {
+        for (pfx, uri) in &p.in_scope_namespaces {
+            if !effective_ns.iter().any(|(ep, _)| ep == pfx) {
+                effective_ns.push((pfx.clone(), uri.clone()));
+            }
+        }
+    }
 
     Ok(ExtensionProps {
         parse_unparse_policy,
         facets,
-        rep_type: store
-            .get_property("repType")
-            .or_else(|| parent.and_then(|p| p.get_property("repType")))
-            .map(String::from),
+        rep_type: store.get_property("repType").map(String::from),
         rep_simple_type: None,
         layer: store
-            .get_property("layer")
-            .or_else(|| store.get_property("layerTransform"))
+            .get_property_or_alternative(PropertyKey::Layer, PropertyKey::LayerTransform)
             .map(String::from),
-        in_scope_namespaces: effective_ns.to_vec(),
+        in_scope_namespaces: effective_ns,
         string_as_xml: store
-            .get_property("runtimeProperties")
-            .or_else(|| parent.and_then(|p| p.get_property("runtimeProperties")))
-            .map(|p| p.contains("stringAsXml=true"))
-            .unwrap_or(false),
+            .get_property_or_inherited(PropertyKey::RuntimeProperties, parent)
+            .is_some_and(|p| p.split_whitespace().any(|tok| tok == "stringAsXml=true")),
         is_blob: store
-            .get_property("objectKind")
-            .or_else(|| parent.and_then(|p| p.get_property("objectKind")))
+            .get_property_or_inherited(PropertyKey::ObjectKind, parent)
             .is_some_and(|ok| ok == "bytes"),
     })
 }

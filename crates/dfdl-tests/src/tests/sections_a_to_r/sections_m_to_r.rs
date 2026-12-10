@@ -124,7 +124,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" textPadKind="padChar"/>
-    <xs:element name="PaddedCode" type="xs:int" dfdl:alignment="2" dfdl:alignmentUnits="bytes" dfdl:lengthKind="explicit" dfdl:length="6" dfdl:textTrimKind="both" dfdl:textPadChar="%SP;" dfdl:textNumberJustification="left"/>
+    <xs:element name="PaddedCode" type="xs:int" dfdl:alignment="2" dfdl:alignmentUnits="bytes" dfdl:lengthKind="explicit" dfdl:length="6" dfdl:textTrimKind="padChar" dfdl:textPadChar="%SP;" dfdl:textNumberJustification="left"/>
 </xs:schema>"#;
 
         let schema = compiler.compile_str(xml).unwrap();
@@ -210,6 +210,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:element name="Payload">
         <xs:complexType>
             <xs:choice dfdl:representation="text">
@@ -252,6 +253,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let compiler = SchemaCompiler::new();
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+    <dfdl:format representation="text"/>
     <xs:group name="Secret">
         <xs:sequence>
             <xs:element name="Magic" type="xs:int" dfdl:length="2" dfdl:lengthKind="explicit" dfdl:outputValueCalc="{ 77 }"/>

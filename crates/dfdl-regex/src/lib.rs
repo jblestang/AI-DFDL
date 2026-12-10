@@ -214,8 +214,14 @@ impl DfdlRegex {
     /// # Errors
     /// Returns [`RegexError`] if validation or compilation fails.
     pub fn xsd_with_options(pattern: &str, options: CompileOptions) -> Result<Self, RegexError> {
-        let parsed = parse(pattern, options.max_nesting_depth)?;
-        validate_xsd_pattern(&parsed.root)?;
+        let mut parsed = parse(pattern, options.max_nesting_depth)?;
+        if parsed.has_inline_flags {
+            return Err(RegexError::disallowed(
+                "Inline flags are not supported in W3C XML Schema xs:pattern facets",
+                0,
+            ));
+        }
+        validate_xsd_pattern(&mut parsed.root)?;
         let program = compile_ast(&parsed.root, parsed.capture_count)?;
         Ok(Self {
             pattern: pattern.to_string(),
@@ -886,6 +892,15 @@ mod tests {
             DfdlRegex::new_xsd_pattern(r"[.A-Za-z0-9!#$%&'*+\-/=?\^_`{|}~]+").unwrap();
         assert!(dfdl708.is_full_match("john.doe"));
         assert!(!dfdl708.is_full_match("john:doe"));
+
+        // Wave C2: XSD §F treats unescaped ^/$ literally and forbids \b, reluctant, non-capturing, inline flags
+        let caret_lit = DfdlRegex::new_xsd_pattern(r"^a$").unwrap();
+        assert!(caret_lit.is_full_match("^a$"));
+        assert!(!caret_lit.is_full_match("a"));
+        for bad in [r"\ba\b", r"a*?", r"(?:a)", r"(?i)abc"] {
+            let err = DfdlRegex::new_xsd_pattern(bad).expect_err(bad);
+            assert_eq!(err.kind(), RegexErrorKind::DisallowedConstruct);
+        }
     }
 
     #[test]
@@ -981,5 +996,20 @@ mod tests {
         .unwrap();
         let err = re.try_is_match("a").unwrap_err();
         assert_eq!(err, MatchError::LookaroundDepthExceeded { limit: 32 });
+    }
+
+    #[test]
+    fn backtrack_stack_limit_prevents_unbounded_growth() {
+        // Greedy `a*` appends undo records and backtrack frames linearly per matched 'a';
+        // >262,144 'a's hits the undo/backtrack bounded cap cleanly before 32M VM steps.
+        let re = DfdlRegex::new("a*b").unwrap();
+        let input = "a".repeat(crate::vm::DEFAULT_MAX_BACKTRACK_FRAMES + 16);
+        let err = re.try_is_match(&input).unwrap_err();
+        assert_eq!(
+            err,
+            MatchError::BacktrackLimitExceeded {
+                limit: crate::vm::DEFAULT_MAX_UNDO_ENTRIES
+            }
+        );
     }
 }

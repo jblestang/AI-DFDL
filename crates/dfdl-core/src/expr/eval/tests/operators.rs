@@ -367,35 +367,35 @@ use super::*;
         );
         assert_eq!(
             eval_div(DfdlValue::Long(6), DfdlValue::Long(2)).unwrap(),
-            DfdlValue::Long(3)
+            DfdlValue::Decimal(String::from("3"))
         );
         assert_eq!(
             eval_div(DfdlValue::Long(5), DfdlValue::Long(2)).unwrap(),
-            DfdlValue::Double(2.5)
+            DfdlValue::Decimal(String::from("2.5"))
         );
         assert_eq!(
             eval_div(DfdlValue::Int(6), DfdlValue::Int(2)).unwrap(),
-            DfdlValue::Int(3)
+            DfdlValue::Decimal(String::from("3"))
         );
         assert_eq!(
             eval_div(DfdlValue::Int(5), DfdlValue::Int(2)).unwrap(),
-            DfdlValue::Double(2.5)
+            DfdlValue::Decimal(String::from("2.5"))
         );
         assert_eq!(
             eval_div(DfdlValue::Int(6), DfdlValue::Long(2)).unwrap(),
-            DfdlValue::Long(3)
+            DfdlValue::Decimal(String::from("3"))
         );
         assert_eq!(
             eval_div(DfdlValue::Int(5), DfdlValue::Long(2)).unwrap(),
-            DfdlValue::Double(2.5)
+            DfdlValue::Decimal(String::from("2.5"))
         );
         assert_eq!(
             eval_div(DfdlValue::Long(6), DfdlValue::Int(2)).unwrap(),
-            DfdlValue::Long(3)
+            DfdlValue::Decimal(String::from("3"))
         );
         assert_eq!(
             eval_div(DfdlValue::Long(5), DfdlValue::Int(2)).unwrap(),
-            DfdlValue::Double(2.5)
+            DfdlValue::Decimal(String::from("2.5"))
         );
         assert!(eval_div(DfdlValue::Long(10), DfdlValue::Long(0)).is_err());
         assert!(eval_div(DfdlValue::Int(10), DfdlValue::Int(0)).is_err());
@@ -498,8 +498,14 @@ use super::*;
             .unwrap(),
             DfdlValue::Decimal(String::from("1.5"))
         );
-        assert!(eval_mod(DfdlValue::Double(10.5), DfdlValue::Double(0.0)).is_err());
-        assert!(eval_mod(DfdlValue::Float(10.5), DfdlValue::Float(0.0)).is_err());
+        assert!(matches!(
+            eval_mod(DfdlValue::Double(10.5), DfdlValue::Double(0.0)),
+            Ok(DfdlValue::Double(v)) if v.is_nan()
+        ));
+        assert!(matches!(
+            eval_mod(DfdlValue::Float(10.5), DfdlValue::Float(0.0)),
+            Ok(DfdlValue::Float(v)) if v.is_nan()
+        ));
         assert!(eval_mod(
             DfdlValue::Decimal(String::from("10.5")),
             DfdlValue::Decimal(String::from("0.0"))
@@ -665,23 +671,14 @@ use super::*;
             "12:00:00"
         );
 
-        // String conversions
-        assert_eq!(
-            extract_date_str(&DfdlValue::String(String::from("2026-10-07")), "Date").unwrap(),
-            "2026-10-07"
-        );
-        assert_eq!(
-            extract_date_str(&DfdlValue::String(String::from("12:00:00")), "Time").unwrap(),
-            "12:00:00"
-        );
-        assert_eq!(
-            extract_date_str(
-                &DfdlValue::String(String::from("2026-10-07T12:00:00")),
-                "DateTime"
-            )
-            .unwrap(),
-            "2026-10-07T12:00:00"
-        );
+        // String inputs rejected (schema-typed calendar nodes coerce only at unparse path resolution)
+        assert!(extract_date_str(&DfdlValue::String(String::from("2026-10-07")), "Date").is_err());
+        assert!(extract_date_str(&DfdlValue::String(String::from("12:00:00")), "Time").is_err());
+        assert!(extract_date_str(
+            &DfdlValue::String(String::from("2026-10-07T12:00:00")),
+            "DateTime"
+        )
+        .is_err());
 
         // Errors: Date cannot be converted to Time / DateTime
         assert!(extract_date_str(&DfdlValue::Date(String::from("2026-10-07")), "Time").is_err());
@@ -716,10 +713,12 @@ use super::*;
     fn test_eval_fn_call_constructors() {
         let path = InfosetPath::root();
         let ctx = ExprContext::new(None, &path, &[]);
+        let xs = |l: &str| QName::new(l, Some(String::from("xs")), None);
+        let dfdl = |l: &str| QName::new(l, Some(String::from("dfdl")), None);
 
         assert_eq!(
             eval_fn_call(
-                &QName::local("int"),
+                &xs("int"),
                 &[DfdlValue::String(String::from("123"))],
                 &ctx
             )
@@ -728,7 +727,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("long"),
+                &xs("long"),
                 &[DfdlValue::String(String::from("456"))],
                 &ctx
             )
@@ -737,7 +736,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("short"),
+                &xs("short"),
                 &[DfdlValue::String(String::from("12"))],
                 &ctx
             )
@@ -746,7 +745,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("byte"),
+                &xs("byte"),
                 &[DfdlValue::String(String::from("7"))],
                 &ctx
             )
@@ -755,7 +754,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("unsignedLong"),
+                &xs("unsignedLong"),
                 &[DfdlValue::String(String::from("100"))],
                 &ctx
             )
@@ -764,7 +763,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("unsignedInt"),
+                &xs("unsignedInt"),
                 &[DfdlValue::String(String::from("50"))],
                 &ctx
             )
@@ -773,7 +772,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("unsignedShort"),
+                &xs("unsignedShort"),
                 &[DfdlValue::String(String::from("25"))],
                 &ctx
             )
@@ -782,7 +781,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("unsignedByte"),
+                &xs("unsignedByte"),
                 &[DfdlValue::String(String::from("10"))],
                 &ctx
             )
@@ -791,7 +790,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("double"),
+                &xs("double"),
                 &[DfdlValue::String(String::from("123.456"))],
                 &ctx
             )
@@ -800,7 +799,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("float"),
+                &xs("float"),
                 &[DfdlValue::String(String::from("1.5"))],
                 &ctx
             )
@@ -809,7 +808,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("decimal"),
+                &xs("decimal"),
                 &[DfdlValue::String(String::from("99.9"))],
                 &ctx
             )
@@ -818,7 +817,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("boolean"),
+                &xs("boolean"),
                 &[DfdlValue::String(String::from("true"))],
                 &ctx
             )
@@ -827,7 +826,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("boolean"),
+                &xs("boolean"),
                 &[DfdlValue::String(String::from("false"))],
                 &ctx
             )
@@ -840,7 +839,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("hexBinary"),
+                &dfdl("hexBinary"),
                 &[DfdlValue::String(String::from("ABCD"))],
                 &ctx
             )
@@ -849,7 +848,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("dateTime"),
+                &xs("dateTime"),
                 &[DfdlValue::String(String::from("2026-10-07T12:00:00"))],
                 &ctx
             )
@@ -858,7 +857,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("date"),
+                &xs("date"),
                 &[DfdlValue::String(String::from("2026-10-07"))],
                 &ctx
             )
@@ -867,7 +866,7 @@ use super::*;
         );
         assert_eq!(
             eval_fn_call(
-                &QName::local("time"),
+                &xs("time"),
                 &[DfdlValue::String(String::from("12:00:00"))],
                 &ctx
             )
@@ -992,7 +991,7 @@ use super::*;
             DfdlValue::Double(4.0)
         );
 
-        // Logic & check functions
+        // Logic & check functions: scalar string value exists (true); empty sequence is false.
         assert_eq!(
             eval_fn_call(
                 &QName::local("exists"),
@@ -1000,7 +999,11 @@ use super::*;
                 &ctx
             )
             .unwrap(),
-            DfdlValue::Boolean(false)
+            DfdlValue::Boolean(true)
+        );
+        assert_eq!(
+            eval_fn_call(&QName::local("exists"), &[], &ctx).unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
         );
         assert_eq!(
             eval_fn_call(&QName::local("not"), &[DfdlValue::Boolean(true)], &ctx).unwrap(),
@@ -1011,21 +1014,25 @@ use super::*;
             DfdlValue::Boolean(true)
         );
 
-        // Matches
-        let res_mat = eval_fn_call(
-            &QName::local("matches"),
-            &[
-                DfdlValue::String(String::from("abracadabra")),
-                DfdlValue::String(String::from("cadabra")),
-            ],
-            &ctx,
-        )
-        .unwrap();
-        assert_eq!(res_mat, DfdlValue::Boolean(true));
+        // fn:matches is excluded from DFDL §23.5 and raises SchemaDefinition
+        assert_eq!(
+            eval_fn_call(
+                &QName::local("matches"),
+                &[
+                    DfdlValue::String(String::from("abracadabra")),
+                    DfdlValue::String(String::from("cadabra")),
+                ],
+                &ctx,
+            )
+            .unwrap_err()
+            .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
 
         // Entity encoding and decoding
+        let dfdl = |l: &str| QName::new(l, Some(String::from("dfdl")), None);
         let res_enc = eval_fn_call(
-            &QName::local("encodeDFDLEntities"),
+            &dfdl("encodeDFDLEntities"),
             &[DfdlValue::String(String::from("hello%world"))],
             &ctx,
         )
@@ -1033,7 +1040,7 @@ use super::*;
         assert_eq!(res_enc, DfdlValue::String(String::from("hello%%world")));
 
         let res_dec = eval_fn_call(
-            &QName::local("decodeDFDLEntities"),
+            &dfdl("decodeDFDLEntities"),
             &[DfdlValue::String(String::from("hello%%world"))],
             &ctx,
         )
@@ -1098,7 +1105,7 @@ use super::*;
         assert_eq!(val_var, DfdlValue::Int(99));
         let err_var =
             eval_expr(&ExprAst::Variable(QName::local("unknown_var")), &mut ctx).unwrap_err();
-        assert_eq!(err_var.kind, DFDLErrorKind::ExpressionError);
+        assert_eq!(err_var.kind, DFDLErrorKind::SchemaDefinition);
 
         // IfThenElse conditions across all scalar variants
         let then_lit = Box::new(ExprAst::Literal(DfdlValue::String(String::from("THEN"))));
@@ -1150,11 +1157,11 @@ use super::*;
         );
         assert_eq!(
             eval_cond(DfdlValue::String(String::from("false")), &mut ctx),
-            "ELSE"
+            "THEN"
         );
         assert_eq!(
             eval_cond(DfdlValue::String(String::from("0")), &mut ctx),
-            "ELSE"
+            "THEN"
         );
         assert_eq!(
             eval_cond(DfdlValue::String(String::new()), &mut ctx),
@@ -1172,7 +1179,7 @@ use super::*;
             else_expr: else_lit,
         };
         let err_bad = eval_expr(&bad_ast, &mut ctx).unwrap_err();
-        assert_eq!(err_bad.kind, DFDLErrorKind::TypeError);
+        assert_eq!(err_bad.kind, DFDLErrorKind::SchemaDefinition);
     }
 
     /// Verifies timezone-aware eq/lt/gt comparisons for xs:dateTime, xs:date, and xs:time.
@@ -1224,6 +1231,71 @@ use super::*;
         assert_eq!(
             eval_binary(BinaryOp::Eq, s01, s1).unwrap(),
             DfdlValue::Boolean(false)
+        );
+    }
+
+    #[test]
+    fn test_wave2_unsigned_long_exact_decimal_and_int_div() {
+        use crate::expr::ast::BinaryOp;
+
+        // 1. unsignedLong values above i64::MAX must not wrap to negative
+        let near_max = DfdlValue::UnsignedLong(u64::MAX - 5);
+        let five = DfdlValue::UnsignedLong(5);
+        let max_val = DfdlValue::UnsignedLong(u64::MAX);
+        assert_eq!(eval_add(near_max.clone(), five.clone()).unwrap(), max_val);
+        assert_eq!(
+            eval_binary(BinaryOp::Sub, max_val.clone(), five).unwrap(),
+            near_max
+        );
+        assert_eq!(
+            eval_binary(BinaryOp::Gt, max_val, DfdlValue::UnsignedLong(1)).unwrap(),
+            DfdlValue::Boolean(true)
+        );
+
+        // 2. xs:decimal arithmetic must remain exact decimal (no IEEE f64 drift)
+        let d01 = DfdlValue::Decimal(String::from("0.1"));
+        let d02 = DfdlValue::Decimal(String::from("0.2"));
+        assert_eq!(
+            eval_add(d01, d02).unwrap(),
+            DfdlValue::Decimal(String::from("0.3"))
+        );
+
+        // 3. integer div integer returns xs:decimal per XPath 2.0 F&O §6.2.4
+        assert_eq!(
+            eval_div(DfdlValue::Int(5), DfdlValue::Int(2)).unwrap(),
+            DfdlValue::Decimal(String::from("2.5"))
+        );
+        assert_eq!(
+            eval_div(DfdlValue::Long(5), DfdlValue::Long(2)).unwrap(),
+            DfdlValue::Decimal(String::from("2.5"))
+        );
+    }
+
+    #[test]
+    fn test_wave_pu41_exact_decimal_div_38_digit() {
+        // P2-17: 38-digit numerator scaled by 10^18 in long division must not overflow u128.
+        let big = DfdlValue::Decimal(String::from("99999999999999999999999999999999999999"));
+        let three = DfdlValue::Decimal(String::from("3"));
+        assert_eq!(
+            eval_div(big, three).unwrap(),
+            DfdlValue::Decimal(String::from("33333333333333333333333333333333333333"))
+        );
+    }
+
+    #[test]
+    fn test_wave_pu41_eval_expr_depth_no_leak_on_error() {
+        use crate::expr::parse_expr;
+        // P2-21: Repeated errors in nested subexpressions must not leak ctx.depth.
+        let cur = InfosetPath::parse("/root");
+        let mut ctx = ExprContext::new(None, &cur, &[]);
+        let err_ast = parse_expr("(1 idiv 0) + 1").unwrap();
+        for _ in 0..100 {
+            assert!(eval_expr(&err_ast, &mut ctx).is_err());
+        }
+        let ok_ast = parse_expr("1 + 2").unwrap();
+        assert_eq!(
+            eval_expr(&ok_ast, &mut ctx).unwrap(),
+            DfdlValue::Long(3)
         );
     }
 

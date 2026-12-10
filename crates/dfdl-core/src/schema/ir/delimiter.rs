@@ -8,18 +8,25 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::encoding::traits::Encoding;
 use crate::encoding::EncodingKind;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
-/// Returns `true` if `delimiter` is a non-empty literal ASCII/UTF-8 delimiter with no
-/// whitespace alternatives, DFDL `%` entities, or escape backslashes.
+/// Returns `true` if `delimiter` is a non-empty literal ASCII delimiter with no
+/// whitespace alternatives or DFDL `%` entities.
 #[inline]
 #[must_use]
 pub fn is_simple_ascii_delimiter(delimiter: &str) -> bool {
     !delimiter.is_empty()
-        && !delimiter
-            .bytes()
-            .any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'%' || b == b'\\')
+        && delimiter.bytes().all(|b| {
+            b.is_ascii()
+                && b != b' '
+                && b != b'\t'
+                && b != b'\r'
+                && b != b'\n'
+                && b != b'%'
+                && b != b'\\'
+        })
 }
 
 /// Token representing an element of a parsed DFDL delimiter pattern (§6.3.1, §12.3).
@@ -56,210 +63,95 @@ pub enum DelimToken {
     WSPStar,
     /// DFDL `%WSP+;` one-or-more whitespace characters entity.
     WSPPlus,
-    /// DFDL numeric character reference `%#...;`.
+    /// DFDL numeric character reference `%#x...;` or `%#...;`.
     CharRef(u32),
+    /// DFDL raw byte entity `%#rXX;` (encoding-independent raw byte match).
+    RawByte(u8),
 }
 
 /// Splits a whitespace-separated DFDL delimiter specification into individual alternatives (§12.3).
 #[must_use]
 pub fn split_delimiter_alternatives(s: &str) -> Vec<String> {
-    if s.is_empty() {
-        return Vec::new();
-    }
-    if !s
-        .bytes()
-        .any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
-    {
-        return alloc::vec![String::from(s)];
-    }
-    let mut alts = Vec::new();
-    let mut current = String::new();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let rest = s.get(i..).unwrap_or("");
-        if rest.starts_with('%') {
-            if let Some(semi) = rest.find(';') {
-                let end = i.saturating_add(semi).saturating_add(1);
-                current.push_str(s.get(i..end).unwrap_or(""));
-                i = end;
-                continue;
-            }
-        }
-        if rest.starts_with('\\') && i.saturating_add(1) < bytes.len() {
-            let next_i = i.saturating_add(2);
-            current.push_str(s.get(i..next_i).unwrap_or(""));
-            i = next_i;
-            continue;
-        }
-        let ch = rest.chars().next().unwrap_or(' ');
-        let ch_len = ch.len_utf8();
-        if ch.is_whitespace() {
-            if !current.is_empty() {
-                alts.push(core::mem::take(&mut current));
-            }
-        } else {
-            current.push(ch);
-        }
-        i = i.saturating_add(ch_len);
-    }
-    if !current.is_empty() {
-        alts.push(current);
-    }
-    alts
+    crate::expr::properties::entity_parser::parse_delim_alternatives(s)
+        .into_iter()
+        .map(String::from)
+        .collect()
 }
 
 /// Parses a single DFDL delimiter alternative into a sequence of [`DelimToken`] values (§6.3.1).
 pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
+    use crate::expr::properties::entity_parser::{
+        RawEntityToken, lookup_named_single_char_entity, parse_delim_alt_tokens,
+    };
+
     let mut tokens = Vec::new();
     let mut current_lit = Vec::new();
+    let flush_lit = |toks: &mut Vec<DelimToken>, lit: &mut Vec<u8>| {
+        if !lit.is_empty() {
+            toks.push(DelimToken::Literal(core::mem::take(lit)));
+        }
+    };
 
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let rest = s.get(i..).unwrap_or("");
-        if rest.starts_with("%NL;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
+    for item in parse_delim_alt_tokens(s) {
+        match item {
+            RawEntityToken::Plain(text) => current_lit.extend_from_slice(text.as_bytes()),
+            RawEntityToken::EscapedPercent => current_lit.push(b'%'),
+            RawEntityToken::EscapedComma => current_lit.push(b','),
+            RawEntityToken::RawByte { byte, .. } => {
+                flush_lit(&mut tokens, &mut current_lit);
+                tokens.push(DelimToken::RawByte(byte));
             }
-            tokens.push(DelimToken::NL);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%CR;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::CR);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%LF;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::LF);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%NEL;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::NEL);
-            i = i.saturating_add(5);
-        } else if rest.starts_with("%LS;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::LS);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%FF;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::FF);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%VT;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::VT);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%SP;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::SP);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%HT;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::HT);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%NUL;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::NUL);
-            i = i.saturating_add(5);
-        } else if rest.starts_with("%ES;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::ES);
-            i = i.saturating_add(4);
-        } else if rest.starts_with("%WSP*;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::WSPStar);
-            i = i.saturating_add(6);
-        } else if rest.starts_with("%WSP+;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::WSPPlus);
-            i = i.saturating_add(6);
-        } else if rest.starts_with("%WSP;") {
-            if !current_lit.is_empty() {
-                tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-            }
-            tokens.push(DelimToken::WSP);
-            i = i.saturating_add(5);
-        } else if rest.starts_with("%%") {
-            current_lit.push(b'%');
-            i = i.saturating_add(2);
-        } else if rest.starts_with("%,") {
-            current_lit.push(b',');
-            i = i.saturating_add(2);
-        } else if rest.starts_with("%#") {
-            if let Some(semi_pos) = rest.find(';') {
-                let entity = rest.get(2..semi_pos).unwrap_or("");
-                let val_opt = if let Some(hex_part) = entity
-                    .strip_prefix('x')
-                    .or_else(|| entity.strip_prefix('r'))
-                {
-                    u32::from_str_radix(hex_part, 16).ok()
-                } else if let Some(dec_part) = entity.strip_prefix('d') {
-                    dec_part.parse::<u32>().ok()
-                } else if entity.chars().all(|c| c.is_ascii_digit()) {
-                    entity.parse::<u32>().ok()
+            tok @ (RawEntityToken::HexChar { .. } | RawEntityToken::DecChar { .. }) => {
+                if let Some(ch) = tok.decode_char(true) {
+                    flush_lit(&mut tokens, &mut current_lit);
+                    tokens.push(DelimToken::CharRef(ch as u32));
                 } else {
-                    None
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Invalid DFDL entity reference or unescaped '%' character",
+                    ));
+                }
+            }
+            RawEntityToken::Named(name) => {
+                let special = match name {
+                    "NL" => Some(DelimToken::NL),
+                    "CR" => Some(DelimToken::CR),
+                    "LF" => Some(DelimToken::LF),
+                    "NEL" => Some(DelimToken::NEL),
+                    "LS" => Some(DelimToken::LS),
+                    "FF" => Some(DelimToken::FF),
+                    "VT" => Some(DelimToken::VT),
+                    "SP" => Some(DelimToken::SP),
+                    "HT" => Some(DelimToken::HT),
+                    "NUL" => Some(DelimToken::NUL),
+                    "ES" => Some(DelimToken::ES),
+                    "WSP*" => Some(DelimToken::WSPStar),
+                    "WSP+" => Some(DelimToken::WSPPlus),
+                    "WSP" => Some(DelimToken::WSP),
+                    _ => None,
                 };
-                if let Some(val) = val_opt {
-                    if !current_lit.is_empty() {
-                        tokens.push(DelimToken::Literal(core::mem::take(&mut current_lit)));
-                    }
-                    tokens.push(DelimToken::CharRef(val));
-                    i = i.saturating_add(semi_pos).saturating_add(1);
-                    continue;
+                if let Some(tok) = special {
+                    flush_lit(&mut tokens, &mut current_lit);
+                    tokens.push(tok);
+                } else if let Some(ch) = lookup_named_single_char_entity(name) {
+                    let mut buf = [0u8; 4];
+                    current_lit.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                } else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Invalid DFDL entity reference or unescaped '%' character",
+                    ));
                 }
             }
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Invalid DFDL entity reference or unescaped '%' character",
-            ));
-        } else if rest.starts_with('%') {
-            if let Some(semi_pos) = rest.find(';') {
-                let ent_span = rest.get(..=semi_pos).unwrap_or("");
-                let decoded = crate::expr::properties::decode_dfdl_character_entities(ent_span);
-                if decoded != ent_span {
-                    current_lit.extend_from_slice(decoded.as_bytes());
-                    i = i.saturating_add(semi_pos).saturating_add(1);
-                    continue;
-                }
+            RawEntityToken::DanglingPercent { .. } => {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Invalid DFDL entity reference or unescaped '%' character",
+                ));
             }
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Invalid DFDL entity reference or unescaped '%' character",
-            ));
-        } else if let Some(&b) = bytes.get(i) {
-            current_lit.push(b);
-            i = i.saturating_add(1);
-        } else {
-            break;
         }
     }
-    if !current_lit.is_empty() {
-        tokens.push(DelimToken::Literal(current_lit));
-    }
+    flush_lit(&mut tokens, &mut current_lit);
     Ok(tokens)
 }
 
@@ -272,6 +164,8 @@ pub enum CompiledDelimToken {
     SubByteLiteral(Vec<u8>),
     /// Control / whitespace / character-ref token.
     Control(DelimToken),
+    /// Literal delimiter token containing characters unmappable in the target non-UTF-8 encoding.
+    Unmatchable,
 }
 
 /// Pre-compiled delimiter table eliminating repeated parsing and character encoding on probe paths.
@@ -309,7 +203,10 @@ impl CompiledDelimiter {
         let is_utf8_or_ascii = matches!(encoding, EncodingKind::Utf8 | EncodingKind::Ascii);
         let is_standard_single_byte = matches!(
             encoding,
-            EncodingKind::Utf8 | EncodingKind::Ascii | EncodingKind::Iso8859_1
+            EncodingKind::Utf8
+                | EncodingKind::Ascii
+                | EncodingKind::Iso8859_1
+                | EncodingKind::Cp1252
         );
 
         let mut compiled_alts = Vec::new();
@@ -325,12 +222,19 @@ impl CompiledDelimiter {
                     DelimToken::Literal(expected_bytes) => {
                         if is_sub_byte {
                             out.push(CompiledDelimToken::SubByteLiteral(expected_bytes));
-                        } else if !is_utf8_or_ascii {
-                            let encoded = match core::str::from_utf8(&expected_bytes) {
-                                Ok(s) => crate::encoding::encode_text_string(s, encoding),
-                                Err(_) => expected_bytes,
-                            };
-                            out.push(CompiledDelimToken::PreEncodedBytes(encoded));
+                        } else if !matches!(encoding, EncodingKind::Utf8) {
+                            match core::str::from_utf8(&expected_bytes) {
+                                Ok(s) if encoding.find_unmappable_char(s).is_some() => {
+                                    out.push(CompiledDelimToken::Unmatchable);
+                                }
+                                Ok(s) if !is_utf8_or_ascii => {
+                                    let encoded = crate::encoding::encode_text_string(s, encoding);
+                                    out.push(CompiledDelimToken::PreEncodedBytes(encoded));
+                                }
+                                _ => {
+                                    out.push(CompiledDelimToken::PreEncodedBytes(expected_bytes));
+                                }
+                            }
                         } else {
                             out.push(CompiledDelimToken::PreEncodedBytes(expected_bytes));
                         }
@@ -340,7 +244,10 @@ impl CompiledDelimiter {
                             let candidates = ["\r\n", "\n", "\r", "\u{0085}", "\u{2028}"];
                             let mut enc_cands = Vec::with_capacity(candidates.len());
                             for cand in candidates {
-                                enc_cands.push(crate::encoding::encode_text_string(cand, encoding));
+                                // Skip newlines unrepresentable in the target charset (e.g. U+2028 in EBCDIC).
+                                if encoding.find_unmappable_char(cand).is_none() {
+                                    enc_cands.push(crate::encoding::encode_text_string(cand, encoding));
+                                }
                             }
                             *nl_cands = Some(enc_cands);
                         }

@@ -24,7 +24,8 @@ use super::store::*;
     #[test]
     fn test_parse_byte_order_accepts_known_and_rejects_unknown() {
         assert_eq!(parse_byte_order("bigEndian").unwrap(), ByteOrder::BigEndian);
-        assert_eq!(parse_byte_order(" LE ").unwrap(), ByteOrder::LittleEndian);
+        assert_eq!(parse_byte_order(" littleEndian ").unwrap(), ByteOrder::LittleEndian);
+        assert!(parse_byte_order(" LE ").is_err());
         let err = parse_byte_order("middleEndian").unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
         assert!(err.to_string().contains("Unknown value for byteOrder property: middleEndian"));
@@ -88,6 +89,7 @@ use super::store::*;
         assert!(store2.validate_property_entities().is_ok());
 
         // More than one char in textStandardDecimalSeparator must fail in resolution
+        // (TDML DFDL-13-053R: TextNumberProps.tdml::textStandardDecimalSeparatorOneOnly1/2).
         let mut store2 = PropertyStore::new();
         assert!(store2
             .set_property("textStandardDecimalSeparator", ". , *")
@@ -159,6 +161,27 @@ use super::store::*;
             .set_property("textStringPadCharacter", "%SP;")
             .unwrap();
         assert!(store5.validate_property_entities().is_ok());
+
+        // P2-8: Whitespace-only nilValue with nilKind="literalValue" rejected as SDE.
+        for ws in ["   ", "\t\n"] {
+            let mut store_nil_ws = PropertyStore::new();
+            store_nil_ws.set_property("nillable", "true").unwrap();
+            store_nil_ws.set_property("nilKind", "literalValue").unwrap();
+            store_nil_ws.set_property("nilValue", ws).unwrap();
+            let err_ws = store_nil_ws.to_resolved_properties(None).unwrap_err();
+            assert_eq!(err_ws.kind, crate::error::DFDLErrorKind::SchemaDefinition);
+        }
+        let mut store_nil_sp = PropertyStore::new();
+        store_nil_sp.set_property("nillable", "true").unwrap();
+        store_nil_sp.set_property("nilKind", "literalValue").unwrap();
+        store_nil_sp.set_property("nilValue", "%SP;").unwrap();
+        assert!(store_nil_sp.to_resolved_properties(None).is_ok());
+
+        let mut store_non_nillable = PropertyStore::new();
+        store_non_nillable.set_property("nillable", "false").unwrap();
+        store_non_nillable.set_property("nilKind", "literalValue").unwrap();
+        store_non_nillable.set_property("nilValue", "   ").unwrap();
+        assert!(store_non_nillable.to_resolved_properties(None).is_ok());
     }
 
     #[test]
@@ -420,7 +443,7 @@ use super::store::*;
         let decoded = decode_dfdl_character_entities(&encoded);
         assert_eq!(decoded, all_ctrls);
 
-        // 2. is_empty, add_set_variable, add_new_variable_instance, add_assert_error
+        // 2. is_empty, add_set_variable, add_new_variable_instance, add_deferred_schema_error
         let mut s = PropertyStore::new();
         assert!(s.is_empty());
         s.add_set_variable("tns:myVar", "10");
@@ -431,20 +454,20 @@ use super::store::*;
         s.add_new_variable_instance("ex:newVar", Some("42"));
         assert_eq!(s.new_variable_instances().len(), 1);
 
-        s.add_assert_error("some error");
-        assert_eq!(s.assert_errors(), &["some error"]);
+        s.add_deferred_schema_error("some error");
+        assert_eq!(s.deferred_schema_errors(), &["some error"]);
 
         // 3. override_with
         let mut other = PropertyStore::new();
         other.set_property("byteOrder", "littleEndian").unwrap();
         other.add_set_variable("otherVar", "99");
         other.add_new_variable_instance("otherInst", None);
-        other.add_assert_error("other error");
+        other.add_deferred_schema_error("other error");
         s.override_with(&other);
         assert_eq!(s.get_property("byteOrder"), Some("littleEndian"));
         assert_eq!(s.set_variables().len(), 2);
         assert_eq!(s.new_variable_instances().len(), 2);
-        assert_eq!(s.assert_errors().len(), 2);
+        assert_eq!(s.deferred_schema_errors().len(), 2);
 
         // 4. merge_parent non-inheritable property exclusions
         let mut parent = PropertyStore::new();
@@ -597,45 +620,45 @@ use super::store::*;
         assert!(PropertyKey::ByteOrder.is_inheritable());
         assert!(!PropertyKey::Initiator.is_inheritable());
 
-        // 2. Typed set and get in PropertyStore
+        // 2. Unified set and get in PropertyStore via PropertyKey and strings
         let mut store = PropertyStore::new();
-        store.set_property_key(PropertyKey::ByteOrder, "bigEndian").unwrap();
+        store.set_property(PropertyKey::ByteOrder, "bigEndian").unwrap();
         store.set_property("dfdl:encoding", "UTF-8").unwrap();
         store.set_property("customProp", "customVal").unwrap();
 
-        assert_eq!(store.get_property_key(PropertyKey::ByteOrder), Some("bigEndian"));
+        assert_eq!(store.get_property(PropertyKey::ByteOrder), Some("bigEndian"));
         assert_eq!(store.get_property("byteOrder"), Some("bigEndian"));
-        assert_eq!(store.get_property_key(PropertyKey::Encoding), Some("UTF-8"));
+        assert_eq!(store.get_property(PropertyKey::Encoding), Some("UTF-8"));
         assert_eq!(store.get_property("customProp"), Some("customVal"));
 
-        store.remove_property_key(PropertyKey::Encoding);
-        assert_eq!(store.get_property_key(PropertyKey::Encoding), None);
+        store.remove_property(PropertyKey::Encoding);
+        assert_eq!(store.get_property(PropertyKey::Encoding), None);
 
         // 3. PropertyScope hierarchical resolution (RUST-SCH-02)
         let mut parent_store = PropertyStore::new();
-        parent_store.set_property_key(PropertyKey::ByteOrder, "littleEndian").unwrap();
-        parent_store.set_property_key(PropertyKey::Initiator, "[").unwrap();
+        parent_store.set_property(PropertyKey::ByteOrder, "littleEndian").unwrap();
+        parent_store.set_property(PropertyKey::Initiator, "[").unwrap();
 
         let mut child_store = PropertyStore::new();
-        child_store.set_property_key(PropertyKey::Encoding, "ASCII").unwrap();
+        child_store.set_property(PropertyKey::Encoding, "ASCII").unwrap();
 
         let parent_scope = PropertyScope::root(&parent_store);
         let child_scope = parent_scope.child(&child_store);
 
         // Direct child property
-        assert_eq!(child_scope.get_property_key(PropertyKey::Encoding), Some("ASCII"));
+        assert_eq!(child_scope.get_property(PropertyKey::Encoding), Some("ASCII"));
         // Inherited parent property (byteOrder is inheritable)
-        assert_eq!(child_scope.get_property_key(PropertyKey::ByteOrder), Some("littleEndian"));
+        assert_eq!(child_scope.get_property(PropertyKey::ByteOrder), Some("littleEndian"));
         // Non-inheritable property does NOT leak to child scope (§13)
-        assert_eq!(child_scope.get_property_key(PropertyKey::Initiator), None);
+        assert_eq!(child_scope.get_property(PropertyKey::Initiator), None);
         // But parent scope still has its non-inheritable property
-        assert_eq!(parent_scope.get_property_key(PropertyKey::Initiator), Some("["));
+        assert_eq!(parent_scope.get_property(PropertyKey::Initiator), Some("["));
 
         // Materialize child scope into a merged PropertyStore
         let materialized = child_scope.materialize();
-        assert_eq!(materialized.get_property_key(PropertyKey::Encoding), Some("ASCII"));
-        assert_eq!(materialized.get_property_key(PropertyKey::ByteOrder), Some("littleEndian"));
-        assert_eq!(materialized.get_property_key(PropertyKey::Initiator), None);
+        assert_eq!(materialized.get_property(PropertyKey::Encoding), Some("ASCII"));
+        assert_eq!(materialized.get_property(PropertyKey::ByteOrder), Some("littleEndian"));
+        assert_eq!(materialized.get_property(PropertyKey::Initiator), None);
     }
 
     #[test]
@@ -671,14 +694,14 @@ use super::store::*;
     fn test_property_store_btree_index_consistency() {
         let mut store = PropertyStore::new();
         store.set_property("lengthKind", "explicit").unwrap();
-        store.set_property_key(PropertyKey::Length, "8").unwrap();
+        store.set_property(PropertyKey::Length, "8").unwrap();
         store.set_property("customKey", "v1").unwrap();
         store.add_enumeration("A").unwrap();
         store.add_enumeration("B").unwrap();
         store.add_enumeration_rep("A", "1");
 
         assert_eq!(store.get_property("lengthKind"), Some("explicit"));
-        assert_eq!(store.get_property_key(PropertyKey::Length), Some("8"));
+        assert_eq!(store.get_property(PropertyKey::Length), Some("8"));
         assert_eq!(store.get_property("customKey"), Some("v1"));
         assert_eq!(store.get_property("enumeration"), Some("A"));
         assert_eq!(store.get_property("repValue:A"), Some("1"));
@@ -686,13 +709,13 @@ use super::store::*;
         // Removing earlier binding rebuilds index so subsequent keys still resolve
         store.remove_property("lengthKind");
         assert_eq!(store.get_property("lengthKind"), None);
-        assert_eq!(store.get_property_key(PropertyKey::Length), Some("8"));
+        assert_eq!(store.get_property(PropertyKey::Length), Some("8"));
         assert_eq!(store.get_property("customKey"), Some("v1"));
         assert_eq!(store.get_property("repValue:A"), Some("1"));
 
         // Removing middle key by PropertyKey rebuilds index accurately
-        store.remove_property_key(PropertyKey::Length);
-        assert_eq!(store.get_property_key(PropertyKey::Length), None);
+        store.remove_property(PropertyKey::Length);
+        assert_eq!(store.get_property(PropertyKey::Length), None);
         assert_eq!(store.get_property("customKey"), Some("v1"));
 
         // extend & override_with maintain index coherence
@@ -710,4 +733,566 @@ use super::store::*;
     #[test]
     fn test_encode_dfdl_entities_spaces() {
         assert_eq!(encode_dfdl_character_entities("  %  "), "%SP;%SP;%%%SP;%SP;");
+    }
+
+    #[test]
+    fn test_property_key_is_inheritable_matches_merge_parent() {
+        // Verify all 13 newly non-inheritable keys + other local/inheritable keys match merge_parent()
+        let all_keys = [
+            PropertyKey::ByteOrder,
+            PropertyKey::BitOrder,
+            PropertyKey::Encoding,
+            PropertyKey::Utf16Width,
+            PropertyKey::EncodingErrorPolicy,
+            PropertyKey::OutputNewLine,
+            PropertyKey::IgnoreCase,
+            PropertyKey::Alignment,
+            PropertyKey::AlignmentUnits,
+            PropertyKey::LeadingSkip,
+            PropertyKey::TrailingSkip,
+            PropertyKey::FillByte,
+            PropertyKey::Initiator,
+            PropertyKey::Terminator,
+            PropertyKey::LengthKind,
+            PropertyKey::Length,
+            PropertyKey::LengthUnits,
+            PropertyKey::PrefixLengthType,
+            PropertyKey::PrefixIncludesPrefixLength,
+            PropertyKey::Representation,
+            PropertyKey::TextPadKind,
+            PropertyKey::TextTrimKind,
+            PropertyKey::TextOutputMinLength,
+            PropertyKey::EscapeSchemeRef,
+            PropertyKey::TextNumberRep,
+            PropertyKey::TextNumberPattern,
+            PropertyKey::CalendarPattern,
+            PropertyKey::SequenceKind,
+            PropertyKey::Separator,
+            PropertyKey::SeparatorPosition,
+            PropertyKey::SeparatorSuppressionPolicy,
+            PropertyKey::InitiatedContent,
+            PropertyKey::HiddenGroupRef,
+            PropertyKey::ChoiceLengthKind,
+            PropertyKey::ChoiceLength,
+            PropertyKey::ChoiceDispatchKey,
+            PropertyKey::ChoiceBranchKey,
+            PropertyKey::OccursCountKind,
+            PropertyKey::OccursCount,
+            PropertyKey::InputValueCalc,
+            PropertyKey::OutputValueCalc,
+            PropertyKey::RepType,
+            PropertyKey::RepValues,
+            PropertyKey::RepValueRanges,
+            PropertyKey::Layer,
+            PropertyKey::LayerTransform,
+            PropertyKey::LayerLength,
+            PropertyKey::LayerLengthUnits,
+            PropertyKey::LayerBoundaryMark,
+            PropertyKey::SuppressSchemaDefinitionWarnings,
+        ];
+        for key in all_keys {
+            let mut parent = PropertyStore::new();
+            parent.set_property(key, "test_val").unwrap();
+            let mut child = PropertyStore::new();
+            child.merge_parent(&parent);
+            assert_eq!(
+                child.get_property(key).is_some(),
+                key.is_inheritable(),
+                "is_inheritable() and merge_parent() disagreed on {:?}",
+                key
+            );
+        }
+        for local_key in [
+            PropertyKey::Length,
+            PropertyKey::LengthKind,
+            PropertyKey::LengthUnits,
+            PropertyKey::AlignmentUnits,
+            PropertyKey::OccursCountKind,
+            PropertyKey::FillByte,
+            PropertyKey::PrefixLengthType,
+            PropertyKey::PrefixIncludesPrefixLength,
+            PropertyKey::Representation,
+            PropertyKey::LeadingSkip,
+            PropertyKey::TrailingSkip,
+            PropertyKey::OccursCount,
+            PropertyKey::Layer,
+            PropertyKey::Alignment,
+            PropertyKey::MinOccurs,
+            PropertyKey::MaxOccurs,
+            PropertyKey::NilValue,
+            PropertyKey::NilKind,
+            PropertyKey::TextNumberPattern,
+            PropertyKey::CalendarPattern,
+        ] {
+            assert!(!local_key.is_inheritable(), "{:?} must not be inheritable", local_key);
+        }
+    }
+
+    #[test]
+    fn test_wave_c1_keys_and_entity_validation() {
+        // textStandardBase key mapping round-trips without allocating unknown names.
+        assert_eq!(PropertyKey::parse("textStandardBase"), Some(PropertyKey::TextStandardBase));
+        assert_eq!(PropertyKey::TextStandardBase.as_str(), "textStandardBase");
+
+        // Non-expression string literal properties treat `{` as plain literal text.
+        assert!(validate_dfdl_property_entities("nilValue", "{nil}").is_ok());
+        assert!(validate_dfdl_property_entities("fillByte", "{").is_ok());
+
+        // Reject surrogate/out-of-range #x, non-2-digit #r, %,, and non-standard %#dNNN;.
+        assert!(validate_dfdl_property_entities("initiator", "%#xD800;").is_err());
+        assert!(validate_dfdl_property_entities("initiator", "%#x110000;").is_err());
+        assert!(validate_dfdl_property_entities("initiator", "%#rF;").is_err());
+        assert!(validate_dfdl_property_entities("initiator", "%#r123;").is_err());
+        assert!(validate_dfdl_property_entities("initiator", "%,").is_err());
+        assert!(validate_dfdl_property_entities("initiator", "%#d65;").is_err());
+
+        // Character class entities forbidden in escapeBlockStart, escapeBlockEnd, fillByte; only %NL; forbidden in textStandardZeroRep.
+        assert!(validate_dfdl_property_entities("escapeBlockStart", "%WSP*;").is_err());
+        assert!(validate_dfdl_property_entities("escapeBlockEnd", "%NL;").is_err());
+        assert!(validate_dfdl_property_entities("fillByte", "%NL;").is_err());
+        assert!(validate_dfdl_property_entities("textStandardZeroRep", "%NL;").is_err());
+        // %CR;, %LF;, %ES;, %WSP;, and %WSP*; are legal in textStandardZeroRep.
+        assert!(
+            validate_dfdl_property_entities("textStandardZeroRep", "0 %CR; %LF; %ES; %WSP; %WSP*;")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_wave_c1_framing_text_and_calendar_validation() {
+        // fillByte inherits from parent, supports %BEL;/%%/%#65;, encodes in EBCDIC, rejects multi-byte UTF-16.
+        let mut parent = PropertyStore::new();
+        assert!(parent.set_property("fillByte", "%BEL;").is_ok());
+        let child = PropertyStore::new();
+        let resolved_bel = child.to_resolved_properties(Some(&parent));
+        assert!(resolved_bel.is_ok());
+        if let Ok(r) = resolved_bel {
+            assert_eq!(r.fill_byte, 0x07);
+            assert!(r.fill_byte_defined);
+        }
+
+        let mut ebcdic = PropertyStore::new();
+        assert!(ebcdic.set_property("encoding", "EBCDIC-CP-US").is_ok());
+        assert!(ebcdic.set_property("fillByte", "%SP;").is_ok());
+        if let Ok(r) = ebcdic.to_resolved_properties(None) {
+            assert_eq!(r.fill_byte, 0x40);
+        }
+
+        let mut utf16 = PropertyStore::new();
+        assert!(utf16.set_property("encoding", "UTF-16").is_ok());
+        assert!(utf16.set_property("fillByte", "0").is_ok());
+        assert!(utf16.to_resolved_properties(None).is_err());
+
+        // Invalid outputNewLine (%NL;, bogus string), zero alignment, and unknown/empty encoding fail.
+        for (k, v) in [
+            ("outputNewLine", "%NL;"),
+            ("outputNewLine", "invalid"),
+            ("alignment", "0"),
+            ("encoding", ""),
+            ("encoding", "TOTALLY_BOGUS_ENCODING"),
+            ("textTrimKind", "head"),
+            ("textTrimKind", "tail"),
+            ("textTrimKind", "both"),
+            ("calendarObserveDST", "maybe"),
+            ("binaryBooleanTrueRep", "-1"),
+            ("prefixIncludesPrefixLength", "maybe"),
+            ("occursCount", "notanint"),
+            ("discriminatorTestKind", "bogus"),
+        ] {
+            let mut s = PropertyStore::new();
+            assert!(s.set_property(k, v).is_ok());
+            assert!(s.to_resolved_properties(None).is_err(), "expected error for {}={}", k, v);
+        }
+
+        // escapeBlockStart without escapeKind must error.
+        let mut esc = PropertyStore::new();
+        assert!(esc.set_property("escapeBlockStart", "\"").is_ok());
+        assert!(esc.set_property("escapeBlockEnd", "\"").is_ok());
+        assert!(esc.to_resolved_properties(None).is_err());
+
+        // Strict xs:dateTime validation for binaryCalendarEpoch.
+        assert!(!is_valid_xs_date_time("2023-02-29T00:00:00"));
+        assert!(is_valid_xs_date_time("2024-02-29T00:00:00"));
+        assert!(!is_valid_xs_date_time("0000-01-01T00:00:00"));
+        assert!(!is_valid_xs_date_time("2023-01-01T24:00:00.5"));
+        assert!(!is_valid_xs_date_time("2023-01-01T00:00:60"));
+        assert!(!is_valid_xs_date_time("2023-01-01T00:00:00+15:00"));
+
+        // calendarPattern preserves `{...}` as literal characters; calendarTimeZone validates timezone names.
+        let mut cal = PropertyStore::new();
+        assert!(cal.set_property("calendarPatternKind", "explicit").is_ok());
+        assert!(cal.set_property("calendarPattern", "{yyyy-MM-dd}").is_ok());
+        assert!(cal.set_property("calendarTimeZone", "UTC").is_ok());
+        assert!(cal.to_resolved_properties(None).is_ok());
+        assert!(cal.set_property("calendarTimeZone", "{UTC}").is_ok());
+        assert_eq!(
+            cal.to_resolved_properties(None).unwrap_err().kind,
+            crate::error::DFDLErrorKind::SchemaDefinition
+        );
+    }
+
+    #[test]
+    fn test_wave_c1_number_text_and_calc_validation() {
+        // Explicit rounding without increment or with non-positive increment fails.
+        let mut r1 = PropertyStore::new();
+        assert!(r1.set_property("textNumberRounding", "explicit").is_ok());
+        assert!(r1.to_resolved_properties(None).is_err());
+        assert!(r1.set_property("textNumberRoundingIncrement", "-1").is_ok());
+        assert!(r1.to_resolved_properties(None).is_err());
+
+        // Quoted `'is negative!'` and `'text'` in textNumberPattern are literals, not pattern tokens.
+        let mut p1 = PropertyStore::new();
+        assert!(p1.set_property("textNumberPattern", "**######;*/$###### 'is negative!'").is_ok());
+        assert!(p1.to_resolved_properties(None).is_ok());
+        let mut p2 = PropertyStore::new();
+        assert!(p2.set_property("textNumberPattern", "#;'text'").is_ok());
+        assert!(p2.to_resolved_properties(None).is_ok());
+
+        // Decoded/split textStandardZeroRep colliding with decimal separator '.' must fail.
+        let mut z1 = PropertyStore::new();
+        assert!(z1.set_property("textStandardDecimalSeparator", ".").is_ok());
+        assert!(z1.set_property("textStandardZeroRep", "0 %#x2E;").is_ok());
+        assert!(z1.to_resolved_properties(None).is_err());
+
+        // Multiple discriminators (> 1) rejected.
+        let mut d1 = PropertyStore::new();
+        d1.discriminator_count = 2;
+        assert!(d1.to_resolved_properties(None).is_err());
+
+        // Unparseable expression in setVariable fails instead of being swallowed.
+        let mut sv = PropertyStore::new();
+        sv.add_set_variable("v", "{ /unterminated( }");
+        assert!(sv.to_resolved_properties(None).is_err());
+    }
+
+    /// Verifies Wave C4B P2-4 & P2-5: normative `PropertyKey::TextStandardBase` + new keys,
+    /// rejection of non-normative aliases (`textNumberBase`, `BE`/`LE`, `MSBF`/`LSBF`, `textPadChar`),
+    /// and `binaryPackedSignCodes` validation.
+    #[test]
+    fn test_wave_c4b_property_keys_and_strict_resolution() {
+        assert_eq!(PropertyKey::parse("textNumberBase"), None);
+        assert_eq!(
+            PropertyKey::parse("textStandardBase"),
+            Some(PropertyKey::TextStandardBase)
+        );
+        for (k, exp_inh) in [
+            (PropertyKey::AlignmentKind, true),
+            (PropertyKey::BinaryCalendarEpoch, true),
+            (PropertyKey::TextBidi, true),
+            (PropertyKey::DecimalSigned, true),
+            (PropertyKey::LengthPattern, false),
+            (PropertyKey::Floating, false),
+        ] {
+            assert_eq!(PropertyKey::parse(k.as_str()), Some(k));
+            assert_eq!(k.is_inheritable(), exp_inh);
+        }
+
+        // Reject BE/LE, MSBF/LSBF, textPadChar fallback, and malformed binaryPackedSignCodes.
+        for (k, v) in [("byteOrder", "BE"), ("byteOrder", "LE"), ("bitOrder", "MSBF"), ("bitOrder", "LSBF")] {
+            let mut st = PropertyStore::new();
+            assert!(st.set_property(k, v).is_ok());
+            assert!(st.to_resolved_properties(None).is_err());
+        }
+        let mut pad_st = PropertyStore::new();
+        assert!(pad_st.set_property("textPadChar", "_").is_ok());
+        assert_eq!(pad_st.to_resolved_properties(None).unwrap().text_pad_char, " ");
+
+        let mut psc_bad = PropertyStore::new();
+        assert!(psc_bad.set_property("binaryPackedSignCodes", "BAD").is_ok());
+        assert!(psc_bad.to_resolved_properties(None).is_err());
+    }
+
+    #[test]
+    fn test_wave_pu24_resolve_framing_bit_unit_skip_limits() {
+        // Default max_skip_length_in_bytes is 1024 bytes (= 8192 bits).
+        for (key, val, expect_ok) in [
+            ("leadingSkip", "2048", true),
+            ("trailingSkip", "8192", true),
+            ("leadingSkip", "8193", false),
+            ("trailingSkip", "8193", false),
+        ] {
+            let mut st = PropertyStore::new();
+            st.set_property("alignmentUnits", "bits").unwrap();
+            st.set_property(key, val).unwrap();
+            let res = st.to_resolved_properties(None);
+            assert_eq!(res.is_ok(), expect_ok, "mismatch for {}={}", key, val);
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn test_wave_pu28_binary_float_rep_and_calendar_validation() {
+        // P1-28: binaryFloatRep accepts DFDL expressions and rejects invalid literals.
+        let mut bfr_expr = PropertyStore::new();
+        bfr_expr.set_property("binaryFloatRep", "{ 'ieee' }").unwrap();
+        let resolved_bfr = bfr_expr.to_resolved_properties(None).unwrap();
+        assert!(resolved_bfr
+            .binary_float_rep_prop()
+            .is_some_and(crate::schema::ir::DfdlProp::is_expression));
+        assert_eq!(
+            resolved_bfr.lookup_dfdl_property("binaryFloatRep").unwrap(),
+            "{ 'ieee' }"
+        );
+        let mut bfr_bad = PropertyStore::new();
+        bfr_bad.set_property("binaryFloatRep", "vaxFloat").unwrap();
+        assert_eq!(
+            bfr_bad.to_resolved_properties(None).unwrap_err().kind,
+            crate::error::DFDLErrorKind::SchemaDefinition
+        );
+
+        // P1-29: calendarPattern rejects invalid letters, unterminated quotes, and literal-only strings.
+        for bad_pat in ["yyyy-MM-ddTHH:mm:ss", "yyyy-MM-dd'abc", "'2024'", ""] {
+            let mut cp = PropertyStore::new();
+            cp.set_property("calendarPatternKind", "explicit").unwrap();
+            cp.set_property("calendarPattern", bad_pat).unwrap();
+            assert_eq!(
+                cp.to_resolved_properties(None).unwrap_err().kind,
+                crate::error::DFDLErrorKind::SchemaDefinition,
+                "expected SDE for {}",
+                bad_pat
+            );
+        }
+        let mut cp_ok = PropertyStore::new();
+        cp_ok.set_property("calendarPatternKind", "explicit").unwrap();
+        cp_ok.set_property("calendarPattern", "yyyy-MM-dd'T'HH:mm:ss").unwrap();
+        assert!(cp_ok.to_resolved_properties(None).is_ok());
+
+        // P1-30: Invalid calendarTimeZone raises SDE during resolution.
+        let mut tz_bad = PropertyStore::new();
+        tz_bad.set_property("calendarTimeZone", "Mars/Olympus").unwrap();
+        assert_eq!(
+            tz_bad.to_resolved_properties(None).unwrap_err().kind,
+            crate::error::DFDLErrorKind::SchemaDefinition
+        );
+    }
+
+    #[test]
+    fn test_define_dfdl_properties_allows_expression_and_namespaces() {
+        let expected_expr_keys = [
+            "byteOrder",
+            "encoding",
+            "outputNewLine",
+            "length",
+            "occursCount",
+            "binaryFloatRep",
+            "calendarLanguage",
+            "choiceDispatchKey",
+            "inputValueCalc",
+            "outputValueCalc",
+            "initiator",
+            "terminator",
+            "separator",
+            "escapeCharacter",
+            "escapeEscapeCharacter",
+            "textStandardDecimalSeparator",
+            "textStandardGroupingSeparator",
+            "textStandardExponentRep",
+            "textBooleanTrueRep",
+            "textBooleanFalseRep",
+        ];
+        for key in expected_expr_keys {
+            let pk = PropertyKey::parse(key).unwrap();
+            assert!(pk.allows_expression(), "{} must allow expression", key);
+        }
+        assert_eq!(PropertyKey::parse("textNumberBase"), None);
+        assert_eq!(
+            PropertyKey::EscapeCharacterPolicy.namespace(),
+            PropertyNamespace::Dfdl
+        );
+        assert_eq!(
+            PropertyKey::EmptyElementParsePolicy.namespace(),
+            PropertyNamespace::DfdlOrExtension
+        );
+        assert_eq!(
+            PropertyKey::AlignmentKind.namespace(),
+            PropertyNamespace::Extension
+        );
+        assert_eq!(
+            PropertyKey::MinOccurs.namespace(),
+            PropertyNamespace::XsdInternal
+        );
+        assert!(property_allows_expressions("delimiter"));
+        assert!(property_allows_expressions("dfdl:initiator"));
+        assert!(!property_allows_expressions("dfdl:encodingErrorPolicy"));
+    }
+
+    #[test]
+    fn test_property_key_name_homogeneous_lookup_and_fallbacks() {
+        // 1. PropertyKeyName constructors, conversions, and single-source inheritance checks
+        let k_from_enum: PropertyKeyName = PropertyKey::NilValue.into();
+        let k_from_ref: PropertyKeyName = (&PropertyKey::NilValue).into();
+        let k_from_str: PropertyKeyName = "dfdl:nilValue".into();
+        let k_from_string: PropertyKeyName = String::from("nilValue").into();
+        let owned_custom = String::from("ns:xsdLength");
+        let k_custom_ref: PropertyKeyName = (&owned_custom).into();
+        let k_custom_owned: PropertyKeyName = owned_custom.into();
+
+        assert_eq!(k_from_enum, PropertyKeyName::known(PropertyKey::NilValue));
+        assert_eq!(k_from_enum, k_from_ref);
+        assert_eq!(k_from_enum, k_from_str);
+        assert_eq!(k_from_enum, k_from_string);
+        assert_eq!(k_from_enum.as_known(), Some(PropertyKey::NilValue));
+        assert!(!k_from_enum.is_inheritable());
+
+        assert_eq!(k_custom_ref, k_custom_owned);
+        assert_eq!(k_custom_owned.as_str(), "xsdLength");
+        assert_eq!(k_custom_owned.as_known(), None);
+        assert!(!k_custom_owned.is_inheritable());
+        assert!(!PropertyKeyName::from("assert").is_inheritable());
+        assert!(PropertyKeyName::from("customInheritableProp").is_inheritable());
+
+        // 2. get_property_or_inherited across PropertyKey, PropertyKeyName, and &str keys
+        let mut parent = PropertyStore::new();
+        parent.set_property(PropertyKey::NilValue, "%ES;").unwrap();
+        parent.set_property(PropertyKey::CalendarTimeZone, "UTC").unwrap();
+        parent.set_property("customInheritableProp", "p_custom").unwrap();
+        parent.set_property("minLength", "4").unwrap();
+
+        let mut child = PropertyStore::new();
+        child.set_property(PropertyKey::NilValue, "NIL").unwrap();
+
+        assert_eq!(
+            child.get_property_or_inherited(PropertyKey::NilValue, Some(&parent)),
+            Some("NIL")
+        );
+        assert_eq!(
+            child.get_property_or_inherited("dfdl:calendarTimeZone", Some(&parent)),
+            Some("UTC")
+        );
+        assert_eq!(
+            child.get_property_or_inherited(PropertyKeyName::known(PropertyKey::NilValue), None),
+            Some("NIL")
+        );
+        assert_eq!(
+            child.get_property_or_inherited(PropertyKey::CalendarLanguage, Some(&parent)),
+            None
+        );
+
+        // 3. get_property_or_alternative primary hit + fallback hit + absent
+        let mut store = PropertyStore::new();
+        store.set_property(PropertyKey::LayerTransform, "base64").unwrap();
+        assert_eq!(
+            store.get_property_or_alternative(PropertyKey::Layer, PropertyKey::LayerTransform),
+            Some("base64")
+        );
+        store.set_property(PropertyKey::Layer, "gzip").unwrap();
+        assert_eq!(
+            store.get_property_or_alternative(PropertyKey::Layer, PropertyKey::LayerTransform),
+            Some("gzip")
+        );
+        store.set_property("facetLength", "12").unwrap();
+        assert_eq!(
+            store.get_property_or_alternative("xsdLength", "facetLength"),
+            Some("12")
+        );
+        assert_eq!(
+            store.get_property_or_alternative("totalDigits", "maxLength"),
+            None
+        );
+
+        // 4. PropertyScope::get_property & get_property_or_alternative respect inheritance exclusions
+        let parent_scope = PropertyScope::root(&parent);
+        let child_scope = parent_scope.child(&child);
+        assert_eq!(
+            child_scope.get_property(PropertyKey::CalendarTimeZone),
+            Some("UTC")
+        );
+        assert_eq!(child_scope.get_property("customInheritableProp"), Some("p_custom"));
+        // Non-inheritable known key (nilValue) and custom facet key (minLength) do not inherit
+        assert_eq!(child_scope.get_property(PropertyKey::NilValue), Some("NIL"));
+        assert_eq!(child_scope.get_property("minLength"), None);
+        assert_eq!(
+            child_scope.get_property_or_alternative("minLength", PropertyKey::CalendarTimeZone),
+            Some("UTC")
+        );
+    }
+
+    #[test]
+    fn test_property_meta_semantics() {
+        let mut with_default_meta = PropertyStore::new();
+        let _ = with_default_meta.meta_mut();
+        assert_eq!(PropertyStore::new(), with_default_meta);
+        assert!(with_default_meta.is_empty());
+
+        let mut parent = PropertyStore::new();
+        parent.meta_mut().doc_key = Some(alloc::string::String::from("__doc:parent.xsd"));
+        parent.meta_mut().target_ns = Some(alloc::string::String::from("urn:parent"));
+        parent.meta_mut().element_ref = Some(alloc::string::String::from("p:ref"));
+        parent.meta_mut().form_qualified = true;
+        parent.meta_mut().source_line = Some(12);
+        assert!(!parent.is_empty());
+
+        let mut child = PropertyStore::new();
+        child.merge_parent(&parent);
+        assert_eq!(
+            child.meta().doc_key.as_deref(),
+            Some("__doc:parent.xsd")
+        );
+        assert_eq!(child.meta().target_ns.as_deref(), Some("urn:parent"));
+        assert!(child.meta().element_ref.is_none());
+        assert!(!child.meta().form_qualified);
+        assert!(child.meta().source_line.is_none());
+
+        // Lockstep variable lines across extend_excluding and override_with.
+        let mut exclude = PropertyStore::new();
+        exclude.meta_mut().doc_key = Some(alloc::string::String::from("__doc:exclude"));
+        let mut src = PropertyStore::new();
+        src.meta_mut().doc_key = Some(alloc::string::String::from("__doc:src"));
+        src.meta_mut().xsd_raw_type = Some(alloc::string::String::from("decimal"));
+        src.add_set_variable_qname_with_line(crate::types::QName::local("v1"), "1", None);
+        src.add_set_variable_qname_with_line(crate::types::QName::local("v2"), "2", Some(44));
+
+        let mut target = PropertyStore::new();
+        target.extend_excluding(&src, &exclude);
+        assert!(target.meta().doc_key.is_none());
+        assert_eq!(target.meta().xsd_raw_type.as_deref(), Some("decimal"));
+        assert_eq!(target.meta().set_variable_lines, alloc::vec![None, Some(44)]);
+
+        let mut over = PropertyStore::new();
+        over.add_set_variable_qname_with_line(crate::types::QName::local("v1"), "9", Some(99));
+        target.override_with(&over);
+        assert_eq!(
+            target.meta().set_variable_lines,
+            alloc::vec![Some(99), Some(44)]
+        );
+    }
+
+    #[test]
+    fn test_literal_character_multi_token_nil_value() {
+        let mut valid_multi = PropertyStore::new();
+        valid_multi.set_property("nillable", "true").unwrap();
+        valid_multi.set_property("nilKind", "literalCharacter").unwrap();
+        valid_multi.set_property("nilValue", "- 0").unwrap();
+        assert!(valid_multi.to_resolved_properties(None).is_ok());
+
+        for bad in ["- ab", "%ES;", "   ", "nil %ES;"] {
+            let mut store = PropertyStore::new();
+            store.set_property("nillable", "true").unwrap();
+            store.set_property("nilKind", "literalCharacter").unwrap();
+            store.set_property("nilValue", bad).unwrap();
+            assert!(
+                store.to_resolved_properties(None).is_err(),
+                "literalCharacter nilValue '{bad}' must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn test_runtime_properties_string_as_xml_token_exact_match() {
+        let mut exact = PropertyStore::new();
+        exact
+            .set_property("runtimeProperties", "foo=1 stringAsXml=true bar=2")
+            .unwrap();
+        assert!(exact.to_resolved_properties(None).unwrap().string_as_xml);
+
+        for non_matching in ["notstringAsXml=true", "stringAsXml=trueish", "stringAsXml=false"] {
+            let mut store = PropertyStore::new();
+            store
+                .set_property("runtimeProperties", non_matching)
+                .unwrap();
+            assert!(
+                !store.to_resolved_properties(None).unwrap().string_as_xml,
+                "runtimeProperties '{non_matching}' must not set string_as_xml"
+            );
+        }
     }

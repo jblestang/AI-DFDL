@@ -8,10 +8,9 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = []
-std = ["dfdl-core/std"]
+std = []
 
 [dependencies]
-dfdl-core = { path = "../dfdl-core", default-features = false }
 xmlparser = { version = "0.13", default-features = false }
 
 [lints]

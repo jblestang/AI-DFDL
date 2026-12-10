@@ -68,6 +68,7 @@
     <!-- Schema 5: DFDL Character Reference %#x2C; (Hex Comma) and %SP; -->
     <tdml:defineSchema name="CharRefDelimSchema">
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
+            <dfdl:format representation="text"/>
             <xs:element name="Record">
                 <xs:complexType>
                     <xs:sequence dfdl:representation="text" dfdl:separator="%#x2C;">

@@ -8,14 +8,14 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = []
-std = []
+std = ["dfdl-core/std", "dfdl-xml/std"]
 
 [dependencies]
 dfdl-core = { path = "../dfdl-core", default-features = false }
 dfdl-xml = { path = "../dfdl-xml", default-features = false }
 
 [dev-dependencies]
-dfdl-layers = { path = "../dfdl-layers" }
+dfdl-layers = { path = "../dfdl-layers", features = ["std", "test-layers"] }
 
 [lints]
 workspace = true

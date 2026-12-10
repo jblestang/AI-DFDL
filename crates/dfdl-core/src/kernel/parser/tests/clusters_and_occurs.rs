@@ -121,26 +121,51 @@ use super::*;
             TextZonedSignStyle,
         };
 
-        // 1. Zoned decimal and integer tests across all 4 styles (DFDL §13.7.2)
-        // asciiStandard: 'A' -> 1 (+), 'J' -> 1 (-), '{' -> 0 (+), '}' -> 0 (-)
+        // 1. Zoned decimal and integer tests across styles (DFDL §13.6.2.1 Table 35)
+        // asciiStandard: '0'..'9' (+), 'p'..'y' (-)
         let num_str = parse_zoned_number(
-            "12A",
+            "121",
             Some("00+"),
             TextZonedSignStyle::AsciiStandard,
             false,
             true,
+            crate::schema::ir::TextNumberCheckPolicy::Strict,
         )
         .expect("asciiStandard trailing positive");
         assert_eq!(num_str, "121");
 
         let num_str = parse_zoned_number(
-            "12J",
+            "12q",
             Some("00+"),
             TextZonedSignStyle::AsciiStandard,
             false,
             true,
+            crate::schema::ir::TextNumberCheckPolicy::Strict,
         )
         .expect("asciiStandard trailing negative");
+        assert_eq!(num_str, "-121");
+
+        // asciiTranslatedEBCDIC: 'A'..'I' -> 1..9 (+), 'J'..'R' -> 1..9 (-)
+        let num_str = parse_zoned_number(
+            "12A",
+            Some("00+"),
+            TextZonedSignStyle::AsciiTranslatedEbcdic,
+            false,
+            true,
+            crate::schema::ir::TextNumberCheckPolicy::Strict,
+        )
+        .expect("asciiTranslatedEBCDIC trailing positive");
+        assert_eq!(num_str, "121");
+
+        let num_str = parse_zoned_number(
+            "12J",
+            Some("00+"),
+            TextZonedSignStyle::AsciiTranslatedEbcdic,
+            false,
+            true,
+            crate::schema::ir::TextNumberCheckPolicy::Strict,
+        )
+        .expect("asciiTranslatedEBCDIC trailing negative");
         assert_eq!(num_str, "-121");
 
         // asciiCaRealiaModified: '0'..'9' (+) with negative overpunch ' ' (0), '!'..=')' (1..9)
@@ -150,6 +175,7 @@ use super::*;
             TextZonedSignStyle::AsciiCaRealiaModified,
             false,
             true,
+            crate::schema::ir::TextNumberCheckPolicy::Strict,
         )
         .expect("asciiCaRealiaModified trailing negative");
         assert_eq!(num_str, "-121");
@@ -161,6 +187,7 @@ use super::*;
             TextZonedSignStyle::AsciiTandemModified,
             false,
             true,
+            crate::schema::ir::TextNumberCheckPolicy::Strict,
         )
         .expect("asciiTandemModified trailing negative");
         assert_eq!(num_str, "-121");
@@ -170,9 +197,10 @@ use super::*;
         let num_str = parse_zoned_number(
             "1234A",
             Some("000V00+"),
-            TextZonedSignStyle::AsciiStandard,
+            TextZonedSignStyle::AsciiTranslatedEbcdic,
             false,
             true,
+            crate::schema::ir::TextNumberCheckPolicy::Strict,
         )
         .expect("zoned with virtual decimal point V");
         assert_eq!(num_str, "123.41");
@@ -186,6 +214,7 @@ use super::*;
             TextZonedSignStyle::AsciiStandard,
             true,
             true,
+            crate::schema::ir::TextNumberCheckPolicy::Strict,
         )
         .expect("ebcdic zoned parsing");
         assert_eq!(num_str, "-123");
@@ -751,5 +780,443 @@ use super::*;
         assert!(matches!(root.children.first(), Some(InfosetNode::Element(e)) if e.name.local_name == "discrim1"));
         assert!(matches!(root.children.get(1), Some(InfosetNode::Element(e)) if e.name.local_name == "discrim2"));
         assert!(matches!(root.children.get(2), Some(InfosetNode::Element(e)) if e.name.local_name == "outerBranch2"));
+    }
+
+    #[test]
+    fn test_wave_pu13_occurs_and_loop_guards() {
+        use crate::infoset::ElementState;
+        use crate::schema::ir::{
+            LengthKind, LengthUnits, NilKind, OccursCountKind, Representation,
+            SeparatorSuppressionPolicy, SequenceKind,
+        };
+        use crate::schema::{CompiledElement, CompiledSequence, CompiledType};
+
+        // P0-8a: finite-maxOccurs stopValue with 0-length pattern terminates cleanly instead of infinite loop.
+        let mut b_sv = SchemaBuilder::new();
+        let mut sv_props = ResolvedProperties {
+            representation: Representation::Text,
+            occurs_count_kind: OccursCountKind::StopValue,
+            length_kind: LengthKind::Pattern,
+            ..Default::default()
+        };
+        sv_props.ext_mut().length_pattern = Some("[a-z]*".into());
+        sv_props.ext_mut().occurs_stop_value = Some("END".into());
+        let sv_item = b_sv
+            .add_term_with_props(
+                QName::local("it"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("it"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 0,
+                    max_occurs: Some(5),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                sv_props,
+            )
+            .unwrap();
+        let sv_seq = b_sv
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![sv_item],
+                }),
+            )
+            .unwrap();
+        let sv_root = b_sv
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(sv_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_sv.set_root(sv_root);
+        let sch_sv = b_sv.build().unwrap();
+        let mut r_sv = BitReader::new(
+            SliceByteSource::new(b"123"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err_sv = ParserEngine::new(&sch_sv, &mut r_sv).parse_document().unwrap_err();
+        assert_eq!(err_sv.kind, DFDLErrorKind::Parse);
+
+        // P0-8b: separator="%ES;" with nillable %ES; unbounded array terminates.
+        let mut b_es = SchemaBuilder::new();
+        let es_item = b_es
+            .add_term_with_props(
+                QName::local("it"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("it"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 0,
+                    max_occurs: None,
+                    is_nillable: true,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Explicit,
+                    length_prop: Some(crate::schema::ir::DfdlProp::Constant(0)),
+                    length: Some(0),
+                    length_units: LengthUnits::Bytes,
+                    nil_kind: NilKind::LiteralValue,
+                    nil_value_prop: Some("%ES;".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let es_seq = b_es
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![es_item],
+                }),
+                ResolvedProperties {
+                    separator_prop: Some(crate::schema::ir::DfdlProp::Constant("%ES;".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let es_root = b_es
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(es_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_es.set_root(es_root);
+        let sch_es = b_es.build().unwrap();
+        let mut r_es = BitReader::new(
+            SliceByteSource::new(b"x"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        // Must terminate instead of looping infinitely, returning Left over data Parse error.
+        let err_es = ParserEngine::new(&sch_es, &mut r_es)
+            .parse_document()
+            .unwrap_err();
+        assert_eq!(err_es.kind, DFDLErrorKind::Parse);
+
+        // P0-8c: Unordered sequence with nillable %ES; unbounded array before non-matching bytes terminates.
+        let mut b_un = SchemaBuilder::new();
+        let un_item = b_un
+            .add_term_with_props(
+                QName::local("it"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("it"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 0,
+                    max_occurs: None,
+                    is_nillable: true,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Explicit,
+                    length_prop: Some(crate::schema::ir::DfdlProp::Constant(0)),
+                    length: Some(0),
+                    length_units: LengthUnits::Bytes,
+                    nil_kind: NilKind::LiteralValue,
+                    nil_value_prop: Some("%ES;".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let un_seq = b_un
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![un_item],
+                }),
+                ResolvedProperties {
+                    sequence_kind: SequenceKind::Unordered,
+                    separator_suppression_policy: SeparatorSuppressionPolicy::Never,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let un_root = b_un
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(un_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_un.set_root(un_root);
+        let sch_un = b_un.build().unwrap();
+        let mut r_un = BitReader::new(
+            SliceByteSource::new(b"xyz"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err_un = ParserEngine::new(&sch_un, &mut r_un)
+            .parse_document()
+            .unwrap_err();
+        assert_eq!(err_un.kind, DFDLErrorKind::Parse);
+
+        // P1-8: Unbounded and parsed non-string arrays skip interior empty slots under anyEmpty.
+        for ock in [OccursCountKind::Implicit, OccursCountKind::Parsed] {
+            let mut b8 = SchemaBuilder::new();
+            let n_id = b8
+                .add_term_with_props(
+                    QName::local("n"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("n"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 0,
+                        max_occurs: None,
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Text,
+                        length_kind: LengthKind::Delimited,
+                        occurs_count_kind: ock,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let seq8 = b8
+                .add_term_with_props(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: vec![n_id],
+                    }),
+                    ResolvedProperties {
+                        separator_prop: Some(crate::schema::ir::DfdlProp::Constant(",".into())),
+                        separator_suppression_policy: SeparatorSuppressionPolicy::AnyEmpty,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let r8 = b8
+                .add_term(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(seq8),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            b8.set_root(r8);
+            let sch8 = b8.build().unwrap();
+            let mut br8 = BitReader::new(
+                SliceByteSource::new(b"1,,,2"),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let doc8 = ParserEngine::new(&sch8, &mut br8).parse_document().unwrap();
+            let ch = &doc8.root.as_ref().unwrap().children;
+            assert_eq!(ch.len(), 2);
+            match (&ch[0], &ch[1]) {
+                (InfosetNode::Element(a), InfosetNode::Element(b)) => {
+                    assert_eq!(a.state, ElementState::Value(DfdlValue::Int(1)));
+                    assert_eq!(b.state, ElementState::Value(DfdlValue::Int(2)));
+                }
+            }
+        }
+
+        // P1-11, P1-12 & P2-6:
+        // - occursCount="{ dfdl:contentLength(.., 'bytes') }" inside explicit vs prefixed complex parent.
+        // - occursIndex() ignores hidden-group element sharing same local name & different-NS sibling.
+        // - non-represented IVC fixed min=0, max=0 produces 0 occurrences.
+        let build_b11_box = |is_explicit: bool| -> CompiledSchema {
+            let mut b11 = SchemaBuilder::new();
+            let hid_item = b11
+                .add_term_with_props(
+                    QName::local("item"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("item"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Binary,
+                        length_kind: LengthKind::Explicit,
+                        length_prop: Some(crate::schema::ir::DfdlProp::Constant(1)),
+                        length: Some(1),
+                        length_units: LengthUnits::Bytes,
+                        is_hidden: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let other_ns_item = b11
+                .add_term_with_props(
+                    QName::with_namespace("urn:other", "item", Some("o")),
+                    TermKind::Element(CompiledElement {
+                        name: QName::with_namespace("urn:other", "item", Some("o")),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Binary,
+                        length_kind: LengthKind::Explicit,
+                        length_prop: Some(crate::schema::ir::DfdlProp::Constant(1)),
+                        length: Some(1),
+                        length_units: LengthUnits::Bytes,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let vis_item = b11
+                .add_term_with_props(
+                    QName::with_namespace("urn:main", "item", Some("m")),
+                    TermKind::Element(CompiledElement {
+                        name: QName::with_namespace("urn:main", "item", Some("m")),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 0,
+                        max_occurs: None,
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        occurs_count_kind: OccursCountKind::Expression,
+                        occurs_count_prop: Some(
+                            crate::schema::ir::DfdlProp::parse_with(
+                                "{ dfdl:contentLength(.., 'bytes') }",
+                                |s| s.parse::<usize>().map_err(|_| DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "bad")),
+                            )
+                            .unwrap(),
+                        ),
+                        input_value_calc_prop: Some(
+                            crate::schema::ir::DfdlProp::parse_str("{ dfdl:occursIndex() }").unwrap(),
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let ivc_zero = b11
+                .add_term_with_props(
+                    QName::local("zero_fixed"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("zero_fixed"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 0,
+                        max_occurs: Some(0),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        occurs_count_kind: OccursCountKind::Fixed,
+                        input_value_calc_prop: Some(
+                            crate::schema::ir::DfdlProp::parse_str("{ 99 }").unwrap(),
+                        ),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let inner_seq11 = b11
+                .add_term(
+                    QName::local("inseq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: vec![hid_item, other_ns_item, vis_item, ivc_zero],
+                    }),
+                )
+                .unwrap();
+            let box_props = if is_explicit {
+                ResolvedProperties {
+                    length_kind: LengthKind::Explicit,
+                    length_prop: Some(crate::schema::ir::DfdlProp::Constant(2)),
+                    length: Some(2),
+                    length_units: LengthUnits::Bytes,
+                    ..Default::default()
+                }
+            } else {
+                ResolvedProperties {
+                    length_kind: LengthKind::Prefixed,
+                    length_units: LengthUnits::Bytes,
+                    prefix_length_type: Some(alloc::boxed::Box::new(
+                        crate::schema::ir::PrefixLengthDescriptor {
+                            name: alloc::string::String::from("xs:unsignedByte"),
+                            representation: Representation::Binary,
+                            length: Some(1),
+                            length_units: LengthUnits::Bytes,
+                            min_inclusive: None,
+                            max_inclusive: None,
+                            pad_char: None,
+                            is_signed: false,
+                            encoding: None,
+                            byte_order: None,
+                            bit_order: None,
+                            nested: None,
+                            ..Default::default()
+                        },
+                    )),
+                    ..Default::default()
+                }
+            };
+            let box11 = b11
+                .add_term_with_props(
+                    QName::local("box"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("box"),
+                        type_ir: CompiledType::Complex(inner_seq11),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    box_props,
+                )
+                .unwrap();
+            b11.set_root(box11);
+            b11.build().unwrap()
+        };
+        let sch11 = build_b11_box(true);
+        let mut br11_explicit = BitReader::new(
+            SliceByteSource::new(&[10, 20]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err11 = ParserEngine::new(&sch11, &mut br11_explicit)
+            .parse_document()
+            .unwrap_err();
+        assert_eq!(err11.kind, DFDLErrorKind::SchemaDefinition);
+
+        let sch11_pfx = build_b11_box(false);
+        let mut br11 = BitReader::new(
+            SliceByteSource::new(&[2, 10, 20]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc11 = ParserEngine::new(&sch11_pfx, &mut br11).parse_document().unwrap();
+        let ch11 = &doc11.root.as_ref().unwrap().children;
+        // Hidden item is stripped at document finalization, leaving 1 other-ns + 2 vis_item (occursCount = 2, occursIndex = 1, 2) + 0 zero_fixed!
+        assert_eq!(ch11.len(), 3);
+        match (&ch11[1], &ch11[2]) {
+            (InfosetNode::Element(v1), InfosetNode::Element(v2)) => {
+                assert_eq!(v1.state, ElementState::Value(DfdlValue::Int(1)));
+                assert_eq!(v2.state, ElementState::Value(DfdlValue::Int(2)));
+            }
+        }
     }
 

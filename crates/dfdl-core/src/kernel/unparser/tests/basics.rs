@@ -629,6 +629,7 @@ use super::*;
     fn test_unparse_number_rounding_unnecessary() {
         let mut props = ResolvedProperties::default();
         props.text_number_extras_mut().text_number_pattern = Some(String::from("##.##;"));
+        props.text_number_extras_mut().text_number_rounding_explicit = true;
         props.text_number_extras_mut().text_number_rounding_mode =
             crate::schema::ir::TextNumberRoundingMode::RoundUnnecessary;
         // 0.125 needs rounding to fit 2 fractional digits -> error

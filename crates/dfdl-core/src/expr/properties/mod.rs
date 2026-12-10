@@ -8,6 +8,7 @@
 //! The properties subsystem is organized into distinct domain modules following separation of concerns:
 //! - [`entities`]: DFDL character and byte entity encoding, decoding, syntax validation, and regex checks (§23.4).
 //! - [`keys`]: Strongly typed [`PropertyKey`] enum, dynamic [`PropertyKeyName`], and [`PropertyBinding`] (§6.3).
+//! - [`meta`]: Compiler-internal element/type metadata ([`PropertyMeta`]).
 //! - [`scope`]: Lexical hierarchy and property delegation without deep copying ([`PropertyScope`], §13).
 //! - [`store`]: Scoped property storage, namespaces, assertions, variables, and parent merging ([`PropertyStore`]).
 //! - [`resolution`]: Property compilation into typed [`crate::schema::ir::ResolvedProperties`]
@@ -15,7 +16,9 @@
 //!   number_binary, boolean, calendar, nil, groups, calc, extensions).
 
 pub mod entities;
+pub(crate) mod entity_parser;
 pub mod keys;
+pub mod meta;
 pub mod resolution;
 pub mod scope;
 pub mod store;
@@ -23,8 +26,15 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-pub use entities::{decode_dfdl_character_entities, encode_dfdl_character_entities};
-pub use keys::{PropertyBinding, PropertyKey, PropertyKeyName};
+pub use entities::{
+    decode_dfdl_character_entities, decode_pad_character, decode_tdml_dfdl_entities,
+    encode_dfdl_character_entities, has_dfdl_entities, parse_raw_byte_entity,
+    validate_decode_dfdl_entities,
+};
+pub use keys::{PropertyBinding, PropertyKey, PropertyKeyName, PropertyNamespace};
+pub use meta::PropertyMeta;
+pub use resolution::calendar::validate_binary_calendar_pattern;
+pub use resolution::number_binary::parse_binary_float_rep;
 pub use resolution::parse_byte_order;
 pub use scope::PropertyScope;
 pub use store::PropertyStore;

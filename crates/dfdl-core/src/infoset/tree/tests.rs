@@ -5,8 +5,11 @@
     clippy::arithmetic_side_effects
 )]
 use super::*;
-use crate::infoset::events::InfosetSource;
+use crate::error::DFDLErrorKind;
+use crate::infoset::events::{InfosetEvent, InfosetEventSink, InfosetSource};
 use crate::infoset::value::DfdlValue;
+use crate::limits::ResourceLimits;
+use crate::types::{InfosetPath, QName};
 
 #[test]
 fn test_infoset_tree_building_and_event_roundtrip() {
@@ -98,12 +101,10 @@ fn test_active_doc_stack_hierarchy_resolution() {
     );
 
     let path_dot = InfosetPath::parse("/./root/table/_x");
-    let found_dot = active_doc.find_element(&path_dot);
-    assert!(found_dot.is_some());
+    assert!(active_doc.find_element(&path_dot).is_none());
 
     let path_dotdot = InfosetPath::parse("/../root/table/_x");
-    let found_dotdot = active_doc.find_element(&path_dotdot);
-    assert!(found_dotdot.is_some());
+    assert!(active_doc.find_element(&path_dotdot).is_none());
 
     // Zero-copy builder element resolution directly against in-progress stack (no active_doc clone)
     let found_builder = builder.find_element(&path);
@@ -112,8 +113,7 @@ fn test_active_doc_stack_hierarchy_resolution() {
         found_builder.unwrap().state,
         crate::infoset::state::ElementState::Value(DfdlValue::Int(100))
     );
-    assert!(builder.find_element(&path_dot).is_some());
-    assert!(builder.find_element(&path_dotdot).is_some());
+    assert!(builder.find_element(&InfosetPath::parse("/root/table")).is_some());
 }
 
 #[test]
@@ -536,18 +536,18 @@ fn test_tree_extended_edge_coverage() {
     let found_pfx = doc_pfx.find_element_with_policy_checked(&p_pfx, 0, false, crate::types::UnqualifiedPathStepPolicy::NoNamespace, &[]).unwrap();
     assert!(found_pfx.is_some());
 
-    // 12. PreferDefaultNamespace fallback when no default_ns child and no no_ns child exists (lines 317-319)
+    // 12. PreferDefaultNamespace must NOT fall back to foreign namespaces (P0-14)
     let mut doc_other = InfosetDocument::new();
     let mut root_other = InfosetElement::complex(QName::local("r_pol"));
     let child_other = InfosetElement::simple(QName::with_namespace("urn:other", "item", None), ElementState::Value(DfdlValue::Int(40)));
     root_other.try_add_child(InfosetNode::Element(child_other)).unwrap();
     doc_other.root = Some(root_other);
     let found_other = doc_other.find_element_with_policy_checked(&p_item, 0, false, crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace, &ns_def).unwrap();
-    assert!(found_other.is_some());
+    assert!(found_other.is_none());
 
-    // 13. PreferDefaultNamespace without default uri fallback when child has namespace (lines 332-334)
+    // 13. PreferDefaultNamespace without default uri also must NOT match namespaced children
     let found_other_no_def = doc_other.find_element_with_policy_checked(&p_item, 0, false, crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace, &[]).unwrap();
-    assert!(found_other_no_def.is_some());
+    assert!(found_other_no_def.is_none());
 }
 
 /// Verifies strict DFDL/XSD 1.0 namespace matching for prefixed and Clark-notation path steps.
@@ -673,4 +673,147 @@ fn test_strip_hidden_in_place_and_into_stripped_hidden() {
     match &stripped_doc.root.as_ref().unwrap().children[0] {
         InfosetNode::Element(ref e) => assert_eq!(e.name.local_name, "PublicField"),
     }
+}
+
+/// Verifies Wave C3 strict infoset path resolution and event omission rules:
+/// Clark-notation `current_path`, strict `parent::` axis matching without sibling
+/// fallback, predicate evaluation error propagation, strict root matching, and
+/// omitting `ElementState::Absent` nodes in `InfosetTreeSource`.
+#[test]
+fn test_wave_c3_clark_paths_strict_axes_and_absent_events() {
+    use crate::expr::eval::{eval_expr, ExprContext};
+    use crate::expr::parse_expr;
+    use crate::infoset::events::{InfosetEvent, InfosetEventSink};
+
+    // 1. InfosetBuilder::current_path preserves Clark-notation namespaces ({ns}local).
+    let mut builder = InfosetBuilder::new();
+    let ns_root = QName::with_namespace("urn:test:ns", "root", Some("t"));
+    let ns_child = QName::with_namespace("urn:test:ns", "child", Some("t"));
+    builder.push_event(InfosetEvent::StartDocument).unwrap();
+    builder
+        .push_event(InfosetEvent::StartElement {
+            name: ns_root.clone(),
+            is_nil: false,
+        })
+        .unwrap();
+    assert_eq!(builder.current_path().segments(), ["{urn:test:ns}root"]);
+    builder
+        .push_event(InfosetEvent::SimpleValue {
+            name: ns_child,
+            value: DfdlValue::Int(7),
+        })
+        .unwrap();
+    builder
+        .push_event(InfosetEvent::EndElement { name: ns_root })
+        .unwrap();
+    builder.push_event(InfosetEvent::EndDocument).unwrap();
+
+    // 2. Strict parent:: matching and strict root path lookup (/wrongroot & /root/root).
+    let mut root = InfosetElement::complex(QName::local("root"));
+    let mut child = InfosetElement::complex(QName::local("child"));
+    child
+        .try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("leaf"),
+            ElementState::Value(DfdlValue::Int(42)),
+        )))
+        .unwrap();
+    root.try_add_child(InfosetNode::Element(child)).unwrap();
+    root.try_add_child(InfosetNode::Element(InfosetElement::simple(
+        QName::local("wrong"),
+        ElementState::Value(DfdlValue::Int(99)),
+    )))
+    .unwrap();
+    let absent_leaf = InfosetElement::simple(QName::local("absentLeaf"), ElementState::Absent);
+    root.try_add_child(InfosetNode::Element(absent_leaf)).unwrap();
+    let doc = InfosetDocument::with_root(root);
+
+    // /wrongroot/child and /root/root/child must never resolve via root fallback.
+    assert!(doc
+        .find_element(&InfosetPath::parse("/wrongroot/child"))
+        .is_none());
+    assert!(doc
+        .find_element(&InfosetPath::parse("/root/root/child"))
+        .is_none());
+
+    // parent::wrong evaluated from /root/child/leaf must fail rather than falling back to sibling /root/wrong.
+    let leaf_path = InfosetPath::parse("/root/child/leaf");
+    let mut leaf_ctx = ExprContext::new(Some(&doc), &leaf_path, &[]);
+    let parent_wrong = parse_expr("parent::wrong").unwrap();
+    assert!(eval_expr(&parent_wrong, &mut leaf_ctx).is_err());
+
+    // Dynamic predicate errors must propagate instead of silently dropping/skipping steps.
+    let root_path = InfosetPath::parse("/root");
+    let mut root_ctx = ExprContext::new(Some(&doc), &root_path, &[]);
+    let bad_pred = parse_expr("child[1 div 0]").unwrap();
+    assert!(eval_expr(&bad_pred, &mut root_ctx).is_err());
+
+    // 3. InfosetTreeSource omits ElementState::Absent elements when emitting events.
+    let mut source = InfosetTreeSource::from_document(&doc).unwrap();
+    let mut saw_absent = false;
+    while let Some(ev) = source.next_event().unwrap() {
+        let ev_name = match ev {
+            InfosetEvent::StartElement { name, .. }
+            | InfosetEvent::EndElement { name }
+            | InfosetEvent::SimpleValue { name, .. }
+            | InfosetEvent::EmptyValue { name }
+            | InfosetEvent::NilValue { name } => Some(name),
+            InfosetEvent::StartDocument | InfosetEvent::EndDocument => None,
+        };
+        if ev_name.is_some_and(|q| q.local_name == "absentLeaf") {
+            saw_absent = true;
+        }
+    }
+    assert!(!saw_absent);
+}
+
+#[test]
+fn test_wave_pu25_node_limits_and_path_helper() {
+    // P2-4: ResourceLimits::max_infoset_nodes enforced on StartElement / SimpleValue / fast push.
+    let limits = crate::limits::ResourceLimits {
+        max_infoset_nodes: 2,
+        ..Default::default()
+    };
+    let mut b = InfosetBuilder::with_limits(limits);
+    assert!(!b.is_root_closed());
+    b.push_event(InfosetEvent::StartElement {
+        name: QName::local("a"),
+        is_nil: false,
+    })
+    .unwrap();
+    // Recursive same-named child path appends before pushing inner <a>.
+    let rec_path = b.current_path_for_element(Some("a"));
+    assert_eq!(alloc::format!("{}", rec_path), "/a/a");
+    b.push_simple_value_with_location(QName::local("a"), DfdlValue::Int(1), false, None)
+        .unwrap();
+    let exceeded = b.push_simple_value_with_location(QName::local("b"), DfdlValue::Int(2), false, None);
+    assert_eq!(exceeded.unwrap_err().kind, crate::error::DFDLErrorKind::ImplementationLimit);
+    b.end_element(&QName::local("a")).unwrap();
+    assert!(b.is_root_closed());
+    assert_eq!(alloc::format!("{}", b.current_path_for_element(Some("a"))), "/a");
+}
+
+#[test]
+fn test_wave_pu37_current_path_for_element_clark_and_index() {
+    let mut b = InfosetBuilder::new();
+    let root_qn = QName::with_namespace("urn:ns", "root", Some("tns"));
+    let rec_qn = QName::with_namespace("urn:ns", "rec", Some("tns"));
+    b.push_event(InfosetEvent::StartElement {
+        name: root_qn.clone(),
+        is_nil: false,
+    })
+    .unwrap();
+    b.push_simple_value_with_location(rec_qn.clone(), DfdlValue::String("one".into()), false, None)
+        .unwrap();
+    assert_eq!(
+        alloc::format!("{}", b.current_path_for_element(Some("rec"))),
+        "/{urn:ns}root/{urn:ns}rec"
+    );
+    b.push_simple_value_with_location(rec_qn, DfdlValue::String("two".into()), false, None)
+        .unwrap();
+    let p2 = b.current_path_for_element(Some("rec"));
+    assert_eq!(alloc::format!("{}", p2), "/{urn:ns}root/{urn:ns}rec[2]");
+    assert_eq!(
+        p2.last_step().and_then(|s| s.index_predicate),
+        Some(2)
+    );
 }

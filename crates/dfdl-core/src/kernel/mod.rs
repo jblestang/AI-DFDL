@@ -4,6 +4,7 @@
 
 pub mod layer;
 pub mod parser;
+pub(crate) mod shared;
 pub mod unparser;
 
 pub use parser::{ParserEngine, ValidationMode};
@@ -299,7 +300,7 @@ mod tests {
             representation: crate::schema::ir::Representation::Text,
             length_kind: crate::schema::ir::LengthKind::Explicit,
             length: Some(2),
-            discriminator: Some(alloc::string::String::from("{ false }")),
+            discriminator: Some(alloc::string::String::from("{ fn:false() }")),
             ..Default::default()
         };
         let id_a = builder
@@ -319,7 +320,7 @@ mod tests {
             representation: crate::schema::ir::Representation::Text,
             length_kind: crate::schema::ir::LengthKind::Explicit,
             length: Some(2),
-            discriminator: Some(alloc::string::String::from("{ true }")),
+            discriminator: Some(alloc::string::String::from("{ fn:true() }")),
             ..Default::default()
         };
         let id_b = builder
@@ -973,13 +974,8 @@ mod tests {
         let mut parser = ParserEngine::new(&schema, &mut reader);
         let full_doc = parser.parse_document().unwrap();
 
-        // Internal tree contains both HeaderSecret and BodyPayload
-        let root = full_doc.root.as_ref().unwrap();
-        assert_eq!(root.children.len(), 2);
-
-        // 2. Strip hidden elements -> public doc contains ONLY BodyPayload
-        let public_doc = full_doc.strip_hidden();
-        let pub_root = public_doc.root.as_ref().unwrap();
+        // ParserEngine::parse_document strips hidden elements per DFDL §14.5
+        let pub_root = full_doc.root.as_ref().unwrap();
         assert_eq!(pub_root.children.len(), 1);
         let crate::infoset::tree::InfosetNode::Element(ref body_node) =
             pub_root.children.first().unwrap();
@@ -988,6 +984,10 @@ mod tests {
             body_node.state,
             crate::infoset::state::ElementState::Value(DfdlValue::Int(42))
         );
+
+        // 2. strip_hidden() remains idempotent on already-stripped public documents
+        let public_doc = full_doc.strip_hidden();
+        assert_eq!(public_doc.root.as_ref().unwrap().children.len(), 1);
 
         // 3. Unparse public_doc (missing HeaderSecret) -> output_value_calc for HeaderSecret emits "99" + "42" = b"9942"
         let sink = VecByteSink::new();

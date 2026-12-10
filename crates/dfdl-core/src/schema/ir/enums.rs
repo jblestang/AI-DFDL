@@ -2,8 +2,7 @@
 
 extern crate alloc;
 use alloc::boxed::Box;
-use alloc::string::{String, ToString};
-use alloc::vec::Vec;
+use alloc::string::String;
 
 /// Stable internal identifier for executable schema graph nodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -13,48 +12,117 @@ pub struct NodeId(pub u32);
 // §12.1–§12.2 Framing, Alignment & Delimiter Properties
 // =============================================================================
 
-/// DFDL AlignmentUnits property (§12.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum AlignmentUnits {
-    /// Alignment boundary specified in bytes (8 bits per unit).
-    #[default]
-    Bytes,
-    /// Alignment boundary specified in bits.
-    Bits,
+macro_rules! define_dfdl_enum {
+    (
+        $(#[$enum_meta:meta])*
+        pub enum $name:ident {
+            $(
+                $(#[$var_meta:meta])*
+                $variant:ident => $str:literal,
+            )*
+        }
+    ) => {
+        $(#[$enum_meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+        pub enum $name {
+            $(
+                $(#[$var_meta])*
+                $variant,
+            )*
+        }
+
+        impl $name {
+            /// Returns the canonical normative DFDL string value for this variant.
+            #[inline]
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $str,)*
+                }
+            }
+        }
+    };
 }
 
-/// DFDL AlignmentKind property (`dfdlx:alignmentKind` extension).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum AlignmentKind {
-    /// Automatic alignment as defined by the DFDL specification.
-    #[default]
-    Automatic,
-    /// Manual alignment disabling automatic alignment skipping.
-    Manual,
+define_dfdl_enum! {
+    /// DFDL AlignmentUnits property (§12.1).
+    pub enum AlignmentUnits {
+        /// Alignment boundary specified in bytes (8 bits per unit).
+        #[default]
+        Bytes => "bytes",
+        /// Alignment boundary specified in bits.
+        Bits => "bits",
+    }
 }
 
-/// DFDL emptyValueDelimiterPolicy property (§12.3.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum EmptyValueDelimiterPolicy {
-    /// Neither initiator nor terminator is present when empty.
-    None,
-    /// Initiator is present; terminator is not present when empty.
-    Initiator,
-    /// Terminator is present; initiator is not present when empty.
-    Terminator,
-    /// Both initiator and terminator are present when empty.
-    #[default]
-    Both,
+define_dfdl_enum! {
+    /// DFDL AlignmentKind property (`dfdlx:alignmentKind` extension).
+    pub enum AlignmentKind {
+        /// Automatic alignment as defined by the DFDL specification.
+        #[default]
+        Automatic => "automatic",
+        /// Manual alignment disabling automatic alignment skipping.
+        Manual => "manual",
+    }
 }
 
-/// DFDL emptyElementParsePolicy property (§9.4, §13.2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum EmptyElementParsePolicy {
-    /// When empty representation is parsed, element is created with empty value.
-    #[default]
-    TreatAsEmpty,
-    /// When empty representation is parsed, optional element is absent; required element without default is an error.
-    TreatAsAbsent,
+define_dfdl_enum! {
+    /// DFDL emptyValueDelimiterPolicy property (§12.3.4).
+    pub enum EmptyValueDelimiterPolicy {
+        /// Neither initiator nor terminator is present when empty.
+        None => "none",
+        /// Initiator is present; terminator is not present when empty.
+        Initiator => "initiator",
+        /// Terminator is present; initiator is not present when empty.
+        Terminator => "terminator",
+        /// Both initiator and terminator are present when empty.
+        #[default]
+        Both => "both",
+    }
+}
+
+define_dfdl_enum! {
+    /// DFDL utf16Width property controlling UTF-16 character length counting (§11.1).
+    pub enum Utf16Width {
+        /// Fixed 16-bit code-unit counting.
+        #[default]
+        Fixed => "fixed",
+        /// Variable-width UTF-16 surrogate pair character counting.
+        Variable => "variable",
+    }
+}
+
+define_dfdl_enum! {
+    /// DFDL binaryFloatRep property defining binary floating-point wire format (§13.8).
+    pub enum BinaryFloatRep {
+        /// IEEE 754 binary32 / binary64 representation.
+        #[default]
+        Ieee => "ieee",
+        /// IBM System/390 hexadecimal floating-point representation.
+        Ibm390Hex => "ibm390Hex",
+    }
+}
+
+define_dfdl_enum! {
+    /// DFDL binaryNumberCheckPolicy property controlling packed/BCD sign validation (§13.7).
+    pub enum BinaryNumberCheckPolicy {
+        /// Lax sign nibble acceptance.
+        #[default]
+        Lax => "lax",
+        /// Strict enforcement of configured packed sign codes and unsigned/zero rules.
+        Strict => "strict",
+    }
+}
+
+define_dfdl_enum! {
+    /// DFDL emptyElementParsePolicy property (§9.4, §13.2.1).
+    pub enum EmptyElementParsePolicy {
+        /// When empty representation is parsed, element is created with empty value.
+        #[default]
+        TreatAsEmpty => "treatAsEmpty",
+        /// When empty representation is parsed, optional element is absent; required element without default is an error.
+        TreatAsAbsent => "treatAsAbsent",
+    }
 }
 
 /// An in-scope delimiter paired with its case sensitivity, encoding, and pre-compiled match table.
@@ -96,169 +164,179 @@ impl InScopeDelimiter {
 // §12.3 Length Calculation Properties
 // =============================================================================
 
-/// DFDL LengthKind property defining length calculation strategy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum LengthKind {
-    /// Explicit length specified by `dfdl:length` property or constant.
-    #[default]
-    Explicit,
-    /// Implicit length derived from primitive type or element structure.
-    Implicit,
-    /// Prefixed length read from a preceding prefix element.
-    Prefixed,
-    /// Expression length evaluated dynamically at runtime.
-    Expression,
-    /// Delimited length scanned up to initiator/terminator/separator.
-    Delimited,
-    /// Pattern length specified by matching `dfdl:lengthPattern` regex.
-    Pattern,
-    /// EndOfParent length scanned up to parent element boundary.
-    EndOfParent,
+define_dfdl_enum! {
+    /// DFDL LengthKind property defining length calculation strategy.
+    pub enum LengthKind {
+        /// Explicit length specified by `dfdl:length` property or constant.
+        #[default]
+        Explicit => "explicit",
+        /// Implicit length derived from primitive type or element structure.
+        Implicit => "implicit",
+        /// Prefixed length read from a preceding prefix element.
+        Prefixed => "prefixed",
+        /// Expression length evaluated dynamically at runtime.
+        Expression => "expression",
+        /// Delimited length scanned up to initiator/terminator/separator.
+        Delimited => "delimited",
+        /// Pattern length specified by matching `dfdl:lengthPattern` regex.
+        Pattern => "pattern",
+        /// EndOfParent length scanned up to parent element boundary.
+        EndOfParent => "endOfParent",
+    }
 }
 
-/// DFDL LengthUnits property (§12.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum LengthUnits {
-    /// Length specified in bytes.
-    #[default]
-    Bytes,
-    /// Length specified in bits.
-    Bits,
-    /// Length specified in characters.
-    Characters,
+define_dfdl_enum! {
+    /// DFDL LengthUnits property (§12.3).
+    pub enum LengthUnits {
+        /// Length specified in bytes.
+        #[default]
+        Bytes => "bytes",
+        /// Length specified in bits.
+        Bits => "bits",
+        /// Length specified in characters.
+        Characters => "characters",
+    }
 }
 
 // =============================================================================
 // §13.1 Properties Common to All Simple Types
 // =============================================================================
 
-/// DFDL Representation property (textual vs binary physical representation).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Representation {
-    /// Text physical representation (ASCII, UTF-8, etc.).
-    #[default]
-    Text,
-    /// Binary physical representation (IEEE float, binary int, BCD).
-    Binary,
+define_dfdl_enum! {
+    /// DFDL Representation property (textual vs binary physical representation).
+    pub enum Representation {
+        /// Text physical representation (ASCII, UTF-8, etc.).
+        #[default]
+        Text => "text",
+        /// Binary physical representation (IEEE float, binary int, BCD).
+        Binary => "binary",
+    }
 }
 
 // =============================================================================
 // §13.2 Properties Common to All Simple Types with Text Representation & §13.2.1 EscapeScheme
 // =============================================================================
 
-/// DFDL TextTrimKind property (§13.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextTrimKind {
-    /// No text trimming performed.
-    #[default]
-    None,
-    /// Trim leading pad characters.
-    Head,
-    /// Trim trailing pad characters.
-    Tail,
-    /// Trim both leading and trailing pad characters.
-    Both,
-    /// Trim pad characters according to the type's text justification property.
-    PadChar,
+define_dfdl_enum! {
+    /// DFDL TextTrimKind property (§13.2).
+    pub enum TextTrimKind {
+        /// No text trimming performed.
+        #[default]
+        None => "none",
+        /// Trim leading pad characters.
+        Head => "head",
+        /// Trim trailing pad characters.
+        Tail => "tail",
+        /// Trim both leading and trailing pad characters.
+        Both => "both",
+        /// Trim pad characters according to the type's text justification property.
+        PadChar => "padChar",
+    }
 }
 
-/// DFDL textPadKind property (§13.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextPadKind {
-    /// No padding is performed.
-    #[default]
-    None,
-    /// Pad character is used to pad the representation.
-    PadChar,
+define_dfdl_enum! {
+    /// DFDL textPadKind property (§13.2).
+    pub enum TextPadKind {
+        /// No padding is performed.
+        #[default]
+        None => "none",
+        /// Pad character is used to pad the representation.
+        PadChar => "padChar",
+    }
 }
 
-/// DFDL text justification property (§13.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextJustification {
-    /// Default or no justification specified.
-    #[default]
-    None,
-    /// Left justified (pad on right, truncate from right).
-    Left,
-    /// Right justified (pad on left, truncate from left).
-    Right,
-    /// Center justified (pad evenly, truncate evenly).
-    Center,
+define_dfdl_enum! {
+    /// DFDL text justification property (§13.2).
+    pub enum TextJustification {
+        /// Default or no justification specified.
+        #[default]
+        None => "none",
+        /// Left justified (pad on right, truncate from right).
+        Left => "left",
+        /// Right justified (pad on left, truncate from left).
+        Right => "right",
+        /// Center justified (pad evenly, truncate evenly).
+        Center => "center",
+    }
 }
 
-
-/// DFDL textNumberCheckPolicy property (§13.7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextNumberCheckPolicy {
-    /// Lax number parsing tolerates loose formatting, hex prefixes, loose commas.
-    #[default]
-    Lax,
-    /// Strict number parsing requires exact ICU DecimalFormat pattern matching.
-    Strict,
+define_dfdl_enum! {
+    /// DFDL textNumberCheckPolicy property (§13.7).
+    pub enum TextNumberCheckPolicy {
+        /// Lax number parsing tolerates loose formatting, hex prefixes, loose commas.
+        #[default]
+        Lax => "lax",
+        /// Strict number parsing requires exact ICU DecimalFormat pattern matching.
+        Strict => "strict",
+    }
 }
 
-/// DFDL textNumberRep property defining text representation kind (§13.7.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextNumberRep {
-    /// Standard numbers formatted with textNumberPattern (§13.7.1).
-    #[default]
-    Standard,
-    /// Zoned decimal numbers with overpunched signs (§13.7.2).
-    Zoned,
+define_dfdl_enum! {
+    /// DFDL textNumberRep property defining text representation kind (§13.7.2).
+    pub enum TextNumberRep {
+        /// Standard numbers formatted with textNumberPattern (§13.7.1).
+        #[default]
+        Standard => "standard",
+        /// Zoned decimal numbers with overpunched signs (§13.7.2).
+        Zoned => "zoned",
+    }
 }
 
-/// DFDL textNumberRoundingMode property (§13.7.1.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextNumberRoundingMode {
-    /// Round towards positive infinity.
-    RoundCeiling,
-    /// Round towards negative infinity.
-    RoundFloor,
-    /// Round towards zero (truncation).
-    RoundDown,
-    /// Round away from zero.
-    RoundUp,
-    /// Round to nearest neighbour, or even if equidistant (default).
-    #[default]
-    RoundHalfEven,
-    /// Round to nearest neighbour, or down if equidistant.
-    RoundHalfDown,
-    /// Round to nearest neighbour, or up if equidistant.
-    RoundHalfUp,
-    /// Error if rounding is required.
-    RoundUnnecessary,
+define_dfdl_enum! {
+    /// DFDL textNumberRoundingMode property (§13.7.1.4).
+    pub enum TextNumberRoundingMode {
+        /// Round towards positive infinity.
+        RoundCeiling => "roundCeiling",
+        /// Round towards negative infinity.
+        RoundFloor => "roundFloor",
+        /// Round towards zero (truncation).
+        RoundDown => "roundDown",
+        /// Round away from zero.
+        RoundUp => "roundUp",
+        /// Round to nearest neighbour, or even if equidistant (default).
+        #[default]
+        RoundHalfEven => "roundHalfEven",
+        /// Round to nearest neighbour, or down if equidistant.
+        RoundHalfDown => "roundHalfDown",
+        /// Round to nearest neighbour, or up if equidistant.
+        RoundHalfUp => "roundHalfUp",
+        /// Error if rounding is required.
+        RoundUnnecessary => "roundUnnecessary",
+    }
 }
 
-/// DFDL textZonedSignStyle property defining overpunch code style (§13.7.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum TextZonedSignStyle {
-    /// Standard ASCII overpunch characters ('p'..='y').
-    #[default]
-    AsciiStandard,
-    /// Translated EBCDIC overpunch characters ('}'/'{' and 'J'..'R'/'A'..'I').
-    AsciiTranslatedEbcdic,
-    /// CA Realia modified overpunch characters (' ', '!'..=')').
-    AsciiCaRealiaModified,
-    /// Tandem modified overpunch characters (0x80..=0x89).
-    AsciiTandemModified,
+define_dfdl_enum! {
+    /// DFDL textZonedSignStyle property defining overpunch code style (§13.7.3).
+    pub enum TextZonedSignStyle {
+        /// Standard ASCII overpunch characters ('p'..='y').
+        #[default]
+        AsciiStandard => "asciiStandard",
+        /// Translated EBCDIC overpunch characters ('}'/'{' and 'J'..'R'/'A'..'I').
+        AsciiTranslatedEbcdic => "asciiTranslatedEBCDIC",
+        /// CA Realia modified overpunch characters (' ', '!'..=')').
+        AsciiCaRealiaModified => "asciiCARealiaModified",
+        /// Tandem modified overpunch characters (0x80..=0x89).
+        AsciiTandemModified => "asciiTandemModified",
+    }
 }
 
 // =============================================================================
 // §13.7 Properties Specific to Number with Binary Representation
 // =============================================================================
 
-/// DFDL binaryNumberRep property (binary, packed, bcd, ibm4690Packed).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum BinaryNumberRep {
-    /// Standard binary integer/float.
-    #[default]
-    Binary,
-    /// IBM Comp-3 Packed decimal.
-    Packed,
-    /// Binary Coded Decimal.
-    Bcd,
-    /// IBM 4690 Packed decimal.
-    Ibm4690Packed,
+define_dfdl_enum! {
+    /// DFDL binaryNumberRep property (binary, packed, bcd, ibm4690Packed).
+    pub enum BinaryNumberRep {
+        /// Standard binary integer/float.
+        #[default]
+        Binary => "binary",
+        /// IBM Comp-3 Packed decimal.
+        Packed => "packed",
+        /// Binary Coded Decimal.
+        Bcd => "bcd",
+        /// IBM 4690 Packed decimal.
+        Ibm4690Packed => "ibm4690Packed",
+    }
 }
 
 // =============================================================================
@@ -281,160 +359,171 @@ pub enum BinaryBooleanRep {
 // §13.11–§13.13 Properties Specific to Calendar (Common, Text & Binary Representation)
 // =============================================================================
 
-/// DFDL calendarCheckPolicy property controlling calendar date/time rollover (§13.11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum CalendarCheckPolicy {
-    /// Strict verification of days, months, and hours.
-    Strict,
-    /// Lax calendar parsing with date/time rollover normalization.
-    #[default]
-    Lax,
+define_dfdl_enum! {
+    /// DFDL calendarCheckPolicy property controlling calendar date/time rollover (§13.11).
+    pub enum CalendarCheckPolicy {
+        /// Strict verification of days, months, and hours.
+        Strict => "strict",
+        /// Lax calendar parsing with date/time rollover normalization.
+        #[default]
+        Lax => "lax",
+    }
 }
 
-/// DFDL calendarFirstDayOfWeek property defining the first day of the week (§13.14.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum CalendarFirstDayOfWeek {
-    /// Sunday is the first day of the week (default in DFDL).
-    #[default]
-    Sunday,
-    /// Monday is the first day of the week.
-    Monday,
-    /// Tuesday is the first day of the week.
-    Tuesday,
-    /// Wednesday is the first day of the week.
-    Wednesday,
-    /// Thursday is the first day of the week.
-    Thursday,
-    /// Friday is the first day of the week.
-    Friday,
-    /// Saturday is the first day of the week.
-    Saturday,
+define_dfdl_enum! {
+    /// DFDL calendarFirstDayOfWeek property defining the first day of the week (§13.14.2).
+    pub enum CalendarFirstDayOfWeek {
+        /// Sunday is the first day of the week (default in DFDL).
+        #[default]
+        Sunday => "Sunday",
+        /// Monday is the first day of the week.
+        Monday => "Monday",
+        /// Tuesday is the first day of the week.
+        Tuesday => "Tuesday",
+        /// Wednesday is the first day of the week.
+        Wednesday => "Wednesday",
+        /// Thursday is the first day of the week.
+        Thursday => "Thursday",
+        /// Friday is the first day of the week.
+        Friday => "Friday",
+        /// Saturday is the first day of the week.
+        Saturday => "Saturday",
+    }
 }
 
-/// DFDL binaryCalendarRep property defining binary date/time serialization (§13.11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum BinaryCalendarRep {
-    /// 32-bit signed integer count of seconds since binaryCalendarEpoch (§13.11).
-    #[default]
-    BinarySeconds,
-    /// 64-bit signed integer count of milliseconds since binaryCalendarEpoch (§13.11).
-    BinaryMilliseconds,
-    /// Binary Coded Decimal format.
-    Bcd,
-    /// Packed decimal format.
-    Packed,
-    /// IBM 4690 packed decimal format.
-    Ibm4690Packed,
+define_dfdl_enum! {
+    /// DFDL binaryCalendarRep property defining binary date/time serialization (§13.11).
+    pub enum BinaryCalendarRep {
+        /// 32-bit signed integer count of seconds since binaryCalendarEpoch (§13.11).
+        #[default]
+        BinarySeconds => "binarySeconds",
+        /// 64-bit signed integer count of milliseconds since binaryCalendarEpoch (§13.11).
+        BinaryMilliseconds => "binaryMilliseconds",
+        /// Binary Coded Decimal format.
+        Bcd => "bcd",
+        /// Packed decimal format.
+        Packed => "packed",
+        /// IBM 4690 packed decimal format.
+        Ibm4690Packed => "ibm4690Packed",
+    }
 }
 
 // =============================================================================
 // §13.15–§13.16 Properties for Nillable Elements
 // =============================================================================
 
-/// DFDL NilKind property defining nil representation strategy (§13.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum NilKind {
-    /// Nil value represented by literal value or character.
-    #[default]
-    LiteralValue,
-    /// Nil value represented by literal character.
-    LiteralCharacter,
-    /// Nil value represented by logical scalar value.
-    LogicalValue,
+define_dfdl_enum! {
+    /// DFDL NilKind property defining nil representation strategy (§13.1).
+    pub enum NilKind {
+        /// Nil value represented by literal value or character.
+        #[default]
+        LiteralValue => "literalValue",
+        /// Nil value represented by literal character.
+        LiteralCharacter => "literalCharacter",
+        /// Nil value represented by logical scalar value.
+        LogicalValue => "logicalValue",
+    }
 }
 
-/// DFDL NilValueDelimiterPolicy property defining delimiters for nil values (§13.15).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum NilValueDelimiterPolicy {
-    /// Both initiator and terminator must be present for nil representation.
-    #[default]
-    Both,
-    /// Initiator must be present; terminator is omitted for nil representation.
-    Initiator,
-    /// Terminator must be present; initiator is omitted for nil representation.
-    Terminator,
-    /// Neither initiator nor terminator is present for nil representation.
-    None,
+define_dfdl_enum! {
+    /// DFDL NilValueDelimiterPolicy property defining delimiters for nil values (§13.15).
+    pub enum NilValueDelimiterPolicy {
+        /// Both initiator and terminator must be present for nil representation.
+        #[default]
+        Both => "both",
+        /// Initiator must be present; terminator is omitted for nil representation.
+        Initiator => "initiator",
+        /// Terminator must be present; initiator is omitted for nil representation.
+        Terminator => "terminator",
+        /// Neither initiator nor terminator is present for nil representation.
+        None => "none",
+    }
 }
 
 // =============================================================================
 // §14 Sequence Group & §16 Array Occurrence Properties
 // =============================================================================
 
-/// Position of sequence member separator (§14.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SeparatorPosition {
-    /// Infix separator between elements.
-    #[default]
-    Infix,
-    /// Prefix separator before each element.
-    Prefix,
-    /// Postfix separator after each element.
-    Postfix,
+define_dfdl_enum! {
+    /// Position of sequence member separator (§14.2).
+    pub enum SeparatorPosition {
+        /// Infix separator between elements.
+        #[default]
+        Infix => "infix",
+        /// Prefix separator before each element.
+        Prefix => "prefix",
+        /// Postfix separator after each element.
+        Postfix => "postfix",
+    }
 }
 
-/// Separator suppression policy for empty elements (§14.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SeparatorSuppressionPolicy {
-    /// Never suppress separators.
-    #[default]
-    Never,
-    /// Suppress trailing empty element separators.
-    TrailingEmpty,
-    /// Suppress trailing empty element separators strictly.
-    TrailingEmptyStrict,
-    /// Suppress any empty element separators.
-    AnyEmpty,
+define_dfdl_enum! {
+    /// Separator suppression policy for empty elements (§14.3).
+    pub enum SeparatorSuppressionPolicy {
+        /// Never suppress separators.
+        #[default]
+        Never => "never",
+        /// Suppress trailing empty element separators.
+        TrailingEmpty => "trailingEmpty",
+        /// Suppress trailing empty element separators strictly.
+        TrailingEmptyStrict => "trailingEmptyStrict",
+        /// Suppress any empty element separators.
+        AnyEmpty => "anyEmpty",
+    }
 }
 
-/// DFDL SequenceKind property defining member ordering strategy (§14.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum SequenceKind {
-    /// Ordered sequence where members must appear in schema definition order.
-    #[default]
-    Ordered,
-    /// Unordered sequence where members may appear in data in arbitrary order.
-    Unordered,
+define_dfdl_enum! {
+    /// DFDL SequenceKind property defining member ordering strategy (§14.3).
+    pub enum SequenceKind {
+        /// Ordered sequence where members must appear in schema definition order.
+        #[default]
+        Ordered => "ordered",
+        /// Unordered sequence where members may appear in data in arbitrary order.
+        Unordered => "unordered",
+    }
 }
 
-/// DFDL OccursCountKind property defining array repetition strategy (§16).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum OccursCountKind {
-    /// Fixed occurrences given by `maxOccurs` / `minOccurs`.
-    Fixed,
-    /// Implicit occurrences up to maxOccurs or unbounded (§16.1).
-    #[default]
-    Implicit,
-    /// Parsed occurrences up to stream failure, EOF, or delimiter.
-    Parsed,
-    /// Expression-driven occurrences evaluated dynamically via `dfdl:occursCount`.
-    Expression,
-    /// Occurrences parse until a stop value is encountered.
-    StopValue,
+define_dfdl_enum! {
+    /// DFDL OccursCountKind property defining array repetition strategy (§16).
+    pub enum OccursCountKind {
+        /// Fixed occurrences given by `maxOccurs` / `minOccurs`.
+        Fixed => "fixed",
+        /// Implicit occurrences up to maxOccurs or unbounded (§16.1).
+        #[default]
+        Implicit => "implicit",
+        /// Parsed occurrences up to stream failure, EOF, or delimiter.
+        Parsed => "parsed",
+        /// Expression-driven occurrences evaluated dynamically via `dfdl:occursCount`.
+        Expression => "expression",
+        /// Occurrences parse until a stop value is encountered.
+        StopValue => "stopValue",
+    }
 }
 
 // =============================================================================
 // §7 Statements, Assertions & Extensions
 // =============================================================================
 
-/// Kind of DFDL assertion or discriminator test (§15).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TestKind {
-    /// Test expression in DFDL XPath syntax `{ ... }` (default).
-    #[default]
-    Expression,
-    /// Test pattern in regular expression syntax.
-    Pattern,
+define_dfdl_enum! {
+    /// Kind of DFDL assertion or discriminator test (§15).
+    pub enum TestKind {
+        /// Test expression in DFDL XPath syntax `{ ... }` (default).
+        #[default]
+        Expression => "expression",
+        /// Test pattern in regular expression syntax.
+        Pattern => "pattern",
+    }
 }
 
-/// DFDL failureType property for assertions (§7.4.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FailureType {
-    /// Assertion failure is a fatal processing error.
-    #[default]
-    ProcessingError,
-    /// Assertion failure is a recoverable error (diagnostic/validation).
-    RecoverableError,
+define_dfdl_enum! {
+    /// DFDL failureType property for assertions (§7.4.1).
+    pub enum FailureType {
+        /// Assertion failure is a fatal processing error.
+        #[default]
+        ProcessingError => "processingError",
+        /// Assertion failure is a recoverable error (diagnostic/validation).
+        RecoverableError => "recoverableError",
+    }
 }
 
 /// Compiled DFDL assertion declaration (§15).
@@ -465,16 +554,17 @@ impl PartialEq for CompiledAssert {
 
 impl Eq for CompiledAssert {}
 
-/// DFDL parse/unparse policy (`dfdl:parseUnparsePolicy` or `dfdlx:parseUnparsePolicy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ParseUnparsePolicy {
-    /// Element supports both parsing and unparsing.
-    #[default]
-    Both,
-    /// Element supports parsing only.
-    ParseOnly,
-    /// Element supports unparsing only.
-    UnparseOnly,
+define_dfdl_enum! {
+    /// DFDL parse/unparse policy (`dfdl:parseUnparsePolicy` or `dfdlx:parseUnparsePolicy`).
+    pub enum ParseUnparsePolicy {
+        /// Element supports both parsing and unparsing.
+        #[default]
+        Both => "both",
+        /// Element supports parsing only.
+        ParseOnly => "parseOnly",
+        /// Element supports unparsing only.
+        UnparseOnly => "unparseOnly",
+    }
 }
 
 /// Strongly-typed descriptor for `dfdl:prefixLengthType` (§12.3.4).
@@ -497,15 +587,39 @@ pub struct PrefixLengthDescriptor {
     pub max_inclusive: Option<i64>,
     /// Optional padding character for text numbers.
     pub pad_char: Option<char>,
+    /// Whether the prefix type is signed (`xs:byte`, `xs:short`, `xs:int`, `xs:long`, `xs:integer`, `xs:decimal`, or subtype thereof).
+    pub is_signed: bool,
+    /// Optional encoding resolved from `dfdl:prefixLengthType`'s own simpleType (§12.3.4).
+    pub encoding: Option<crate::encoding::EncodingKind>,
+    /// Optional byte order resolved from `dfdl:prefixLengthType`'s own simpleType (§12.3.4).
+    pub byte_order: Option<crate::io::traits::ByteOrder>,
+    /// Optional bit order resolved from `dfdl:prefixLengthType`'s own simpleType (§12.3.4).
+    pub bit_order: Option<crate::io::traits::BitOrder>,
+    /// Optional text padding kind resolved from `dfdl:prefixLengthType` (§12.3.4).
+    pub text_pad_kind: Option<TextPadKind>,
+    /// Optional text number justification resolved from `dfdl:prefixLengthType` (§12.3.4).
+    pub text_number_justification: Option<TextJustification>,
+    /// Optional text number pattern resolved from `dfdl:prefixLengthType` (§12.3.4).
+    pub text_number_pattern: Option<String>,
+    /// Optional text standard base (2, 8, 10, 16) resolved from `dfdl:prefixLengthType` (§12.3.4).
+    pub text_standard_base: Option<u32>,
+    /// Binary number representation (binary, packed, bcd, ibm4690Packed) (§12.3.4).
+    pub binary_number_rep: BinaryNumberRep,
+    /// Optional packed decimal sign codes (`"C D F F"`) (§12.3.4).
+    pub binary_packed_sign_codes: Option<String>,
+    /// Optional explicit fill byte for `textPadKind="none"` explicit-length prefixes (§12.3.4).
+    pub fill_byte: Option<u8>,
+    /// Whether this prefix type itself includes its own prefix length when `nested` is `Some` (§12.3.4).
+    pub prefix_includes_prefix_length: bool,
     /// Nested prefix length descriptor for chained prefix lengths (§12.3.4).
     pub nested: Option<Box<PrefixLengthDescriptor>>,
 }
 
 impl PrefixLengthDescriptor {
-    /// Returns the prefix length in bits.
+    /// Returns the prefix length in bits for a known character encoding unit width (§12.3.4).
     #[inline]
     #[must_use]
-    pub fn prefix_bits(&self) -> usize {
+    pub fn prefix_bits_for_encoding(&self, encoding: &crate::encoding::EncodingKind) -> usize {
         let num_len = self.length.unwrap_or_else(|| {
             let clean = self.name.split(':').next_back().unwrap_or(&self.name);
             match clean {
@@ -516,11 +630,20 @@ impl PrefixLengthDescriptor {
                 _ => 2,
             }
         });
-        if self.length_units == LengthUnits::Bits {
-            num_len
-        } else {
-            num_len.saturating_mul(8)
+        match self.length_units {
+            LengthUnits::Bits => num_len,
+            LengthUnits::Bytes => num_len.saturating_mul(8),
+            LengthUnits::Characters => {
+                num_len.saturating_mul(crate::encoding::encoding_char_width_bits(encoding))
+            }
         }
+    }
+
+    /// Returns the prefix length in bits.
+    #[inline]
+    #[must_use]
+    pub fn prefix_bits(&self) -> usize {
+        self.prefix_bits_for_encoding(&crate::encoding::EncodingKind::Ascii)
     }
 
     /// Returns the prefix length in whole bytes (rounded up).
@@ -537,123 +660,49 @@ impl PrefixLengthDescriptor {
         self.representation == Representation::Text
     }
 
-    /// Deserializes a descriptor string into a strongly-typed [`PrefixLengthDescriptor`].
-    ///
-    /// Accepts both legacy colon-delimited string representations (e.g.
-    /// `name:rep:len:units:min:max:pad` or `@nested@`) and simple primitive type names.
+    /// Returns whether this prefix descriptor (or any nested prefix) is binary
+    /// (`BinaryNumberRep::Binary`) without an explicit `byteOrder` override,
+    /// meaning it inherits `byteOrder` from the enclosing component (§11.2, §12.3.5).
+    #[inline]
     #[must_use]
-    pub fn from_legacy_desc(desc: &str) -> Self {
-        if desc.starts_with('@') && desc.ends_with('@') && desc.len() >= 2 {
-            let inner = &desc[1..desc.len().saturating_sub(1)];
-            let nparts: Vec<&str> = inner.split(',').collect();
-            let name = nparts.first().copied().unwrap_or("").to_string();
-            let rep = if nparts.get(1).copied().unwrap_or("binary").eq_ignore_ascii_case("text") {
-                Representation::Text
-            } else {
-                Representation::Binary
-            };
-            let length = nparts.get(2).and_then(|s| s.parse::<usize>().ok());
-            let units = if nparts.get(3).copied().unwrap_or("bytes").eq_ignore_ascii_case("bits") {
-                LengthUnits::Bits
-            } else {
-                LengthUnits::Bytes
-            };
-            let min_inc = nparts.get(4).and_then(|s| s.parse::<i64>().ok());
-            let max_inc = nparts.get(5).and_then(|s| s.parse::<i64>().ok());
-            return Self {
-                name,
-                representation: rep,
-                length,
-                length_units: units,
-                min_inclusive: min_inc,
-                max_inclusive: max_inc,
-                pad_char: None,
-                nested: None,
-            };
-        }
-
-        let parts: Vec<&str> = desc.split(':').collect();
-        if parts.len() >= 4 {
-            let name = parts.first().copied().unwrap_or("").to_string();
-            let rep = if parts.get(1).copied().unwrap_or("binary").eq_ignore_ascii_case("text") {
-                Representation::Text
-            } else {
-                Representation::Binary
-            };
-            let len_part = parts.get(2).copied().unwrap_or("");
-            let (length, nested) = if len_part.starts_with('@') && len_part.ends_with('@') && len_part.len() >= 2 {
-                (None, Some(Box::new(Self::from_legacy_desc(len_part))))
-            } else {
-                (len_part.parse::<usize>().ok(), None)
-            };
-            let units = if parts.get(3).copied().unwrap_or("bytes").eq_ignore_ascii_case("bits") {
-                LengthUnits::Bits
-            } else {
-                LengthUnits::Bytes
-            };
-            let min_inc = parts.get(4).and_then(|s| s.parse::<i64>().ok());
-            let max_inc = parts.get(5).and_then(|s| s.parse::<i64>().ok());
-            let pad_char = parts.get(6).and_then(|s| s.chars().next());
-            Self {
-                name,
-                representation: rep,
-                length,
-                length_units: units,
-                min_inclusive: min_inc,
-                max_inclusive: max_inc,
-                pad_char,
-                nested,
-            }
-        } else {
-            let clean = parts.last().copied().unwrap_or(desc);
-            let byte_len = match clean {
-                "byte" | "unsignedByte" => 1,
-                "short" | "unsignedShort" => 2,
-                "int" | "unsignedInt" => 4,
-                "long" | "unsignedLong" | "integer" | "nonNegativeInteger" => 8,
-                _ => 2,
-            };
-            Self {
-                name: desc.to_string(),
-                representation: Representation::Binary,
-                length: Some(byte_len),
-                length_units: LengthUnits::Bytes,
-                min_inclusive: None,
-                max_inclusive: None,
-                pad_char: None,
-                nested: None,
-            }
-        }
+    pub fn inherits_binary_byte_order(&self) -> bool {
+        let self_inherits = !self.is_text()
+            && self.binary_number_rep == BinaryNumberRep::Binary
+            && self.byte_order.is_none();
+        self_inherits || self.nested.as_deref().is_some_and(Self::inherits_binary_byte_order)
     }
 
-    /// Serializes this descriptor to the legacy colon-delimited string format.
+    /// Builds a binary fixed-width [`PrefixLengthDescriptor`] for a standard XSD built-in
+    /// integer type name (e.g. `"xs:unsignedShort"`, `"xs:int"`).
     #[must_use]
-    pub fn to_legacy_desc(&self) -> String {
-        let rep_str = if self.is_text() { "text" } else { "binary" };
-        let units_str = match self.length_units {
-            LengthUnits::Bits => "bits",
-            LengthUnits::Bytes => "bytes",
-            LengthUnits::Characters => "characters",
+    pub fn for_builtin(type_name: &str) -> Self {
+        let trimmed = type_name.trim();
+        let clean = trimmed.split(':').next_back().unwrap_or(trimmed);
+        let byte_len = match clean {
+            "byte" | "unsignedByte" => 1,
+            "short" | "unsignedShort" => 2,
+            "int" | "unsignedInt" => 4,
+            "long" | "unsignedLong" | "integer" | "nonNegativeInteger" => 8,
+            _ => 2,
         };
-        let len_str = if let Some(ref n) = self.nested {
-            let n_rep = if n.is_text() { "text" } else { "binary" };
-            let n_units = match n.length_units {
-                LengthUnits::Bits => "bits",
-                LengthUnits::Bytes => "bytes",
-                LengthUnits::Characters => "characters",
-            };
-            let n_len = n.length.map(|l| alloc::format!("{l}")).unwrap_or_else(|| "1".to_string());
-            let n_min = n.min_inclusive.map(|v| alloc::format!("{v}")).unwrap_or_default();
-            let n_max = n.max_inclusive.map(|v| alloc::format!("{v}")).unwrap_or_default();
-            alloc::format!("@{},{},{},{},{},{}@", n.name, n_rep, n_len, n_units, n_min, n_max)
-        } else if let Some(l) = self.length {
-            alloc::format!("{l}")
-        } else {
-            String::new()
-        };
-        let min_str = self.min_inclusive.map(|v| alloc::format!("{v}")).unwrap_or_default();
-        let max_str = self.max_inclusive.map(|v| alloc::format!("{v}")).unwrap_or_default();
-        let pad_str = self.pad_char.map(|c| alloc::format!("{c}")).unwrap_or_default();
-        alloc::format!("{}:{}:{}:{}:{}:{}:{}", self.name, rep_str, len_str, units_str, min_str, max_str, pad_str)
+        let is_signed = matches!(
+            clean,
+            "byte" | "short" | "int" | "long" | "integer" | "decimal"
+        );
+        Self {
+            name: String::from(trimmed),
+            representation: Representation::Binary,
+            length: Some(byte_len),
+            length_units: LengthUnits::Bytes,
+            min_inclusive: None,
+            max_inclusive: None,
+            pad_char: None,
+            is_signed,
+            encoding: None,
+            byte_order: None,
+            bit_order: None,
+            nested: None,
+            ..Default::default()
+        }
     }
 }

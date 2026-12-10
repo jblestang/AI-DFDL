@@ -155,4 +155,6 @@ pub struct ParsedPattern {
     pub named_groups: BTreeMap<String, usize>,
     /// Portability warnings collected during parsing (e.g. `\w` / `\W`).
     pub warnings: Vec<RegexWarning>,
+    /// Whether any `(?flags)` or `(?flags:...)` inline flag construct appeared in the pattern.
+    pub has_inline_flags: bool,
 }

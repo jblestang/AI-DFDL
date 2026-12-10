@@ -467,7 +467,13 @@ fn test_choice_branch_min_occurs_zero_rejected() {
 fn test_occurs_count_kind_fixed_mismatch_error() {
     let xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
     <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" lengthKind="delimited" representation="text"/>
-    <xs:element name="myElem" type="xs:string" minOccurs="1" maxOccurs="5" dfdl:occursCountKind="fixed"/>
+    <xs:element name="root">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="myElem" type="xs:string" minOccurs="1" maxOccurs="5" dfdl:occursCountKind="fixed"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
 </xs:schema>"#;
     let compiler = SchemaCompiler::new();
     let res = compiler.compile_str(xml);
@@ -874,7 +880,7 @@ fn test_text_standard_base_rejection() {
 
     // 1. xs:float with textStandardBase="16" must be rejected
     let xml_float_base16 = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited"/>
+        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"/>
         <xs:element name="elem" type="xs:float" dfdl:textStandardBase="16"/>
     </xs:schema>"#;
     let err = alloc::format!("{}", compiler.compile_str(xml_float_base16).unwrap_err());
@@ -882,7 +888,7 @@ fn test_text_standard_base_rejection() {
 
     // 2. xs:double with textStandardBase="2" must be rejected
     let xml_double_base2 = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited"/>
+        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"/>
         <xs:element name="elem" type="xs:double" dfdl:textStandardBase="2"/>
     </xs:schema>"#;
     let err2 = alloc::format!("{}", compiler.compile_str(xml_double_base2).unwrap_err());
@@ -890,7 +896,7 @@ fn test_text_standard_base_rejection() {
 
     // 3. xs:decimal with textStandardBase="8" must be rejected
     let xml_decimal_base8 = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited"/>
+        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" textStandardDecimalSeparator="." textStandardExponentRep="E"/>
         <xs:element name="elem" type="xs:decimal" dfdl:textStandardBase="8"/>
     </xs:schema>"#;
     let err3 = alloc::format!("{}", compiler.compile_str(xml_decimal_base8).unwrap_err());
@@ -898,13 +904,13 @@ fn test_text_standard_base_rejection() {
 
     // 4. xs:integer and xs:nonNegativeInteger with textStandardBase="16" are allowed
     let xml_integer_base16 = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited"/>
+        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" textStandardDecimalSeparator="." textStandardExponentRep="E"/>
         <xs:element name="elem" type="xs:integer" dfdl:textStandardBase="16"/>
     </xs:schema>"#;
     assert!(compiler.compile_str(xml_integer_base16).is_ok());
 
     let xml_non_neg_base2 = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited"/>
+        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" textStandardDecimalSeparator="." textStandardExponentRep="E"/>
         <xs:element name="elem" type="xs:nonNegativeInteger" dfdl:textStandardBase="2"/>
     </xs:schema>"#;
     assert!(compiler.compile_str(xml_non_neg_base2).is_ok());
@@ -975,7 +981,7 @@ fn test_invalid_default_value_constraint() {
 
     // 3. Invalid integer default "abc"
     let xml_int_bad = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited"/>
+        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" textStandardDecimalSeparator="." textStandardExponentRep="E"/>
         <xs:element name="n" type="xs:int" default="abc"/>
     </xs:schema>"#;
     let err2 = alloc::format!("{}", compiler.compile_str(xml_int_bad).unwrap_err());
@@ -1023,4 +1029,475 @@ fn test_wave4_date_pattern_tz_and_static_expr_checks() {
     </xs:schema>"#;
     assert!(compiler.compile_str(xml_bad_arity).is_err());
 }
+
+#[test]
+fn test_circular_simple_type_and_group_ref_rejected() {
+    let compiler = SchemaCompiler::new();
+
+    // Direct / mutual simpleType restriction cycle must return SchemaDefinition instead of looping.
+    let circular_st_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+        <xs:simpleType name="A">
+            <xs:restriction base="B"/>
+        </xs:simpleType>
+        <xs:simpleType name="B">
+            <xs:restriction base="A"/>
+        </xs:simpleType>
+        <xs:element name="root" type="A"/>
+    </xs:schema>"#;
+    let st_err = compiler.compile_str(circular_st_xml).unwrap_err();
+    assert!(
+        alloc::format!("{}", st_err).contains("Circular simpleType restriction"),
+        "unexpected error: {}",
+        st_err
+    );
+
+    // Direct / mutual group reference cycle must return SchemaDefinition instead of silently truncating.
+    let circular_grp_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" encoding="US-ASCII" lengthKind="implicit"/>
+        <xs:group name="G1">
+            <xs:sequence>
+                <xs:group ref="G2"/>
+            </xs:sequence>
+        </xs:group>
+        <xs:group name="G2">
+            <xs:sequence>
+                <xs:group ref="G1"/>
+            </xs:sequence>
+        </xs:group>
+        <xs:element name="root">
+            <xs:complexType>
+                <xs:group ref="G1"/>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let grp_err = compiler.compile_str(circular_grp_xml).unwrap_err();
+    assert!(
+        alloc::format!("{}", grp_err).contains("Circular group reference"),
+        "unexpected error: {}",
+        grp_err
+    );
+}
+
+#[test]
+fn test_long_form_hidden_group_ref_and_custom_dfdl_prefix() {
+    let compiler = SchemaCompiler::new();
+
+    // P0-9: Long-form <dfdl:sequence hiddenGroupRef="..."/> and <dfdl:property name="hiddenGroupRef">
+    let long_form_ok = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" encoding="US-ASCII" lengthKind="explicit"/>
+        <xs:group name="hg">
+            <xs:sequence>
+                <xs:element name="skip" type="xs:string" dfdl:length="2" dfdl:outputValueCalc="{ 'ab' }"/>
+            </xs:sequence>
+        </xs:group>
+        <xs:element name="root" dfdl:lengthKind="implicit">
+            <xs:complexType>
+                <xs:sequence dfdl:separator="">
+                    <xs:sequence>
+                        <xs:annotation>
+                            <xs:appinfo source="http://www.ogf.org/dfdl/">
+                                <dfdl:sequence hiddenGroupRef="hg"/>
+                            </xs:appinfo>
+                        </xs:annotation>
+                    </xs:sequence>
+                    <xs:element name="val" type="xs:string" dfdl:length="3"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let compiled = compiler.compile_str(long_form_ok).unwrap();
+    let root_id = compiled.root_element_id;
+    let root_term = compiled.get_term(root_id).unwrap();
+    if let dfdl_core::schema::ir::TermKind::Element(e) = &root_term.kind {
+        if let dfdl_core::schema::ir::CompiledType::Complex(seq_id) = e.type_ir {
+            if let dfdl_core::schema::ir::TermKind::Sequence(seq) = &compiled.get_term(seq_id).unwrap().kind {
+                let first_id = seq.members.first().copied().unwrap();
+                let first = compiled.get_term(first_id).unwrap();
+                assert!(
+                    first.properties.is_hidden,
+                    "long-form hiddenGroupRef sequence must produce a hidden group member"
+                );
+            }
+        }
+    }
+
+    let long_form_prop_tag = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" encoding="US-ASCII" lengthKind="explicit"/>
+        <xs:group name="hg">
+            <xs:sequence>
+                <xs:element name="skip" type="xs:string" dfdl:length="2" dfdl:outputValueCalc="{ 'ab' }"/>
+            </xs:sequence>
+        </xs:group>
+        <xs:element name="root" dfdl:lengthKind="implicit">
+            <xs:complexType>
+                <xs:sequence dfdl:separator="">
+                    <xs:sequence>
+                        <xs:annotation>
+                            <xs:appinfo source="http://www.ogf.org/dfdl/">
+                                <dfdl:sequence>
+                                    <dfdl:property name="hiddenGroupRef">hg</dfdl:property>
+                                </dfdl:sequence>
+                            </xs:appinfo>
+                        </xs:annotation>
+                    </xs:sequence>
+                    <xs:element name="val" type="xs:string" dfdl:length="3"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let prop_res = compiler.compile_str(long_form_prop_tag);
+    assert!(
+        prop_res.is_ok(),
+        "<dfdl:property name='hiddenGroupRef'> long form should compile: {:?}",
+        prop_res.err()
+    );
+
+    let long_form_with_children = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" encoding="US-ASCII" lengthKind="explicit"/>
+        <xs:group name="hg">
+            <xs:sequence>
+                <xs:element name="skip" type="xs:string" dfdl:length="2" dfdl:outputValueCalc="{ 'ab' }"/>
+            </xs:sequence>
+        </xs:group>
+        <xs:element name="root" dfdl:lengthKind="implicit">
+            <xs:complexType>
+                <xs:sequence dfdl:separator="">
+                    <xs:sequence>
+                        <xs:annotation>
+                            <xs:appinfo source="http://www.ogf.org/dfdl/">
+                                <dfdl:sequence hiddenGroupRef="hg"/>
+                            </xs:appinfo>
+                        </xs:annotation>
+                        <xs:element name="bad" type="xs:string" dfdl:length="2"/>
+                    </xs:sequence>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let err = compiler.compile_str(long_form_with_children).unwrap_err();
+    assert!(
+        alloc::format!("{}", err).contains("cannot have children"),
+        "unexpected error: {}",
+        err
+    );
+
+    // P0-10: Custom prefix mapped to official DFDL URI must be recognized identically to `dfdl:`.
+    let custom_prefix_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:d="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation>
+            <xs:appinfo source="http://www.ogf.org/dfdl/">
+                <d:format representation="text" encoding="US-ASCII" lengthKind="explicit"/>
+            </xs:appinfo>
+        </xs:annotation>
+        <xs:element name="root" type="xs:string" d:length="4"/>
+    </xs:schema>"#;
+    let compiled_custom = compiler.compile_str(custom_prefix_xml).unwrap();
+    let custom_root = compiled_custom.get_term(compiled_custom.root_element_id).unwrap();
+    assert_eq!(custom_root.properties.length, Some(4));
+    assert_eq!(
+        custom_root.properties.representation,
+        dfdl_core::schema::ir::Representation::Text
+    );
+}
+
+#[test]
+fn test_p1_group_annotation_and_ref_overlap_and_choice_branch_key() {
+    let compiler = SchemaCompiler::new();
+
+    // P1-10: <dfdl:group> allowed on <xs:group ref="...">
+    let group_ann_ok = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+        </xs:appinfo></xs:annotation>
+        <xs:group name="pair">
+            <xs:sequence>
+                <xs:element name="x" type="xs:string"/>
+            </xs:sequence>
+        </xs:group>
+        <xs:element name="root">
+            <xs:complexType><xs:sequence>
+                <xs:group ref="pair">
+                    <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                        <dfdl:group initiator="[" terminator="]"/>
+                    </xs:appinfo></xs:annotation>
+                </xs:group>
+            </xs:sequence></xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let compiled = compiler.compile_str(group_ann_ok).unwrap();
+    assert!(matches!(
+        &compiled.get_term(compiled.root_element_id).unwrap().kind,
+        dfdl_core::schema::ir::TermKind::Element(e)
+            if matches!(e.type_ir, dfdl_core::schema::ir::CompiledType::Complex(_))
+    ));
+
+    // P1-10: <dfdl:group> rejected on <xs:element>
+    let group_on_elem = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root" type="xs:string">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:group initiator="["/>
+            </xs:appinfo></xs:annotation>
+        </xs:element>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(group_on_elem).is_err());
+
+    // P1-11: dfdl:ref overlap on element ref vs target element declaration
+    let elem_ref_overlap = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+            <dfdl:defineFormat name="f1"><dfdl:format initiator="["/></dfdl:defineFormat>
+            <dfdl:defineFormat name="f2"><dfdl:format initiator="("/></dfdl:defineFormat>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root"><xs:complexType><xs:sequence>
+            <xs:element ref="item" dfdl:ref="f2"/>
+        </xs:sequence></xs:complexType></xs:element>
+        <xs:element name="item" type="xs:string" dfdl:ref="f1"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(elem_ref_overlap).is_err());
+
+    // P1-11: dfdl:ref overlap on group ref vs group sequence
+    let group_ref_overlap = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+            <dfdl:defineFormat name="f1"><dfdl:format separator=","/></dfdl:defineFormat>
+            <dfdl:defineFormat name="f2"><dfdl:format separator=";"/></dfdl:defineFormat>
+        </xs:appinfo></xs:annotation>
+        <xs:group name="g"><xs:sequence dfdl:ref="f1">
+            <xs:element name="a" type="xs:string"/>
+        </xs:sequence></xs:group>
+        <xs:element name="root"><xs:complexType><xs:sequence>
+            <xs:group ref="g" dfdl:ref="f2"/>
+        </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(group_ref_overlap).is_err());
+
+    // P1-11: choiceBranchKey forbidden on choice child of global group
+    let choice_branch_key_in_group = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+        </xs:appinfo></xs:annotation>
+        <xs:group name="cg"><xs:choice dfdl:choiceBranchKey="k">
+            <xs:element name="a" type="xs:string"/>
+        </xs:choice></xs:group>
+        <xs:element name="root"><xs:complexType><xs:sequence>
+            <xs:group ref="cg"/>
+        </xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(choice_branch_key_in_group).is_err());
+}
+
+#[test]
+fn test_p1_simpletype_prefix_scoping_and_occurs_count_kind_and_escape_conflict() {
+    let compiler = SchemaCompiler::new();
+
+    // P1-12: base attribute prefix scoped in st.effective_props (imported schema uses different prefix)
+    let base_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        targetNamespace="urn:nsA">
+        <xs:simpleType name="BaseStr">
+            <xs:restriction base="xs:string"/>
+        </xs:simpleType>
+    </xs:schema>"#;
+    let mid_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:nsA="urn:nsA"
+        targetNamespace="urn:nsB">
+        <xs:import namespace="urn:nsA" schemaLocation="a.xsd"/>
+        <xs:simpleType name="MidStr">
+            <xs:restriction base="nsA:BaseStr">
+                <xs:minLength value="2"/>
+            </xs:restriction>
+        </xs:simpleType>
+    </xs:schema>"#;
+    let main_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:b="urn:nsB"
+        targetNamespace="urn:main">
+        <xs:import namespace="urn:nsB" schemaLocation="b.xsd"/>
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="explicit"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root" type="b:MidStr" dfdl:length="4"/>
+    </xs:schema>"#;
+    let mut resolver = |loc: &str| -> Option<String> {
+        match loc {
+            "a.xsd" => Some(String::from(base_schema)),
+            "b.xsd" => Some(String::from(mid_schema)),
+            _ => None,
+        }
+    };
+    assert!(compiler.compile_str_with_resolver(main_schema, &mut resolver).is_ok());
+
+    // P1-13: optional (0..1) occursCountKind validation and unknown value rejection
+    for ock_attr in [
+        r#"dfdl:occursCountKind="fixed""#,
+        r#"dfdl:occursCountKind="expression""#,
+        r#"dfdl:occursCountKind="bogusKind""#,
+    ] {
+        let opt_xml = alloc::format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+                </xs:appinfo></xs:annotation>
+                <xs:element name="root"><xs:complexType><xs:sequence>
+                    <xs:element name="opt" type="xs:string" minOccurs="0" maxOccurs="1" {ock_attr}/>
+                </xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#
+        );
+        assert!(compiler.compile_str(&opt_xml).is_err(), "expected err for {ock_attr}");
+    }
+
+    // P1-14: element terminator conflicting with escapeCharacter
+    let term_escape_conflict = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+            <dfdl:defineEscapeScheme name="es"><dfdl:escapeScheme escapeKind="escapeCharacter" escapeCharacter="!" escapeEscapeCharacter="!!"/></dfdl:defineEscapeScheme>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root" type="xs:string" dfdl:terminator="!" dfdl:escapeSchemeRef="es"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(term_escape_conflict).is_err());
+}
+
+#[test]
+fn test_p1_xsd_subset_import_include_variables_and_prefix_length() {
+    let compiler = SchemaCompiler::new();
+
+    // P1-15: XSD 1.0 subset exclusions
+    let xsd_exclusions = [
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <xs:element name="root"><xs:complexType mixed="true"><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType></xs:element>
+        </xs:schema>"#,
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <xs:element name="root"><xs:complexType><xs:sequence><xs:element name="a" type="xs:string"/></xs:sequence><xs:attribute name="x" type="xs:string"/></xs:complexType></xs:element>
+        </xs:schema>"#,
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <xs:simpleType name="lst"><xs:list itemType="xs:string"/></xs:simpleType>
+            <xs:element name="root" type="lst"/>
+        </xs:schema>"#,
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <xs:element name="root"><xs:complexType><xs:all><xs:element name="a" type="xs:string"/></xs:all></xs:complexType></xs:element>
+        </xs:schema>"#,
+    ];
+    for bad in xsd_exclusions {
+        assert!(compiler.compile_str(bad).is_err());
+    }
+
+    // P1-15: import / include TNS mismatch
+    let other_ns_doc = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:other"/>"#;
+    let bad_include = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:main">
+        <xs:include schemaLocation="other.xsd"/>
+        <xs:element name="root" type="xs:string"/>
+    </xs:schema>"#;
+    let mut res_other = |loc: &str| -> Option<String> {
+        if loc == "other.xsd" { Some(String::from(other_ns_doc)) } else { None }
+    };
+    assert!(compiler.compile_str_with_resolver(bad_include, &mut res_other).is_err());
+
+    let no_ns_doc = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>"#;
+    let bad_import = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:main">
+        <xs:import namespace="urn:other" schemaLocation="no_ns.xsd"/>
+        <xs:element name="root" type="xs:string"/>
+    </xs:schema>"#;
+    let mut res_no_ns = |loc: &str| -> Option<String> {
+        if loc == "no_ns.xsd" { Some(String::from(no_ns_doc)) } else { None }
+    };
+    assert!(compiler.compile_str_with_resolver(bad_import, &mut res_no_ns).is_err());
+
+    // P1-16: variable placement & duplicate defineVariable
+    let dup_var = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+            <dfdl:defineVariable name="v" type="xs:int"/>
+            <dfdl:defineVariable name="v" type="xs:int"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root" type="xs:string"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(dup_var).is_err());
+
+    let def_var_on_elem = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root" type="xs:string">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:defineVariable name="v" type="xs:int"/>
+            </xs:appinfo></xs:annotation>
+        </xs:element>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(def_var_on_elem).is_err());
+
+    let nvi_on_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+            <dfdl:defineVariable name="v" type="xs:int"/>
+            <dfdl:newVariableInstance ref="v"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root" type="xs:string"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(nvi_on_schema).is_err());
+
+    // P1-16: cross-namespace variables with same local_name must not collide during merge
+    let mut s1 = crate::xsd_ast::XsdSchema::default();
+    let mut s2 = crate::xsd_ast::XsdSchema::default();
+    s1.push_defined_variable(crate::xsd_ast::DfdlVariableDef {
+        name: dfdl_core::types::QName::with_namespace("urn:one", "v", None),
+        var_type: DfdlSimpleType::Int,
+        default_value: Some(String::from("1")),
+        direction: dfdl_core::expr::variables::VariableDirection::Both,
+        external: false,
+    });
+    s2.push_defined_variable(crate::xsd_ast::DfdlVariableDef {
+        name: dfdl_core::types::QName::with_namespace("urn:two", "v", None),
+        var_type: DfdlSimpleType::String,
+        default_value: Some(String::from("two")),
+        direction: dfdl_core::expr::variables::VariableDirection::Both,
+        external: false,
+    });
+    s1.merge(s2).unwrap();
+    assert_eq!(s1.defined_variables.len(), 2);
+
+    // P1-17: multi-level prefixLengthType chain + invalid annotation on base simpleType rejected
+    let plt_chain_ok = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:tns="urn:plt"
+        targetNamespace="urn:plt">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary" alignment="1" lengthUnits="bytes" encoding="US-ASCII"/>
+        </xs:appinfo></xs:annotation>
+        <xs:simpleType name="LenBase" dfdl:lengthKind="explicit" dfdl:length="2">
+            <xs:restriction base="xs:unsignedShort"/>
+        </xs:simpleType>
+        <xs:simpleType name="LenSub">
+            <xs:restriction base="tns:LenBase"/>
+        </xs:simpleType>
+        <xs:element name="root" type="xs:string" dfdl:representation="text" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="tns:LenSub"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(plt_chain_ok).is_ok());
+
+    let plt_chain_assert_err = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:tns="urn:plt"
+        targetNamespace="urn:plt">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary" alignment="1" lengthUnits="bytes" encoding="US-ASCII"/>
+        </xs:appinfo></xs:annotation>
+        <xs:simpleType name="LenBase" dfdl:lengthKind="explicit" dfdl:length="2">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                <dfdl:assert test="{ . gt 0 }"/>
+            </xs:appinfo></xs:annotation>
+            <xs:restriction base="xs:unsignedShort"/>
+        </xs:simpleType>
+        <xs:simpleType name="LenSub">
+            <xs:restriction base="tns:LenBase"/>
+        </xs:simpleType>
+        <xs:element name="root" type="xs:string" dfdl:representation="text" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="tns:LenSub"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(plt_chain_assert_err).is_err());
+}
+
+
+
 

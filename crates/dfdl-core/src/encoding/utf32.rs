@@ -78,6 +78,25 @@ fn decode_utf32_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<
     (out, offsets)
 }
 
+/// Returns `true` if `bytes` is not a multiple of 4 bytes or contains non-Unicode scalar code points.
+pub(crate) fn utf32_has_malformed(bytes: &[u8], is_big_endian: bool) -> bool {
+    if !bytes.len().is_multiple_of(4) {
+        return true;
+    }
+    let (chunks, rem) = bytes.as_chunks::<4>();
+    if !rem.is_empty() {
+        return true;
+    }
+    chunks.iter().any(|chunk| {
+        let cp = if is_big_endian {
+            u32::from_be_bytes(*chunk)
+        } else {
+            u32::from_le_bytes(*chunk)
+        };
+        char::from_u32(cp).is_none()
+    })
+}
+
 impl Encoding for Utf32Encoding {
     #[inline]
     fn name(&self) -> &str {
@@ -115,6 +134,11 @@ impl Encoding for Utf32Encoding {
             }
         }
         out
+    }
+
+    #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        utf32_has_malformed(bytes, self.is_big_endian)
     }
 
     #[inline]

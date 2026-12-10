@@ -8,11 +8,55 @@ use dfdl_core::expr::PropertyStore;
 use dfdl_core::types::QName;
 use dfdl_xml::{Attribute, XmlEvent, XmlReader};
 
-use crate::annotation::{extract_dfdl_attributes, extract_dfdl_attributes_for_element};
+use crate::annotation::extract_dfdl_attributes_for_element;
 use crate::xsd_ast::{XsdChoice, XsdSchema, XsdSequence, XsdTerm, XsdType};
 use super::*;
 
-impl SchemaCompiler {
+/// Resolves a `QName` reference (`hiddenGroupRef` or `xs:group/@ref`) strictly using
+/// live XML reader bindings (and optional stored namespaces), rejecting undeclared prefixes.
+fn resolve_ref_qname_strict(
+    reader: &XmlReader,
+    store: Option<&PropertyStore>,
+    raw: &str,
+    context_label: &str,
+) -> DFDLResult<QName> {
+    let parsed = QName::parse(raw.trim());
+    if let Some(ref p) = parsed.prefix {
+        let uri_opt = reader.resolve_prefix(p).or_else(|| {
+            store.and_then(|s| {
+                s.in_scope_namespaces()
+                    .iter()
+                    .rfind(|(pfx, _)| pfx == p)
+                    .map(|(_, u)| u.as_str())
+            })
+        });
+        let Some(uri) = uri_opt else {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Undeclared namespace prefix '{}' in {} '{}'",
+                    p,
+                    context_label,
+                    raw.trim()
+                ),
+            ));
+        };
+        Ok(QName::with_namespace(uri, &parsed.local_name, Some(p.as_str())))
+    } else if let Some(def_uri) = reader.resolve_default_ns().or_else(|| {
+        store.and_then(|s| {
+            s.in_scope_namespaces()
+                .iter()
+                .rfind(|(pfx, _)| pfx.is_empty())
+                .map(|(_, u)| u.as_str())
+        })
+    }) {
+        Ok(QName::with_namespace(def_uri, &parsed.local_name, None))
+    } else {
+        Ok(QName::local(&parsed.local_name))
+    }
+}
+
+impl SchemaCompiler<'_> {
     pub(crate) fn parse_group_definition(
         &self,
         reader: &mut XmlReader,
@@ -25,6 +69,7 @@ impl SchemaCompiler {
             properties: PropertyStore::new(),
         };
         let mut depth: usize = 1;
+        let mut model_group_count: usize = 0;
         let mut has_group_decl_annotation = false;
         while let Some(event) = reader.next_event()? {
             match event {
@@ -33,13 +78,24 @@ impl SchemaCompiler {
                 } => {
                     let local = name.local_name.as_str();
                     if local == "group" {
+                        if depth == 1 && super::is_xsd_element_name(&name, xsd_prefixes) {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: Global xs:group definition cannot contain a direct xs:group child",
+                            ));
+                        }
                         depth = depth.saturating_add(1);
                     } else if local == "annotation" && depth == 1 {
-                        has_group_decl_annotation = true;
                         let mut ann_depth: usize = 1;
                         while let Some(ann_ev) = reader.next_event()? {
                             match ann_ev {
-                                XmlEvent::StartElement { .. } => {
+                                XmlEvent::StartElement { name: ref ann_child, .. } => {
+                                    if ann_depth == 1
+                                        && ann_child.local_name == "appinfo"
+                                        && super::is_xsd_element_name(ann_child, xsd_prefixes)
+                                    {
+                                        has_group_decl_annotation = true;
+                                    }
                                     ann_depth = ann_depth.saturating_add(1);
                                 }
                                 XmlEvent::EndElement { name: end_n, .. } if ann_depth > 0 => {
@@ -51,7 +107,27 @@ impl SchemaCompiler {
                                 _ => {}
                             }
                         }
+                    } else if super::is_xsd_element_name(&name, xsd_prefixes)
+                        && matches!(
+                            local,
+                            "all" | "any" | "attribute" | "attributeGroup" | "anyAttribute"
+                        )
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
+                                local
+                            ),
+                        ));
                     } else if local == "sequence" {
+                        if model_group_count > 0 {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: Global xs:group definition must contain exactly one model group (xs:sequence or xs:choice)",
+                            ));
+                        }
+                        model_group_count = model_group_count.saturating_add(1);
                         let node_ctx = super::ParseNodeContext {
                             xsd_prefixes,
                             target_namespace,
@@ -66,6 +142,13 @@ impl SchemaCompiler {
                         }
                         group_seq = seq;
                     } else if local == "choice" {
+                        if model_group_count > 0 {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: Global xs:group definition must contain exactly one model group (xs:sequence or xs:choice)",
+                            ));
+                        }
+                        model_group_count = model_group_count.saturating_add(1);
                         let choice = self.parse_choice_node(
                             reader,
                             &attributes,
@@ -73,6 +156,7 @@ impl SchemaCompiler {
                             target_namespace,
                             element_form_default,
                         )?;
+                        group_seq.properties.meta_mut().group_is_choice = true;
                         group_seq.members.push(XsdTerm::Choice(choice));
                     }
                 }
@@ -85,10 +169,14 @@ impl SchemaCompiler {
                 _ => {}
             }
         }
+        if model_group_count == 0 {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Global xs:group definition cannot be empty; expected xs:sequence or xs:choice",
+            ));
+        }
         if has_group_decl_annotation {
-            let _ = group_seq
-                .properties
-                .set_property("__dfdl_group_decl_annotation_warn", "true");
+            group_seq.properties.meta_mut().group_decl_annotation_warn = true;
         }
         Ok(group_seq)
     }
@@ -120,21 +208,12 @@ impl SchemaCompiler {
                     "Schema Definition Error: Cannot be empty string QName for hiddenGroupRef",
                 ));
             }
-            let parsed = QName::parse(hgr);
-            let group_ns = parsed
-                .prefix
-                .as_deref()
-                .and_then(|p| reader.resolve_prefix(p))
-                .or(target_namespace);
-            let g_qname = match group_ns {
-                Some(ns) => QName::with_namespace(ns, &parsed.local_name, parsed.prefix.as_deref()),
-                None => QName::local(&parsed.local_name),
-            };
+            let g_qname = resolve_ref_qname_strict(reader, Some(&seq_props), hgr, "hiddenGroupRef")?;
             let mut hg_props = PropertyStore::new();
             let _ = hg_props.set_property("is_hidden_group", "true");
             members.push(XsdTerm::GroupRef(g_qname, hg_props));
-            let _ = seq_props.set_property("hiddenGroupRef", &parsed.local_name);
-            let _ = seq_props.set_property("__dfdl_hidden_group_ref_attr", "true");
+            let _ = seq_props.set_property("hiddenGroupRef", hgr.trim());
+            seq_props.meta_mut().hidden_group_ref_attr = true;
         }
 
         while let Some(event) = reader.next_event()? {
@@ -155,6 +234,19 @@ impl SchemaCompiler {
                             false,
                         )?;
                         members.push(XsdTerm::Element(elem));
+                    } else if super::is_xsd_element_name(&name, xsd_prefixes)
+                        && matches!(
+                            local,
+                            "all" | "any" | "attribute" | "attributeGroup" | "anyAttribute"
+                        )
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
+                                local
+                            ),
+                        ));
                     } else if local == "sequence" {
                         let seq = self.parse_sequence_node(reader, &attributes, ctx)?;
                         members.push(XsdTerm::Sequence(seq));
@@ -171,18 +263,41 @@ impl SchemaCompiler {
                         let group_term =
                             self.parse_group_ref_node(reader, &attributes, xsd_prefixes)?;
                         members.push(group_term);
-                    } else if local == "annotation" || local == "appinfo" {
-                        extract_dfdl_attributes(&attributes, &mut seq_props)?;
+                    } else if super::is_xsd_element_name(&name, xsd_prefixes)
+                        && matches!(
+                            local,
+                            "all" | "any" | "attribute" | "attributeGroup" | "anyAttribute"
+                        )
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
+                                local
+                            ),
+                        ));
+                    } else if (local == "annotation" || local == "appinfo")
+                        && super::is_xsd_element_name(&name, xsd_prefixes)
+                    {
+                        if local == "appinfo"
+                            && !Self::appinfo_source_is_dfdl(&attributes, &mut seq_props)
+                        {
+                            Self::skip_element_subtree(reader, local)?;
+                            continue;
+                        }
                         let mut dummy_defs = Vec::new();
                         let mut dummy_fmts = Vec::new();
                         let mut dummy_schemes = Vec::new();
                         let mut dummy_val_errs = Vec::new();
+                        let mut seq_has_fmt = false;
                         let mut targets = super::AnnotationParseTargets {
                             store: &mut seq_props,
                             defined_vars: &mut dummy_defs,
                             defined_formats: &mut dummy_fmts,
                             defined_escape_schemes: &mut dummy_schemes,
                             validation_errors: &mut dummy_val_errs,
+                            has_format_annotation: &mut seq_has_fmt,
+                            owner_name: None,
                         };
                         self.parse_annotation_container(
                             reader,
@@ -195,6 +310,54 @@ impl SchemaCompiler {
                 }
                 XmlEvent::EndElement { name, .. } if name.local_name == "sequence" => break,
                 _ => {}
+            }
+        }
+
+        if !seq_props.meta().hidden_group_ref_attr {
+            if let Some(hg_val) = seq_props.get_property("hiddenGroupRef").map(String::from) {
+                let hg_trimmed = hg_val.trim();
+                if hg_trimmed.is_empty() {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: Cannot be empty string QName for hiddenGroupRef",
+                    ));
+                }
+                if !members.is_empty() {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: A sequence with hiddenGroupRef cannot have children",
+                    ));
+                }
+                let g_qname =
+                    resolve_ref_qname_strict(reader, Some(&seq_props), hg_trimmed, "hiddenGroupRef")?;
+                let mut hg_props = PropertyStore::new();
+                let _ = hg_props.set_property("is_hidden_group", "true");
+                members.push(XsdTerm::GroupRef(g_qname, hg_props));
+                let _ = seq_props.set_property("hiddenGroupRef", hg_trimmed);
+            }
+        }
+
+        if seq_props.get_property("hiddenGroupRef").is_some() {
+            if !seq_props.asserts().is_empty()
+                || seq_props.discriminator_count > 0
+                || seq_props.get_property("discriminator").is_some()
+                || seq_props.get_property("dfdl:discriminator").is_some()
+            {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: A sequence with dfdl:hiddenGroupRef cannot have DFDL statements (assert/discriminator)",
+                ));
+            }
+            // DFDL-14-039R: all other DFDL format properties on an xs:sequence with
+            // dfdl:hiddenGroupRef are ignored.
+            let keys_to_remove: Vec<String> = seq_props
+                .bindings()
+                .iter()
+                .map(|b| String::from(b.key.as_str()))
+                .filter(|k| k != "hiddenGroupRef")
+                .collect();
+            for k in keys_to_remove {
+                seq_props.remove_property(&k);
             }
         }
 
@@ -229,7 +392,8 @@ impl SchemaCompiler {
         let mut choice_props = PropertyStore::new();
         for attr in attributes {
             if matches!(attr.name.local_name, "minOccurs" | "maxOccurs") {
-                let _ = choice_props.set_property("__dfdl_choice_bad_occurs", attr.name.local_name);
+                choice_props.meta_mut().choice_bad_occurs =
+                    Some(String::from(attr.name.local_name));
             }
         }
         extract_dfdl_attributes_for_element(attributes, &mut choice_props, Some("xs:choice"))?;
@@ -259,6 +423,19 @@ impl SchemaCompiler {
                             false,
                         )?;
                         options.push(XsdTerm::Element(elem));
+                    } else if super::is_xsd_element_name(&name, xsd_prefixes)
+                        && matches!(
+                            local,
+                            "all" | "any" | "attribute" | "attributeGroup" | "anyAttribute"
+                        )
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
+                                local
+                            ),
+                        ));
                     } else if local == "sequence" {
                         let seq = self.parse_sequence_node(reader, &attributes, node_ctx)?;
                         options.push(XsdTerm::Sequence(seq));
@@ -275,18 +452,41 @@ impl SchemaCompiler {
                         let group_term =
                             self.parse_group_ref_node(reader, &attributes, xsd_prefixes)?;
                         options.push(group_term);
-                    } else if local == "annotation" || local == "appinfo" {
-                        extract_dfdl_attributes(&attributes, &mut choice_props)?;
+                    } else if super::is_xsd_element_name(&name, xsd_prefixes)
+                        && matches!(
+                            local,
+                            "all" | "any" | "attribute" | "attributeGroup" | "anyAttribute"
+                        )
+                    {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: XML Schema construct 'xs:{}' is not supported in DFDL",
+                                local
+                            ),
+                        ));
+                    } else if (local == "annotation" || local == "appinfo")
+                        && super::is_xsd_element_name(&name, xsd_prefixes)
+                    {
+                        if local == "appinfo"
+                            && !Self::appinfo_source_is_dfdl(&attributes, &mut choice_props)
+                        {
+                            Self::skip_element_subtree(reader, local)?;
+                            continue;
+                        }
                         let mut dummy_defs = Vec::new();
                         let mut dummy_fmts = Vec::new();
                         let mut dummy_schemes = Vec::new();
                         let mut dummy_val_errs = Vec::new();
+                        let mut choice_has_fmt = false;
                         let mut targets = super::AnnotationParseTargets {
                             store: &mut choice_props,
                             defined_vars: &mut dummy_defs,
                             defined_formats: &mut dummy_fmts,
                             defined_escape_schemes: &mut dummy_schemes,
                             validation_errors: &mut dummy_val_errs,
+                            has_format_annotation: &mut choice_has_fmt,
+                            owner_name: None,
                         };
                         self.parse_annotation_container(
                             reader,
@@ -302,12 +502,98 @@ impl SchemaCompiler {
             }
         }
 
-        Self::validate_model_group_members(&options)?;
-
         Ok(XsdChoice {
             options,
             properties: choice_props,
         })
+    }
+
+    pub(crate) fn parse_group_ref_node(
+        &self,
+        reader: &mut XmlReader,
+        attributes: &[Attribute],
+        xsd_prefixes: &[String],
+    ) -> DFDLResult<XsdTerm> {
+        let mut group_props = PropertyStore::new();
+        extract_dfdl_attributes_for_element(attributes, &mut group_props, Some("xs:group"))?;
+        for attr in attributes {
+            let loc = attr.name.local_name;
+            if attr.name.prefix.is_none()
+                && (loc == "minOccurs" || loc == "maxOccurs")
+                && attr.value.trim() != "1"
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Attribute '{}=\"{}\"' is not allowed on xs:group reference (only '1' is permitted per DFDL §5.1)",
+                        loc,
+                        attr.value.trim()
+                    ),
+                ));
+            }
+        }
+        group_props.add_namespaces(&reader.in_scope_namespace_bindings());
+        let ref_val = attributes
+            .iter()
+            .find(|a| a.name.local_name == "ref")
+            .map(|a| &a.value[..])
+            .ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: xs:group reference must have a 'ref' attribute",
+                )
+            })?;
+        let qname = resolve_ref_qname_strict(reader, Some(&group_props), ref_val, "group ref")?;
+
+        while let Some(event) = reader.next_event()? {
+            match event {
+                XmlEvent::StartElement {
+                    name, attributes, ..
+                } => {
+                    let local = name.local_name.as_str();
+                    if (local == "annotation" || local == "appinfo")
+                        && super::is_xsd_element_name(&name, xsd_prefixes)
+                    {
+                        if local == "appinfo"
+                            && !Self::appinfo_source_is_dfdl(&attributes, &mut group_props)
+                        {
+                            Self::skip_element_subtree(reader, local)?;
+                            continue;
+                        }
+                        let mut dummy_defs = Vec::new();
+                        let mut dummy_fmts = Vec::new();
+                        let mut dummy_schemes = Vec::new();
+                        let mut dummy_val_errs = Vec::new();
+                        let mut grp_has_fmt = false;
+                        let mut targets = super::AnnotationParseTargets {
+                            store: &mut group_props,
+                            defined_vars: &mut dummy_defs,
+                            defined_formats: &mut dummy_fmts,
+                            defined_escape_schemes: &mut dummy_schemes,
+                            validation_errors: &mut dummy_val_errs,
+                            has_format_annotation: &mut grp_has_fmt,
+                            owner_name: None,
+                        };
+                        let node_ctx = super::ParseNodeContext {
+                            xsd_prefixes,
+                            target_namespace: None,
+                            element_form_default: false,
+                        };
+                        self.parse_annotation_container(
+                            reader,
+                            local,
+                            &mut targets,
+                            Some("xs:group"),
+                            node_ctx,
+                        )?;
+                    }
+                }
+                XmlEvent::EndElement { name, .. } if name.local_name == "group" => break,
+                _ => {}
+            }
+        }
+
+        Ok(XsdTerm::GroupRef(qname, group_props))
     }
 
     pub(crate) fn validate_choice_branches(options: &[XsdTerm]) -> DFDLResult<()> {
@@ -353,7 +639,10 @@ impl SchemaCompiler {
                         ),
                     ));
                 }
-                if !names.insert(elem.name.local_name.clone()) {
+                if !names.insert((
+                    elem.name.namespace.as_deref(),
+                    elem.name.local_name.as_str(),
+                )) {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
                         &alloc::format!(
@@ -361,100 +650,6 @@ impl SchemaCompiler {
                             elem.name.local_name
                         ),
                     ));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn parse_group_ref_node(
-        &self,
-        reader: &mut XmlReader,
-        attributes: &[Attribute],
-        xsd_prefixes: &[String],
-    ) -> DFDLResult<XsdTerm> {
-        let mut group_props = PropertyStore::new();
-        extract_dfdl_attributes_for_element(attributes, &mut group_props, Some("xs:group"))?;
-        group_props.add_namespaces(&reader.in_scope_namespace_bindings());
-        let ref_val = attributes
-            .iter()
-            .find(|a| a.name.local_name == "ref")
-            .map(|a| &a.value[..])
-            .ok_or_else(|| {
-                DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: xs:group reference must have a 'ref' attribute",
-                )
-            })?;
-        let parsed = QName::parse(ref_val);
-        let group_ns = parsed
-            .prefix
-            .as_deref()
-            .and_then(|p| reader.resolve_prefix(p));
-        let qname = match group_ns {
-            Some(ns) => QName::with_namespace(ns, &parsed.local_name, parsed.prefix.as_deref()),
-            None => QName::local(&parsed.local_name),
-        };
-
-        while let Some(event) = reader.next_event()? {
-            match event {
-                XmlEvent::StartElement {
-                    name, attributes, ..
-                } => {
-                    let local = name.local_name.as_str();
-                    if local == "annotation" || local == "appinfo" {
-                        extract_dfdl_attributes(&attributes, &mut group_props)?;
-                        let mut dummy_defs = Vec::new();
-                        let mut dummy_fmts = Vec::new();
-                        let mut dummy_schemes = Vec::new();
-                        let mut dummy_val_errs = Vec::new();
-                        let mut targets = super::AnnotationParseTargets {
-                            store: &mut group_props,
-                            defined_vars: &mut dummy_defs,
-                            defined_formats: &mut dummy_fmts,
-                            defined_escape_schemes: &mut dummy_schemes,
-                            validation_errors: &mut dummy_val_errs,
-                        };
-                        let node_ctx = super::ParseNodeContext {
-                            xsd_prefixes,
-                            target_namespace: None,
-                            element_form_default: false,
-                        };
-                        self.parse_annotation_container(
-                            reader,
-                            local,
-                            &mut targets,
-                            Some("xs:group"),
-                            node_ctx,
-                        )?;
-                    }
-                }
-                XmlEvent::EndElement { name, .. } if name.local_name == "group" => break,
-                _ => {}
-            }
-        }
-
-        Ok(XsdTerm::GroupRef(qname, group_props))
-    }
-
-    pub(crate) fn validate_model_group_members(members: &[XsdTerm]) -> DFDLResult<()> {
-        let mut map: alloc::collections::BTreeMap<(Option<&str>, &str), &XsdType> =
-            alloc::collections::BTreeMap::new();
-        for term in members {
-            if let XsdTerm::Element(elem) = term {
-                let key = (elem.name.namespace.as_ref().map(|ns| ns.as_str()), elem.name.local_name.as_str());
-                if let Some(existing_type) = map.get(&key) {
-                    if existing_type != &&elem.elem_type {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            &alloc::format!(
-                                "Schema Definition Error: Multiple elements with name '{}', with different types, appear in the model group",
-                                elem.name.local_name
-                            ),
-                        ));
-                    }
-                } else {
-                    map.insert(key, &elem.elem_type);
                 }
             }
         }
@@ -547,7 +742,7 @@ impl SchemaCompiler {
     pub(crate) fn check_hidden_group_cycles(
         members: &[XsdTerm],
         schema: &XsdSchema,
-        visiting: &mut Vec<String>,
+        visiting: &mut Vec<(Option<String>, String)>,
     ) -> DFDLResult<()> {
         for member in members {
             match member {
@@ -559,8 +754,16 @@ impl SchemaCompiler {
                         Self::check_hidden_group_cycles(&choice.options, schema, visiting)?;
                     }
                     XsdType::Complex(qname) => {
-                        if let Some((_, ct)) =
-                            schema.find_named_complex_type_by_local(&qname.local_name)
+                        let ct_ns = qname.namespace.as_deref().or_else(|| {
+                            qname.prefix.as_deref().and_then(|pfx| {
+                                elem.properties
+                                    .in_scope_namespaces()
+                                    .iter()
+                                    .rfind(|(p, _)| p == pfx)
+                                    .map(|(_, uri)| uri.as_str())
+                            })
+                        });
+                        if let Some((_, ct)) = schema.find_named_complex_type(ct_ns, &qname.local_name)
                         {
                             match ct {
                                 XsdType::InlineSequence(seq) => {
@@ -593,17 +796,26 @@ impl SchemaCompiler {
                     if props.get_property("is_hidden_group").is_some()
                         || !visiting.is_empty()
                     {
-                        if visiting.iter().any(|g| g == &g_qname.local_name) {
+                        let g_key = (
+                            g_qname.namespace.as_ref().map(|ns| String::from(ns.as_str())),
+                            g_qname.local_name.clone(),
+                        );
+                        if visiting.iter().any(|g| g == &g_key) {
                             let msg = alloc::format!(
                                 "Schema Definition Error: Hidden group circular reference detected on group '{}'",
                                 g_qname.local_name
                             );
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
-                        if let Some((_, g_seq)) =
-                            schema.find_named_group_by_local(&g_qname.local_name)
+                        if let Some((_, g_seq)) = schema
+                            .named_groups
+                            .iter()
+                            .find(|(n, _)| {
+                                n.local_name == g_qname.local_name
+                                    && n.namespace == g_qname.namespace
+                            })
                         {
-                            visiting.push(g_qname.local_name.clone());
+                            visiting.push(g_key);
                             Self::check_hidden_group_cycles(&g_seq.members, schema, visiting)?;
                             let _ = visiting.pop();
                         }

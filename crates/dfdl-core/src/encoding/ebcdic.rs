@@ -20,9 +20,9 @@ static EBCDIC_IBM037_TABLE: [char; 256] = [
     '\u{0090}', '\u{0091}', '\u{0016}', '\u{0093}', '\u{0094}', '\u{0095}', '\u{0096}', '\u{0004}',
     '\u{0098}', '\u{0099}', '\u{009A}', '\u{009B}', '\u{0014}', '\u{0015}', '\u{009E}', '\u{001A}',
     ' ',        '\u{00A0}', '\u{00E2}', '\u{00E4}', '\u{00E0}', '\u{00E1}', '\u{00E3}', '\u{00E5}',
-    '\u{00E7}', '\u{00F1}', '[',        '.',        '<',        '(',        '+',        '!',
+    '\u{00E7}', '\u{00F1}', '\u{00A2}', '.',  '<',        '(',        '+',        '|',
     '&',        '\u{00E9}', '\u{00EA}', '\u{00EB}', '\u{00E8}', '\u{00ED}', '\u{00EE}', '\u{00EF}',
-    '\u{00EC}', '\u{00DF}', ']',        '$',        '*',        ')',        ';',        '^',
+    '\u{00EC}', '\u{00DF}', '!',        '$',        '*',        ')',        ';',        '\u{00AC}',
     '-',        '/',        '\u{00C2}', '\u{00C4}', '\u{00C0}', '\u{00C1}', '\u{00C3}', '\u{00C5}',
     '\u{00C7}', '\u{00D1}', '¦',        ',',        '%',        '_',        '>',        '?',
     '\u{00F8}', '\u{00C9}', '\u{00CA}', '\u{00CB}', '\u{00C8}', '\u{00CD}', '\u{00CE}', '\u{00CF}',
@@ -34,7 +34,7 @@ static EBCDIC_IBM037_TABLE: [char; 256] = [
     '\u{00B5}', '~',        's',        't',        'u',        'v',        'w',        'x',
     'y',        'z',        '\u{00A1}', '\u{00BF}', '\u{00D0}', '\u{00DD}', '\u{00DE}', '\u{00AE}',
     '^',        '£',        '¥',        '·',        '©',        '§',        '¶',        '¼',
-    '½',        '¾',        '¬',        '|',        '¯',        '¨',        '´',        '×',
+    '½',        '¾',        '[',        ']',        '¯',        '¨',        '´',        '×',
     '{',        'A',        'B',        'C',        'D',        'E',        'F',        'G',
     'H',        'I',        '\u{00AD}', '\u{00F4}', '\u{00F6}', '\u{00F2}', '\u{00F3}', '\u{00F5}',
     '}',        'J',        'K',        'L',        'M',        'N',        'O',        'P',
@@ -97,5 +97,21 @@ impl Encoding for EbcdicEncoding {
     #[inline]
     fn mandatory_alignment_bits(&self) -> usize {
         8
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Verifies Wave PU1 `P0-1`: OGF DFDL / IBM037 codepoints at 0x4A, 0x4F, 0x5A, 0x5F, 0xBA, 0xBB.
+    #[test]
+    fn test_wave_pu1_ibm037_spec_positions() {
+        let enc = EbcdicEncoding;
+        let bytes = [0x4Au8, 0x4F, 0x5A, 0x5F, 0xBA, 0xBB];
+        let decoded = enc.decode_text_bytes(&bytes).unwrap();
+        assert_eq!(decoded, "\u{00A2}|!\u{00AC}[]");
+        assert_eq!(enc.encode_text_string(&decoded), bytes);
     }
 }

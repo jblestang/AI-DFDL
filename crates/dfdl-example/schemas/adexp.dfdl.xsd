@@ -27,7 +27,7 @@
           initiator=""
           terminator=""
           separator=""
-          textTrimKind="both"
+          textTrimKind="padChar"
           textPadKind="padChar"
           textStringPadCharacter="%SP;"
           occursCountKind="parsed"

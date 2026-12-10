@@ -3,8 +3,6 @@
 //! Conforms to DFDL 1.0 Specification §18. Implements non-panic Pest grammar parsing
 //! to construct [`ExprAst`].
 
-#![allow(missing_docs)]
-
 extern crate alloc;
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -12,7 +10,6 @@ use alloc::vec::Vec;
 use core::str::FromStr;
 
 use pest::Parser;
-use pest_derive::Parser;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::ast::{BinaryOp, ExprAst, UnaryOp};
@@ -20,10 +17,15 @@ use crate::infoset::value::DfdlValue;
 use crate::types::{InfosetPath, PathAxis, PathStep, QName, StepTarget};
 use crate::util::try_push;
 
-#[allow(missing_docs)]
-#[derive(Parser)]
-#[grammar = "expr/dfdl_expression.pest"]
-struct DfdlPestParser;
+mod pest_grammar {
+    #![allow(missing_docs)]
+    use pest_derive::Parser;
+
+    #[derive(Parser)]
+    #[grammar = "expr/dfdl_expression.pest"]
+    pub(super) struct DfdlPestParser;
+}
+use pest_grammar::{DfdlPestParser, Rule};
 
 /// Compiles a DFDL expression string into an [`ExprAst`].
 ///
@@ -75,7 +77,7 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
         Rule::if_expr => build_if_expr(pair),
         Rule::logic_or => build_binary_chain(pair, |_| Ok(BinaryOp::Or)),
         Rule::logic_and => build_binary_chain(pair, |_| Ok(BinaryOp::And)),
-        Rule::equality => build_binary_chain(
+        Rule::comparison => build_binary_chain(
             pair,
             |op_str| match op_str {
                 "=" | "!=" => Err(DFDLError::new(
@@ -85,13 +87,6 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                         op_str
                     ),
                 )),
-                "ne" => Ok(BinaryOp::Ne),
-                _ => Ok(BinaryOp::Eq),
-            },
-        ),
-        Rule::relational => build_binary_chain(
-            pair,
-            |op_str| match op_str {
                 "<=" | ">=" | "<" | ">" => Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
@@ -99,11 +94,16 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                         op_str
                     ),
                 )),
+                "ne" => Ok(BinaryOp::Ne),
+                "eq" => Ok(BinaryOp::Eq),
                 "lt" => Ok(BinaryOp::Lt),
                 "le" => Ok(BinaryOp::Le),
                 "ge" => Ok(BinaryOp::Ge),
                 "gt" => Ok(BinaryOp::Gt),
-                _ => Ok(BinaryOp::Lt),
+                other => Err(DFDLError::new(
+                    DFDLErrorKind::ExpressionError,
+                    &alloc::format!("Unknown comparison operator '{}'", other),
+                )),
             },
         ),
         Rule::additive => build_binary_chain(
@@ -140,7 +140,9 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 }
 
 fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
-    let mut inner = pair.into_inner();
+    let mut inner = pair
+        .into_inner()
+        .filter(|p| !matches!(p.as_rule(), Rule::kw_if | Rule::kw_then | Rule::kw_else));
     let (Some(cond_pair), Some(then_pair), Some(else_pair)) =
         (inner.next(), inner.next(), inner.next())
     else {
@@ -208,7 +210,6 @@ fn build_unary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     if first.as_rule() == Rule::unary_op {
         let op = match first.as_str() {
             "+" => UnaryOp::Plus,
-            "not" => UnaryOp::Not,
             _ => UnaryOp::Negate,
         };
         let Some(next_pair) = inner.next() else {
@@ -238,6 +239,31 @@ fn build_primary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     build_expr(inner_pair)
 }
 
+fn int_str_to_ast(s: &str) -> ExprAst {
+    if let Ok(val) = i64::from_str(s) {
+        ExprAst::Literal(DfdlValue::Long(val))
+    } else if let Ok(uval) = u64::from_str(s) {
+        ExprAst::Literal(DfdlValue::UnsignedLong(uval))
+    } else {
+        ExprAst::Literal(DfdlValue::Decimal(
+            alloc::string::ToString::to_string(s),
+        ))
+    }
+}
+
+fn qname_from_pest_pair(pair: pest::iterators::Pair<Rule>) -> Option<QName> {
+    let mut prefix: Option<String> = None;
+    let mut local: Option<String> = None;
+    for part in pair.into_inner() {
+        match part.as_rule() {
+            Rule::prefix => prefix = Some(alloc::string::ToString::to_string(part.as_str())),
+            Rule::qname_ident => local = Some(alloc::string::ToString::to_string(part.as_str())),
+            _ => {}
+        }
+    }
+    local.map(|l| QName::new(l, prefix, None))
+}
+
 fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     let Some(child) = pair.into_inner().next() else {
         return Err(DFDLError::new_static(
@@ -247,51 +273,15 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     };
 
     match child.as_rule() {
-        Rule::hex_literal => {
-            let s = child
-                .as_str()
-                .trim_start_matches("0x")
-                .trim_start_matches("0X");
-            if let Ok(val) = i64::from_str_radix(s, 16) {
-                Ok(ExprAst::Literal(DfdlValue::Long(val)))
-            } else if let Ok(uval) = u64::from_str_radix(s, 16) {
-                Ok(ExprAst::Literal(DfdlValue::UnsignedLong(uval)))
-            } else {
-                Err(DFDLError::new_static(
-                    DFDLErrorKind::ExpressionError,
-                    "Invalid hex literal",
-                ))
-            }
-        }
-        Rule::int_literal => {
-            let s = child.as_str();
-            if let Ok(val) = i64::from_str(s) {
-                Ok(ExprAst::Literal(DfdlValue::Long(val)))
-            } else if let Ok(uval) = u64::from_str(s) {
-                Ok(ExprAst::Literal(DfdlValue::UnsignedLong(uval)))
-            } else {
-                Ok(ExprAst::Literal(DfdlValue::Decimal(
-                    alloc::string::ToString::to_string(s),
-                )))
-            }
-        }
-        Rule::float_literal => {
-            let s = child.as_str();
-            // Preserve exact digits for decimal literals without exponents exceeding f64 precision.
-            if !s.contains(['e', 'E'])
-                && s.chars().filter(char::is_ascii_digit).count() > 15
-            {
-                Ok(ExprAst::Literal(DfdlValue::Decimal(
-                    alloc::string::ToString::to_string(s),
-                )))
-            } else {
-                let val = f64::from_str(s).unwrap_or(0.0);
-                Ok(ExprAst::Literal(DfdlValue::Double(val)))
-            }
-        }
-        Rule::bool_literal => {
-            let val = child.as_str() == "true";
-            Ok(ExprAst::Literal(DfdlValue::Boolean(val)))
+        Rule::int_literal => Ok(int_str_to_ast(child.as_str())),
+        // Per XPath 2.0 §3.1.1: literals with `.` and no `e`/`E` are exact `xs:decimal`;
+        // literals with `e`/`E` are `xs:double`.
+        Rule::decimal_literal => Ok(ExprAst::Literal(DfdlValue::Decimal(
+            alloc::string::ToString::to_string(child.as_str()),
+        ))),
+        Rule::double_literal => {
+            let val = f64::from_str(child.as_str()).unwrap_or(0.0);
+            Ok(ExprAst::Literal(DfdlValue::Double(val)))
         }
         Rule::string_literal => {
             let raw = child.as_str();
@@ -311,8 +301,8 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 }
 
 fn build_var_ref(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
-    let s = pair.as_str().trim_start_matches('$');
-    let qname = QName::parse_element_name(s);
+    let raw = pair.as_str().trim_start_matches('$');
+    let qname = qname_from_pest_pair(pair).unwrap_or_else(|| QName::parse_element_name(raw));
     Ok(ExprAst::Variable(qname))
 }
 
@@ -324,7 +314,9 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
             "Missing function name",
         ));
     };
-    let qname = QName::parse_element_name(fn_name_pair.as_str());
+    let raw_name = fn_name_pair.as_str();
+    let qname =
+        qname_from_pest_pair(fn_name_pair).unwrap_or_else(|| QName::parse_element_name(raw_name));
     let mut args = Vec::new();
 
     for arg_pair in inner {
@@ -339,7 +331,7 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
 pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
     let normalized = path_str.replace('\\', "/");
     let trimmed = normalized.trim();
-    let mut pairs = DfdlPestParser::parse(Rule::path, trimmed).map_err(|e| {
+    let mut pairs = DfdlPestParser::parse(Rule::standalone_path, trimmed).map_err(|e| {
         DFDLError::new(
             DFDLErrorKind::ExpressionError,
             &alloc::format!("Pest path parse error: {}", e),
@@ -347,6 +339,7 @@ pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
     })?;
     let pair = pairs
         .next()
+        .and_then(|p| p.into_inner().find(|inner| inner.as_rule() == Rule::path))
         .ok_or_else(|| DFDLError::new_static(DFDLErrorKind::ExpressionError, "Empty path pair"))?;
     parse_path_from_pair(pair)
 }
@@ -356,14 +349,20 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
     let raw_str = pair.as_str();
     let is_absolute = raw_str.starts_with('/');
     let mut steps = Vec::new();
+    let mut has_descendant_axis = false;
 
     for step in pair.into_inner() {
+        if step.as_rule() == Rule::descendant_sep {
+            has_descendant_axis = true;
+            continue;
+        }
         if step.as_rule() == Rule::path_step {
             let mut axis = PathAxis::Child;
             let mut target = StepTarget::Unprefixed(String::new());
             let mut step_node_empty = true;
             let mut index_predicate = None;
             let mut predicate_expr = None;
+            let mut predicate_ast = None;
 
             for sub in step.into_inner() {
                 match sub.as_rule() {
@@ -372,7 +371,7 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                         "self::" => axis = PathAxis::SelfAxis,
                         "child::" => axis = PathAxis::Child,
                         "@" | "attribute::" => {
-                            let msg = "Schema Definition Error: Unsupported axis 'attribute' in path expression.";
+                            let msg = "Schema Definition Error: The 'attribute' axis is an unsupported axis in path expression.";
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
                         }
                         other => {
@@ -390,6 +389,9 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                             match node_inner.as_rule() {
                                 Rule::parent_step => target = StepTarget::ParentNode,
                                 Rule::self_step => target = StepTarget::SelfNode,
+                                Rule::node_test => {
+                                    target = StepTarget::Unprefixed(String::from("node"));
+                                }
                                 Rule::wildcard_step => {
                                     let msg = "Schema Definition Error: Wildcard '*' is unsupported in DFDL Expression Syntax.";
                                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
@@ -409,6 +411,10 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                                             _ => {}
                                         }
                                     }
+                                    if local == "*" {
+                                        let msg = "Schema Definition Error: Wildcard '*' is unsupported in DFDL Expression Syntax.";
+                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
+                                    }
                                     if let Some(pfx) = prefix {
                                         target = StepTarget::Prefixed { prefix: pfx, local, raw };
                                     } else {
@@ -422,17 +428,34 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                         }
                     }
                     Rule::predicate => {
-                        let pred_str = sub.as_str();
-                        let inner = if pred_str.starts_with('[') && pred_str.ends_with(']') {
-                            &pred_str[1..pred_str.len().saturating_sub(1)]
-                        } else {
-                            pred_str
-                        };
-                        let trimmed = inner.trim();
-                        if let Ok(idx) = trimmed.parse::<usize>() {
-                            index_predicate = Some(idx);
+                        if predicate_expr.is_some() || index_predicate.is_some() {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: Multiple predicates on a single path step are not supported in DFDL.",
+                            ));
                         }
-                        predicate_expr = Some(alloc::string::ToString::to_string(trimmed));
+                        let pred_pair = sub.into_inner().next().ok_or_else(|| {
+                            DFDLError::new_static(
+                                DFDLErrorKind::ExpressionError,
+                                "Empty predicate expression",
+                            )
+                        })?;
+                        match pred_pair.as_rule() {
+                            Rule::int_predicate => {
+                                let raw = pred_pair.as_str();
+                                if let Ok(idx) = raw.parse::<usize>() {
+                                    index_predicate = Some(idx);
+                                } else {
+                                    predicate_expr = Some(alloc::string::ToString::to_string(raw));
+                                    predicate_ast = Some(Box::new(int_str_to_ast(raw)));
+                                }
+                            }
+                            _ => {
+                                predicate_expr =
+                                    Some(alloc::string::ToString::to_string(pred_pair.as_str().trim()));
+                                predicate_ast = Some(Box::new(build_expr(pred_pair)?));
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -450,10 +473,18 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                     target,
                     index_predicate,
                     predicate_expr,
+                    predicate_ast,
                 };
                 try_push(&mut steps, path_step)?;
             }
         }
+    }
+
+    if has_descendant_axis {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Descendant axis '//' is not supported in DFDL expressions.",
+        ));
     }
 
     Ok(InfosetPath::from_steps(steps, is_absolute))
@@ -513,19 +544,13 @@ mod tests {
         assert!(matches!(ast_not, ExprAst::FnCall { .. } | ExprAst::Unary { op: UnaryOp::Not, .. }));
     }
 
-    /// Verifies parsing of integer, hex, float, and string literals.
+    /// Verifies parsing of integer, float, and string literals (and rejection of 0x hex literals).
     #[test]
     fn test_parse_literals() {
-        // Hexadecimal literals with 0x and 0X prefixes
-        let ast_hex1 = parse_expr("0x1A2B").unwrap();
-        assert_eq!(ast_hex1, ExprAst::Literal(DfdlValue::Long(0x1A2B)));
-
-        let ast_hex2 = parse_expr("0X7F").unwrap();
-        assert_eq!(ast_hex2, ExprAst::Literal(DfdlValue::Long(0x7F)));
-
-        // Unsigned 64-bit hex literal exceeding i64::MAX
-        let ast_uhex = parse_expr("0x8000000000000000").unwrap();
-        assert_eq!(ast_uhex, ExprAst::Literal(DfdlValue::UnsignedLong(0x8000000000000000)));
+        // P2-21: XPath 2.0 / DFDL §23 does not support C-style 0x hex literals.
+        assert!(parse_expr("0x1A2B").is_err());
+        assert!(parse_expr("0X7F").is_err());
+        assert!(parse_expr("0x8000000000000000").is_err());
 
         // String literals: empty and non-empty
         let ast_empty_str = parse_expr("''").unwrap();
@@ -534,8 +559,10 @@ mod tests {
         let ast_str = parse_expr("'Hello DFDL'").unwrap();
         assert_eq!(ast_str, ExprAst::Literal(DfdlValue::String(alloc::string::String::from("Hello DFDL"))));
 
-        // Float literals
-        let ast_flt = parse_expr("12.34").unwrap();
+        // Exact decimal literal vs scientific-notation Double literal
+        let ast_dec = parse_expr("12.34").unwrap();
+        assert_eq!(ast_dec, ExprAst::Literal(DfdlValue::Decimal(String::from("12.34"))));
+        let ast_flt = parse_expr("1.234e1").unwrap();
         assert!(matches!(ast_flt, ExprAst::Literal(DfdlValue::Double(d)) if (d - 12.34).abs() < 1e-6));
     }
 
@@ -615,6 +642,15 @@ mod tests {
         // Wildcard step rejection
         let err_wild = parse_path("items/*").unwrap_err();
         assert_eq!(err_wild.kind, DFDLErrorKind::SchemaDefinition);
+
+        // Anchored path rejects trailing garbage
+        let err_trailing = parse_path("a/b invalid_trailing").unwrap_err();
+        assert_eq!(err_trailing.kind, DFDLErrorKind::ExpressionError);
+
+        // Dynamic predicate caches AST on the PathStep without re-parsing
+        let p_dyn = parse_path("items[$idx + 1]").unwrap();
+        assert_eq!(p_dyn.steps()[0].predicate_expr.as_deref(), Some("$idx + 1"));
+        assert!(p_dyn.steps()[0].predicate_ast.is_some());
     }
 
     /// Verifies syntax error reporting for invalid or incomplete expressions.
@@ -673,9 +709,8 @@ mod tests {
             }
         );
 
-        // Unsigned 64-bit hex literal (MSB set)
-        let ast_u64_hex = parse_expr("0xFFFFFFFFFFFFFFFF").unwrap();
-        assert_eq!(ast_u64_hex, ExprAst::Literal(DfdlValue::UnsignedLong(u64::MAX)));
+        // Signed/unsigned 64-bit decimal literals
+        assert!(parse_expr("0xFFFFFFFFFFFFFFFF").is_err());
 
         // Unsigned 64-bit int literal (greater than i64::MAX)
         let ast_u64_dec = parse_expr("18446744073709551615").unwrap();
@@ -781,8 +816,8 @@ mod tests {
         assert_eq!(ast_empty_dq, ExprAst::Literal(DfdlValue::String(alloc::string::String::new())));
 
         // build_expr with unexpected rule fallback (lines 143-148)
-        let pair_hex = DfdlPestParser::parse(Rule::hex_literal, "0x42").unwrap().next().unwrap();
-        assert!(build_expr(pair_hex).is_err());
+        let pair_sep = DfdlPestParser::parse(Rule::descendant_sep, "//").unwrap().next().unwrap();
+        assert!(build_expr(pair_sep).is_err());
 
         // General comparisons rejection (lines 86-92, 102-108)
         assert!(parse_expr("1 = 1").is_err());
@@ -800,10 +835,8 @@ mod tests {
         assert!(parse_expr("1 lt 2").is_ok());
         assert!(parse_expr("1 gt 2").is_ok());
 
-        // Unsigned long and overflow literals (lines 294, 298, 308, 310)
-        let hex_u64 = parse_expr("0x8000000000000000").unwrap();
-        assert_eq!(hex_u64, ExprAst::Literal(DfdlValue::UnsignedLong(0x8000000000000000)));
-
+        // Overflow and rejected hex literals
+        assert!(parse_expr("0x8000000000000000").is_err());
         assert!(parse_expr("0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF").is_err());
 
         let dec_u64 = parse_expr("9223372036854775808").unwrap();
@@ -883,10 +916,10 @@ mod tests {
         let ast_var = build_var_ref(pair_var).unwrap();
         assert!(matches!(ast_var, ExprAst::Variable(ref q) if q.local_name == "myVar"));
 
-        // 9. Unary not operator (line 239)
-        let pair_unary_not = DfdlPestParser::parse(Rule::unary, "not fn:true()").unwrap().next().unwrap();
-        let ast_not = build_unary(pair_unary_not).unwrap();
-        assert!(matches!(ast_not, ExprAst::Unary { op: UnaryOp::Not, .. }));
+        // 9. Function-style not(fn:true()) (bare `not` is a child path per XPath 2.0)
+        let pair_fn_not = DfdlPestParser::parse(Rule::primary, "not(fn:true())").unwrap().next().unwrap();
+        let ast_not = build_primary(pair_fn_not).unwrap();
+        assert!(matches!(ast_not, ExprAst::FnCall { ref name, .. } if name.local_name == "not"));
 
         // 10. Axis with and without predicate (lines 438-442, 450-454)
         let p_parent_pred = parse_path("parent::item[1]").unwrap();
@@ -924,6 +957,86 @@ mod tests {
                 "1098491072963113850.743607693961454047"
             )))
         );
+    }
+
+    /// Verifies Wave C3 XPath 2.0 / DFDL v1.0 §23 grammar and path restrictions:
+    /// decimal literals without exponents, keyword-prefixed element names,
+    /// descendant-or-self rejection, namespace wildcards, chained predicates,
+    /// and non-associative comparison operators.
+    #[test]
+    fn test_wave_c3_xpath_grammar_and_path_restrictions() {
+        // Non-exponent numeric literals with a decimal point parse as Decimal so
+        // binary Decimal arithmetic retains exact base-10 precision (e.g. 0.1 + 0.2 eq 0.3).
+        let ast_dec_cmp = parse_expr("0.1 + 0.2 eq 0.3").unwrap();
+        assert!(matches!(
+            ast_dec_cmp,
+            ExprAst::Binary {
+                op: BinaryOp::Eq,
+                ..
+            }
+        ));
+        assert_eq!(
+            parse_expr("0.1").unwrap(),
+            ExprAst::Literal(DfdlValue::Decimal(String::from("0.1")))
+        );
+
+        // Identifier boundaries: element names starting with keyword prefixes
+        // must parse as element paths rather than keywords followed by trailing junk.
+        for elem_name in ["trueFlag", "notFound", "ifValue", "andMore"] {
+            let parsed = parse_expr(elem_name).unwrap();
+            assert!(
+                matches!(parsed, ExprAst::Path(_)),
+                "expected Path for identifier '{}', got {:?}",
+                elem_name,
+                parsed
+            );
+        }
+
+        // Unsupported XPath features rejected at parse time:
+        // - descendant axis ('//'), namespace wildcard ('ns:*'), stacked predicates ('a[1][2]') -> SchemaDefinition
+        // - non-associative chained comparisons ('1 lt 2 lt 3') rejected by Pest grammar -> ExpressionError
+        assert_eq!(
+            parse_expr("//a").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            parse_path("/root/ns:*").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            parse_path("a[1][2]").unwrap_err().kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert_eq!(
+            parse_expr("1 lt 2 lt 3").unwrap_err().kind,
+            DFDLErrorKind::ExpressionError
+        );
+    }
+
+    #[test]
+    fn test_wave_pu41_xpath_comments() {
+        assert_eq!(
+            parse_expr("(: outer (: inner :) still comment :) 1 + 2").unwrap(),
+            parse_expr("1 + 2").unwrap()
+        );
+        assert!(parse_expr("(: outer (: inner :) 1").is_err());
+    }
+
+    #[test]
+    fn test_path_predicates_and_standalone_anchoring() {
+        let p1 = parse_path("item[1]").unwrap();
+        assert_eq!(p1.steps()[0].index_predicate, Some(1));
+        assert!(p1.steps()[0].predicate_ast.is_none());
+
+        let p2 = parse_path("item[ 2 ]").unwrap();
+        assert_eq!(p2.steps()[0].index_predicate, Some(2));
+        assert!(p2.steps()[0].predicate_ast.is_none());
+
+        let p3 = parse_path("item[1 + 1]").unwrap();
+        assert_eq!(p3.steps()[0].index_predicate, None);
+        assert!(p3.steps()[0].predicate_ast.is_some());
+
+        assert!(parse_path("a b").is_err());
     }
 }
 

@@ -193,7 +193,7 @@ impl PcapWriter {
         let frame = match transport {
             TransportProtocol::Raw => payload.to_vec(),
             TransportProtocol::Udp { src_port, dst_port } => {
-                Self::build_ethernet_ip_udp_frame(config, *src_port, *dst_port, payload)
+                Self::try_build_ethernet_ip_udp_frame(config, *src_port, *dst_port, payload)?
             }
         };
         self.write_packet(w, ts_sec, ts_usec, &frame)
@@ -209,13 +209,24 @@ impl PcapWriter {
         Ok(out)
     }
 
-    /// Builds a full Ethernet (14) + IPv4 (20) + UDP (8) frame around payload.
-    pub fn build_ethernet_ip_udp_frame(
+    /// Builds a full Ethernet (14) + IPv4 (20) + UDP (8) frame around `payload`, rejecting
+    /// payloads that exceed the maximum IPv4 UDP datagram capacity (`65_507` bytes).
+    pub fn try_build_ethernet_ip_udp_frame(
         config: &NetworkConfig,
         src_port: u16,
         dst_port: u16,
         payload: &[u8],
-    ) -> Vec<u8> {
+    ) -> io::Result<Vec<u8>> {
+        const MAX_UDP_PAYLOAD: usize = 65_507;
+        if payload.len() > MAX_UDP_PAYLOAD {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "UDP payload length {} exceeds IPv4 UDP maximum ({MAX_UDP_PAYLOAD} bytes)",
+                    payload.len()
+                ),
+            ));
+        }
         let udp_len = (8usize.saturating_add(payload.len()) as u16).max(8);
         let ip_total_len = (20usize.saturating_add(udp_len as usize) as u16).max(28);
         let total_frame_size = 14usize.saturating_add(ip_total_len as usize);
@@ -271,7 +282,21 @@ impl PcapWriter {
             dest.copy_from_slice(&final_cksum.to_be_bytes());
         }
 
-        frame
+        Ok(frame)
+    }
+
+    /// Builds an Ethernet / IPv4 / UDP frame, clamping any payload past `65_507` bytes.
+    /// Prefer [`Self::try_build_ethernet_ip_udp_frame`] to reject oversized payloads explicitly.
+    #[must_use]
+    pub fn build_ethernet_ip_udp_frame(
+        config: &NetworkConfig,
+        src_port: u16,
+        dst_port: u16,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let bounded = payload.get(..payload.len().min(65_507)).unwrap_or(payload);
+        Self::try_build_ethernet_ip_udp_frame(config, src_port, dst_port, bounded)
+            .unwrap_or_default()
     }
 
     /// Computes RFC 791 / RFC 1071 16-bit one's complement internet checksum.
@@ -345,12 +370,12 @@ impl PcapWriter {
 impl PcapPacket {
     /// Extracts payload from an encapsulated Ethernet + IPv4 + UDP packet.
     pub fn extract_udp_payload(&self) -> Option<&[u8]> {
-        if self.data.len() < 14 + 20 + 8 {
+        if self.data.len() < 42 {
             return None;
         }
-        let ihl = (*self.data.get(14)? & 0x0F) as usize * 4;
-        let udp_start = 14 + ihl;
-        let payload_start = udp_start + 8;
+        let ihl = usize::from(*self.data.get(14)? & 0x0F).saturating_mul(4);
+        let udp_start = 14usize.saturating_add(ihl);
+        let payload_start = udp_start.saturating_add(8);
         if self.data.len() < payload_start {
             return None;
         }
@@ -457,5 +482,21 @@ impl PcapFile {
             link_type,
             packets,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_try_build_udp_frame_rejects_oversized_payload() {
+        let cfg = NetworkConfig::default();
+        let huge = vec![0xAA; 65_508];
+        let res = PcapWriter::try_build_ethernet_ip_udp_frame(&cfg, 1000, 2000, &huge);
+        assert!(
+            matches!(res, Err(ref err) if err.kind() == io::ErrorKind::InvalidInput),
+            "payload > 65507 bytes must fail with InvalidInput, got {res:?}"
+        );
     }
 }

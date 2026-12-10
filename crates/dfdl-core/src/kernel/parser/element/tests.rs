@@ -92,7 +92,9 @@ use crate::schema::ir::ResolvedProperties;
         assert!(validate_expression_result_coercion(&DfdlValue::Short(1), &DfdlSimpleType::Int).is_ok());
         assert!(validate_expression_result_coercion(&DfdlValue::Byte(1), &DfdlSimpleType::Int).is_ok());
         assert!(validate_expression_result_coercion(&DfdlValue::Byte(1), &DfdlSimpleType::Short).is_ok());
-        assert!(validate_expression_result_coercion(&DfdlValue::Double(1.0), &DfdlSimpleType::Decimal).is_ok());
+        assert!(validate_expression_result_coercion(&DfdlValue::Double(1.0), &DfdlSimpleType::Decimal).is_err());
+        assert!(validate_expression_result_coercion(&DfdlValue::Long(1), &DfdlSimpleType::Integer).is_ok());
+        assert!(validate_expression_result_coercion(&DfdlValue::UnsignedInt(1), &DfdlSimpleType::NonNegativeInteger).is_ok());
         assert!(validate_expression_result_coercion(&DfdlValue::String("x".into()), &DfdlSimpleType::Int).is_err());
 
         // 3. coerce_and_validate_ivc_value conversions
@@ -100,25 +102,24 @@ use crate::schema::ir::ResolvedProperties;
         assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::Int(42), &DfdlSimpleType::Double, &props).unwrap(), DfdlValue::Double(42.0));
         assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::Int(0), &DfdlSimpleType::Boolean, &props).unwrap(), DfdlValue::Boolean(false));
         assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::Int(1), &DfdlSimpleType::Boolean, &props).unwrap(), DfdlValue::Boolean(true));
-        assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::Int(5), &DfdlSimpleType::Boolean, &props).unwrap(), DfdlValue::Int(5));
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Int(5), &DfdlSimpleType::Boolean, &props).is_err());
 
-        // Facet min_exclusive and min_inclusive rejections
+        // Facet min_exclusive on Integer and non-negative enforcement on NonNegativeInteger
         props.facets.min_exclusive = Some("0".into());
-        assert!(coerce_and_validate_ivc_value(&DfdlValue::Int(0), &DfdlSimpleType::Decimal, &props).is_err());
-        assert!(coerce_and_validate_ivc_value(&DfdlValue::Int(-1), &DfdlSimpleType::Decimal, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Int(0), &DfdlSimpleType::Integer, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Int(-1), &DfdlSimpleType::Integer, &props).is_err());
 
         props.facets.min_exclusive = None;
         props.facets.min_inclusive = Some("0".into());
-        assert!(coerce_and_validate_ivc_value(&DfdlValue::Int(-5), &DfdlSimpleType::Decimal, &props).is_err());
-        assert!(coerce_and_validate_ivc_value(&DfdlValue::Long(-5), &DfdlSimpleType::Decimal, &props).is_err());
-        assert!(coerce_and_validate_ivc_value(&DfdlValue::Double(-5.0), &DfdlSimpleType::Decimal, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Int(-5), &DfdlSimpleType::NonNegativeInteger, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Long(-5), &DfdlSimpleType::NonNegativeInteger, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Double(-5.0), &DfdlSimpleType::NonNegativeInteger, &props).is_err());
 
         // HexBinary from hex string
         props.facets.min_inclusive = None;
         let hex_coerced = coerce_and_validate_ivc_value(&DfdlValue::String("ABCD".into()), &DfdlSimpleType::HexBinary, &props).unwrap();
         assert_eq!(hex_coerced, DfdlValue::HexBinary(alloc::vec![0xAB, 0xCD]));
-        let hex_invalid = coerce_and_validate_ivc_value(&DfdlValue::String("XYZ".into()), &DfdlSimpleType::HexBinary, &props).unwrap();
-        assert_eq!(hex_invalid, DfdlValue::String("XYZ".into()));
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("XYZ".into()), &DfdlSimpleType::HexBinary, &props).is_err());
 
         // Cross-float and string parsing
         assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::Float(1.5), &DfdlSimpleType::Double, &props).unwrap(), DfdlValue::Double(1.5));
@@ -164,4 +165,59 @@ use crate::schema::ir::ResolvedProperties;
         assert!(coerce_and_validate_ivc_value(&DfdlValue::Double(-1.0), &DfdlSimpleType::UnsignedLong, &props).is_err());
         assert!(coerce_and_validate_ivc_value(&DfdlValue::Double(1.0e20), &DfdlSimpleType::UnsignedLong, &props).is_err());
         assert!(coerce_and_validate_ivc_value(&DfdlValue::Double(f64::NAN), &DfdlSimpleType::Int, &props).is_err());
+
+        // P2-10: Strict lexical & incompatible-variant checks in coerce_and_validate_ivc_value
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("abc".into()), &DfdlSimpleType::Decimal, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("12e3".into()), &DfdlSimpleType::Decimal, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("--5".into()), &DfdlSimpleType::Integer, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Double(f64::NAN), &DfdlSimpleType::Decimal, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Boolean(true), &DfdlSimpleType::Int, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Int(1), &DfdlSimpleType::Date, &props).is_err());
+        assert_eq!(
+            coerce_and_validate_ivc_value(
+                &DfdlValue::HexBinary(alloc::vec![0xCA, 0xFE]),
+                &DfdlSimpleType::String,
+                &props
+            )
+            .unwrap(),
+            DfdlValue::String("CAFE".into())
+        );
+
+        // Wave PU19 P1-12: strict XSD / XPath 2.0 coercion rules.
+        // Boolean rejects "+1", "01", "-0", Decimal("1"); accepts 0/1 ints and "true"/"false"/"1"/"0".
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("+1".into()), &DfdlSimpleType::Boolean, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("01".into()), &DfdlSimpleType::Boolean, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("-0".into()), &DfdlSimpleType::Boolean, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Decimal("1".into()), &DfdlSimpleType::Boolean, &props).is_err());
+        assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::String("1".into()), &DfdlSimpleType::Boolean, &props).unwrap(), DfdlValue::Boolean(true));
+        assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::String("false".into()), &DfdlSimpleType::Boolean, &props).unwrap(), DfdlValue::Boolean(false));
+
+        // Decimal truncates toward zero to integer types.
+        assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::Decimal("1.9".into()), &DfdlSimpleType::Int, &props).unwrap(), DfdlValue::Int(1));
+        assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::Decimal("-1.9".into()), &DfdlSimpleType::Int, &props).unwrap(), DfdlValue::Int(-1));
+        assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::Decimal("-0.9".into()), &DfdlSimpleType::UnsignedInt, &props).unwrap(), DfdlValue::UnsignedInt(0));
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Decimal("-1.1".into()), &DfdlSimpleType::UnsignedInt, &props).is_err());
+
+        // Strict String -> numeric & calendar checks.
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("$1,234".into()), &DfdlSimpleType::Int, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("0x10".into()), &DfdlSimpleType::Int, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("1.0".into()), &DfdlSimpleType::Int, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("Infinity".into()), &DfdlSimpleType::Double, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("inf".into()), &DfdlSimpleType::Float, &props).is_err());
+        assert_eq!(coerce_and_validate_ivc_value(&DfdlValue::String("INF".into()), &DfdlSimpleType::Double, &props).unwrap(), DfdlValue::Double(f64::INFINITY));
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("2025-99-99".into()), &DfdlSimpleType::Date, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("25:00:00".into()), &DfdlSimpleType::Time, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("2025-13-01T00:00:00".into()), &DfdlSimpleType::DateTime, &props).is_err());
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::String("2025-02-28".into()), &DfdlSimpleType::Date, &props).is_ok());
+
+        // Wave PU25 P2-3: float truncation toward zero before integer range checks.
+        assert_eq!(
+            coerce_and_validate_ivc_value(&DfdlValue::Double(127.9), &DfdlSimpleType::Byte, &props).unwrap(),
+            DfdlValue::Byte(127)
+        );
+        assert_eq!(
+            coerce_and_validate_ivc_value(&DfdlValue::Double(-0.5), &DfdlSimpleType::UnsignedByte, &props).unwrap(),
+            DfdlValue::UnsignedByte(0)
+        );
+        assert!(coerce_and_validate_ivc_value(&DfdlValue::Double(-1.5), &DfdlSimpleType::UnsignedByte, &props).is_err());
     }

@@ -16,7 +16,7 @@ use dfdl_core::io::{BitOrder, BitReader, ByteOrder, SliceByteSource};
 use dfdl_core::kernel::ParserEngine;
 use dfdl_example::{compile_control_schema, compile_simple_schema};
 use dfdl_payload_generator::{
-    NetworkConfig, PayloadGenerator, PayloadMode, PcapFile, SemanticAnomaly,
+    stanag5602_wire_fixup, NetworkConfig, PayloadGenerator, PayloadMode, PcapFile, SemanticAnomaly,
     SyntaxAnomaly, TransportProtocol,
 };
 
@@ -56,7 +56,8 @@ fn test_valid_payload_generation_simple_control() {
 fn test_valid_payload_generation_stanag5602_simple() {
     let schema = compile_simple_schema(Some("SimplePacket"))
         .expect("compile stanag5602 simple packet schema");
-    let mut generator = PayloadGenerator::new(&schema, 12345);
+    let mut generator = PayloadGenerator::new(&schema, 12345)
+        .with_post_processor(stanag5602_wire_fixup);
 
     let payload = generator
         .generate_valid()
@@ -561,5 +562,159 @@ fn test_write_exhaustive_pcap_cycling() {
 
     let parsed = PcapFile::parse(&pcap_buf).expect("parse cycled PCAP");
     assert_eq!(parsed.packets.len(), 50);
+}
+
+#[test]
+fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
+    use dfdl_core::error::DFDLResult;
+    use dfdl_core::infoset::value::DfdlSimpleType;
+    use dfdl_core::schema::builder::SchemaBuilder;
+    use dfdl_core::schema::ir::{
+        CompiledElement, CompiledSequence, LengthKind, Representation, ResolvedProperties, TermKind,
+    };
+    use dfdl_core::types::QName;
+
+    // 1. Generic fixed-string payload beginning with "I6" must not have STANAG fixup applied.
+    let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="ASCII" lengthKind="explicit"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="Msg">
+            <xs:complexType><xs:sequence>
+                <xs:element name="tag" type="xs:string" dfdl:length="2" dfdl:default="I6"/>
+                <xs:element name="body" type="xs:string" dfdl:length="16"/>
+                <xs:element name="amt" type="xs:decimal" dfdl:length="4"/>
+            </xs:sequence></xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    // Simpler check via direct schema builder + ValidPayloadBuilder: cyclic complex sequence + generic "I6" tag
+    let mut sb = SchemaBuilder::new();
+    let tag_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Explicit,
+        length: Some(2),
+        ..Default::default()
+    };
+    let body_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Explicit,
+        length: Some(14),
+        ..Default::default()
+    };
+    let dec_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Explicit,
+        length: Some(4),
+        ..Default::default()
+    };
+    let tag_id = sb
+        .add_term_with_props(
+            QName::local("tag"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("tag"),
+                type_ir: dfdl_core::schema::ir::CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: Some(DfdlValue::String("I6".into())),
+            }),
+            tag_props,
+        )
+        .unwrap();
+    let body_id = sb
+        .add_term_with_props(
+            QName::local("body"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("body"),
+                type_ir: dfdl_core::schema::ir::CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: Some(DfdlValue::String("ABCDEFGHIJKLMN".into())),
+            }),
+            body_props,
+        )
+        .unwrap();
+    let dec_id = sb
+        .add_term_with_props(
+            QName::local("amt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("amt"),
+                type_ir: dfdl_core::schema::ir::CompiledType::Simple(DfdlSimpleType::Decimal),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            dec_props,
+        )
+        .unwrap();
+    let seq_id = sb
+        .add_term(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![tag_id, body_id, dec_id],
+            }),
+        )
+        .unwrap();
+    let root_id = sb
+        .add_term(
+            QName::local("Msg"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("Msg"),
+                type_ir: dfdl_core::schema::ir::CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    sb.set_root(root_id);
+    let schema = sb.build().unwrap();
+    let mut gen = PayloadGenerator::new(&schema, 99);
+    let payload = gen.generate_valid().unwrap();
+    assert_eq!(&payload.bytes[..16], b"I6ABCDEFGHIJKLMN");
+    assert_eq!(&payload.bytes[16..], b"42.0");
+    let _ = xsd;
+
+    // 2. Cyclic schema graph terminates cleanly without stack overflow.
+    let mut csb = SchemaBuilder::new();
+    let cycle_seq = csb
+        .add_term(
+            QName::local("cseq"),
+            TermKind::Sequence(CompiledSequence { members: vec![] }),
+        )
+        .unwrap();
+    let cycle_elem = csb
+        .add_term(
+            QName::local("node"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("node"),
+                type_ir: dfdl_core::schema::ir::CompiledType::Complex(cycle_seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    csb.set_root(cycle_elem);
+    let mut cyclic_schema = csb.build().unwrap();
+    if let Some(t) = cyclic_schema.terms.get_mut(cycle_seq.0 as usize) {
+        if let TermKind::Sequence(ref mut s) = t.kind {
+            s.members.push(cycle_elem);
+        }
+    }
+    let analysis = dfdl_payload_generator::SchemaAnalysis::analyze(&cyclic_schema);
+    let mut builder = dfdl_payload_generator::ValidPayloadBuilder::new(
+        &cyclic_schema,
+        &analysis,
+        dfdl_payload_generator::FastPrng::new(1),
+        dfdl_payload_generator::GenerationConfig::default(),
+    );
+    let doc: DFDLResult<_> = builder.build_infoset();
+    assert!(doc.is_ok(), "cyclic schema infoset build must terminate cleanly");
 }
 

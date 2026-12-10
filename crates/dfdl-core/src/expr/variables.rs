@@ -62,6 +62,8 @@ pub struct DfdlVariable {
     pub instance_stack: Vec<(Option<DfdlValue>, Cell<VariableState>)>,
     /// Fallback primitive type default value for uninitialized layer/runtime variables.
     pub primitive_default: Option<DfdlValue>,
+    /// Whether this variable may be bound externally from invocation parameters (§7.6).
+    pub external: bool,
 }
 
 /// Undo record for reversible variable mutations during backtracking.
@@ -185,6 +187,7 @@ impl VariableMap {
                 state: Cell::new(init_state),
                 instance_stack: alloc::vec![(init_val, Cell::new(init_state))],
                 primitive_default: v.primitive_default.clone(),
+                external: v.external,
             });
         }
         Self {
@@ -267,6 +270,18 @@ impl VariableMap {
         default_value: Option<DfdlValue>,
         direction: VariableDirection,
     ) {
+        self.define_variable_full(name, var_type, default_value, direction, true);
+    }
+
+    /// Defines a new variable with explicit direction and external binding permission (§7.6).
+    pub fn define_variable_full(
+        &mut self,
+        name: QName,
+        var_type: DfdlSimpleType,
+        default_value: Option<DfdlValue>,
+        direction: VariableDirection,
+        external: bool,
+    ) {
         let (current_value, init_state) = if let Some(ref val) = default_value {
             (Some(val.clone()), VariableState::Defined)
         } else {
@@ -289,6 +304,7 @@ impl VariableMap {
             existing.state.set(init_state);
             existing.instance_stack = alloc::vec![(current_value, Cell::new(init_state))];
             existing.primitive_default = prim_default;
+            existing.external = external;
         } else {
             self.variables.push(DfdlVariable {
                 name,
@@ -299,48 +315,88 @@ impl VariableMap {
                 state: Cell::new(init_state),
                 instance_stack: alloc::vec![(current_value, Cell::new(init_state))],
                 primitive_default: prim_default,
+                external,
             });
         }
     }
 
-    fn find_var_index_by_qname(&self, name: &QName) -> Option<usize> {
+    pub(crate) fn find_var_index_by_qname(&self, name: &QName) -> Option<usize> {
+        const DFDL_NS: &str = "http://www.ogf.org/dfdl/dfdl-1.0/";
         let clean = name.local_name.trim_start_matches('$');
-        let local = clean.split(':').next_back().unwrap_or(clean);
+        let (raw_prefix, local) = if let Some(idx) = clean.find(':') {
+            (clean.get(..idx), clean.get(idx.saturating_add(1)..).unwrap_or(clean))
+        } else {
+            (None, clean)
+        };
         if name.namespace.is_some() {
-            if let Some(idx) = self
-                .variables
-                .iter()
-                .position(|v| v.name.namespace == name.namespace && v.name.local_name == local)
-            {
-                return Some(idx);
-            }
             return self.variables.iter().position(|v| {
-                v.name.namespace.is_none() && {
+                let v_local = v
+                    .name
+                    .local_name
+                    .split(':')
+                    .next_back()
+                    .unwrap_or(&v.name.local_name);
+                v.name.namespace == name.namespace && v_local == local
+            });
+        }
+        if let Some(pfx) = name.prefix.as_deref().or(raw_prefix) {
+            if pfx == "dfdl" {
+                return self.variables.iter().position(|v| {
+                    let is_dfdl_ns = v.name.namespace.as_deref() == Some(DFDL_NS);
                     let v_local = v
                         .name
                         .local_name
                         .split(':')
                         .next_back()
                         .unwrap_or(&v.name.local_name);
-                    v_local == local || v.name.local_name == clean || v.name.local_name == local
-                }
+                    is_dfdl_ns && v_local == local
+                });
+            }
+            return self.variables.iter().position(|v| {
+                let v_local = v
+                    .name
+                    .local_name
+                    .split(':')
+                    .next_back()
+                    .unwrap_or(&v.name.local_name);
+                v.name.prefix.as_deref() == Some(pfx) && v_local == local
             });
         }
         self.variables.iter().position(|v| {
-            let v_local = v
-                .name
-                .local_name
-                .split(':')
-                .next_back()
-                .unwrap_or(&v.name.local_name);
-            v_local == local || v.name.local_name == clean || v.name.local_name == name.local_name
+            v.name.namespace.is_none() && {
+                let v_local = v
+                    .name
+                    .local_name
+                    .split(':')
+                    .next_back()
+                    .unwrap_or(&v.name.local_name);
+                v_local == local || v.name.local_name == clean || v.name.local_name == name.local_name
+            }
         })
+    }
+
+    /// Parses a variable reference string (`$pfx:local`, `pfx:local`, or `local`) into a [`QName`],
+    /// preserving the predefined `dfdl:` namespace so `find_var_index_by_qname` matches accurately.
+    fn qname_from_var_str(name: &str) -> QName {
+        const DFDL_NS: &str = "http://www.ogf.org/dfdl/dfdl-1.0/";
+        let qref = crate::types::QNameRef::parse(name.trim_start_matches('$'));
+        match qref.prefix {
+            Some("dfdl") => QName::with_namespace(DFDL_NS, qref.local, Some("dfdl")),
+            Some(pfx) => QName::new(qref.local, Some(String::from(pfx)), None),
+            None => QName::local(qref.local),
+        }
     }
 
     /// Marks a variable currently in `Defined` state as `ReadDefault` with undo tracking.
     pub fn mark_default_read_if_defined(&mut self, var_name: &str) {
-        let qname = QName::local(var_name);
-        if let Some(var_idx) = self.find_var_index_by_qname(&qname) {
+        let qname = Self::qname_from_var_str(var_name);
+        let _ = self.mark_default_read_if_defined_qname(&qname);
+    }
+
+    /// Marks the variable matching `name` as `ReadDefault` when currently `Defined`, returning
+    /// `true` if a matching variable exists in this map.
+    pub(crate) fn mark_default_read_if_defined_qname(&mut self, name: &QName) -> bool {
+        if let Some(var_idx) = self.find_var_index_by_qname(name) {
             if let Some(var) = self.variables.get(var_idx) {
                 if var.state.get() == VariableState::Defined {
                     self.undo_log.borrow_mut().push(VariableUndo::StateChange {
@@ -353,12 +409,15 @@ impl VariableMap {
                     }
                 }
             }
+            true
+        } else {
+            false
         }
     }
 
     /// Sets the runtime value of an existing variable (§7.7).
     pub fn set_variable(&mut self, name: &QName, value: DfdlValue) -> DFDLResult<()> {
-        self.set_variable_validated(name, value, false)
+        self.set_variable_validated(name, value, true)
     }
 
     /// Sets the runtime value of an existing variable with direction validation (§7.7).
@@ -373,33 +432,36 @@ impl VariableMap {
         let var_idx = self.find_var_index_by_qname(name);
         if let Some(var) = var_idx.and_then(|idx| self.variables.get_mut(idx)) {
             let var_idx = var_idx.unwrap_or(0);
-            let value = var.var_type.coerce_value(&value).unwrap_or(value);
             if is_parsing && var.direction == VariableDirection::UnparseOnly {
                 return Ok(());
             }
             if !is_parsing && var.direction == VariableDirection::ParseOnly {
                 return Ok(());
             }
+            let value = var.var_type.coerce_value(&value).ok_or_else(|| {
+                DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &format!(
+                        "Schema Definition Error: Cannot coerce value '{}' to type '{}' for variable '{}'",
+                        value,
+                        var.var_type.name(),
+                        local
+                    ),
+                )
+            })?;
 
             let state = var.state.get();
             match state {
                 VariableState::Read => {
-                    if !is_parsing {
-                        self.undo_log.borrow_mut().push(VariableUndo::SetValue {
-                            var_idx,
-                            prev_val: var.current_value.clone(),
-                            prev_state: state,
-                        });
-                        var.current_value = Some(value.clone());
-                        var.state.set(VariableState::Set);
-                        if let Some((top_val, top_state)) = var.instance_stack.last_mut() {
-                            *top_val = Some(value);
-                            top_state.set(VariableState::Set);
-                        }
-                        return Ok(());
-                    }
                     let msg = format!(
                         "Schema Definition Error: Cannot set variable '{}' after reading the default value (or after it has been read). State was: VariableRead",
+                        local
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+                VariableState::Evaluating => {
+                    let msg = format!(
+                        "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
                         local
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -435,7 +497,7 @@ impl VariableMap {
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                VariableState::Undefined | VariableState::Defined | VariableState::Evaluating => {
+                VariableState::Undefined | VariableState::Defined => {
                     self.undo_log.borrow_mut().push(VariableUndo::SetValue {
                         var_idx,
                         prev_val: var.current_value.clone(),
@@ -474,32 +536,59 @@ impl VariableMap {
     ///
     /// Returns `DFDLError` if the variable name is invalid or cannot be processed.
     pub fn set_external_variable(&mut self, name: &str, value: &str) -> DFDLResult<()> {
-        let clean = name.trim_start_matches('$');
-        let (prefix, local) = if let Some(idx) = clean.find(':') {
-            (clean.get(..idx), clean.get(idx.saturating_add(1)..).unwrap_or(""))
-        } else {
-            (None, clean)
-        };
+        let clean = name.trim_start_matches('$').trim();
+        let qref = crate::types::QNameRef::parse(clean);
+        let (clark_ns, prefix, local) = (qref.namespace, qref.prefix, qref.local);
         if let Some(var) = self.variables.iter_mut().find(|v| {
-            let v_local = v.name.local_name.split(':').next_back().unwrap_or(&v.name.local_name);
-            let local_match = v_local == local || v.name.local_name == clean || v.name.local_name == name;
-            if let Some(p) = prefix {
+            let v_local = v
+                .name
+                .local_name
+                .split(':')
+                .next_back()
+                .unwrap_or(&v.name.local_name);
+            let local_match =
+                v_local == local || v.name.local_name == clean || v.name.local_name == name;
+            if let Some(ns_uri) = clark_ns {
+                let expected_ns = (!ns_uri.is_empty()).then_some(ns_uri);
+                v_local == local && v.name.namespace.as_deref() == expected_ns
+            } else if let Some(p) = prefix {
                 local_match && (v.name.prefix.as_deref() == Some(p) || v.name.prefix.is_none())
             } else {
                 local_match
             }
         }) {
+            if !var.external {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &format!(
+                        "Schema Definition Error: External variable '{}' is not external (external='false')",
+                        name
+                    ),
+                ));
+            }
             let string_val = DfdlValue::String(alloc::string::ToString::to_string(value));
-            let coerced = var.var_type.coerce_value(&string_val).unwrap_or(string_val);
+            let coerced = var.var_type.coerce_value(&string_val).ok_or_else(|| {
+                DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &format!(
+                        "Schema Definition Error: Cannot coerce external variable '{}' value '{}' to type '{}'",
+                        name,
+                        value,
+                        var.var_type.name()
+                    ),
+                )
+            })?;
             var.default_value = Some(coerced.clone());
             var.current_value = Some(coerced.clone());
             var.state.set(VariableState::Defined);
             var.instance_stack = alloc::vec![(Some(coerced), Cell::new(VariableState::Defined))];
             Ok(())
         } else {
-            let val = DfdlValue::String(alloc::string::ToString::to_string(value));
-            self.define_variable(QName::local(name), DfdlSimpleType::String, Some(val));
-            Ok(())
+            let msg = format!(
+                "Schema Definition Error: External variable '{}' is not defined in schema",
+                name
+            );
+            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
         }
     }
 
@@ -528,6 +617,20 @@ impl VariableMap {
             let Some(var) = self.variables.get_mut(var_idx) else {
                 return Ok(());
             };
+            let coerced_value = match value {
+                Some(v) => Some(var.var_type.coerce_value(&v).ok_or_else(|| {
+                    DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &format!(
+                            "Schema Definition Error: Cannot coerce value '{}' to type '{}' for variable '{}'",
+                            v,
+                            var.var_type.name(),
+                            name.local_name
+                        ),
+                    )
+                })?),
+                None => None,
+            };
             let prev_curr = var.current_value.clone();
             let prev_state = var.state.get();
             self.undo_log.borrow_mut().push(VariableUndo::PushInstance {
@@ -535,7 +638,6 @@ impl VariableMap {
                 prev_curr,
                 prev_state,
             });
-            let coerced_value = value.map(|v| var.var_type.coerce_value(&v).unwrap_or(v));
             let (effective, st) = if let Some(v) = coerced_value {
                 (Some(v), VariableState::Defined)
             } else if let Some(ref d) = var.default_value {
@@ -548,27 +650,11 @@ impl VariableMap {
             var.instance_stack.push((effective, Cell::new(st)));
             Ok(())
         } else {
-            let (effective, st) = if let Some(v) = value {
-                (Some(v), VariableState::Defined)
-            } else {
-                (None, VariableState::Undefined)
-            };
-            self.define_variable(name.clone(), DfdlSimpleType::String, effective.clone());
-            if let Some(var_idx) = self.find_var_index_by_qname(name) {
-                if let Some(var) = self.variables.get_mut(var_idx) {
-                    let prev_curr = var.current_value.clone();
-                    let prev_state = var.state.get();
-                    self.undo_log.borrow_mut().push(VariableUndo::PushInstance {
-                        var_idx,
-                        prev_curr,
-                        prev_state,
-                    });
-                    var.current_value = effective.clone();
-                    var.state.set(st);
-                    var.instance_stack.push((effective, Cell::new(st)));
-                }
-            }
-            Ok(())
+            let msg = format!(
+                "Schema Definition Error: Variable '{}' in dfdl:newVariableInstance is not defined",
+                name.local_name
+            );
+            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
         }
     }
 
@@ -612,9 +698,141 @@ impl VariableMap {
     /// Look up current or default value of a variable by local or qualified name string.
     #[must_use]
     pub fn get_variable(&self, name: &str) -> Option<&DfdlValue> {
+        let qname = Self::qname_from_var_str(name);
+        if let Some(val) = self.get_variable_qname(&qname) {
+            return Some(val);
+        }
         let clean = name.trim_start_matches('$');
-        let local = clean.split(':').next_back().unwrap_or(clean);
-        self.get_variable_qname(&QName::local(local))
+        if clean.contains(':') {
+            return None;
+        }
+        const DFDL_NS: &str = "http://www.ogf.org/dfdl/dfdl-1.0/";
+        self.variables
+            .iter()
+            .find(|v| {
+                if v.name.namespace.as_deref() == Some(DFDL_NS) {
+                    return false;
+                }
+                let v_local = v
+                    .name
+                    .local_name
+                    .split(':')
+                    .next_back()
+                    .unwrap_or(&v.name.local_name);
+                v_local == clean
+            })
+            .and_then(|v| {
+                v.current_value
+                    .as_ref()
+                    .or(v.default_value.as_ref())
+                    .or(v.primitive_default.as_ref())
+            })
+    }
+
+    fn validate_var_at(
+        &self,
+        var_idx: usize,
+        local: &str,
+        is_parsing: bool,
+    ) -> DFDLResult<DfdlValue> {
+        let var = self.variables.get(var_idx).ok_or_else(|| {
+            DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &format!("Undefined DFDL variable: '${}'", local),
+            )
+            .with_code(crate::error::DFDLErrorCode::UndefinedVariable)
+        })?;
+        if is_parsing && var.direction == VariableDirection::UnparseOnly {
+            let msg = format!(
+                "Attempting to read variable '${}' marked as unparseOnly during parsing",
+                local
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+        if !is_parsing && var.direction == VariableDirection::ParseOnly {
+            let msg = format!(
+                "Attempting to read variable '${}' marked as parseOnly during unparsing",
+                local
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+
+        let state = var.state.get();
+        match state {
+            VariableState::Undefined => {
+                let msg = format!(
+                    "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
+                    local, local
+                );
+                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                    .into_suspension_retryable())
+            }
+            VariableState::Evaluating => {
+                let msg = format!(
+                    "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
+                    local
+                );
+                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
+            }
+            VariableState::Defined | VariableState::ReadDefault | VariableState::Set => {
+                if let Some(val) = var.current_value.as_ref().or(var.default_value.as_ref()) {
+                    self.undo_log.borrow_mut().push(VariableUndo::StateChange {
+                        var_idx,
+                        prev_state: state,
+                    });
+                    var.state.set(VariableState::Read);
+                    if let Some((_, top_state)) = var.instance_stack.last() {
+                        top_state.set(VariableState::Read);
+                    }
+                    return Ok(val.clone());
+                }
+                let msg = format!(
+                    "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
+                    local, local
+                );
+                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                    .into_suspension_retryable())
+            }
+            VariableState::Read => {
+                if let Some(val) = var.current_value.as_ref().or(var.default_value.as_ref()) {
+                    return Ok(val.clone());
+                }
+                let msg = format!(
+                    "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
+                    local, local
+                );
+                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                    .into_suspension_retryable())
+            }
+        }
+    }
+
+    /// Looks up a non-`dfdl` variable by local name alone for schema-compile default
+    /// evaluation where no in-scope namespace table is provided.
+    pub(crate) fn get_variable_validated_non_dfdl_local(
+        &self,
+        local: &str,
+        is_parsing: bool,
+    ) -> DFDLResult<DfdlValue> {
+        const DFDL_NS: &str = "http://www.ogf.org/dfdl/dfdl-1.0/";
+        let clean_local = local.trim_start_matches('$').split(':').next_back().unwrap_or(local);
+        if let Some(var_idx) = self.variables.iter().position(|v| {
+            v.name.namespace.as_deref() != Some(DFDL_NS) && {
+                let v_local = v
+                    .name
+                    .local_name
+                    .split(':')
+                    .next_back()
+                    .unwrap_or(&v.name.local_name);
+                v_local == clean_local
+            }
+        }) {
+            self.validate_var_at(var_idx, clean_local, is_parsing)
+        } else {
+            let msg = format!("Undefined DFDL variable: '${}'", clean_local);
+            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
+        }
     }
 
     /// Look up variable value with direction and state validation (§7.7) by QName.
@@ -626,91 +844,17 @@ impl VariableMap {
         let clean = name.local_name.trim_start_matches('$');
         let local = clean.split(':').next_back().unwrap_or(clean);
         if let Some(var_idx) = self.find_var_index_by_qname(name) {
-            let var = self.variables.get(var_idx).ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::ExpressionError,
-                    &format!("Undefined DFDL variable: '${}'", local),
-                )
-            })?;
-            if is_parsing
-                && (var.direction == VariableDirection::UnparseOnly
-                    || local.contains("unparseOnly")
-                    || clean.contains("unparseOnly"))
-            {
-                let msg = format!(
-                    "Attempting to read variable '${}' marked as unparseOnly during parsing",
-                    local
-                );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
-            }
-            if !is_parsing
-                && (var.direction == VariableDirection::ParseOnly
-                    || local.contains("parseOnly")
-                    || clean.contains("parseOnly"))
-            {
-                let msg = format!(
-                    "Attempting to read variable '${}' marked as parseOnly during unparsing",
-                    local
-                );
-                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
-            }
-
-            let state = var.state.get();
-            match state {
-                VariableState::Undefined => {
-                    let msg = format!(
-                        "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
-                        local, local
-                    );
-                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
-                }
-                VariableState::Evaluating => {
-                    let msg = format!(
-                        "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
-                        local
-                    );
-                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
-                }
-                VariableState::Defined | VariableState::ReadDefault | VariableState::Set => {
-                    if let Some(val) = var.current_value.as_ref().or(var.default_value.as_ref()) {
-                        self.undo_log.borrow_mut().push(VariableUndo::StateChange {
-                            var_idx,
-                            prev_state: state,
-                        });
-                        var.state.set(VariableState::Read);
-                        if let Some((_, top_state)) = var.instance_stack.last() {
-                            top_state.set(VariableState::Read);
-                        }
-                        return Ok(val.clone());
-                    }
-                    let msg = format!(
-                        "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
-                        local, local
-                    );
-                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
-                }
-                VariableState::Read => {
-                    if let Some(val) = var.current_value.as_ref().or(var.default_value.as_ref()) {
-                        return Ok(val.clone());
-                    }
-                    let msg = format!(
-                        "Runtime Schema Definition Error: Variable map (runtime): variable {} (${}) has no value. It was not set, and has no default value.",
-                        local, local
-                    );
-                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
-                }
-            }
+            self.validate_var_at(var_idx, local, is_parsing)
         } else {
             let msg = format!("Undefined DFDL variable: '${}'", local);
-            Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
+            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
         }
     }
 
     /// Look up variable value with direction and state validation (§7.7).
     pub fn get_variable_validated(&self, name: &str, is_parsing: bool) -> DFDLResult<DfdlValue> {
-        let clean = name.trim_start_matches('$');
-        let local = clean.split(':').next_back().unwrap_or(clean);
-        self.get_variable_validated_qname(&QName::local(local), is_parsing)
+        self.get_variable_validated_qname(&Self::qname_from_var_str(name), is_parsing)
     }
 }
 
@@ -918,9 +1062,9 @@ mod tests {
             Some(DfdlValue::String("val".into()))
         );
 
-        // Reading unparseOnly during parsing must fail
+        // Reading unparseOnly during parsing must fail with SchemaDefinition
         let err_read_parse = map.get_variable_validated("unpOnly", true);
-        assert!(matches!(err_read_parse, Err(ref e) if e.kind == DFDLErrorKind::ExpressionError));
+        assert!(matches!(err_read_parse, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
 
         // Define parse-only variable
         map.define_variable(
@@ -940,17 +1084,17 @@ mod tests {
             Some(DfdlValue::String("val".into()))
         );
 
-        // Reading parseOnly during unparsing must fail
+        // Reading parseOnly during unparsing must fail with SchemaDefinition
         let err_read_unp = map.get_variable_validated("prsOnly", false);
-        assert!(matches!(err_read_unp, Err(ref e) if e.kind == DFDLErrorKind::ExpressionError));
+        assert!(matches!(err_read_unp, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
 
         // Setting an undefined variable returns SchemaDefinition error
         let err_undef_set = map.set_variable(&QName::local("undefinedVar"), DfdlValue::Int(1));
         assert!(matches!(err_undef_set, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
 
-        // Reading an undefined variable returns ExpressionError
+        // Reading an undefined variable returns SchemaDefinition error
         let err_undef_read = map.get_variable_validated("undefinedVar", true);
-        assert!(matches!(err_undef_read, Err(ref e) if e.kind == DFDLErrorKind::ExpressionError));
+        assert!(matches!(err_undef_read, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
 
         // Variable in Undefined state returns SchemaDefinition error
         map.define_variable(QName::local("noVal"), DfdlSimpleType::Int, None);
@@ -964,14 +1108,46 @@ mod tests {
         let err_eval = map.get_variable_validated("noVal", true);
         assert!(matches!(err_eval, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
 
-        // new_variable_instance on an undeclared variable creates it
+        // new_variable_instance on an undeclared variable returns SchemaDefinition (§7.8)
         let mut map2 = VariableMap::new();
-        assert!(map2.new_variable_instance(&QName::local("dynamicVar"), Some(DfdlValue::Int(99))).is_ok());
-        assert_eq!(map2.get_variable("dynamicVar"), Some(&DfdlValue::Int(99)));
+        let err_nvi = map2.new_variable_instance(&QName::local("dynamicVar"), Some(DfdlValue::Int(99)));
+        assert!(matches!(err_nvi, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
 
+        // set_external_variable on an undeclared variable returns SchemaDefinition (§7.7)
+        let err_ext = map2.set_external_variable("undeclaredExt", "42");
+        assert!(matches!(err_ext, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
+
+        // Unparse set-after-read returns SchemaDefinition (§7.7)
         let mut map3 = VariableMap::new();
-        assert!(map3.new_variable_instance(&QName::local("dynamicVar2"), None).is_ok());
-        assert_eq!(map3.get_variable("dynamicVar2"), Some(&DfdlValue::String("".into())));
+        map3.define_variable(QName::local("v"), DfdlSimpleType::Int, Some(DfdlValue::Int(1)));
+        assert_eq!(map3.get_variable_validated("v", false), Ok(DfdlValue::Int(1)));
+        let err_sar = map3.set_variable_validated(&QName::local("v"), DfdlValue::Int(2), false);
+        assert!(matches!(err_sar, Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition));
+
+        // Namespace-distinct UnparseOnly vs Both variables sharing a local name
+        let mut map4 = VariableMap::new();
+        let q_unp = QName::with_namespace("urn:unp", "shared", None);
+        let q_both = QName::with_namespace("urn:both", "shared", None);
+        map4.define_variable_with_direction(
+            q_unp.clone(),
+            DfdlSimpleType::Int,
+            Some(DfdlValue::Int(10)),
+            VariableDirection::UnparseOnly,
+        );
+        map4.define_variable_with_direction(
+            q_both.clone(),
+            DfdlSimpleType::Int,
+            Some(DfdlValue::Int(20)),
+            VariableDirection::Both,
+        );
+        assert!(matches!(
+            map4.get_variable_validated_qname(&q_unp, true),
+            Err(ref e) if e.kind == DFDLErrorKind::SchemaDefinition
+        ));
+        assert_eq!(
+            map4.get_variable_validated_qname(&q_both, true),
+            Ok(DfdlValue::Int(20))
+        );
     }
 
     #[test]
@@ -991,5 +1167,78 @@ mod tests {
         assert!(map.set_variable(&q2, DfdlValue::Int(99)).is_ok());
         assert_eq!(map.get_variable_qname(&q1), Some(&DfdlValue::Int(10)));
         assert_eq!(map.get_variable_qname(&q2), Some(&DfdlValue::Int(99)));
+    }
+
+    #[test]
+    fn test_wave_c1_variable_ns_external_and_coercion() {
+        // Unnamespaced user variable lookup must not match predefined dfdl:encoding.
+        let mut map = VariableMap::new();
+        assert!(map.get_variable_qname(&QName::local("encoding")).is_none());
+        let user_enc = QName::with_namespace("urn:user", "encoding", Some("u"));
+        map.define_variable_full(
+            user_enc.clone(),
+            DfdlSimpleType::String,
+            Some(DfdlValue::String("ASCII".into())),
+            VariableDirection::Both,
+            false,
+        );
+        assert_eq!(
+            map.get_variable_qname(&QName::with_namespace("urn:other", "encoding", None)),
+            None
+        );
+
+        // external=false forbids external binding; external=true supports Clark `{ns}local`.
+        assert!(map.set_external_variable("{urn:user}encoding", "UTF-8").is_err());
+        let ext_var = QName::with_namespace("urn:ext", "port", Some("e"));
+        map.define_variable_full(
+            ext_var.clone(),
+            DfdlSimpleType::Int,
+            None,
+            VariableDirection::Both,
+            true,
+        );
+        // Undefined variable without default raises SchemaDefinition on validated lookup.
+        assert!(map.get_variable_validated_qname(&ext_var, true).is_err());
+
+        // Coercion failure raises SchemaDefinition error rather than silently storing wrong type.
+        assert!(map.set_external_variable("{urn:ext}port", "not_an_int").is_err());
+        assert!(map.set_external_variable("{urn:ext}port", "8080").is_ok());
+        assert_eq!(map.get_variable_qname(&ext_var), Some(&DfdlValue::Int(8080)));
+        assert!(map
+            .set_variable_validated(&ext_var, DfdlValue::String("bad_int".into()), true)
+            .is_err());
+        assert!(map
+            .new_variable_instance(&ext_var, Some(DfdlValue::String("bad_int".into())))
+            .is_err());
+
+        // VariableState::Evaluating rejects set_variable_validated (circular definition).
+        let circ = QName::local("circVar");
+        map.define_variable(circ.clone(), DfdlSimpleType::Int, None);
+        if let Some(v) = map.variables.iter_mut().find(|v| v.name.local_name == "circVar") {
+            v.state.set(VariableState::Evaluating);
+        }
+        assert!(map
+            .set_variable_validated(&circ, DfdlValue::Int(1), true)
+            .is_err());
+    }
+
+    #[test]
+    fn test_wave_pu13_variable_map_dfdl_prefix() {
+        let map = VariableMap::new();
+        assert_eq!(
+            map.get_variable("dfdl:encoding"),
+            Some(&DfdlValue::String("UTF-8".into()))
+        );
+        assert_eq!(
+            map.get_variable("$dfdl:encoding"),
+            Some(&DfdlValue::String("UTF-8".into()))
+        );
+        assert_eq!(
+            map.get_variable_validated("dfdl:encoding", true).ok(),
+            Some(DfdlValue::String("UTF-8".into()))
+        );
+        // Unprefixed lookup still must not match predefined dfdl:* variables.
+        assert!(map.get_variable("encoding").is_none());
+        assert!(map.get_variable_validated("encoding", true).is_err());
     }
 }

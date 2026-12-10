@@ -18,7 +18,7 @@ pub(super) fn clean_elem_type_name(elem: &XsdElement) -> &str {
         .unwrap_or("")
 }
 
-impl SchemaCompiler {
+impl SchemaCompiler<'_> {
     /// Applies `prefixLengthType` / `dfdlx:repType` inheritance and validates post-resolution format constraints.
     pub(super) fn apply_rep_type_and_validate_resolved(
         &self,

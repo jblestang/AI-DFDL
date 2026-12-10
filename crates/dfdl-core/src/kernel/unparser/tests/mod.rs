@@ -71,4 +71,6 @@ pub(super) use crate::schema::ir::{LengthKind, Representation, ResolvedPropertie
 
 mod basics;
 mod framing_and_types;
-mod suspensions_and_edge_cases;
+mod internal_framing_and_escapes;
+mod internal_scalars_and_validation;
+mod internal_suspensions_and_choices;

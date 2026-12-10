@@ -48,12 +48,15 @@ impl JitScalar for i64 {}
 impl JitScalar for f32 {}
 impl JitScalar for f64 {}
 
+/// Function pointer ABI shared by JIT-compiled record decoders and encoders.
+pub(super) type JitCodecFn = unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i64;
+
 /// Compiled JIT decoder executing native machine code.
 pub struct JitDecoder {
     /// Cranelift JIT module managing executable memory.
     pub(super) _module: JITModule,
     /// Function pointer to the compiled native decode function.
-    pub(super) decode_fn: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i64,
+    pub(super) decode_fn: JitCodecFn,
     /// Schema record layout metadata.
     pub(super) layout: JitRecordLayout,
     /// Raw emitted native machine code bytes.
@@ -216,7 +219,7 @@ pub struct JitEncoder {
     /// Cranelift JIT module managing executable memory.
     pub(super) _module: JITModule,
     /// Function pointer to the compiled native encode function.
-    pub(super) encode_fn: unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i64,
+    pub(super) encode_fn: JitCodecFn,
     /// Schema record layout metadata.
     pub(super) layout: JitRecordLayout,
     /// Raw emitted native machine code bytes.

@@ -116,408 +116,26 @@ pub const fn checked_div_usize(a: usize, b: usize) -> DFDLResult<usize> {
     }
 }
 
-/// Decodes IBM Comp-3 Packed Decimal bytes into an integer value according to DFDL §13.7.1.1.
-/// If `sign_codes_opt` is provided, it must be four whitespace-separated hex characters:
-/// positive, negative, unsigned, zero.
-pub fn decode_packed_decimal_with_signs(
-    bytes: &[u8],
-    sign_codes_opt: Option<&str>,
-) -> DFDLResult<i64> {
-    if bytes.is_empty() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
-            "Parse Error: Length in bits 0 out of range (Cannot decode empty packed decimal bytes)",
-        ));
-    }
 
-    let mut result: i64 = 0;
-    let len = bytes.len();
-
-    let (pos_code, neg_code, unsigned_code, zero_code) = if let Some(sc) = sign_codes_opt {
-        let parts: Vec<&str> = sc.split_whitespace().collect();
-        if let (Some(&p_str), Some(&n_str), Some(&u_str), Some(&z_str)) = (
-            parts.first(),
-            parts.get(1),
-            parts.get(2),
-            parts.get(3),
-        ) {
-            let p = u8::from_str_radix(p_str, 16).unwrap_or(0x0C);
-            let n = u8::from_str_radix(n_str, 16).unwrap_or(0x0D);
-            let u = u8::from_str_radix(u_str, 16).unwrap_or(0x0F);
-            let z = u8::from_str_radix(z_str, 16).unwrap_or(0x0C);
-            (Some(p), Some(n), Some(u), Some(z))
-        } else {
-            (None, None, None, None)
-        }
-    } else {
-        (None, None, None, None)
-    };
-
-    for (idx, &byte) in bytes.iter().enumerate() {
-        let high_nibble = (byte >> 4) & 0x0F;
-        let low_nibble = byte & 0x0F;
-
-        if idx.saturating_add(1) < len {
-            if high_nibble > 9 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    "Invalid high nibble in packed decimal",
-                ));
-            }
-            if low_nibble > 9 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    "Invalid low nibble in packed decimal",
-                ));
-            }
-            result = result
-                .checked_mul(10)
-                .and_then(|r| r.checked_add(high_nibble as i64))
-                .and_then(|r| r.checked_mul(10))
-                .and_then(|r| r.checked_add(low_nibble as i64))
-                .ok_or_else(|| DFDLError::arithmetic_overflow("Packed decimal integer overflow"))?;
-        } else {
-            if high_nibble > 9 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    "Invalid high nibble in packed decimal sign byte",
-                ));
-            }
-            result = result
-                .checked_mul(10)
-                .and_then(|r| r.checked_add(high_nibble as i64))
-                .ok_or_else(|| DFDLError::arithmetic_overflow("Packed decimal integer overflow"))?;
-
-            let is_negative = if let (Some(p), Some(n), Some(u), Some(z)) =
-                (pos_code, neg_code, unsigned_code, zero_code)
-            {
-                if low_nibble == n {
-                    true
-                } else if low_nibble == p || low_nibble == u || low_nibble == z {
-                    false
-                } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
-                        "Parse Error: Invalid sign nibble in packed decimal",
-                    ));
-                }
-            } else {
-                match low_nibble {
-                    0x0D | 0x0B => true,
-                    0x0C | 0x0A | 0x0E | 0x0F => false,
-                    _ => {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::Parse,
-                            "Parse Error: Invalid sign nibble in packed decimal",
-                        ));
-                    }
-                }
-            };
-            if is_negative {
-                result = result.wrapping_neg();
-            }
-        }
-    }
-
-    Ok(result)
-}
-
-/// Decodes IBM Comp-3 Packed Decimal bytes into an integer value according to DFDL §13.7.
-pub fn decode_packed_decimal(bytes: &[u8]) -> DFDLResult<i64> {
-    decode_packed_decimal_with_signs(bytes, None)
-}
-
-/// Encodes an unsigned integer into BCD (Binary Coded Decimal) bytes according to DFDL §13.7.1.4.
-pub fn encode_bcd(value: u64, min_bytes: Option<usize>) -> DFDLResult<Vec<u8>> {
-    let mut digits_str = alloc::format!("{}", value);
-    if digits_str.len() % 2 != 0 {
-        digits_str.insert(0, '0');
-    }
-    let mut bytes = Vec::new();
-    let chars: Vec<char> = digits_str.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let d1 = chars
-            .get(i)
-            .and_then(|c| c.to_digit(10))
-            .unwrap_or(0) as u8;
-        let d2 = chars
-            .get(i.saturating_add(1))
-            .and_then(|c| c.to_digit(10))
-            .unwrap_or(0) as u8;
-        bytes.push((d1 << 4) | d2);
-        i = i.saturating_add(2);
-    }
-    if let Some(target_len) = min_bytes {
-        if bytes.len() > target_len {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
-                &alloc::format!(
-                    "Unparse Error: Value {} ({} bytes in BCD) exceeds specified length of {} bytes",
-                    value,
-                    bytes.len(),
-                    target_len
-                ),
-            ));
-        }
-        if bytes.len() < target_len {
-            let pad = target_len.saturating_sub(bytes.len());
-            let mut padded = alloc::vec![0u8; pad];
-            padded.extend_from_slice(&bytes);
-            return Ok(padded);
-        }
-    }
-    Ok(bytes)
-}
-
-/// Encodes an integer value into IBM Comp-3 Packed Decimal bytes according to DFDL §13.7.
-pub fn encode_packed_decimal(value: i64) -> Vec<u8> {
-    let is_neg = value < 0;
-    let abs_val = value.unsigned_abs();
-    let mut digits_str = alloc::format!("{}", abs_val);
-
-    if digits_str.len() % 2 == 0 {
-        digits_str.insert(0, '0');
-    }
-
-    let mut bytes = Vec::new();
-    let chars: Vec<char> = digits_str.chars().collect();
-    let num_digits = chars.len();
-
-    let mut i = 0usize;
-    while i < num_digits.saturating_sub(1) {
-        let d1 = chars.get(i).and_then(|c| c.to_digit(10)).unwrap_or(0) as u8;
-        let d2 = chars
-            .get(i.saturating_add(1))
-            .and_then(|c| c.to_digit(10))
-            .unwrap_or(0) as u8;
-        bytes.push((d1 << 4) | d2);
-        i = i.saturating_add(2);
-    }
-
-    let last_digit = chars.last().and_then(|c| c.to_digit(10)).unwrap_or(0) as u8;
-    let sign_nibble: u8 = if is_neg { 0x0D } else { 0x0C };
-    bytes.push((last_digit << 4) | sign_nibble);
-
-    bytes
-}
-
-/// Decodes an integer or decimal from IBM 4690 Packed Decimal format according to DFDL §13.7.1.3.
-pub fn decode_ibm4690_packed(bytes: &[u8]) -> DFDLResult<i64> {
-    if bytes.is_empty() {
-        return Err(DFDLError::new(
-            DFDLErrorKind::Parse,
-            "Parse Error: Length in bits 0 out of range (Insufficient binary data for IBM 4690 packed decimal)",
-        ));
-    }
-
-    let mut is_negative = false;
-    let mut result = 0i64;
-    let mut saw_digits = false;
-
-    for &byte in bytes {
-        let nibbles = [(byte >> 4) & 0x0F, byte & 0x0F];
-        for &nibble in &nibbles {
-            if nibble == 0x0F {
-                // Leading 0xF (or 0xF before digits) is padding
-                if saw_digits {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
-                        "Unexpected 0xF pad nibble after digits in IBM 4690 packed decimal",
-                    ));
-                }
-            } else if nibble == 0x0D {
-                // Sign nibble
-                if saw_digits || is_negative {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
-                        "Unexpected 0xD sign nibble in IBM 4690 packed decimal",
-                    ));
-                }
-                is_negative = true;
-            } else if nibble <= 9 {
-                saw_digits = true;
-                result = result
-                    .checked_mul(10)
-                    .and_then(|r| r.checked_add(nibble as i64))
-                    .ok_or_else(|| DFDLError::arithmetic_overflow("IBM 4690 packed decimal overflow"))?;
-            } else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Parse,
-                    "Invalid nibble in IBM 4690 packed decimal",
-                ));
-            }
-        }
-    }
-
-    if is_negative {
-        result = result.wrapping_neg();
-    }
-
-    Ok(result)
-}
-
-/// Encodes an integer value into IBM 4690 Packed Decimal format according to DFDL §13.7.1.3.
-pub fn encode_ibm4690_packed(value: i64) -> Vec<u8> {
-    use alloc::string::String;
-    let is_neg = value < 0;
-    let abs_val = value.unsigned_abs();
-    let digits_str = alloc::format!("{}", abs_val);
-
-    let mut nibble_str = String::new();
-    if is_neg {
-        nibble_str.push('D');
-        nibble_str.push_str(&digits_str);
-        if !nibble_str.len().is_multiple_of(2) {
-            nibble_str.insert(0, 'F');
-        }
-    } else {
-        nibble_str.push_str(&digits_str);
-        if !nibble_str.len().is_multiple_of(2) {
-            nibble_str.insert(0, 'F');
-        }
-    }
-
-    let mut bytes = Vec::new();
-    let chars: Vec<char> = nibble_str.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let n1 = chars.get(i).and_then(|c| c.to_digit(16)).unwrap_or(0) as u8;
-        let n2 = chars
-            .get(i.saturating_add(1))
-            .and_then(|c| c.to_digit(16))
-            .unwrap_or(0) as u8;
-        bytes.push((n1 << 4) | n2);
-        i = i.saturating_add(2);
-    }
-    bytes
-}
-
-/// Remaps raw control characters to Unicode Private Use Area (PUA) codepoints
-/// for XML Infoset compatibility per DFDL Section 22.
-///
-/// In DFDL infosets (e.g. XML Infoset serialization in TDML test suites), characters that cannot
-/// be represented directly in XML 1.0 (such as ASCII NUL or C0 control characters) or characters
-/// that would be normalized by XML parsers (such as carriage return `%CR;` U+000D) are mapped
-/// to the Unicode Private Use Area:
-/// - U+E000..=U+E01F maps to raw C0 control bytes 0x00..=0x1F (e.g. U+E000 -> 0x00, U+E00D -> 0x0D `%CR;`).
-/// - U+E07F maps to raw ASCII DEL 0x7F.
-/// - U+E080..=U+E09F maps to raw C1 control bytes 0x80..=0x9F.
-pub fn remap_raw_chars_to_pua(text: &str) -> alloc::string::String {
-    let mut out = alloc::string::String::with_capacity(text.len());
-    for c in text.chars() {
-        let u = c as u32;
-        if (u <= 0x1F && u != 0x09 && u != 0x0A && u != 0x0D) || (0x80..=0x9F).contains(&u) {
-            let mapped = core::char::from_u32(u.saturating_add(0xE000)).unwrap_or(c);
-            out.push(mapped);
-        } else if u == 0xFFFE {
-            out.push('\u{F0FE}');
-        } else if u == 0xFFFF {
-            out.push('\u{F0FF}');
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Remaps Unicode Private Use Area (PUA) codepoints representing XML-illegal or protected
-/// control characters back to their raw ASCII/control characters per DFDL infoset representation.
-pub fn remap_pua_to_raw_chars(text: &str) -> alloc::string::String {
-    let mut out = alloc::string::String::with_capacity(text.len());
-    for c in text.chars() {
-        let u = c as u32;
-        if (0xE000..=0xE01F).contains(&u) || (0xE080..=0xE09F).contains(&u) {
-            let mapped = core::char::from_u32(u.saturating_sub(0xE000)).unwrap_or(c);
-            out.push(mapped);
-        } else if u == 0xE07F {
-            out.push('\x7F');
-        } else if u == 0xF0FE {
-            out.push('\u{FFFE}');
-        } else if u == 0xF0FF {
-            out.push('\u{FFFF}');
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-/// Reorders integer bytes between machine representation and wire format according to DFDL `ByteOrder`.
-///
-/// Under DFDL v1.0 §13.7.1.4, when `dfdl:byteOrder` is `'littleEndian'`, the least-significant byte
-/// is stored first on the wire, followed by bytes of increasing significance. When integers have
-/// explicit lengths (such as 16-bit, 24-bit, 48-bit), byte reversal must operate strictly over
-/// the integer's effective byte width (`bits / 8`), preserving sign extension and magnitude.
-///
-/// # Arguments
-/// * `val` - Unsigned 64-bit integer word containing the value bits.
-/// * `bits` - Bit width of the integer representation (1 to 64).
-/// * `byte_order` - The DFDL byte order (`BigEndian` or `LittleEndian`).
-///
-/// # Returns
-/// The integer with byte ordering adjusted for the specified byte width.
-///
-/// # Examples
-/// ```rust
-/// use dfdl_core::io::ByteOrder;
-/// use dfdl_core::util::order_integer_bytes;
-///
-/// // 16-bit integer byte reversal
-/// assert_eq!(order_integer_bytes(0x1234, 16, ByteOrder::LittleEndian), 0x3412);
-/// // 24-bit integer byte reversal
-/// assert_eq!(order_integer_bytes(0x123456, 24, ByteOrder::LittleEndian), 0x563412);
-/// // Big-endian leaves value unchanged
-/// assert_eq!(order_integer_bytes(0x123456, 24, ByteOrder::BigEndian), 0x123456);
-/// ```
-#[inline]
-pub fn order_integer_bytes(val: u64, bits: usize, byte_order: crate::io::ByteOrder) -> u64 {
-    if byte_order == crate::io::ByteOrder::BigEndian || bits <= 8 || bits > 64 {
-        return val;
-    }
-    let full_bytes = bits / 8;
-    let rem = bits % 8;
-    let swap_bytes = |v: u64, n_bytes: usize| -> u64 {
-        let mut result = 0u64;
-        for i in 0..n_bytes {
-            let shift = (n_bytes.saturating_sub(1).saturating_sub(i)).saturating_mul(8);
-            let byte = (v >> shift) & 0xFF;
-            let dest_shift = i.saturating_mul(8);
-            result |= byte << dest_shift;
-        }
-        result
-    };
-    if rem == 0 {
-        return swap_bytes(val, full_bytes);
-    }
-    let mask = 1u64.checked_shl(rem as u32).unwrap_or(0).saturating_sub(1);
-    let partial = val & mask;
-    let full_val = val >> rem;
-    let reversed_full = swap_bytes(full_val, full_bytes);
-    (partial << full_bytes.saturating_mul(8)) | reversed_full
-}
-
-/// Reorders integer bytes during unparsing from host value order to DFDL wire order
-/// (exact inverse of [`order_integer_bytes`]).
-#[inline]
-pub fn order_integer_bytes_unparse(val: u64, bits: usize, byte_order: crate::io::ByteOrder) -> u64 {
-    if byte_order == crate::io::ByteOrder::BigEndian || bits <= 8 || bits > 64 {
-        return val;
-    }
-    let full_bytes = bits / 8;
-    let rem = bits % 8;
-    if rem == 0 {
-        return order_integer_bytes(val, bits, byte_order);
-    }
-    let full_bits = full_bytes.saturating_mul(8);
-    let partial = val >> full_bits;
-    let full_mask = 1u64
-        .checked_shl(full_bits as u32)
-        .unwrap_or(0)
-        .saturating_sub(1);
-    let reversed_full = order_integer_bytes(val & full_mask, full_bits, byte_order);
-    (reversed_full << rem) | partial
-}
+pub use crate::codec::decimal::scale_decimal_string_exact;
+pub(crate) use crate::codec::decimal::{
+    cmp_decimal_str_arbitrary, parse_non_neg_integral_decimal,
+};
+pub use crate::codec::ibm390::{
+    decode_ibm390_f32, decode_ibm390_f64, encode_ibm390_f32, encode_ibm390_f64,
+};
+pub use crate::codec::packed::{
+    decode_ibm4690_packed, decode_ibm4690_packed_str, decode_packed_decimal,
+    decode_packed_decimal_checked, decode_packed_decimal_with_signs, encode_bcd,
+    encode_bcd_digits, encode_ibm4690_packed, encode_ibm4690_packed_digits,
+    encode_packed_decimal, encode_packed_decimal_with_signs, parse_packed_sign_codes,
+    validate_packed_sign_nibble,
+};
+pub use crate::infoset::pua::{remap_pua_to_raw_chars, remap_raw_chars_to_pua};
+pub(crate) use crate::infoset::value::{
+    effective_binary_signed, effective_virtual_point, is_binary_number_type,
+};
+pub use crate::io::byte_order::{order_integer_bytes, order_integer_bytes_unparse};
 
 /// Formats an unsigned 64-bit integer into a stack buffer without heap allocation.
 #[inline]
@@ -543,9 +161,6 @@ pub fn format_i64_stack(val: i64, buf: &mut [u8; 40]) -> &str {
         format_u64_stack(val as u64, buf)
     } else {
         let uval = val.unsigned_abs();
-        if uval == 0 {
-            return "0";
-        }
         let mut idx = buf.len();
         let mut rem = uval;
         while rem > 0 {
@@ -562,6 +177,7 @@ pub fn format_i64_stack(val: i64, buf: &mut [u8; 40]) -> &str {
         core::str::from_utf8(buf.get(idx..).unwrap_or(&[])).unwrap_or("")
     }
 }
+
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -799,8 +415,8 @@ mod tests {
         // encode_bcd length overflow
         assert!(encode_bcd(12345, Some(1)).is_err());
 
-        // decode_packed_decimal_with_signs incomplete sign spec
-        assert_eq!(decode_packed_decimal_with_signs(&[0x12, 0x3C], Some("C D")), Ok(123));
+        // decode_packed_decimal_with_signs incomplete sign spec rejected per §13.7.1.2
+        assert!(decode_packed_decimal_with_signs(&[0x12, 0x3C], Some("C D")).is_err());
 
         // decode_packed_decimal_with_signs invalid custom sign
         assert!(decode_packed_decimal_with_signs(&[0x12, 0x3E], Some("C D F C")).is_err());
@@ -844,10 +460,10 @@ mod tests {
         huge_ibm.extend_from_slice(&[0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x99]);
         assert!(decode_ibm4690_packed(&huge_ibm).is_err());
 
-        // C1 control characters (0x80..=0x9F) PUA mapping roundtrip
+        // Legal XML 1.0 C1 control characters (0x80..=0x9F) remain unmapped; PUA U+E080..=U+E09F still decode to C1.
         let c1_raw = "\u{0080}\u{0085}\u{009F}";
-        let c1_pua = remap_raw_chars_to_pua(c1_raw);
-        assert_eq!(remap_pua_to_raw_chars(&c1_pua), c1_raw);
+        assert_eq!(remap_raw_chars_to_pua(c1_raw), c1_raw);
+        assert_eq!(remap_pua_to_raw_chars("\u{E080}\u{E085}\u{E09F}"), c1_raw);
 
         // Verifies zero-padding branch in encode_bcd when target length exceeds byte length.
         let pad_bcd = encode_bcd(42, Some(4)).unwrap();
@@ -870,5 +486,54 @@ mod tests {
         // Verifies XML-illegal U+FFFE and U+FFFF round-trip via U+F0FE and U+F0FF.
         assert_eq!(remap_raw_chars_to_pua("\u{FFFE}\u{FFFF}"), "\u{F0FE}\u{F0FF}");
         assert_eq!(remap_pua_to_raw_chars("\u{F0FE}\u{F0FF}"), "\u{FFFE}\u{FFFF}");
+
+        // P1-1: Strict packed sign codes on unsigned zero & Lax custom sign precedence
+        assert!(validate_packed_sign_nibble(
+            0x0C,
+            true,
+            Some("C D F C"),
+            crate::schema::ir::BinaryNumberCheckPolicy::Strict,
+            false,
+        )
+        .is_ok());
+        assert_eq!(
+            validate_packed_sign_nibble(
+                0x0D,
+                false,
+                Some("D C F D"),
+                crate::schema::ir::BinaryNumberCheckPolicy::Lax,
+                true,
+            )
+            .unwrap_err()
+            .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+        assert!(
+            !validate_packed_sign_nibble(
+                0x0A,
+                false,
+                Some("A B F A"),
+                crate::schema::ir::BinaryNumberCheckPolicy::Lax,
+                true,
+            )
+            .unwrap()
+        );
+        assert!(
+            validate_packed_sign_nibble(
+                0x0B,
+                false,
+                Some("A B F A"),
+                crate::schema::ir::BinaryNumberCheckPolicy::Lax,
+                true,
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn test_wave_pu46_packed_zero_sign_codes() {
+        assert_eq!(decode_packed_decimal_with_signs(&[0x00], Some("C D F 0")).unwrap(), 0);
+        assert_eq!(decode_packed_decimal_with_signs(&[0x0E], Some("C D F E")).unwrap(), 0);
+        assert!(decode_packed_decimal_with_signs(&[0x1E], Some("C D F E")).is_err());
     }
 }

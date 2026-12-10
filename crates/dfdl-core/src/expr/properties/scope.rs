@@ -2,7 +2,7 @@
 //!
 //! Follows DFDL 1.0 Specification §13 for property inheritance along the lexical scope chain.
 
-use super::keys::PropertyKey;
+use super::keys::PropertyKeyName;
 use super::store::PropertyStore;
 
 /// Hierarchical lexical property scope maintaining parent delegation without full store cloning.
@@ -39,37 +39,35 @@ impl<'a> PropertyScope<'a> {
         self.local
     }
 
-    /// Retrieves a property value by string key, querying local bindings first,
-    /// then delegating up the parent scope chain for inheritable properties (§13).
-    #[must_use]
-    pub fn get_property(&self, key: &str) -> Option<&'a str> {
-        if let Some(val) = self.local.get_property(key) {
+    fn lookup_key_name(&self, key: &PropertyKeyName) -> Option<&'a str> {
+        if let Some(val) = self.local.lookup_key_name(key) {
             return Some(val);
         }
-        if let Some(parent) = self.parent {
-            let is_inheritable = PropertyKey::parse(key)
-                .map(|pk| pk.is_inheritable())
-                .unwrap_or(true);
-            if is_inheritable {
-                return parent.get_property(key);
+        if key.is_inheritable() {
+            if let Some(parent) = self.parent {
+                return parent.lookup_key_name(key);
             }
         }
         None
     }
 
-    /// Retrieves a property value by strongly typed [`PropertyKey`], querying local bindings
-    /// first, then delegating up the parent scope chain if inheritable.
+    /// Retrieves a property value by [`PropertyKeyName`], [`PropertyKey`], or string key,
+    /// querying local bindings first, then delegating up the parent scope chain if inheritable (§13).
     #[must_use]
-    pub fn get_property_key(&self, key: PropertyKey) -> Option<&'a str> {
-        if let Some(val) = self.local.get_property_key(key) {
-            return Some(val);
-        }
-        if key.is_inheritable() {
-            if let Some(parent) = self.parent {
-                return parent.get_property_key(key);
-            }
-        }
-        None
+    pub fn get_property(&self, key: impl Into<PropertyKeyName>) -> Option<&'a str> {
+        let prop_name = key.into();
+        self.lookup_key_name(&prop_name)
+    }
+
+    /// Retrieves a property by primary key across the scope chain, falling back to an alternative key.
+    #[must_use]
+    pub fn get_property_or_alternative(
+        &self,
+        key: impl Into<PropertyKeyName>,
+        alternative: impl Into<PropertyKeyName>,
+    ) -> Option<&'a str> {
+        self.get_property(key)
+            .or_else(|| self.get_property(alternative))
     }
 
     /// Resolves and materializes all effective properties into an owned [`PropertyStore`].

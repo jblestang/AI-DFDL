@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::schema::ir::TextTrimKind;
 
+#[cfg(test)]
 pub(crate) fn sanitize_numeric_string(s: &str) -> String {
     use alloc::string::ToString;
     let mut clean = s.trim().to_string();
@@ -24,6 +25,7 @@ pub(crate) fn sanitize_numeric_string(s: &str) -> String {
     clean
 }
 
+#[cfg(test)]
 pub(crate) fn parse_flexible_int_i64(s: &str) -> Option<i64> {
     let clean = sanitize_numeric_string(s);
     if clean.is_empty() {
@@ -44,6 +46,7 @@ pub(crate) fn parse_flexible_int_i64(s: &str) -> Option<i64> {
     clean.parse::<i64>().ok()
 }
 
+#[cfg(test)]
 pub(crate) fn parse_flexible_uint_u64(s: &str) -> Option<u64> {
     let clean = sanitize_numeric_string(s);
     let s_ref = clean.strip_prefix('+').unwrap_or(&clean);
@@ -62,6 +65,134 @@ pub(crate) fn parse_flexible_uint_u64(s: &str) -> Option<u64> {
     s_ref.parse::<u64>().ok()
 }
 
+/// Parses a base-10 integer in lax mode (grouping commas allowed; rejects `0x` hex and currency symbols).
+#[cfg(test)]
+pub(crate) fn parse_lax_decimal_int_i64(s: &str, grouping_sep: &str) -> Option<i64> {
+    parse_lax_decimal_int_i64_with_exp(s, ".", grouping_sep, None, false)
+}
+
+/// Shared unsigned decimal/exponent parser for lax text integers (`decimal_sep`-aware).
+fn parse_lax_decimal_abs_u64(
+    s: &str,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<(bool, u64)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (is_neg, unsigned) = if let Some(rest) = trimmed.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, trimmed)
+    };
+    let eff_dec_sep = effective_decimal_sep(decimal_sep, grouping_sep);
+    let (mant, exp_tail_opt) =
+        split_exponent_parts(unsigned, exp_rep, eff_dec_sep, ignore_case, false)?;
+    let (int_part, dec_part_opt) =
+        if let Some((idx, sep_len)) = find_decimal_sep_in(mant, eff_dec_sep) {
+            (
+                mant.get(..idx).unwrap_or(""),
+                Some(mant.get(idx.saturating_add(sep_len)..).unwrap_or("")),
+            )
+        } else {
+            (mant, None)
+        };
+    let clean_int = if !grouping_sep.is_empty() && int_part.contains(grouping_sep) {
+        int_part.replace(grouping_sep, "")
+    } else {
+        alloc::string::String::from(int_part)
+    };
+    if !clean_int.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let final_int_owned;
+    let int_slice: &str = if let Some(exp_tail) = exp_tail_opt {
+        let exp_digs = exp_tail.strip_prefix(['+', '-']).unwrap_or(exp_tail);
+        if exp_digs.is_empty() || !exp_digs.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let combined = if let Some(dec) = dec_part_opt {
+            if (clean_int.is_empty() && dec.is_empty())
+                || !dec.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            alloc::format!("{}.{}E{}", clean_int, dec, exp_tail)
+        } else {
+            if clean_int.is_empty() {
+                return None;
+            }
+            alloc::format!("{}E{}", clean_int, exp_tail)
+        };
+        let expanded = super::rounding::expand_exponent_checked(&combined, 20)?;
+        if expanded.contains('.') {
+            return None;
+        }
+        final_int_owned = expanded;
+        &final_int_owned
+    } else if let Some(dec_part) = dec_part_opt {
+        if clean_int.is_empty() || !dec_part.bytes().all(|b| b == b'0') {
+            return None;
+        }
+        &clean_int
+    } else if clean_int.is_empty() {
+        return None;
+    } else {
+        &clean_int
+    };
+    let abs_val = int_slice.parse::<u64>().ok()?;
+    Some((is_neg, abs_val))
+}
+
+/// Extended [`parse_lax_decimal_int_i64`] supporting scientific notation via `exp_rep` and `ignore_case`.
+pub(crate) fn parse_lax_decimal_int_i64_with_exp(
+    s: &str,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<i64> {
+    let (is_neg, abs_val) =
+        parse_lax_decimal_abs_u64(s, decimal_sep, grouping_sep, exp_rep, ignore_case)?;
+    if is_neg {
+        let max_neg = (i64::MAX as u64).saturating_add(1);
+        if abs_val > max_neg {
+            None
+        } else if abs_val == max_neg {
+            Some(i64::MIN)
+        } else {
+            (abs_val as i64).checked_neg()
+        }
+    } else if abs_val > i64::MAX as u64 {
+        None
+    } else {
+        Some(abs_val as i64)
+    }
+}
+
+/// Extended lax decimal uint parser supporting scientific notation via `exp_rep` and `ignore_case`.
+pub(crate) fn parse_lax_decimal_uint_u64_with_exp(
+    s: &str,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<u64> {
+    let (is_neg, abs_val) =
+        parse_lax_decimal_abs_u64(s, decimal_sep, grouping_sep, exp_rep, ignore_case)?;
+    if is_neg && abs_val > 0 {
+        None
+    } else {
+        Some(abs_val)
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn parse_flexible_bool(s: &str) -> Option<bool> {
     let clean = s.trim();
     if clean.is_empty() {
@@ -75,6 +206,50 @@ pub(crate) fn parse_flexible_bool(s: &str) -> Option<bool> {
     }
 }
 
+/// Decoded special or normalized finite float representation before target width parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParsedFloat {
+    NaN,
+    PosInf,
+    NegInf,
+    Finite { is_neg: bool, repr: String },
+}
+
+impl ParsedFloat {
+    /// Parses directly into `f32` without double rounding through `f64`.
+    pub(crate) fn into_f32(self) -> Option<f32> {
+        match self {
+            Self::NaN => Some(f32::NAN),
+            Self::PosInf => Some(f32::INFINITY),
+            Self::NegInf => Some(f32::NEG_INFINITY),
+            Self::Finite { is_neg, repr } => {
+                let v = repr.parse::<f32>().ok()?;
+                if !v.is_finite() {
+                    return None;
+                }
+                Some(if is_neg { -v } else { v })
+            }
+        }
+    }
+
+    /// Parses directly into `f64`.
+    pub(crate) fn into_f64(self) -> Option<f64> {
+        match self {
+            Self::NaN => Some(f64::NAN),
+            Self::PosInf => Some(f64::INFINITY),
+            Self::NegInf => Some(f64::NEG_INFINITY),
+            Self::Finite { is_neg, repr } => {
+                let v = repr.parse::<f64>().ok()?;
+                if !v.is_finite() {
+                    return None;
+                }
+                Some(if is_neg { -v } else { v })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn parse_flexible_f64(s: &str) -> Option<f64> {
     let clean = s.trim();
     match clean {
@@ -88,7 +263,7 @@ pub(crate) fn parse_flexible_f64(s: &str) -> Option<f64> {
     parse_flexible_f64_with_props(s, ".", "", None, None, None, false)
 }
 
-pub(crate) fn parse_flexible_f64_with_props(
+pub(crate) fn parse_flexible_float_with_props(
     s: &str,
     decimal_sep: &str,
     grouping_sep: &str,
@@ -96,29 +271,12 @@ pub(crate) fn parse_flexible_f64_with_props(
     inf_rep: Option<&str>,
     exp_rep: Option<&str>,
     ignore_case: bool,
-) -> Option<f64> {
+) -> Option<ParsedFloat> {
     use alloc::string::ToString;
+    let eff_dec_sep = effective_decimal_sep(decimal_sep, grouping_sep);
     let clean = s.trim();
-    if let Some(nr) = nan_rep {
-        if !nr.is_empty() && (clean == nr || (ignore_case && clean.eq_ignore_ascii_case(nr))) {
-            return Some(f64::NAN);
-        }
-    }
-    if let Some(ir) = inf_rep {
-        if !ir.is_empty() {
-            if clean == ir
-                || clean == alloc::format!("+{}", ir)
-                || (ignore_case
-                    && (clean.eq_ignore_ascii_case(ir)
-                        || clean.eq_ignore_ascii_case(&alloc::format!("+{}", ir))))
-            {
-                return Some(f64::INFINITY);
-            } else if clean == alloc::format!("-{}", ir)
-                || (ignore_case && clean.eq_ignore_ascii_case(&alloc::format!("-{}", ir)))
-            {
-                return Some(f64::NEG_INFINITY);
-            }
-        }
+    if let Some(special) = match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, true, true) {
+        return Some(special);
     }
     let s_ref = clean.strip_prefix('+').unwrap_or(clean);
     if s_ref.is_empty() {
@@ -129,161 +287,116 @@ pub(crate) fn parse_flexible_f64_with_props(
     } else {
         (false, s_ref)
     };
-    let without_grp = if !grouping_sep.is_empty() && core.contains(grouping_sep) {
-        core.replace(grouping_sep, "")
+    let (mant_raw, exp_tail_opt) =
+        split_exponent_parts(core, exp_rep, eff_dec_sep, ignore_case, false)?;
+    let (int_slice, dec_tail) = if let Some((idx, _)) = find_decimal_sep_in(mant_raw, eff_dec_sep) {
+        (mant_raw.get(..idx)?, Some(mant_raw.get(idx..)?))
     } else {
-        core.to_string()
+        (mant_raw, None)
     };
-    if !decimal_sep.is_empty() && decimal_sep != "." && grouping_sep != "." && without_grp.contains('.') {
-        return None;
-    }
-    let norm_dec = if !decimal_sep.is_empty() && decimal_sep != "." && without_grp.contains(decimal_sep) {
-        without_grp.replace(decimal_sep, ".")
-    } else {
-        without_grp
-    };
-    let norm_exp = if let Some(exp) = exp_rep {
-        if !exp.is_empty() && exp != "E" && exp != "e" {
-            if ignore_case {
-                let mut res = String::new();
-                let lower_norm = norm_dec.to_ascii_lowercase();
-                let lower_exp = exp.to_ascii_lowercase();
-                let mut start = 0;
-                while let Some(pos) = lower_norm[start..].find(&lower_exp) {
-                    let actual_pos = start.saturating_add(pos);
-                    res.push_str(&norm_dec[start..actual_pos]);
-                    res.push('E');
-                    start = actual_pos.saturating_add(lower_exp.len());
-                }
-                res.push_str(&norm_dec[start..]);
-                res
-            } else {
-                norm_dec.replace(exp, "E")
-            }
-        } else if exp.is_empty() {
-            // When textStandardExponentRep is empty string, the exponent is directly signaled by a '+' or '-'
-            if let Some(pos) = norm_dec.char_indices().skip(1).find_map(|(idx, c)| {
-                if (c == '+' || c == '-') && norm_dec[..idx].chars().last().is_some_and(|prev| prev.is_ascii_digit()) {
-                    Some(idx)
-                } else {
-                    None
-                }
-            }) {
-                let mut res = String::with_capacity(norm_dec.len().saturating_add(1));
-                res.push_str(&norm_dec[..pos]);
-                res.push('E');
-                res.push_str(&norm_dec[pos..]);
-                res
-            } else {
-                norm_dec
-            }
+    let without_grp = if !grouping_sep.is_empty() && int_slice.contains(grouping_sep) {
+        let clean_int = int_slice.replace(grouping_sep, "");
+        if let Some(tail) = dec_tail {
+            alloc::format!("{}{}", clean_int, tail)
         } else {
-            norm_dec
+            clean_int
         }
     } else {
-        norm_dec
+        mant_raw.to_string()
     };
-    let val = norm_exp.parse::<f64>().ok()?;
-    Some(if is_neg { -val } else { val })
-}
-
-
-mod pattern;
-mod zoned;
-
-pub(crate) use pattern::{
-    affix_has_whitespace, apply_virtual_decimal_and_scaling, extract_dual_grouping_sizes,
-    extract_pattern_affixes, extract_pattern_body, has_outer_whitespace, normalize_text_number,
-    strip_pattern_affixes_and_pad, unquote_icu_affix, validate_and_clean_integer_grouping,
-    PatternPadPos,
-};
-pub(crate) use zoned::{encode_zoned_number, parse_zoned_number};
-
-
-/// Parsed subpattern affix/sign result: `(is_negative, body_slice, grouping_sizes)`.
-type PatternAffixResult<'a> = (bool, &'a str, Option<(usize, usize)>);
-
-/// Strips subpattern affixes, padding, and leading `+`/`-` sign according to a DFDL text number pattern.
-fn resolve_pattern_affixes_and_sign<'a>(
-    clean: &'a str,
-    pat: &str,
-    had_outer_ws: bool,
-    trim_kind: TextTrimKind,
-    pad_char: Option<&str>,
-) -> Option<PatternAffixResult<'a>> {
-    let parts: Vec<&str> = pat.split(';').collect();
-    let first_part = parts.first()?;
-    let (pos_pre, pos_suf, pos_grp, pos_pad) = extract_pattern_affixes(first_part);
-    if had_outer_ws
-        && pos_pad.is_none()
-        && !affix_has_whitespace(pos_pre, pos_suf)
-        && (trim_kind == TextTrimKind::None || pad_char.is_none_or(|p| !p.contains(' ')))
+    if !eff_dec_sep.is_empty()
+        && !decimal_sep_contains(eff_dec_sep, ".")
+        && grouping_sep != "."
+        && without_grp.contains('.')
     {
         return None;
     }
-    if let Some(second_part) = parts.get(1).filter(|p| !p.is_empty()) {
-        let (neg_pre, neg_suf, _neg_grp, neg_pad) = extract_pattern_affixes(second_part);
-        // DFDL §13.6: A negative subpattern specifies only prefix and suffix; pad char is taken from positive subpattern.
-        let effective_neg_pad = pos_pad.map(|(pos_ch, pos_pos)| {
-            if let Some((_, neg_pos)) = neg_pad {
-                (pos_ch, neg_pos)
-            } else {
-                (pos_ch, pos_pos)
-            }
-        });
-        let neg_pre_clean = unquote_icu_affix(neg_pre);
-        let neg_suf_clean = unquote_icu_affix(neg_suf);
-
-        if let Some(inner) = strip_pattern_affixes_and_pad(clean, neg_pre, neg_suf, effective_neg_pad) {
-            Some((true, inner, pos_grp))
-        } else if clean.starts_with('-')
-            && (neg_pre_clean.contains('(') || neg_suf_clean.contains(')'))
-        {
-            None
-        } else if let Some(inner) = strip_pattern_affixes_and_pad(clean, pos_pre, pos_suf, pos_pad) {
-            Some((false, inner, pos_grp))
-        } else if let Some(stripped) = clean.strip_prefix('-') {
-            Some((true, stripped, pos_grp))
+    let norm_dec = if let Some((idx, sep_len)) = find_decimal_sep_in(&without_grp, eff_dec_sep) {
+        let matched = without_grp.get(idx..idx.saturating_add(sep_len)).unwrap_or("");
+        if matched != "." && !matched.is_empty() {
+            let mut out = String::with_capacity(without_grp.len());
+            out.push_str(without_grp.get(..idx).unwrap_or(""));
+            out.push('.');
+            out.push_str(without_grp.get(idx.saturating_add(sep_len)..).unwrap_or(""));
+            out
         } else {
-            Some((false, clean, pos_grp))
+            without_grp
         }
     } else {
-        let has_pos_affix = !pos_pre.is_empty() || !pos_suf.is_empty() || pos_pad.is_some();
-        if has_pos_affix {
-            if let Some(inner) = strip_pattern_affixes_and_pad(clean, pos_pre, pos_suf, pos_pad) {
-                return Some((false, inner, pos_grp));
-            }
-        }
-        let (is_negative, rest) = if let Some(stripped) = clean.strip_prefix('-') {
-            (true, stripped)
-        } else if let Some(stripped) = clean.strip_prefix('+') {
-            (false, stripped)
-        } else {
-            (false, clean)
-        };
-        let inner = strip_pattern_affixes_and_pad(rest, pos_pre, pos_suf, pos_pad)?;
-        Some((is_negative, inner, pos_grp))
+        without_grp
+    };
+    let (dec_i, dec_f_opt) = match norm_dec.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (norm_dec.as_str(), None),
+    };
+    let mant_ok = (!dec_i.is_empty() || dec_f_opt.is_some_and(|f| !f.is_empty()))
+        && dec_i.bytes().all(|b| b.is_ascii_digit())
+        && dec_f_opt.is_none_or(|f| f.bytes().all(|b| b.is_ascii_digit()));
+    if !mant_ok {
+        return None;
     }
+    if let Some(exp_tail) = exp_tail_opt {
+        let exp_digits = exp_tail.strip_prefix(['+', '-']).unwrap_or(exp_tail);
+        if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let norm_exp = if let Some(exp_tail) = exp_tail_opt {
+        alloc::format!("{}E{}", norm_dec, exp_tail)
+    } else {
+        norm_dec
+    };
+    if !norm_exp
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return None;
+    }
+    Some(ParsedFloat::Finite {
+        is_neg,
+        repr: norm_exp,
+    })
 }
 
-pub(crate) fn parse_strict_int_i64(
+#[cfg(test)]
+pub(crate) fn parse_flexible_f64_with_props(
+    s: &str,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    nan_rep: Option<&str>,
+    inf_rep: Option<&str>,
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<f64> {
+    parse_flexible_float_with_props(s, decimal_sep, grouping_sep, nan_rep, inf_rep, exp_rep, ignore_case)
+        .and_then(ParsedFloat::into_f64)
+}
+
+
+
+pub(crate) use crate::kernel::shared::numbers::*;
+/// Validates strict integer syntax (with optional scientific notation) and returns `(is_neg, abs_val_u64)`.
+#[allow(clippy::too_many_arguments)]
+fn parse_strict_int_abs(
     s: &str,
     pattern: Option<&str>,
+    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
     decimal_sep: &str,
     grouping_sep: &str,
     pad_char: Option<&str>,
     trim_kind: TextTrimKind,
-) -> Option<i64> {
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<(bool, u64)> {
+    let compiled_cow = resolve_compiled_pattern(pattern, compiled_pattern);
+    let compiled_ref = compiled_cow.as_deref();
     let had_outer_ws = has_outer_whitespace(s);
     let mut clean = s;
     if trim_kind != TextTrimKind::None {
         if let Some(pad) = pad_char {
             if !pad.is_empty() {
-                clean = match trim_kind {
-                    TextTrimKind::Head => clean.trim_start_matches(|c: char| pad.contains(c)),
-                    TextTrimKind::Tail => clean.trim_end_matches(|c: char| pad.contains(c)),
-                    _ => clean.trim_matches(|c: char| pad.contains(c)),
-                };
+                clean = trim_pad_directional(clean, pad, trim_kind);
             }
         }
     }
@@ -298,8 +411,18 @@ pub(crate) fn parse_strict_int_i64(
         return None;
     }
 
-    let (is_neg, body_str, grouping_size) = if let Some(pat) = pattern {
-        resolve_pattern_affixes_and_sign(clean, pat, had_outer_ws, trim_kind, pad_char)?
+    let mut scale_pow10: i32 = 0;
+    let (is_neg, body_str, grouping_size) = if let Some(c_pat) = compiled_ref {
+        let m = resolve_pattern_affixes_and_sign_compiled(
+            clean,
+            c_pat,
+            had_outer_ws,
+            trim_kind,
+            pad_char,
+            true,
+        )?;
+        scale_pow10 = m.scale_pow10;
+        (m.is_neg, m.body_str, m.strict_grp_size)
     } else {
         if had_outer_ws
             && (trim_kind == TextTrimKind::None || pad_char.is_none_or(|p| !p.contains(' ')))
@@ -308,37 +431,182 @@ pub(crate) fn parse_strict_int_i64(
         }
         let (is_negative, rest) = if let Some(stripped) = clean.strip_prefix('-') {
             (true, stripped)
-        } else if let Some(stripped) = clean.strip_prefix('+') {
-            (false, stripped)
+        } else if clean.starts_with('+') {
+            return None;
         } else {
             (false, clean)
         };
         (is_negative, rest, None)
     };
 
+    let eff_dec_sep = effective_decimal_sep(decimal_sep, grouping_sep);
     if has_outer_whitespace(body_str) {
         return None;
     }
+    if body_str.is_empty() {
+        return None;
+    }
 
-    let (int_part, dec_part) = if let Some(idx) = body_str.find(decimal_sep) {
-        (
-            &body_str[..idx],
-            Some(&body_str[idx.saturating_add(decimal_sep.len())..]),
-        )
-    } else {
-        (body_str, None)
-    };
+    let has_vp = compiled_ref.is_some_and(|c| c.has_vp);
+    if has_vp
+        && ((grouping_sep != "." && body_str.contains('.'))
+            || find_decimal_sep_in(body_str, eff_dec_sep).is_some())
+    {
+        return None;
+    }
 
-    let pat_has_decimal = pattern.is_some_and(|p| p.contains(decimal_sep) || p.contains('.'));
-    if let Some(dec) = dec_part {
-        if !pat_has_decimal || dec.chars().any(|c| c != '0') {
+    let (mant_str, exp_tail_opt) =
+        split_exponent_parts(body_str, exp_rep, eff_dec_sep, ignore_case, true)?;
+    let pat_has_exp = compiled_ref.is_some_and(|c| c.has_exp);
+    if let Some(exp_tail) = exp_tail_opt {
+        if has_vp || (compiled_ref.is_some() && !pat_has_exp) {
+            return None;
+        }
+        let pat_exp_plus = compiled_ref.is_some_and(|c| c.exp_requires_plus);
+        if pat_exp_plus && !exp_tail.starts_with(['+', '-']) {
+            return None;
+        }
+        if !pat_exp_plus && exp_rep != Some("") && exp_tail.starts_with('+') {
+            return None;
+        }
+        let exp_digits = exp_tail.strip_prefix(['+', '-']).unwrap_or(exp_tail);
+        if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
     }
 
-    let clean_int = validate_and_clean_integer_grouping(int_part, grouping_sep, grouping_size)?;
+    let (int_part, dec_part) = if let Some((idx, sep_len)) = find_decimal_sep_in(mant_str, eff_dec_sep)
+    {
+        (
+            mant_str.get(..idx).unwrap_or(""),
+            Some(mant_str.get(idx.saturating_add(sep_len)..).unwrap_or("")),
+        )
+    } else {
+        (mant_str, None)
+    };
 
-    let abs_val = clean_int.parse::<u64>().ok()?;
+    let pat_has_decimal = compiled_ref.is_some_and(crate::schema::ir::CompiledNumberPattern::has_decimal);
+    let pat_ends_dot = compiled_ref.is_some_and(crate::schema::ir::CompiledNumberPattern::ends_with_dot);
+    if let Some(dec) = dec_part {
+        if !pat_has_decimal {
+            return None;
+        }
+        if exp_tail_opt.is_none() && dec.chars().any(|c| c != '0') {
+            return None;
+        }
+        if exp_tail_opt.is_some() && dec.chars().any(|c| !c.is_ascii_digit()) {
+            return None;
+        }
+        if dec.is_empty() && !pat_ends_dot {
+            return None;
+        }
+    }
+    if !grouping_sep.is_empty()
+        && int_part.contains(grouping_sep)
+        && compiled_ref.is_some()
+        && grouping_size.is_none()
+    {
+        return None;
+    }
+    let v_scale_opt = compiled_ref.and_then(|c| c.v_scale()).filter(|&v| v > 0);
+    if !pat_has_exp && !grouping_sep.is_empty() && !int_part.contains(grouping_sep) {
+        if let Some((prim, _)) = grouping_size {
+            let eff_int_len = if let Some(v_scale) = v_scale_opt {
+                int_part.len().saturating_sub(v_scale)
+            } else {
+                int_part.len()
+            };
+            if int_part.bytes().all(|b| b.is_ascii_digit()) && eff_int_len > prim {
+                return None;
+            }
+        }
+    }
+
+    let clean_int = if let Some(v_scale) = v_scale_opt {
+        validate_and_clean_v_grouping(int_part, grouping_sep, grouping_size, v_scale)?
+    } else {
+        validate_and_clean_integer_grouping(int_part, grouping_sep, grouping_size)?
+    };
+    let mut normalized = if has_vp {
+        if let Some(c_pat) = compiled_ref {
+            apply_virtual_decimal_and_scaling_kind(&clean_int, c_pat.body_kind)
+        } else {
+            clean_int
+        }
+    } else if let Some(dec) = dec_part {
+        if dec.is_empty() {
+            clean_int
+        } else {
+            alloc::format!("{}.{}", clean_int, dec)
+        }
+    } else {
+        clean_int
+    };
+    if let Some(exp_tail) = exp_tail_opt {
+        normalized = alloc::format!("{}E{}", normalized, exp_tail);
+    }
+    if scale_pow10 > 0 {
+        normalized = scale_decimal_str_pow10(&normalized, scale_pow10.saturating_neg());
+    }
+    if normalized.contains('E') {
+        normalized = super::rounding::expand_exponent_checked(&normalized, 20)?;
+    }
+    let final_int = if let Some((ni, nf)) = normalized.split_once('.') {
+        if nf.bytes().any(|b| b != b'0') {
+            return None;
+        }
+        ni
+    } else {
+        normalized.as_str()
+    };
+    let abs_val = final_int.parse::<u64>().ok()?;
+    Some((is_neg, abs_val))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_strict_int_i64(
+    s: &str,
+    pattern: Option<&str>,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    pad_char: Option<&str>,
+    trim_kind: TextTrimKind,
+) -> Option<i64> {
+    parse_strict_int_i64_with_exp(
+        s,
+        pattern,
+        decimal_sep,
+        grouping_sep,
+        pad_char,
+        trim_kind,
+        None,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_strict_int_i64_with_compiled(
+    s: &str,
+    pattern: Option<&str>,
+    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    pad_char: Option<&str>,
+    trim_kind: TextTrimKind,
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<i64> {
+    let (is_neg, abs_val) = parse_strict_int_abs(
+        s,
+        pattern,
+        compiled_pattern,
+        decimal_sep,
+        grouping_sep,
+        pad_char,
+        trim_kind,
+        exp_rep,
+        ignore_case,
+    )?;
     if is_neg {
         let max_neg_abs = (i64::MAX as u64).saturating_add(1);
         if abs_val > max_neg_abs {
@@ -348,15 +616,38 @@ pub(crate) fn parse_strict_int_i64(
         } else {
             (abs_val as i64).checked_neg()
         }
+    } else if abs_val > i64::MAX as u64 {
+        None
     } else {
-        if abs_val > i64::MAX as u64 {
-            None
-        } else {
-            Some(abs_val as i64)
-        }
+        Some(abs_val as i64)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_strict_int_i64_with_exp(
+    s: &str,
+    pattern: Option<&str>,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    pad_char: Option<&str>,
+    trim_kind: TextTrimKind,
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<i64> {
+    parse_strict_int_i64_with_compiled(
+        s,
+        pattern,
+        None,
+        decimal_sep,
+        grouping_sep,
+        pad_char,
+        trim_kind,
+        exp_rep,
+        ignore_case,
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn parse_strict_uint_u64(
     s: &str,
     pattern: Option<&str>,
@@ -365,34 +656,71 @@ pub(crate) fn parse_strict_uint_u64(
     pad_char: Option<&str>,
     trim_kind: TextTrimKind,
 ) -> Option<u64> {
-    let had_outer_ws = has_outer_whitespace(s);
-    let mut clean = s;
-    if trim_kind != TextTrimKind::None {
-        if let Some(pad) = pad_char {
-            if !pad.is_empty() {
-                clean = match trim_kind {
-                    TextTrimKind::Head => clean.trim_start_matches(|c: char| pad.contains(c)),
-                    TextTrimKind::Tail => clean.trim_end_matches(|c: char| pad.contains(c)),
-                    _ => clean.trim_matches(|c: char| pad.contains(c)),
-                };
-            }
-        }
-    }
-    if had_outer_ws
-        && pattern.is_none()
-        && (trim_kind == TextTrimKind::None || pad_char.is_none_or(|p| !p.contains(' ')))
-    {
-        return None;
-    }
-    if clean.starts_with('-') {
-        return None;
-    }
-    let val = parse_strict_int_i64(clean, pattern, decimal_sep, grouping_sep, pad_char, trim_kind)?;
-    if val >= 0 {
-        Some(val as u64)
-    } else {
+    parse_strict_uint_u64_with_exp(
+        s,
+        pattern,
+        decimal_sep,
+        grouping_sep,
+        pad_char,
+        trim_kind,
+        None,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_strict_uint_u64_with_compiled(
+    s: &str,
+    pattern: Option<&str>,
+    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    pad_char: Option<&str>,
+    trim_kind: TextTrimKind,
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<u64> {
+    let (is_neg, abs_val) = parse_strict_int_abs(
+        s,
+        pattern,
+        compiled_pattern,
+        decimal_sep,
+        grouping_sep,
+        pad_char,
+        trim_kind,
+        exp_rep,
+        ignore_case,
+    )?;
+    if is_neg && abs_val > 0 {
         None
+    } else {
+        Some(abs_val)
     }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_strict_uint_u64_with_exp(
+    s: &str,
+    pattern: Option<&str>,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    pad_char: Option<&str>,
+    trim_kind: TextTrimKind,
+    exp_rep: Option<&str>,
+    ignore_case: bool,
+) -> Option<u64> {
+    parse_strict_uint_u64_with_compiled(
+        s,
+        pattern,
+        None,
+        decimal_sep,
+        grouping_sep,
+        pad_char,
+        trim_kind,
+        exp_rep,
+        ignore_case,
+    )
 }
 
 /// Formatting and special-value options for strict floating-point text parsing.
@@ -406,13 +734,65 @@ pub(crate) struct StrictFloatOptions<'a> {
     pub(crate) trim_kind: TextTrimKind,
 }
 
-pub(crate) fn parse_strict_f64(
+/// Matches a bare or affix-stripped `NaN` or `Infinity` token against configured reps.
+pub(crate) fn match_special_inf_nan(
+    candidate: &str,
+    nan_rep: Option<&str>,
+    inf_rep: Option<&str>,
+    ignore_case: bool,
+    allow_nan: bool,
+    allow_inf: bool,
+    allow_bare_signs: bool,
+) -> Option<ParsedFloat> {
+    if allow_nan {
+        let eff_nan = nan_rep.unwrap_or("NaN");
+        if !eff_nan.is_empty()
+            && (candidate == eff_nan
+                || (ignore_case && crate::expr::properties::entities::eq_ignore_case(candidate, eff_nan)))
+        {
+            return Some(ParsedFloat::NaN);
+        }
+    }
+    if allow_inf {
+        let allow_default_inf = inf_rep.is_none();
+        let eff_inf = inf_rep.unwrap_or("Infinity");
+        if !eff_inf.is_empty() {
+            let eq_inf = |a: &str, b: &str| {
+                a == b || (ignore_case && crate::expr::properties::entities::eq_ignore_case(a, b))
+            };
+            let matches_pos_custom = eq_inf(candidate, eff_inf)
+                || (allow_bare_signs && eq_inf(candidate, &alloc::format!("+{}", eff_inf)));
+            let matches_pos_default = allow_default_inf
+                && (eq_inf(candidate, "INF")
+                    || eq_inf(candidate, "Inf")
+                    || (allow_bare_signs
+                        && (eq_inf(candidate, "+INF") || eq_inf(candidate, "+Inf"))));
+            if matches_pos_custom || matches_pos_default {
+                return Some(ParsedFloat::PosInf);
+            }
+            if allow_bare_signs {
+                let matches_neg_custom = eq_inf(candidate, &alloc::format!("-{}", eff_inf));
+                let matches_neg_default = allow_default_inf
+                    && (eq_inf(candidate, "-INF") || eq_inf(candidate, "-Inf"));
+                if matches_neg_custom || matches_neg_default {
+                    return Some(ParsedFloat::NegInf);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_strict_float_with_compiled(
     s: &str,
     pattern: Option<&str>,
+    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
     decimal_sep: &str,
     grouping_sep: &str,
     opts: StrictFloatOptions<'_>,
-) -> Option<f64> {
+) -> Option<ParsedFloat> {
+    let compiled_cow = resolve_compiled_pattern(pattern, compiled_pattern);
+    let compiled_ref = compiled_cow.as_deref();
     let StrictFloatOptions {
         nan_rep,
         inf_rep,
@@ -421,142 +801,215 @@ pub(crate) fn parse_strict_f64(
         pad_char,
         trim_kind,
     } = opts;
-    use alloc::string::ToString;
     let had_outer_ws = has_outer_whitespace(s);
     let mut clean = s;
     if trim_kind != TextTrimKind::None {
         if let Some(pad) = pad_char {
             if !pad.is_empty() {
-                clean = match trim_kind {
-                    TextTrimKind::Head => clean.trim_start_matches(|c: char| pad.contains(c)),
-                    TextTrimKind::Tail => clean.trim_end_matches(|c: char| pad.contains(c)),
-                    _ => clean.trim_matches(|c: char| pad.contains(c)),
-                };
+                clean = trim_pad_directional(clean, pad, trim_kind);
             }
         }
     }
     if clean.is_empty() {
         return None;
     }
-    let eff_nan = nan_rep.unwrap_or("NaN");
-    if !eff_nan.is_empty() && (clean == eff_nan || (ignore_case && clean.eq_ignore_ascii_case(eff_nan))) {
-        return Some(f64::NAN);
-    }
-    let eff_inf = inf_rep.unwrap_or("Infinity");
-    if !eff_inf.is_empty() {
-        if clean == eff_inf
-            || clean == "INF"
-            || clean == alloc::format!("+{}", eff_inf)
-            || clean == "+INF"
-            || (ignore_case
-                && (clean.eq_ignore_ascii_case(eff_inf)
-                    || clean.eq_ignore_ascii_case("INF")
-                    || clean.eq_ignore_ascii_case(&alloc::format!("+{}", eff_inf))
-                    || clean.eq_ignore_ascii_case("+INF")))
-        {
-            return Some(f64::INFINITY);
-        } else if clean == alloc::format!("-{}", eff_inf)
-            || clean == "-INF"
-            || (ignore_case
-                && (clean.eq_ignore_ascii_case(&alloc::format!("-{}", eff_inf))
-                    || clean.eq_ignore_ascii_case("-INF")))
-        {
-            return Some(f64::NEG_INFINITY);
+
+    let eff_ws_ok = !had_outer_ws
+        || (trim_kind != TextTrimKind::None && pad_char.is_some_and(|p| p.contains(' ')));
+    if compiled_ref.is_none() {
+        if !eff_ws_ok {
+            return None;
+        }
+        if let Some(special) = match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, true, true) {
+            return Some(special);
+        }
+    } else if eff_ws_ok {
+        // NaN is unsigned and ignores pattern affixes per ICU/DFDL §13.6; do NOT match Infinity here.
+        if let Some(special) = match_special_inf_nan(clean, nan_rep, inf_rep, ignore_case, true, false, false) {
+            return Some(special);
         }
     }
 
-    let (is_neg, body_str, grouping_size) = if let Some(pat) = pattern {
-        resolve_pattern_affixes_and_sign(clean, pat, had_outer_ws, trim_kind, pad_char)?
+    let mut scale_pow10: i32 = 0;
+    let (is_neg, body_str, grouping_size) = if let Some(c_pat) = compiled_ref {
+        let m = resolve_pattern_affixes_and_sign_compiled(
+            clean,
+            c_pat,
+            had_outer_ws,
+            trim_kind,
+            pad_char,
+            true,
+        )?;
+        scale_pow10 = m.scale_pow10;
+        (m.is_neg, m.body_str, m.strict_grp_size)
     } else {
-        if had_outer_ws
-            && (trim_kind == TextTrimKind::None || pad_char.is_none_or(|p| !p.contains(' ')))
-        {
-            return None;
-        }
         let (is_negative, rest) = if let Some(stripped) = clean.strip_prefix('-') {
             (true, stripped)
-        } else if let Some(stripped) = clean.strip_prefix('+') {
-            (false, stripped)
+        } else if clean.starts_with('+') {
+            return None;
         } else {
             (false, clean)
         };
         (is_negative, rest, None)
     };
 
+    let eff_dec_sep = effective_decimal_sep(decimal_sep, grouping_sep);
     if has_outer_whitespace(body_str) {
         return None;
     }
-
-    let (int_part, frac_and_exp) = if let Some(idx) = body_str.find(decimal_sep) {
-        (&body_str[..idx], Some(&body_str[idx.saturating_add(decimal_sep.len())..]))
-    } else {
-        (body_str, None)
-    };
-
-    let has_vp = pattern.is_some_and(|p| p.contains(['V', 'v', 'P', 'p']));
-    if has_vp && frac_and_exp.is_some() {
+    if body_str.is_empty() {
         return None;
     }
 
-    let clean_int = validate_and_clean_integer_grouping(int_part, grouping_sep, grouping_size)?;
+    // Infinity obeys pattern affixes and sign subpatterns; NaN does NOT take pattern affixes.
+    if compiled_ref.is_some() {
+        if let Some(special) =
+            match_special_inf_nan(body_str, nan_rep, inf_rep, ignore_case, false, true, false)
+        {
+            return Some(match special {
+                ParsedFloat::PosInf if is_neg => ParsedFloat::NegInf,
+                other => other,
+            });
+        }
+    }
+
+    let has_vp = compiled_ref.is_some_and(|c| c.has_vp);
+    let (mant_str, exp_tail_opt) =
+        split_exponent_parts(body_str, exp_rep, eff_dec_sep, ignore_case, true)?;
+    let pat_has_exp = compiled_ref.is_some_and(|c| c.has_exp);
+    if let Some(exp_tail) = exp_tail_opt {
+        if has_vp || (compiled_ref.is_some() && !pat_has_exp) {
+            return None;
+        }
+        let pat_exp_plus = compiled_ref.is_some_and(|c| c.exp_requires_plus);
+        if pat_exp_plus && !exp_tail.starts_with(['+', '-']) {
+            return None;
+        }
+        if !pat_exp_plus && exp_rep != Some("") && exp_tail.starts_with('+') {
+            return None;
+        }
+        let exp_digits = exp_tail.strip_prefix(['+', '-']).unwrap_or(exp_tail);
+        if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+
+    let (int_part, dec_part) =
+        if let Some((idx, sep_len)) = find_decimal_sep_in(mant_str, eff_dec_sep) {
+            (
+                mant_str.get(..idx).unwrap_or(""),
+                Some(mant_str.get(idx.saturating_add(sep_len)..).unwrap_or("")),
+            )
+        } else {
+            (mant_str, None)
+        };
+
+    if has_vp && dec_part.is_some() {
+        return None;
+    }
+
+    if !grouping_sep.is_empty()
+        && int_part.contains(grouping_sep)
+        && compiled_ref.is_some()
+        && grouping_size.is_none()
+    {
+        return None;
+    }
+    let v_scale_opt = compiled_ref.and_then(|c| c.v_scale()).filter(|&v| v > 0);
+    if !pat_has_exp && !grouping_sep.is_empty() && !int_part.contains(grouping_sep) {
+        if let Some((prim, _)) = grouping_size {
+            let eff_int_len = if let Some(v_scale) = v_scale_opt {
+                int_part.len().saturating_sub(v_scale)
+            } else {
+                int_part.len()
+            };
+            if int_part.bytes().all(|b| b.is_ascii_digit()) && eff_int_len > prim {
+                return None;
+            }
+        }
+    }
+
+    let clean_int = if let Some(v_scale) = v_scale_opt {
+        validate_and_clean_v_grouping(int_part, grouping_sep, grouping_size, v_scale)?
+    } else {
+        validate_and_clean_integer_grouping(int_part, grouping_sep, grouping_size)?
+    };
 
     let mut full_norm = if has_vp {
-        if let Some(pat) = pattern {
-            apply_virtual_decimal_and_scaling(&clean_int, pat)
+        if let Some(c_pat) = compiled_ref {
+            apply_virtual_decimal_and_scaling_kind(&clean_int, c_pat.body_kind)
         } else {
             clean_int
         }
     } else {
         clean_int
     };
-    if let Some(frac_exp) = frac_and_exp {
+    // When pattern is None, default pattern "#,##0.###" allows a decimal separator with >= 1 fraction digit.
+    let pat_has_decimal = compiled_ref.is_none_or(crate::schema::ir::CompiledNumberPattern::has_decimal);
+    let pat_ends_dot = compiled_ref.is_some_and(crate::schema::ir::CompiledNumberPattern::ends_with_dot);
+    if let Some(frac) = dec_part {
+        if !pat_has_decimal
+            || (frac.is_empty() && !pat_ends_dot)
+            || (int_part.is_empty() && frac.is_empty())
+            || frac.chars().any(|c| !c.is_ascii_digit())
+        {
+            return None;
+        }
         full_norm.push('.');
-        let norm_exp = if let Some(exp) = exp_rep {
-            if !exp.is_empty() && exp != "E" && exp != "e" {
-                if ignore_case {
-                    let mut res = String::new();
-                    let lower_norm = frac_exp.to_ascii_lowercase();
-                    let lower_exp = exp.to_ascii_lowercase();
-                    let mut start = 0;
-                    while let Some(pos) = lower_norm[start..].find(&lower_exp) {
-                        let actual_pos = start.saturating_add(pos);
-                        res.push_str(&frac_exp[start..actual_pos]);
-                        res.push('E');
-                        start = actual_pos.saturating_add(lower_exp.len());
-                    }
-                    res.push_str(&frac_exp[start..]);
-                    res
-                } else {
-                    frac_exp.replace(exp, "E")
-                }
-            } else if exp.is_empty() {
-                // When textStandardExponentRep is empty string, the exponent is directly signaled by a '+' or '-'
-                if let Some(pos) = frac_exp.char_indices().find_map(|(idx, c)| {
-                    if (c == '+' || c == '-') && frac_exp[..idx].chars().last().is_some_and(|prev| prev.is_ascii_digit()) {
-                        Some(idx)
-                    } else {
-                        None
-                    }
-                }) {
-                    let mut res = String::with_capacity(frac_exp.len().saturating_add(1));
-                    res.push_str(&frac_exp[..pos]);
-                    res.push('E');
-                    res.push_str(&frac_exp[pos..]);
-                    res
-                } else {
-                    frac_exp.to_string()
-                }
-            } else {
-                frac_exp.to_string()
-            }
-        } else {
-            frac_exp.to_string()
-        };
-        full_norm.push_str(&norm_exp);
+        full_norm.push_str(frac);
+    }
+    if let Some(exp_tail) = exp_tail_opt {
+        full_norm.push('E');
+        full_norm.push_str(exp_tail);
     }
 
-    let v = full_norm.parse::<f64>().ok()?;
-    Some(if is_neg { -v } else { v })
+    if !full_norm
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return None;
+    }
+    if scale_pow10 > 0 {
+        full_norm = scale_decimal_str_pow10(&full_norm, scale_pow10.saturating_neg());
+    }
+    Some(ParsedFloat::Finite {
+        is_neg,
+        repr: full_norm,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn parse_strict_float(
+    s: &str,
+    pattern: Option<&str>,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    opts: StrictFloatOptions<'_>,
+) -> Option<ParsedFloat> {
+    parse_strict_float_with_compiled(s, pattern, None, decimal_sep, grouping_sep, opts)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_strict_f64(
+    s: &str,
+    pattern: Option<&str>,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    opts: StrictFloatOptions<'_>,
+) -> Option<f64> {
+    parse_strict_float(s, pattern, decimal_sep, grouping_sep, opts).and_then(ParsedFloat::into_f64)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_strict_f32(
+    s: &str,
+    pattern: Option<&str>,
+    decimal_sep: &str,
+    grouping_sep: &str,
+    opts: StrictFloatOptions<'_>,
+) -> Option<f32> {
+    parse_strict_float(s, pattern, decimal_sep, grouping_sep, opts).and_then(ParsedFloat::into_f32)
 }
 
 pub(crate) fn convert_big_radix_to_dec(digits: &str, base: u32) -> DFDLResult<String> {
@@ -582,352 +1035,6 @@ pub(crate) fn convert_big_radix_to_dec(digits: &str, base: u32) -> DFDLResult<St
     dec_digits.reverse();
     let s: String = dec_digits.into_iter().map(|d| (b'0'.saturating_add(d)) as char).collect();
     Ok(s)
-}
-
-
-/// Returns true if a numeric DfdlValue represents 0.
-pub(crate) fn is_numeric_zero(val: &crate::infoset::DfdlValue) -> bool {
-    use crate::infoset::DfdlValue;
-    match val {
-        DfdlValue::Float(f) => *f == 0.0,
-        DfdlValue::Double(d) => *d == 0.0,
-        DfdlValue::Decimal(s) | DfdlValue::String(s) => {
-            s.trim().parse::<f64>().map(|f| f == 0.0).unwrap_or(false)
-        }
-        DfdlValue::Byte(b) => *b == 0,
-        DfdlValue::Short(s) => *s == 0,
-        DfdlValue::Int(i) => *i == 0,
-        DfdlValue::Long(l) => *l == 0,
-        DfdlValue::UnsignedByte(b) => *b == 0,
-        DfdlValue::UnsignedShort(s) => *s == 0,
-        DfdlValue::UnsignedInt(i) => *i == 0,
-        DfdlValue::UnsignedLong(l) => *l == 0,
-        _ => false,
-    }
-}
-
-/// Formats a numeric `DfdlValue` according to DFDL §13.7 text number formatting rules,
-/// ICU DecimalFormat pattern, custom decimal and grouping separators, and exponent representations.
-pub(crate) fn format_text_number(
-    val: &crate::infoset::DfdlValue,
-    pattern: Option<&str>,
-    decimal_sep: &str,
-    grouping_sep: &str,
-    exponent_rep: Option<&str>,
-    rounding: super::rounding::NumberRounding<'_>,
-) -> String {
-    use super::rounding::{expand_exponent, pattern_increment, round_fraction, round_to_increment};
-    use alloc::string::ToString;
-    let pat = match pattern {
-        Some(p) if !p.is_empty() => p,
-        _ => {
-            let raw = alloc::format!("{}", val);
-            if !decimal_sep.is_empty() && decimal_sep != "." && raw.contains('.') {
-                return raw.replace('.', decimal_sep);
-            }
-            return raw;
-        }
-    };
-
-    let raw_val_str = expand_exponent(&alloc::format!("{}", val));
-    let (is_negative, unsigned_str) = if let Some(stripped) = raw_val_str.strip_prefix('-') {
-        (true, stripped)
-    } else {
-        (false, raw_val_str.as_str())
-    };
-
-    let (mut int_part, mut frac_part) = match unsigned_str.split_once('.') {
-        Some((i, f)) => (i.to_string(), f.to_string()),
-        None => (unsigned_str.to_string(), String::new()),
-    };
-
-    // Subpattern selection per DFDL §13.7.1 / ICU DecimalFormat:
-    // Positive subpattern supplies the numeric body; negative subpattern (when non-empty)
-    // supplies only its prefix, suffix, and optional pad position.
-    let mut parts = pat.split(';');
-    let pos_sub = parts.next().unwrap_or(pat);
-    let neg_sub_opt = parts.next().filter(|s| !s.is_empty());
-
-    let (pos_pre, pos_suf, _, pos_pad) = extract_pattern_affixes(pos_sub);
-    let body = extract_pattern_body(pos_sub);
-    let (raw_pre, raw_suf, pad_info, is_explicit_neg) = if is_negative {
-        if let Some(neg_sub) = neg_sub_opt {
-            let (neg_pre, neg_suf, _, neg_pad) = extract_pattern_affixes(neg_sub);
-            (neg_pre, neg_suf, neg_pad.or(pos_pad), true)
-        } else {
-            (pos_pre, pos_suf, pos_pad, false)
-        }
-    } else {
-        (pos_pre, pos_suf, pos_pad, false)
-    };
-    let prefix = unquote_icu_affix(raw_pre);
-    let suffix = unquote_icu_affix(raw_suf);
-
-    let formatted_body = if let Some(e_idx) = body.find('E') {
-        let mantissa_pat = &body[..e_idx];
-        let exp_pat = &body[e_idx.saturating_add(1)..];
-        let exp_rep_str = exponent_rep.unwrap_or("E");
-        let show_plus = exp_pat.starts_with('+');
-        let min_exp_digits = exp_pat.chars().filter(|c| *c == '0').count().max(1);
-
-        let (mantissa_int_pat, mantissa_frac_pat) = match mantissa_pat.split_once('.') {
-            Some((i, f)) => (i, Some(f)),
-            None => (mantissa_pat, None),
-        };
-        let min_int = if mantissa_int_pat.starts_with('#') {
-            1
-        } else {
-            mantissa_int_pat.chars().filter(|c| *c == '0').count().max(1)
-        };
-        let max_int = mantissa_int_pat.chars().filter(|c| *c == '0' || *c == '#').count().max(min_int);
-        let min_frac = mantissa_frac_pat.map(|f| f.chars().filter(|c| *c == '0').count()).unwrap_or(0);
-        let max_frac = mantissa_frac_pat.map(|f| f.chars().filter(|c| *c == '0' || *c == '#').count()).unwrap_or(0);
-
-        // Check if value is 0
-        if int_part.chars().all(|c| c == '0') && frac_part.chars().all(|c| c == '0') {
-            let frac_str = if min_frac > 0 {
-                let mut f = String::with_capacity(min_frac.saturating_add(decimal_sep.len()));
-                f.push_str(decimal_sep);
-                for _ in 0..min_frac {
-                    f.push('0');
-                }
-                f
-            } else {
-                String::new()
-            };
-            let plus_str = if show_plus { "+" } else { "" };
-            let mut exp_str = String::with_capacity(min_exp_digits.saturating_add(exp_rep_str.len()).saturating_add(1));
-            exp_str.push_str(exp_rep_str);
-            exp_str.push_str(plus_str);
-            for _ in 0..min_exp_digits {
-                exp_str.push('0');
-            }
-            alloc::format!("0{}{}", frac_str, exp_str)
-        } else {
-            let all_digits = alloc::format!("{}{}", int_part, frac_part);
-            let lead = all_digits.bytes().take_while(|b| *b == b'0').count();
-            let sig = all_digits.get(lead..).unwrap_or("");
-
-            // Decimal exponent of the first significant digit (negative for values < 1).
-            let raw_exp = (int_part.len() as i64).saturating_sub(lead as i64).saturating_sub(1);
-            let step = max_int as i64;
-            let rem = raw_exp.rem_euclid(step);
-            let mut effective_exp = raw_exp.saturating_sub(rem);
-            let num_int_digits = (1i64.saturating_add(rem)) as usize;
-
-            let mut m_int: String = sig.chars().take(num_int_digits).collect();
-            while m_int.len() < num_int_digits {
-                m_int.push('0');
-            }
-            let mut m_frac: String = sig.chars().skip(num_int_digits).collect();
-
-            if let Some((i, f)) = rounding
-                .increment
-                .and_then(|inc| round_to_increment(&m_int, &m_frac, inc, rounding.mode, is_negative))
-            {
-                m_int = i;
-                m_frac = f;
-            }
-            round_fraction(&mut m_int, &mut m_frac, max_frac, rounding.mode, is_negative);
-            // Rounding carried past the mantissa width (e.g. 9.6 -> 10): renormalise.
-            if m_int.len() > max_int {
-                effective_exp = effective_exp.saturating_add(step);
-                m_int = String::from("1");
-                m_frac.clear();
-            }
-
-            let mut rounded_frac = m_frac;
-            while rounded_frac.len() > min_frac && rounded_frac.ends_with('0') {
-                rounded_frac.pop();
-            }
-            while rounded_frac.len() < min_frac {
-                rounded_frac.push('0');
-            }
-
-            let final_frac_str = if !rounded_frac.is_empty() {
-                alloc::format!("{}{}", decimal_sep, rounded_frac)
-            } else {
-                String::new()
-            };
-
-            let exp_sign = if effective_exp < 0 {
-                "-"
-            } else if show_plus {
-                "+"
-            } else {
-                ""
-            };
-            let exp_val_abs = effective_exp.abs();
-            let exp_str = alloc::format!("{}{}{:0>width$}", exp_rep_str, exp_sign, exp_val_abs, width = min_exp_digits);
-
-            alloc::format!("{}{}{}", m_int, final_frac_str, exp_str)
-        }
-    } else if let Some(v_idx) = body.find(['V', 'v']) {
-        let before_v = &body[..v_idx];
-        let after_v = body.get(v_idx.saturating_add(1)..).unwrap_or("");
-        let v_scale = after_v.chars().take_while(|c| *c == '0' || *c == '#').count();
-        let min_int_v = before_v.chars().filter(|c| *c == '0').count();
-
-        round_fraction(&mut int_part, &mut frac_part, v_scale, rounding.mode, is_negative);
-        while frac_part.len() < v_scale {
-            frac_part.push('0');
-        }
-        let frac_out = frac_part.get(..v_scale).unwrap_or(&frac_part);
-        while int_part.len() < min_int_v {
-            int_part.insert(0, '0');
-        }
-        let int_out = if min_int_v == 0 && int_part == "0" {
-            ""
-        } else {
-            int_part.as_str()
-        };
-        let combined = alloc::format!("{}{}", int_out, frac_out);
-        if combined.is_empty() {
-            String::from("0")
-        } else {
-            combined
-        }
-    } else if body.starts_with(['P', 'p']) || body.ends_with(['P', 'p']) {
-        let p_left = body.chars().take_while(|c| *c == 'P' || *c == 'p').count();
-        let p_right = body.chars().rev().take_while(|c| *c == 'P' || *c == 'p').count();
-        let min_digits = body.chars().filter(|c| *c == '0').count().max(1);
-        let mut digits = if p_left > 0 {
-            let sliced = if frac_part.len() > p_left {
-                String::from(frac_part.get(p_left..).unwrap_or(""))
-            } else {
-                String::new()
-            };
-            let trimmed = sliced.trim_end_matches('0').to_string();
-            trimmed
-        } else {
-            let trim_len = int_part.len().saturating_sub(p_right);
-            String::from(int_part.get(..trim_len).unwrap_or(""))
-        };
-        let trimmed_lead = digits.trim_start_matches('0').to_string();
-        digits = if trimmed_lead.is_empty() { String::from("0") } else { trimmed_lead };
-        while digits.len() < min_digits {
-            digits.insert(0, '0');
-        }
-        digits
-    } else {
-        let (int_pat, frac_pat) = match body.split_once('.') {
-            Some((i, f)) => (i, Some(f)),
-            None => (body, None),
-        };
-        let min_int = int_pat.chars().filter(|c| *c == '0').count().max(1);
-        // Digits 1-9 in the fraction pattern are mandatory digits too (ICU), e.g. `0.020`.
-        let is_frac_digit = |c: &char| c.is_ascii_digit();
-        let min_frac = frac_pat.map(|f| f.chars().filter(is_frac_digit).count()).unwrap_or(0);
-        let max_frac = frac_pat
-            .map(|f| f.chars().filter(|c| *c == '#' || c.is_ascii_digit()).count())
-            .unwrap_or(0);
-
-        let increment = rounding
-            .increment
-            .map(String::from)
-            .or_else(|| pattern_increment(int_pat, frac_pat.unwrap_or("")));
-        if let Some((i, f)) = increment
-            .as_deref()
-            .and_then(|inc| round_to_increment(&int_part, &frac_part, inc, rounding.mode, is_negative))
-        {
-            int_part = i;
-            frac_part = f;
-        }
-        round_fraction(&mut int_part, &mut frac_part, max_frac, rounding.mode, is_negative);
-        if max_frac > 0 {
-            while frac_part.len() > min_frac && frac_part.ends_with('0') {
-                frac_part.pop();
-            }
-            while frac_part.len() < min_frac {
-                frac_part.push('0');
-            }
-        } else {
-            frac_part.clear();
-        }
-
-        while int_part.len() < min_int {
-            int_part.insert(0, '0');
-        }
-
-        let grouped_int = if int_pat.contains(',') && !grouping_sep.is_empty() {
-            let (prim_opt, sec_opt) = extract_dual_grouping_sizes(int_pat);
-            let prim = prim_opt.unwrap_or(3);
-            let sec = sec_opt.unwrap_or(prim);
-
-            let chars: Vec<char> = int_part.chars().collect();
-            let len = chars.len();
-            if len > prim {
-                let split_idx = len.saturating_sub(prim);
-                let left = chars.get(..split_idx).unwrap_or(&[]);
-                let right = chars.get(split_idx..).unwrap_or(&[]);
-
-                let left_len = left.len();
-                let mut left_chunks = Vec::new();
-                let mut curr_end = left_len;
-                while curr_end > 0 {
-                    let start = curr_end.saturating_sub(sec);
-                    let chunk: String = left.get(start..curr_end).unwrap_or(&[]).iter().collect();
-                    left_chunks.push(chunk);
-                    curr_end = start;
-                }
-                left_chunks.reverse();
-                let mut out = left_chunks.join(grouping_sep);
-                out.push_str(grouping_sep);
-                let right_str: String = right.iter().collect();
-                out.push_str(&right_str);
-                out
-            } else {
-                int_part
-            }
-        } else {
-            int_part
-        };
-
-        if !frac_part.is_empty() {
-            alloc::format!("{}{}{}", grouped_int, decimal_sep, frac_part)
-        } else if frac_pat == Some("") {
-            alloc::format!("{}{}", grouped_int, decimal_sep)
-        } else {
-            grouped_int
-        }
-    };
-
-    let neg_sign = if is_negative && !is_explicit_neg { "-" } else { "" };
-    if let Some((pad_ch, pad_pos)) = pad_info {
-        let target_width = unquote_icu_affix(pos_pre)
-            .chars()
-            .count()
-            .saturating_add(body.chars().count())
-            .saturating_add(unquote_icu_affix(pos_suf).chars().count());
-        let cur_width = neg_sign
-            .chars()
-            .count()
-            .saturating_add(prefix.chars().count())
-            .saturating_add(formatted_body.chars().count())
-            .saturating_add(suffix.chars().count());
-        if cur_width < target_width {
-            let pad_count = target_width.saturating_sub(cur_width);
-            let mut pad_str = String::with_capacity(pad_count.saturating_mul(pad_ch.len_utf8()));
-            for _ in 0..pad_count {
-                pad_str.push(pad_ch);
-            }
-            return match pad_pos {
-                PatternPadPos::BeforePrefix => {
-                    alloc::format!("{}{}{}{}{}", neg_sign, pad_str, prefix, formatted_body, suffix)
-                }
-                PatternPadPos::AfterPrefix => {
-                    alloc::format!("{}{}{}{}{}", neg_sign, prefix, pad_str, formatted_body, suffix)
-                }
-                PatternPadPos::BeforeSuffix => {
-                    alloc::format!("{}{}{}{}{}", neg_sign, prefix, formatted_body, pad_str, suffix)
-                }
-                PatternPadPos::AfterSuffix => {
-                    alloc::format!("{}{}{}{}{}", neg_sign, prefix, formatted_body, suffix, pad_str)
-                }
-            };
-        }
-    }
-    alloc::format!("{}{}{}{}", neg_sign, prefix, formatted_body, suffix)
 }
 
 

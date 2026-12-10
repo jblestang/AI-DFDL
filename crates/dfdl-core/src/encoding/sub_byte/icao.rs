@@ -80,24 +80,34 @@ impl Encoding for IcaoEncoding {
         1
     }
 
+    /// Decodes 6-bit ICAO code point into char (`None` for unmapped bit patterns).
+    #[inline]
+    fn decode_sub_byte_char_strict(&self, code: u64) -> Option<char> {
+        if code > 0x3F {
+            return None;
+        }
+        let c = code as u8;
+        match c {
+            1..=26 => Some((b'A'.saturating_add(c).saturating_sub(1)) as char),
+            48..=57 => Some(c as char),
+            0 | 32 => Some(' '),
+            _ => None,
+        }
+    }
+
     /// Decodes 6-bit ICAO code point into char.
     #[inline]
     fn decode_sub_byte_char(&self, code: u64) -> char {
-        let c = (code as u8) & 0x3F;
-        match c {
-            1..=26 => (b'A'.saturating_add(c).saturating_sub(1)) as char,
-            48..=57 => c as char,
-            0 | 32 => ' ',
-            _ => ' ',
-        }
+        self.decode_sub_byte_char_strict(code).unwrap_or('\u{FFFD}')
     }
 
     /// Strictly maps uppercase letter, digit, or space to 6-bit ICAO code.
     #[inline]
     fn strict_sub_byte_code(&self, ch: char) -> Option<u64> {
-        match ch.to_ascii_uppercase() {
-            'A'..='Z' => Some((ch as u64).saturating_sub('A' as u64).saturating_add(1)),
-            '0'..='9' => Some(ch as u64),
+        let upper = ch.to_ascii_uppercase();
+        match upper {
+            'A'..='Z' => Some((upper as u64).saturating_sub('A' as u64).saturating_add(1)),
+            '0'..='9' => Some(upper as u64),
             ' ' => Some(32),
             _ => None,
         }

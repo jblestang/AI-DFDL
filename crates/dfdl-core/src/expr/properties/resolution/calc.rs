@@ -32,15 +32,20 @@ fn compile_calc_prop(raw_opt: Option<&str>) -> DFDLResult<Option<DfdlProp<String
     if s.is_empty() {
         return Ok(None);
     }
-    let trimmed = s.trim();
-    let inner = if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{")
-    {
-        trimmed
-            .get(1..trimmed.len().saturating_sub(1))
-            .unwrap_or("")
-            .trim()
-    } else {
-        trimmed
+    let inner = match crate::expr::PropertySyntax::parse(s) {
+        crate::expr::PropertySyntax::Expression(body) => body,
+        crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+            return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
+        }
+        crate::expr::PropertySyntax::Literal(_) => {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Value '{}' must be a DFDL expression enclosed in braces '{{...}}'",
+                    s.trim()
+                ),
+            ));
+        }
     };
     let ast = crate::expr::parse_expr(inner).map_err(|e| {
         if e.kind == DFDLErrorKind::SchemaDefinition {
@@ -81,16 +86,33 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
     let discriminator = store.get_property("discriminator").map(String::from);
     let discriminator_test_kind = match store.get_property("discriminatorTestKind") {
         Some("pattern") => TestKind::Pattern,
-        _ => TestKind::Expression,
+        Some("expression") | None => TestKind::Expression,
+        Some(other) => {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Invalid value '{}' for discriminator testKind (must be 'expression' or 'pattern')",
+                    other
+                ),
+            ));
+        }
     };
     let discriminator_message = store.get_property("discriminatorMessage").map(String::from);
 
     let mut asserts = store.asserts.clone();
     if let Some(test_expr) = store.get_property("assert") {
-        let test_kind = if store.get_property("testKind") == Some("pattern") {
-            TestKind::Pattern
-        } else {
-            TestKind::Expression
+        let test_kind = match store.get_property("testKind") {
+            Some("pattern") => TestKind::Pattern,
+            Some("expression") | None => TestKind::Expression,
+            Some(other) => {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Invalid value '{}' for assert testKind (must be 'expression' or 'pattern')",
+                        other
+                    ),
+                ));
+            }
         };
         let test_ast = if test_kind == TestKind::Expression {
             Some(crate::expr::parse_expr(test_expr)?)
@@ -124,7 +146,16 @@ pub(super) fn resolve_asserts_and_discriminator_meta(
         );
     }
 
-    if store.get_property("discriminator").is_some() && !asserts.is_empty() {
+    if store.discriminator_count > 1 {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Only one discriminator is allowed per annotation point.",
+        ));
+    }
+
+    if (store.get_property("discriminator").is_some() || store.discriminator_count > 0)
+        && !asserts.is_empty()
+    {
         let msg = "Schema Definition Error: A component cannot have both a discriminator and an assert statement.";
         return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
     }
@@ -171,6 +202,12 @@ pub(super) fn compile_calc_and_statements(
     } = meta;
     let input_value_calc = store.get_property("inputValueCalc").map(String::from);
     let output_value_calc = store.get_property("outputValueCalc").map(String::from);
+    if input_value_calc.is_some() && output_value_calc.is_some() {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Cannot have both dfdl:inputValueCalc and dfdl:outputValueCalc on the same element",
+        ));
+    }
 
     if !effective_ns.is_empty() {
         if let Some(ref expr) = input_value_calc {
@@ -205,6 +242,13 @@ pub(super) fn compile_calc_and_statements(
                 crate::expr::validate_expression_namespaces(expr, effective_ns)?;
             }
         }
+        for binding in &store.bindings {
+            if let crate::expr::properties::keys::PropertyKeyName::Known(pk) = binding.key {
+                if pk.allows_expression() {
+                    crate::expr::validate_expression_namespaces(&binding.value, effective_ns)?;
+                }
+            }
+        }
     }
 
     let input_value_calc_prop = compile_calc_prop(input_value_calc.as_deref())?;
@@ -227,13 +271,12 @@ pub(super) fn compile_calc_and_statements(
 
     let discriminator_regex = if let Some(ref expr) = discriminator {
         if discriminator_test_kind == TestKind::Pattern {
-            let trimmed = expr.trim();
-            let re = crate::pattern::DfdlRegex::new(trimmed).map_err(|e| {
+            let re = crate::pattern::DfdlRegex::new(expr).map_err(|e| {
                 DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
                         "Schema Definition Error: Invalid regex pattern in discriminator: '{}': {}",
-                        trimmed, e
+                        expr, e
                     ),
                 )
             })?;
@@ -248,7 +291,23 @@ pub(super) fn compile_calc_and_statements(
     let choice_dispatch_key_ast = if let Some(expr) = ext_exprs.choice_dispatch_key {
         let trimmed = expr.trim();
         if !trimmed.is_empty() {
-            Some(crate::expr::parse_expr(trimmed)?)
+            match crate::expr::PropertySyntax::parse(trimmed) {
+                crate::expr::PropertySyntax::Expression(body) => {
+                    Some(crate::expr::parse_expr(body)?)
+                }
+                crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                    return Err(crate::expr::PropertySyntax::unterminated_error(u));
+                }
+                crate::expr::PropertySyntax::Literal(_) => {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &alloc::format!(
+                            "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
+                            expr
+                        ),
+                    ));
+                }
+            }
         } else {
             None
         }
@@ -256,54 +315,41 @@ pub(super) fn compile_calc_and_statements(
         None
     };
 
-    let set_variables_compiled: Vec<(crate::types::QName, Option<crate::expr::ExprAst>, String)> =
-        store
-            .set_variables
-            .iter()
-            .map(|(q, val_expr)| {
-                let trimmed = val_expr.trim();
-                let ast = if trimmed.starts_with('{')
-                    && trimmed.ends_with('}')
-                    && !trimmed.starts_with("{{")
-                {
-                    let expr_body = trimmed
-                        .get(1..trimmed.len().saturating_sub(1))
-                        .unwrap_or("")
-                        .trim();
-                    crate::expr::parse_expr(expr_body).ok()
-                } else {
-                    None
-                };
-                (q.clone(), ast, val_expr.clone())
-            })
-            .collect();
+    let mut set_variables_compiled: Vec<(crate::types::QName, Option<crate::expr::ExprAst>, String)> =
+        Vec::with_capacity(store.set_variables.len());
+    for (q, val_expr) in &store.set_variables {
+        let ast = match crate::expr::PropertySyntax::parse(val_expr) {
+            crate::expr::PropertySyntax::Expression(body) => {
+                Some(crate::expr::parse_expr(body)?)
+            }
+            crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
+            }
+            crate::expr::PropertySyntax::Literal(_) => None,
+        };
+        try_push(&mut set_variables_compiled, (q.clone(), ast, val_expr.clone()))?;
+    }
 
-    let new_variable_instances_compiled: Vec<(
+    let mut new_variable_instances_compiled: Vec<(
         crate::types::QName,
         Option<crate::expr::ExprAst>,
         Option<String>,
-    )> = store
-        .new_variable_instances
-        .iter()
-        .map(|(q, opt_expr)| {
-            let ast = opt_expr.as_ref().and_then(|val_expr| {
-                let trimmed = val_expr.trim();
-                if trimmed.starts_with('{')
-                    && trimmed.ends_with('}')
-                    && !trimmed.starts_with("{{")
-                {
-                    let expr_body = trimmed
-                        .get(1..trimmed.len().saturating_sub(1))
-                        .unwrap_or("")
-                        .trim();
-                    crate::expr::parse_expr(expr_body).ok()
-                } else {
-                    None
+    )> = Vec::with_capacity(store.new_variable_instances.len());
+    for (q, opt_expr) in &store.new_variable_instances {
+        let ast = match opt_expr {
+            Some(val_expr) => match crate::expr::PropertySyntax::parse(val_expr) {
+                crate::expr::PropertySyntax::Expression(body) => {
+                    Some(crate::expr::parse_expr(body)?)
                 }
-            });
-            (q.clone(), ast, opt_expr.clone())
-        })
-        .collect();
+                crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                    return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
+                }
+                crate::expr::PropertySyntax::Literal(_) => None,
+            },
+            None => None,
+        };
+        try_push(&mut new_variable_instances_compiled, (q.clone(), ast, opt_expr.clone()))?;
+    }
 
     Ok((
         CalcAndStatementProps {

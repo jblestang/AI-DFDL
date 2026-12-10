@@ -57,7 +57,13 @@ fn test_scalar_element_inheriting_occurs_count_kind_expression_accepted() {
     // 2. Array element with occursCountKind="expression" must require dfdl:occursCount
     let array_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
         <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" occursCountKind="expression"/>
-        <xs:element name="arrElem" type="xs:int" minOccurs="1" maxOccurs="unbounded"/>
+        <xs:element name="root">
+            <xs:complexType>
+                <xs:sequence>
+                    <xs:element name="arrElem" type="xs:int" minOccurs="1" maxOccurs="unbounded"/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
     </xs:schema>"#;
     let res = compiler.compile_str(array_schema);
     assert!(res.is_err());
@@ -106,7 +112,7 @@ fn test_choice_branch_both_key_and_ranges() {
             <xs:complexType>
                 <xs:sequence>
                     <xs:element name="tag" type="xs:int"/>
-                    <xs:choice dfdl:choiceDispatchKey="{ xs:string(../tag) }">
+                    <xs:choice dfdl:choiceDispatchKey="{ xs:string(./tag) }">
                         <xs:element name="b1" type="xs:string" dfdl:choiceBranchKey="0" dfdlx:choiceBranchKeyRanges="10 20"/>
                         <xs:element name="b2" type="xs:string" dfdl:choiceBranchKey="1" dfdlx:choiceBranchKeyRanges="30 40"/>
                     </xs:choice>
@@ -122,7 +128,7 @@ fn test_choice_branch_both_key_and_ranges() {
 fn test_empty_text_standard_exponent_rep_allowed() {
     let compiler = SchemaCompiler::new();
     let schema_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep=""/>
+        <dfdl:format representation="text" byteOrder="bigEndian" lengthUnits="bytes" lengthKind="delimited" textStandardDecimalSeparator="." textStandardGroupingSeparator="," textStandardExponentRep="" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"/>
         <xs:element name="f" type="xs:float"/>
     </xs:schema>"#;
     assert!(compiler.compile_str(schema_xml).is_ok());
@@ -617,7 +623,7 @@ fn test_binary_delimited_representation_rules() {
     let mk = |type_name: &str, num_rep: &str| {
         alloc::format!(
             r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-            <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="binary" lengthKind="delimited" initiator="" terminator=";"/>
+            <dfdl:format byteOrder="bigEndian" alignment="1" lengthUnits="bytes" representation="binary" lengthKind="delimited" initiator="" terminator=";" binaryPackedSignCodes="C D F C"/>
             <xs:element name="a" type="{type_name}" dfdl:binaryNumberRep="{num_rep}"/>
         </xs:schema>"#
         )
@@ -869,18 +875,8 @@ fn test_debug_property_scoping_s3() {
     </xs:element>
   </xs:schema>"#;
 
-    extern crate std;
-    let gf_xml = std::fs::read_to_string("../dfdl-tests/tests/daffodil/xsd/DFDLGeneralFormat.dfdl.xsd").unwrap();
-    let gfb_xml = std::fs::read_to_string("../dfdl-tests/tests/daffodil/xsd/DFDLGeneralFormatBase.dfdl.xsd").unwrap();
-
-    let resolver = move |loc: &str| -> Option<String> {
-        if loc.ends_with("DFDLGeneralFormat.dfdl.xsd") {
-            Some(gf_xml.clone())
-        } else if loc.ends_with("DFDLGeneralFormatBase.dfdl.xsd") {
-            Some(gfb_xml.clone())
-        } else {
-            None
-        }
+    let resolver = |loc: &str| -> Option<String> {
+        crate::resolver::resolve_builtin_schema(loc).map(String::from)
     };
 
     let compiler = SchemaCompiler::new();
@@ -1452,5 +1448,175 @@ fn test_missing_explicit_root_returns_schema_definition_error() {
         ));
     }
 }
+
+/// Unit test verifying that occursCountKind='stopValue' requires a non-empty
+/// dfdl:occursStopValue (DFDL §16.1.5).
+#[test]
+fn test_occurs_count_kind_stop_value_requires_non_empty_stop_value() {
+    let compiler = SchemaCompiler::new();
+    let missing_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+        <xs:element name="root">
+            <xs:complexType>
+                <xs:sequence>
+                    <xs:element name="item" type="xs:string" maxOccurs="unbounded"
+                                dfdl:occursCountKind="stopValue" dfdl:terminator=","/>
+                </xs:sequence>
+            </xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let res = compiler.compile_str(missing_xml);
+    assert!(res.is_err());
+    let err = res.err().map(|e| e.kind);
+    assert_eq!(err, Some(dfdl_core::error::DFDLErrorKind::SchemaDefinition));
+}
+
+/// Unit test verifying invalid dfdl:useNilForDefault values produce a Schema Definition Error.
+#[test]
+fn test_use_nil_for_default_invalid_rejected() {
+    let compiler = SchemaCompiler::new();
+    let bad_xml = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+        <xs:element name="item" type="xs:string" nillable="true" dfdl:nilValue="-" dfdl:useNilForDefault="maybe"/>
+    </xs:schema>"#;
+    let res = compiler.compile_str(bad_xml);
+    assert!(res.is_err());
+    let err = res.err().map(|e| e.kind);
+    assert_eq!(err, Some(dfdl_core::error::DFDLErrorKind::SchemaDefinition));
+}
+
+#[test]
+fn test_p2_schema_validation_hardening() {
+    let compiler = SchemaCompiler::new();
+
+    // 1. <dfdl:defineFormat ref="..."/> is invalid (ref must be on child <dfdl:format>).
+    let define_fmt_ref = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:defineFormat name="F1"><dfdl:format representation="text"/></dfdl:defineFormat>
+            <dfdl:defineFormat name="F2" ref="F1"><dfdl:format/></dfdl:defineFormat>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="r" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(define_fmt_ref).is_err());
+
+    // 2. Duplicate property as attribute + child <dfdl:property> in same <dfdl:format>.
+    let dup_fmt_prop = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" separator=",">
+                <dfdl:property name="separator">;</dfdl:property>
+            </dfdl:format>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="r" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(dup_fmt_prop).is_err());
+
+    // 3. xs:hexBinary with lengthKind="delimited" and omitted encoding (defaults to UTF-8 != ISO-8859-1).
+    let hex_delim = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="binary" lengthUnits="bytes"/>
+        <xs:element name="r" type="xs:hexBinary" dfdl:lengthKind="delimited" dfdl:terminator=";"/>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(hex_delim).is_err());
+
+    // 4. choiceLengthKind="explicit" without choiceLength on xs:choice.
+    let choice_no_len = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="text" encoding="US-ASCII" lengthKind="delimited"/>
+        <xs:element name="r"><xs:complexType><xs:choice dfdl:choiceLengthKind="explicit">
+            <xs:element name="a" type="xs:string"/>
+        </xs:choice></xs:complexType></xs:element>
+    </xs:schema>"#;
+    assert!(compiler.compile_str(choice_no_len).is_err());
+
+    // 5. PrefixLengthDescriptor preserves is_signed for user-defined signed simpleType.
+    let signed_plt = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <dfdl:format representation="binary" byteOrder="bigEndian" lengthUnits="bytes"/>
+        <xs:simpleType name="myFiveByteSignedInt" dfdl:lengthKind="explicit" dfdl:length="5">
+            <xs:restriction base="xs:long"/>
+        </xs:simpleType>
+        <xs:element name="r" type="xs:string" dfdl:encoding="US-ASCII" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="myFiveByteSignedInt"/>
+    </xs:schema>"#;
+    let compiled = compiler.compile_str(signed_plt);
+    assert!(compiled.is_ok(), "signed custom prefixLengthType failed: {:?}", compiled.err());
+    if let Ok(sch) = compiled {
+        if let Some(root) = sch.root_term() {
+            let is_signed = root.properties.prefix_length_type.as_ref().is_some_and(|d| d.is_signed);
+            assert!(is_signed, "expected PrefixLengthDescriptor.is_signed == true for user-defined xs:long subtype");
+        }
+    }
+}
+
+#[test]
+fn test_schema_compiler_with_layer_registry_isolation_and_custom_layer() {
+    use dfdl_core::error::DFDLResult;
+    use dfdl_core::kernel::layer::{Layer, LayerRegistry, LayerUnparseContext};
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+
+    struct CustomLayer;
+    impl Layer for CustomLayer {
+        fn name(&self) -> &'static str {
+            "myCustomLayer"
+        }
+
+        fn unparse_transform(
+            &self,
+            _buffer: &mut Vec<u8>,
+            _ctx: &mut LayerUnparseContext<'_>,
+        ) -> DFDLResult<()> {
+            Ok(())
+        }
+    }
+
+    let custom_schema = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+  <xs:annotation>
+    <xs:appinfo source="http://www.ogf.org/dfdl/">
+      <dfdl:format representation="text" encoding="US-ASCII" lengthKind="explicit" lengthUnits="bytes"/>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence dfdlx:layerTransform="myCustomLayer">
+        <xs:element name="a" type="xs:string" dfdl:length="2"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let mut reg = LayerRegistry::new();
+    reg.register(Arc::new(CustomLayer));
+
+    // Compiles when `myCustomLayer` is supplied via explicit `with_layer_registry`.
+    assert!(SchemaCompiler::new()
+        .with_layer_registry(&reg)
+        .compile_str(custom_schema)
+        .is_ok());
+
+    // Fails when an empty explicit `LayerRegistry` is attached.
+    let empty_reg = LayerRegistry::new();
+    let custom_err = SchemaCompiler::new()
+        .with_layer_registry(&empty_reg)
+        .compile_str(custom_schema)
+        .unwrap_err();
+    assert!(
+        alloc::format!("{}", custom_err).contains("Unsupported layer transform"),
+        "expected unsupported layer error, got: {}",
+        custom_err
+    );
+
+    // Fails for built-in global layers (`twoByteSwap`) when an empty explicit `LayerRegistry` is used.
+    let global_layer_schema = custom_schema.replace("myCustomLayer", "twoByteSwap");
+    let iso_err = SchemaCompiler::new()
+        .with_layer_registry(&empty_reg)
+        .compile_str(&global_layer_schema)
+        .unwrap_err();
+    assert!(
+        alloc::format!("{}", iso_err).contains("Unsupported layer transform"),
+        "expected isolated SchemaCompiler to reject un-registered global layer, got: {}",
+        iso_err
+    );
+}
+
 
 

@@ -2,14 +2,16 @@
 
 use alloc::string::String;
 
+use crate::encoding::traits::Encoding;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::io::traits::{BitOrder, ByteOrder};
 use crate::limits::ResourceLimits;
 use crate::schema::ir::{
     AlignmentKind, AlignmentUnits, DfdlProp, EmptyElementParsePolicy, EmptyValueDelimiterPolicy,
-    Representation,
+    Representation, Utf16Width,
 };
 
+use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
 
 /// Parses a `dfdl:byteOrder` value, whether literal or the result of a runtime expression.
@@ -18,8 +20,8 @@ use super::super::store::PropertyStore;
 /// expression), so literal and computed values are validated identically.
 pub fn parse_byte_order(value: &str) -> DFDLResult<ByteOrder> {
     match value.trim() {
-        "bigEndian" | "BE" => Ok(ByteOrder::BigEndian),
-        "littleEndian" | "LE" => Ok(ByteOrder::LittleEndian),
+        "bigEndian" => Ok(ByteOrder::BigEndian),
+        "littleEndian" => Ok(ByteOrder::LittleEndian),
         other => Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             &alloc::format!("Schema Definition Error: Unknown value for byteOrder property: {}", other),
@@ -42,6 +44,9 @@ pub(super) struct FramingProps {
     pub output_new_line_prop: Option<DfdlProp<String>>,
     pub ignore_case: bool,
     pub alignment: usize,
+    pub alignment_is_implicit: bool,
+    pub implicit_alignment_bits: usize,
+    pub unsignaled_utf_bits: u8,
     pub alignment_units: AlignmentUnits,
     pub alignment_kind: AlignmentKind,
     pub leading_skip: usize,
@@ -54,6 +59,7 @@ pub(super) struct FramingProps {
     pub document_final_terminator_can_be_missing: bool,
     pub empty_value_delimiter_policy: EmptyValueDelimiterPolicy,
     pub empty_element_parse_policy: EmptyElementParsePolicy,
+    pub utf16_width: Utf16Width,
 }
 
 /// Resolves §11 content/encoding/byteOrder and §12.1–§12.2 framing/delimiter properties.
@@ -75,58 +81,140 @@ pub(super) fn resolve_framing(
         }
     };
 
-    let bo_str = store.resolve_property(parent, "byteOrder", "bigEndian");
-    let (byte_order, byte_order_expr) = if bo_str.starts_with('{') {
-        (ByteOrder::BigEndian, Some(String::from(bo_str)))
-    } else {
-        (parse_byte_order(bo_str)?, None)
-    };
-    let byte_order_prop = if let Some(ref bo_expr) = byte_order_expr {
-        DfdlProp::parse_with(bo_expr, parse_byte_order)?
-    } else {
-        DfdlProp::constant(byte_order)
+    let bo_opt = store.get_property_or_inherited(PropertyKey::ByteOrder, parent);
+    let byte_order_explicit = bo_opt.is_some();
+    let bo_str = bo_opt.unwrap_or("bigEndian");
+    let byte_order_prop = DfdlProp::parse_with(bo_str, parse_byte_order)?;
+    let byte_order = match &byte_order_prop {
+        DfdlProp::Constant(bo) => *bo,
+        DfdlProp::Expression(_) => ByteOrder::BigEndian,
     };
 
     let bit_str = store.resolve_property(parent, "bitOrder", "mostSignificantBitFirst");
     let bit_order = match bit_str {
-        "mostSignificantBitFirst" | "MSBF" => BitOrder::MostSignificantBitFirst,
-        "leastSignificantBitFirst" | "LSBF" => BitOrder::LeastSignificantBitFirst,
+        "mostSignificantBitFirst" => BitOrder::MostSignificantBitFirst,
+        "leastSignificantBitFirst" => BitOrder::LeastSignificantBitFirst,
         _ => {
             let msg = alloc::format!("Invalid bitOrder property: {}", bit_str);
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
     };
+    if bit_order == BitOrder::LeastSignificantBitFirst
+        && byte_order_explicit
+        && matches!(byte_order_prop, DfdlProp::Constant(ByteOrder::BigEndian))
+    {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: byteOrder 'bigEndian' is not allowed when bitOrder is 'leastSignificantBitFirst'",
+        ));
+    }
 
     let encoding_raw = store.resolve_property(parent, "encoding", "UTF-8");
-    let encoding = crate::encoding::EncodingKind::parse_name(encoding_raw);
-    let encoding_prop =
-        DfdlProp::parse_with(encoding_raw, |raw| Ok(crate::encoding::EncodingKind::parse_name(raw)))?;
+    let mut unsignaled_utf_bits: u8 = 0;
+    let encoding_prop = DfdlProp::parse_with(encoding_raw, |raw| {
+        if raw.trim().is_empty() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Property 'encoding' cannot be empty",
+            ));
+        }
+        if byte_order_prop.is_expression() {
+            unsignaled_utf_bits = crate::encoding::EncodingKind::unsignaled_utf_bits(raw);
+        }
+        let parsed = crate::encoding::EncodingKind::parse_name_with_byte_order(raw, byte_order);
+        if matches!(parsed, crate::encoding::EncodingKind::Custom(_)) {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Unsupported encoding: {}. Supported encodings: UTF-8, UTF-16BE, UTF-16LE, UTF-32BE, UTF-32LE, US-ASCII, ISO-8859-1, ISO-8859-13, CP1252, EBCDIC-CP-US",
+                    raw
+                ),
+            ));
+        }
+        Ok(parsed)
+    })?;
+    let encoding = match &encoding_prop {
+        DfdlProp::Constant(enc) => enc.clone(),
+        DfdlProp::Expression(_) => crate::encoding::EncodingKind::Utf8,
+    };
 
-    let encoding_error_policy_error =
-        store.resolve_property(parent, "encodingErrorPolicy", "replace") == "error";
-    let encoding_error_policy_defined = store.get_property("encodingErrorPolicy").is_some()
-        || parent.is_some_and(|p| p.get_property("encodingErrorPolicy").is_some());
+    let utf16_width = match store.resolve_property(parent, "utf16Width", "fixed") {
+        "fixed" => crate::schema::ir::Utf16Width::Fixed,
+        "variable" => crate::schema::ir::Utf16Width::Variable,
+        other => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property 'utf16Width'. Must be 'fixed' or 'variable'.",
+                other
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    };
+
+    let encoding_error_policy_opt =
+        store.get_property_or_inherited(PropertyKey::EncodingErrorPolicy, parent);
+    let encoding_error_policy_defined = encoding_error_policy_opt.is_some();
+    let encoding_error_policy_raw = encoding_error_policy_opt.unwrap_or("replace");
+    let encoding_error_policy_error = match encoding_error_policy_raw {
+        "error" => true,
+        "replace" => false,
+        other => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property 'encodingErrorPolicy'. Must be 'replace' or 'error'.",
+                other
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    };
 
     let output_new_line = store
-        .get_property("outputNewLine")
-        .or_else(|| parent.and_then(|p| p.get_property("outputNewLine")))
+        .get_property_or_inherited(PropertyKey::OutputNewLine, parent)
         .map(String::from);
-    if let Some(ref onl) = output_new_line {
+    let output_new_line_prop = if let Some(ref onl) = output_new_line {
         if onl.is_empty() {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: dfdl:outputNewLine cannot be empty string (length of string must be 1 character, or 2 characters for CRLF)",
             ));
         }
-    }
-    let output_new_line_prop = output_new_line
-        .as_deref()
-        .and_then(|s| if s.is_empty() { None } else { DfdlProp::parse_str(s).ok() });
+        let prop = DfdlProp::parse_str(onl)?;
+        if let DfdlProp::Constant(ref lit) = prop {
+            let tokens = crate::expr::properties::entity_parser::parse_entity_tokens(lit);
+            let has_disallowed_entity = tokens.iter().any(|tok| match tok {
+                crate::expr::properties::entity_parser::RawEntityToken::RawByte { .. } => true,
+                crate::expr::properties::entity_parser::RawEntityToken::Named(name) => {
+                    matches!(*name, "NL" | "ES") || name.starts_with("#r")
+                }
+                _ => false,
+            });
+            let decoded = crate::expr::properties::entities::decode_dfdl_character_entities(lit);
+            let is_valid = !has_disallowed_entity
+                && matches!(decoded.as_str(), "\r" | "\n" | "\r\n" | "\u{0085}" | "\u{2028}");
+            if !is_valid {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Invalid value '{}' for property 'outputNewLine'. Must be %CR;, %LF;, %CR;%LF;, %NEL;, or %LS;.",
+                        onl
+                    ),
+                ));
+            }
+        }
+        Some(prop)
+    } else {
+        None
+    };
 
-    let ignore_case = store
-        .get_property("ignoreCase")
-        .or_else(|| parent.and_then(|p| p.get_property("ignoreCase")))
-        .is_some_and(|v| v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true"));
+    let ignore_case = match store.get_property_or_inherited(PropertyKey::IgnoreCase, parent) {
+        Some("yes") => true,
+        Some("no") | None => false,
+        Some(other) => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property 'ignoreCase'. Must be 'yes' or 'no'.",
+                other
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    };
 
     let au_str = store.resolve_property(parent, "alignmentUnits", "bytes");
     let alignment_units = match au_str {
@@ -142,19 +230,64 @@ pub(super) fn resolve_framing(
     };
 
     let align_str = store.resolve_property(parent, "alignment", "1");
+    let mut alignment_is_implicit = false;
+    let mut implicit_alignment_bits: usize = 0;
     let alignment = if align_str == "implicit" {
+        alignment_is_implicit = true;
+        let implicit_bits = if representation == Representation::Text {
+            crate::encoding::encoding_mandatory_alignment_bits(&encoding)
+        } else {
+            8
+        };
+        implicit_alignment_bits = implicit_bits;
         match alignment_units {
-            AlignmentUnits::Bytes => 1,
-            AlignmentUnits::Bits => 8,
+            AlignmentUnits::Bytes => implicit_bits.div_ceil(8).max(1),
+            AlignmentUnits::Bits => implicit_bits,
         }
     } else {
-        align_str.parse::<usize>().unwrap_or(1)
+        match align_str.trim().parse::<usize>() {
+            Ok(v)
+                if v > 0
+                    && v <= (1 << 30)
+                    && (alignment_units != AlignmentUnits::Bytes || v.is_power_of_two()) =>
+            {
+                v
+            }
+            Ok(_) => {
+                let msg = if alignment_units == AlignmentUnits::Bytes {
+                    alloc::format!(
+                        "Schema Definition Error: Invalid value '{}' for property 'alignment'. Must be 'implicit' or a power of 2 up to 2^30.",
+                        align_str
+                    )
+                } else {
+                    alloc::format!(
+                        "Schema Definition Error: Invalid value '{}' for property 'alignment'. Must be 'implicit' or a positive integer up to 2^30.",
+                        align_str
+                    )
+                };
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+            _ => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Invalid value '{}' for property 'alignment'. Must be 'implicit' or a positive integer.",
+                    align_str
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        }
     };
 
     let ak_str = store.resolve_property(parent, "alignmentKind", "automatic");
     let alignment_kind = match ak_str {
         "manual" => AlignmentKind::Manual,
-        _ => AlignmentKind::Automatic,
+        "automatic" => AlignmentKind::Automatic,
+        other => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property 'alignmentKind'. Must be 'automatic' or 'manual'.",
+                other
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
     };
 
     let leading_skip_str = store.get_property("leadingSkip").unwrap_or("0");
@@ -170,10 +303,14 @@ pub(super) fn resolve_framing(
         })?
     };
     let max_skip_limit = limits.max_skip_length_in_bytes;
-    if !limits.check_skip_length(leading_skip) {
+    let leading_skip_bytes = match alignment_units {
+        AlignmentUnits::Bits => leading_skip.div_ceil(8),
+        AlignmentUnits::Bytes => leading_skip,
+    };
+    if !limits.check_skip_length(leading_skip_bytes) {
         let msg = alloc::format!(
             "Tunable Limit Exceeded Error: Property leadingSkip ({}) is larger than limit ({})",
-            leading_skip,
+            leading_skip_bytes,
             max_skip_limit
         );
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -191,16 +328,20 @@ pub(super) fn resolve_framing(
             )
         })?
     };
-    if !limits.check_skip_length(trailing_skip) {
+    let trailing_skip_bytes = match alignment_units {
+        AlignmentUnits::Bits => trailing_skip.div_ceil(8),
+        AlignmentUnits::Bytes => trailing_skip,
+    };
+    if !limits.check_skip_length(trailing_skip_bytes) {
         let msg = alloc::format!(
             "Tunable Limit Exceeded Error: Property trailingSkip ({}) is larger than limit ({})",
-            trailing_skip,
+            trailing_skip_bytes,
             max_skip_limit
         );
         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
     }
 
-    let fill_byte_raw = store.get_property("fillByte");
+    let fill_byte_raw = store.get_property_or_inherited(PropertyKey::FillByte, parent);
     let fill_byte_defined = fill_byte_raw.is_some();
     let fill_byte = if let Some(fb) = fill_byte_raw {
         if fb.is_empty() {
@@ -209,107 +350,109 @@ pub(super) fn resolve_framing(
                 "Schema Definition Error: fillByte property cannot be empty",
             ));
         }
-        if fb.starts_with('%') && fb.ends_with(';') {
-            let inner = fb.get(1..fb.len().saturating_sub(1)).unwrap_or("");
-            if let Some(hex_val) = inner.strip_prefix("#r").or_else(|| inner.strip_prefix("#x")) {
-                u8::from_str_radix(hex_val, 16).map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: Invalid byte entity in fillByte: must be 1 character or byte",
-                    )
-                })?
-            } else if let Some(dec_val) = inner.strip_prefix("#d") {
-                dec_val.parse::<u8>().map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: Invalid decimal entity in fillByte: must be 1 character or byte",
-                    )
-                })?
+        crate::expr::properties::entities::validate_dfdl_property_entities("fillByte", fb)?;
+        let tokens = crate::expr::properties::entity_parser::parse_entity_tokens(fb);
+        if let [crate::expr::properties::entity_parser::RawEntityToken::RawByte { byte, .. }] =
+            tokens.as_slice()
+        {
+            *byte
+        } else {
+            let decoded = crate::expr::properties::entities::decode_dfdl_character_entities(fb);
+            if decoded.chars().count() != 1 {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: fillByte '{}' must be 1 character or byte",
+                        fb
+                    ),
+                ));
+            }
+            if encoding_prop.is_expression() {
+                0
             } else {
-                match fb {
-                    "%NUL;" => 0,
-                    "%SP;" => b' ',
-                    "%HT;" => b'\t',
-                    "%LF;" => b'\n',
-                    "%CR;" => b'\r',
-                    _ => {
+                if encoding.is_sub_byte() {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &alloc::format!(
+                            "Schema Definition Error: fillByte property requires a single-byte character for encoding '{}', but '{}' is not a byte-sized encoding",
+                            encoding.as_str(),
+                            encoding.as_str()
+                        ),
+                    ));
+                }
+                if encoding.find_unmappable_char(&decoded).is_some() {
+                    // Defer unmappable character fillByte validation until padding is actually unparsed.
+                    0
+                } else {
+                    let encoded = encoding.encode_text_string(&decoded);
+                    if encoded.len() != 1 {
                         return Err(DFDLError::new(
                             DFDLErrorKind::SchemaDefinition,
                             &alloc::format!(
-                                "Schema Definition Error: Unsupported entity '{}' for fillByte: must be 1 character or byte",
-                                fb
+                                "Schema Definition Error: fillByte must be a single-byte character for encoding '{}', but '{}' takes {} bytes",
+                                encoding.as_str(),
+                                decoded,
+                                encoded.len()
                             ),
                         ));
                     }
+                    encoded.first().copied().unwrap_or(0)
                 }
             }
-        } else if fb.chars().count() == 1 {
-            let Some(ch) = fb.chars().next() else {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!("Schema Definition Error: fillByte '{}' must be 1 character or byte", fb),
-                ));
-            };
-            let enc = store.get_property("encoding").unwrap_or("UTF-8");
-            let enc_upper = enc.to_ascii_uppercase();
-            if enc_upper.contains("6-BIT")
-                || enc_upper.contains("5-BIT")
-                || enc_upper.contains("7-BIT")
-                || enc_upper.contains("BIT-PACKED")
-            {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: fillByte property requires a single-byte character for encoding '{}', but '{}' is not a byte-sized encoding",
-                        enc, enc
-                    ),
-                ));
-            }
-            if enc.eq_ignore_ascii_case("UTF-8") && ch.len_utf8() > 1 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: fillByte must be a single-byte character for encoding '{}', but '{}' takes {} bytes",
-                        enc, ch, ch.len_utf8()
-                    ),
-                ));
-            }
-            ch as u8
-        } else {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
-                &alloc::format!("Schema Definition Error: fillByte '{}' must be 1 character or byte", fb),
-            ));
         }
     } else {
         0
     };
 
     let initiator_raw = store.get_property("initiator");
-    let initiator_prop = super::parse_optional_prop_str(initiator_raw);
+    let initiator_prop = super::parse_optional_prop_str(initiator_raw)?;
     let terminator_raw = store.get_property("terminator");
-    let terminator_prop = super::parse_optional_prop_str(terminator_raw);
+    let terminator_prop = super::parse_optional_prop_str(terminator_raw)?;
 
-    let document_final_terminator_can_be_missing = !store
-        .get_property("documentFinalTerminatorCanBeMissing")
-        .or_else(|| parent.and_then(|p| p.get_property("documentFinalTerminatorCanBeMissing")))
-        .is_some_and(|v| v.eq_ignore_ascii_case("no") || v.eq_ignore_ascii_case("false"));
+    let document_final_terminator_can_be_missing = match store
+        .get_property_or_inherited(PropertyKey::DocumentFinalTerminatorCanBeMissing, parent)
+    {
+        Some("yes") => true,
+        Some("no") | None => false,
+        Some(other) => {
+            let msg = alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property 'documentFinalTerminatorCanBeMissing'. Must be 'yes' or 'no'.",
+                other
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    };
 
-    let empty_value_delimiter_policy = store
-        .get_property("emptyValueDelimiterPolicy")
-        .or_else(|| parent.and_then(|p| p.get_property("emptyValueDelimiterPolicy")))
-        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+    let empty_value_delimiter_policy = match store
+        .get_property_or_inherited(PropertyKey::EmptyValueDelimiterPolicy, parent)
+    {
+        Some(raw) => match raw.trim() {
             "none" => EmptyValueDelimiterPolicy::None,
             "initiator" => EmptyValueDelimiterPolicy::Initiator,
             "terminator" => EmptyValueDelimiterPolicy::Terminator,
-            _ => EmptyValueDelimiterPolicy::Both,
-        })
-        .unwrap_or(EmptyValueDelimiterPolicy::Both);
+            "both" => EmptyValueDelimiterPolicy::Both,
+            other => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Invalid value '{}' for property 'emptyValueDelimiterPolicy'. Must be 'none', 'initiator', 'terminator', or 'both'.",
+                    other
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+        },
+        None => EmptyValueDelimiterPolicy::Both,
+    };
 
     let empty_element_parse_policy =
         match store.resolve_property(parent, "emptyElementParsePolicy", "treatAsEmpty") {
             "treatAsAbsent" => EmptyElementParsePolicy::TreatAsAbsent,
-            _ => EmptyElementParsePolicy::TreatAsEmpty,
+            "treatAsEmpty" => EmptyElementParsePolicy::TreatAsEmpty,
+            other => {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Invalid value '{}' for property 'emptyElementParsePolicy'. Must be 'treatAsEmpty' or 'treatAsAbsent'.",
+                    other
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
         };
 
     Ok(FramingProps {
@@ -326,6 +469,9 @@ pub(super) fn resolve_framing(
         output_new_line_prop,
         ignore_case,
         alignment,
+        alignment_is_implicit,
+        implicit_alignment_bits,
+        unsignaled_utf_bits,
         alignment_units,
         alignment_kind,
         leading_skip,
@@ -338,5 +484,6 @@ pub(super) fn resolve_framing(
         document_final_terminator_can_be_missing,
         empty_value_delimiter_policy,
         empty_element_parse_policy,
+        utf16_width,
     })
 }

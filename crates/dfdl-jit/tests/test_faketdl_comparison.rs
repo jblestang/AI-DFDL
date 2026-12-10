@@ -8,56 +8,86 @@ use std::time::Instant;
 use dfdl_benchmark::data::TEST_MSG_01_DAT;
 use dfdl_benchmark::native::{RawTrackMessage, TrackMessage};
 use dfdl_benchmark::{compile_faketdl_schema, parse_faketdl};
-use dfdl_jit::JitCompiler;
+use dfdl_jit::{JitCompiler, JitError};
+use dfdl_schema::SchemaCompiler;
+
+const JIT_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+    <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+                 alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                 encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+                 binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep="1"
+                 fillByte="X" lengthKind="implicit"/>
+    <xs:element name="fakeTDL">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 8)) }">
+                    <xs:element name="track" dfdl:choiceBranchKey="84" dfdl:initiator="T">
+                        <xs:complexType>
+                            <xs:sequence>
+                                <xs:element name="source" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"/>
+                                <xs:element name="sendTime" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="3"/>
+                                <xs:element name="mustAck" type="xs:boolean" dfdl:lengthKind="explicit" dfdl:length="1"/>
+                                <xs:element name="messageID" type="xs:unsignedInt"/>
+                                <xs:element name="sourceLat" type="xs:float"/>
+                                <xs:element name="sourceLon" type="xs:float"/>
+                                <xs:element name="sourceElev" type="xs:short"/>
+                                <xs:element name="trackNum" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"/>
+                                <xs:element name="time" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="3"/>
+                                <xs:element name="lat" type="xs:float"/>
+                                <xs:element name="lon" type="xs:float"/>
+                                <xs:element name="elev" type="xs:short"/>
+                                <xs:element name="pointType" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"/>
+                                <xs:element name="quality" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"/>
+                                <xs:element name="course" type="xs:unsignedShort"/>
+                                <xs:element name="speed" type="xs:unsignedShort"/>
+                            </xs:sequence>
+                        </xs:complexType>
+                    </xs:element>
+                </xs:choice>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+
+fn compile_faketdl_track_fixtures() -> (
+    dfdl_core::schema::CompiledSchema,
+    dfdl_jit::JitDecoder,
+    dfdl_jit::JitEncoder,
+) {
+    let schema = compile_faketdl_schema("fakeTDL").expect("Failed to compile FakeTDL schema");
+    assert!(matches!(
+        JitCompiler::compile(&schema, Some("fakeTDL")),
+        Err(JitError::UnsupportedSchema(_))
+    ));
+    let jit_schema = SchemaCompiler::new()
+        .compile_str(JIT_FAKETDL_TRACK_XSD)
+        .expect("Failed to compile JIT track schema");
+
+    let decoder = JitCompiler::compile(&jit_schema, Some("fakeTDL"))
+        .expect("Failed to JIT-compile FakeTDL track schema");
+    let encoder = JitCompiler::compile_encoder(&jit_schema, Some("fakeTDL"))
+        .expect("Failed to JIT-compile FakeTDL encoder");
+    (schema, decoder, encoder)
+}
 
 #[test]
 fn test_faketdl_three_way_comparison() {
-    let schema = compile_faketdl_schema("fakeTDL").expect("Failed to compile FakeTDL schema");
-
-    println!("Compiling schema to JIT decoder...");
-    let decoder = JitCompiler::compile(&schema, Some("fakeTDL"))
-        .expect("Failed to JIT-compile FakeTDL schema");
-
-    println!(
-        "JIT Decoder created: min_wire_bytes={}, record_size={}, branches={}",
-        decoder.min_wire_bytes(),
-        decoder.record_size(),
-        decoder.choice_branches().len()
-    );
-
-    for branch in decoder.choice_branches() {
-        println!(
-            "  Branch disc={}, tag=0x{:X} ('{}'), min_wire={}, fields={}",
-            branch.discriminant,
-            branch.tag_value,
-            (branch.tag_value as u8) as char,
-            branch.min_wire_bytes,
-            branch.fields.len()
-        );
-        for f in &branch.fields {
-            println!(
-                "    Field: {} (wire bit {} len {}, dst off {} sz {})",
-                f.name, f.wire_bit_offset, f.wire_bit_length, f.dst_offset, f.dst_size
-            );
-        }
-    }
+    let (schema, decoder, encoder) = compile_faketdl_track_fixtures();
 
     let payload = TEST_MSG_01_DAT;
     assert_eq!(payload.len(), 64);
 
     let mut out_buf = vec![0u8; decoder.record_size()];
     let consumed = decoder.decode(payload, &mut out_buf).expect("JIT decode failed");
-    println!("JIT decode consumed {} wire bytes", consumed);
 
-    let disc = decoder.get_discriminant(&out_buf).expect("discriminant missing");
-    println!("Decoded branch discriminant: {}", disc);
+    let _disc = decoder.get_discriminant(&out_buf).expect("discriminant missing");
 
     let msg_id: u32 = decoder.get_value(&out_buf, "messageID").expect("messageID missing");
-    println!("Decoded messageID: {}", msg_id);
-
     let course: u16 = decoder.get_value(&out_buf, "course").expect("course missing");
     let speed: u16 = decoder.get_value(&out_buf, "speed").expect("speed missing");
-    println!("Decoded course: {}, speed: {}", course, speed);
 
     // Native decode verification
     let mut msg_arr = [0u8; 64];
@@ -72,16 +102,40 @@ fn test_faketdl_three_way_comparison() {
     let fake_tdl_elem = doc.root.as_ref().expect("root element");
     assert_eq!(fake_tdl_elem.name.local_name, "fakeTDL");
 
-    println!("\n=== All 3 Decoders Verified Bit-Exact! Starting Benchmark ===");
-
-    println!("Compiling schema to JIT encoder...");
-    let encoder = JitCompiler::compile_encoder(&schema, Some("fakeTDL"))
-        .expect("Failed to JIT-compile FakeTDL encoder");
-
     let mut wire_buf = vec![0u8; encoder.max_wire_bytes()];
     let encoded_bytes = encoder.encode(&out_buf, &mut wire_buf).expect("JIT encode failed");
     assert_eq!(encoded_bytes, consumed);
     assert_eq!(&wire_buf[..encoded_bytes], &payload[..consumed], "JIT encoded payload bit-exact match!");
+}
+
+#[test]
+#[ignore = "microbenchmark; run with --ignored --release"]
+fn bench_faketdl_three_way_comparison() {
+    let (schema, decoder, encoder) = compile_faketdl_track_fixtures();
+
+    println!(
+        "JIT Decoder created: min_wire_bytes={}, record_size={}, branches={}",
+        decoder.min_wire_bytes(),
+        decoder.record_size(),
+        decoder.choice_branches().len()
+    );
+    for branch in decoder.choice_branches() {
+        println!(
+            "  Branch disc={}, tag=0x{:X} ('{}'), min_wire={}, fields={}",
+            branch.discriminant,
+            branch.tag_value,
+            (branch.tag_value as u8) as char,
+            branch.min_wire_bytes,
+            branch.fields.len()
+        );
+    }
+
+    let payload = TEST_MSG_01_DAT;
+    let mut out_buf = vec![0u8; decoder.record_size()];
+    let _ = decoder.decode(payload, &mut out_buf).expect("JIT decode failed");
+    let mut msg_arr = [0u8; 64];
+    msg_arr.copy_from_slice(payload);
+    let mut wire_buf = vec![0u8; encoder.max_wire_bytes()];
 
     // Benchmark setup
     const INTERPRETED_ITERS: usize = 5_000;
@@ -209,12 +263,19 @@ fn test_faketdl_three_way_comparison() {
 #[test]
 fn test_faketdl_idempotence() {
     let schema = compile_faketdl_schema("fakeTDL").expect("Failed to compile FakeTDL schema");
+    assert!(matches!(
+        dfdl_jit::JitCompiler::compile(&schema, Some("fakeTDL")),
+        Err(JitError::UnsupportedSchema(_))
+    ));
+    let jit_schema = SchemaCompiler::new()
+        .compile_str(JIT_FAKETDL_TRACK_XSD)
+        .expect("Failed to compile JIT track schema");
     let payload = TEST_MSG_01_DAT;
 
     for opt_level in [dfdl_jit::JitOptimizationLevel::Standard, dfdl_jit::JitOptimizationLevel::Aggressive] {
-        let decoder = dfdl_jit::JitCompiler::compile_with_options(&schema, Some("fakeTDL"), opt_level)
+        let decoder = dfdl_jit::JitCompiler::compile_with_options(&jit_schema, Some("fakeTDL"), opt_level)
             .expect("compile decoder");
-        let encoder = dfdl_jit::JitCompiler::compile_encoder_with_options(&schema, Some("fakeTDL"), opt_level)
+        let encoder = dfdl_jit::JitCompiler::compile_encoder_with_options(&jit_schema, Some("fakeTDL"), opt_level)
             .expect("compile encoder");
 
         // Cycle 1: wire -> rec1 -> wire1

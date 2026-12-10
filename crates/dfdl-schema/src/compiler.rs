@@ -22,9 +22,20 @@ pub mod schema_doc;
 #[allow(clippy::unwrap_used)]
 mod tests;
 
-pub(crate) use self::elements::{
-    parse_and_validate_enumeration_rep_attributes, validate_simple_type_facets, RepRangeOrVal,
-};
+pub(crate) use self::elements::{validate_simple_type_facets, RepRangeOrVal};
+
+/// Returns `true` if `name` refers to an XML Schema element in the XSD namespace or via a declared XSD prefix.
+pub(crate) fn is_xsd_element_name(
+    name: &dfdl_xml::XmlQName,
+    xsd_prefixes: &[alloc::string::String],
+) -> bool {
+    name.namespace.as_deref() == Some("http://www.w3.org/2001/XMLSchema")
+        || (name.namespace.is_none()
+            && name
+                .prefix
+                .as_deref()
+                .is_some_and(|p| xsd_prefixes.iter().any(|xp| xp == p)))
+}
 
 /// Shared XML Schema context threaded across recursive node parsers in `SchemaCompiler`.
 #[derive(Clone, Copy)]
@@ -41,6 +52,8 @@ pub(crate) struct AnnotationParseTargets<'a> {
     pub(crate) defined_formats: &'a mut Vec<(dfdl_core::types::QName, dfdl_core::expr::PropertyStore)>,
     pub(crate) defined_escape_schemes: &'a mut Vec<(dfdl_core::types::QName, dfdl_core::expr::PropertyStore)>,
     pub(crate) validation_errors: &'a mut Vec<alloc::string::String>,
+    pub(crate) has_format_annotation: &'a mut bool,
+    pub(crate) owner_name: Option<&'a str>,
 }
 
 /// Policy for handling invalid facet restrictions during schema compilation.
@@ -58,7 +71,7 @@ pub enum InvalidRestrictionPolicy {
 /// Validates facet applicability and values against an XSD simple type (DFDL 1.0 & XSD Part 2 §4.3).
 
 #[derive(Debug, Default)]
-pub struct SchemaCompiler {
+pub struct SchemaCompiler<'a> {
     limits: XmlReaderLimits,
     /// Inverse of the `allowSignedIntegerLength1Bit` tunable (default `false` = allowed).
     disallow_signed_integer_length_1bit: bool,
@@ -96,9 +109,11 @@ pub struct SchemaCompiler {
     pub max_skip_length_in_bytes: usize,
     /// Optional source file or model identifier associated with this compilation.
     pub source_name: Option<alloc::string::String>,
+    /// Optional explicit layer registry used for static layer validation; overrides global fallback when set.
+    layer_registry: Option<&'a dfdl_core::kernel::layer::LayerRegistry>,
 }
 
-impl SchemaCompiler {
+impl<'a> SchemaCompiler<'a> {
     /// Constructs a new [`SchemaCompiler`] with default limits.
     #[inline]
     #[must_use]
@@ -123,6 +138,7 @@ impl SchemaCompiler {
             disallow_delimiter_encoding_check: false,
             max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             source_name: None,
+            layer_registry: None,
         }
     }
 
@@ -150,6 +166,32 @@ impl SchemaCompiler {
             disallow_delimiter_encoding_check: false,
             max_skip_length_in_bytes: dfdl_core::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             source_name: None,
+            layer_registry: None,
+        }
+    }
+
+    /// Attaches an isolated [`LayerRegistry`](dfdl_core::kernel::layer::LayerRegistry) for static layer validation.
+    ///
+    /// When set, layer name validation consults only this registry and never accesses the global fallback.
+    #[inline]
+    #[must_use]
+    pub fn with_layer_registry(
+        mut self,
+        registry: &'a dfdl_core::kernel::layer::LayerRegistry,
+    ) -> Self {
+        self.layer_registry = Some(registry);
+        self
+    }
+
+    /// Returns whether `layer_name` is recognized by the compiler's explicit layer registry
+    /// (when configured) or the global fallback registry.
+    #[inline]
+    pub(crate) fn is_known_layer(&self, layer_name: &str) -> bool {
+        let parsed = dfdl_core::types::QName::parse(layer_name);
+        let clean = parsed.local_name.as_str();
+        match self.layer_registry {
+            Some(reg) => reg.is_known_layer(clean),
+            None => dfdl_core::kernel::layer::is_known_layer(clean),
         }
     }
 
@@ -388,7 +430,6 @@ impl SchemaCompiler {
         R: crate::resolver::SchemaResolver,
     {
         let mut reader = XmlReader::with_limits(schema_xml, self.limits);
-        reader.set_permissive_namespaces(true);
         let mut visited = Vec::new();
         let mut xsd_schema = match self.parse_schema_document_internal(
             &mut reader,
@@ -427,17 +468,57 @@ impl SchemaCompiler {
                 return (Err(final_err), Vec::new());
             }
         };
-        for (_, doc_fmt) in &mut xsd_schema.doc_formats {
-            let _ = self.resolve_ref_formats(doc_fmt, &xsd_schema.defined_formats);
+        let filter_err_warnings = |warnings: Vec<alloc::string::String>, err: &DFDLError| {
+            let err_str = alloc::format!("{}", err);
+            warnings
+                .into_iter()
+                .filter(|w| {
+                    !self.is_warning_suppressed(w)
+                        && w.as_str() != err_str
+                        && !err_str.contains(w.as_str())
+                })
+                .collect()
+        };
+        let doc_has_components = |key: &str| -> bool {
+            xsd_schema
+                .top_level_elements
+                .iter()
+                .any(|e| e.properties.meta().doc_key.as_deref() == Some(key))
+                || xsd_schema
+                    .named_groups
+                    .iter()
+                    .any(|(_, s)| s.properties.meta().doc_key.as_deref() == Some(key))
+                || xsd_schema.named_complex_types.iter().any(|(_, ct)| match ct {
+                    crate::xsd_ast::XsdType::InlineSequence(s) => {
+                        s.properties.meta().doc_key.as_deref() == Some(key)
+                    }
+                    crate::xsd_ast::XsdType::InlineChoice(c) => {
+                        c.properties.meta().doc_key.as_deref() == Some(key)
+                    }
+                    _ => false,
+                })
+                || xsd_schema
+                    .named_simple_types
+                    .iter()
+                    .any(|st| st.local_props.meta().doc_key.as_deref() == Some(key))
+        };
+        for (doc_key, doc_fmt) in &mut xsd_schema.doc_formats {
+            if let Err(e) = self.resolve_ref_formats(doc_fmt, &xsd_schema.defined_formats) {
+                let is_cycle = e.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat);
+                let is_active_doc = match doc_key.as_deref() {
+                    Some(k) => {
+                        xsd_schema.root_doc_key.as_deref() == Some(k) || doc_has_components(k)
+                    }
+                    None => xsd_schema.root_doc_key.is_none(),
+                };
+                if is_cycle || is_active_doc {
+                    let warns = filter_err_warnings(xsd_schema.warnings, &e);
+                    return (Err(e), warns);
+                }
+            }
         }
         if let Err(e) = self.resolve_ref_formats(&mut xsd_schema.global_format, &xsd_schema.defined_formats) {
-            let mut warns: Vec<alloc::string::String> = xsd_schema
-                .warnings
-                .into_iter()
-                .filter(|w| !self.is_warning_suppressed(w))
-                .collect();
-            let err_str = alloc::format!("{}", e);
-            warns.retain(|w| w.as_str() != err_str && !err_str.contains(w.as_str()));
+            let warns = filter_err_warnings(xsd_schema.warnings, &e);
             return (Err(e), warns);
         }
         let mut early_warnings = Vec::new();

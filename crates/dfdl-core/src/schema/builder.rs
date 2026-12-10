@@ -9,23 +9,10 @@ use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::schema::ir::{
-    CompiledSchema, CompiledTerm, LengthKind, NodeId, ResolvedProperties, TermKind,
+    CompiledElement, CompiledSchema, CompiledTerm, LengthKind, NodeId, ResolvedProperties, TermKind,
 };
 use crate::types::QName;
 use crate::util::try_push;
-
-#[inline]
-fn strip_expr_braces(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-        trimmed
-            .get(1..trimmed.len().saturating_sub(1))
-            .unwrap_or("")
-            .trim()
-    } else {
-        trimmed
-    }
-}
 
 /// Programmatic builder for [`CompiledSchema`] intermediate representations.
 #[derive(Debug, Default)]
@@ -93,11 +80,29 @@ impl SchemaBuilder {
             .define_variable_with_direction(name, var_type, default_value, direction);
     }
 
-    /// Allocates a new unique [`NodeId`].
-    fn alloc_id(&mut self) -> NodeId {
+    /// Defines a variable with explicit direction and external flag in the variable map.
+    pub fn define_variable_full(
+        &mut self,
+        name: QName,
+        var_type: crate::infoset::value::DfdlSimpleType,
+        default_value: Option<crate::infoset::value::DfdlValue>,
+        direction: crate::expr::variables::VariableDirection,
+        external: bool,
+    ) {
+        self.variable_map
+            .define_variable_full(name, var_type, default_value, direction, external);
+    }
+
+    /// Allocates a new unique [`NodeId`], failing if the 32-bit ID space is exhausted.
+    fn alloc_id(&mut self) -> DFDLResult<NodeId> {
         let id = NodeId(self.next_id);
-        self.next_id = self.next_id.saturating_add(1);
-        id
+        self.next_id = self.next_id.checked_add(1).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Schema term NodeId space exhausted (u32::MAX)",
+            )
+        })?;
+        Ok(id)
     }
 
     /// Interns resolved properties so identical property configurations share one `Arc`.
@@ -112,7 +117,7 @@ impl SchemaBuilder {
 
     /// Adds a compiled term to the schema graph builder.
     pub fn add_term(&mut self, name: QName, kind: TermKind) -> DFDLResult<NodeId> {
-        let id = self.alloc_id();
+        let id = self.alloc_id()?;
         let properties = self.intern_props(ResolvedProperties::default())?;
         let term = CompiledTerm {
             id,
@@ -136,10 +141,13 @@ impl SchemaBuilder {
         kind: TermKind,
         mut properties: crate::schema::ir::ResolvedProperties,
     ) -> DFDLResult<NodeId> {
-        if properties.encoding_prop.is_constant() && properties.encoding.as_str().starts_with('{') {
-            if let Ok(p) = crate::schema::ir::DfdlProp::parse_with(properties.encoding.as_str(), |s| Ok(crate::encoding::EncodingKind::parse_name(s))) {
-                properties.encoding_prop = p;
-            }
+        if properties.encoding_prop.is_constant()
+            && !crate::expr::PropertySyntax::parse(properties.encoding.as_str()).is_literal()
+        {
+            properties.encoding_prop = crate::schema::ir::DfdlProp::parse_with(
+                properties.encoding.as_str(),
+                |s| Ok(crate::encoding::EncodingKind::parse_name(s)),
+            )?;
         }
         properties.encoding_char_bits = properties.encoding.char_bits();
         properties.encoding_unit_bits = properties.encoding.unit_bits();
@@ -154,9 +162,65 @@ impl SchemaBuilder {
             &mut properties.output_value_calc_prop,
         ] {
             if let Some(crate::schema::ir::DfdlProp::Constant(ref c)) = calc_slot {
-                let inner = strip_expr_braces(c);
-                if let Ok(ast) = crate::expr::parse_expr(inner) {
-                    *calc_slot = Some(crate::schema::ir::DfdlProp::expression(c.clone(), ast));
+                if let Some(inner) = crate::expr::PropertySyntax::parse_expression_body(c)? {
+                    if let Ok(ast) = crate::expr::parse_expr(inner) {
+                        *calc_slot = Some(crate::schema::ir::DfdlProp::expression(c.clone(), ast));
+                    }
+                }
+            }
+        }
+        fn is_pure_constant_ast(node: &crate::expr::ast::ExprAst) -> bool {
+            match node {
+                crate::expr::ast::ExprAst::Literal(_) => true,
+                crate::expr::ast::ExprAst::Variable(_)
+                | crate::expr::ast::ExprAst::Path(_) => false,
+                crate::expr::ast::ExprAst::Unary { expr, .. } => is_pure_constant_ast(expr),
+                crate::expr::ast::ExprAst::Binary { left, right, .. } => {
+                    is_pure_constant_ast(left) && is_pure_constant_ast(right)
+                }
+                crate::expr::ast::ExprAst::IfThenElse {
+                    cond,
+                    then_expr,
+                    else_expr,
+                } => {
+                    is_pure_constant_ast(cond)
+                        && is_pure_constant_ast(then_expr)
+                        && is_pure_constant_ast(else_expr)
+                }
+                crate::expr::ast::ExprAst::FnCall { name, args } => {
+                    let is_dfdl_cast = name.prefix.as_deref() == Some("dfdl")
+                        && matches!(
+                            name.local_name.as_str(),
+                            "byte"
+                                | "short"
+                                | "int"
+                                | "long"
+                                | "unsignedByte"
+                                | "unsignedShort"
+                                | "unsignedInt"
+                                | "unsignedLong"
+                        );
+                    if (matches!(name.prefix.as_deref(), Some("dfdl") | Some("dfdlx"))
+                        && !is_dfdl_cast)
+                        || matches!(
+                            name.local_name.as_str(),
+                            "error"
+                                | "checkConstraints"
+                                | "count"
+                                | "exists"
+                                | "empty"
+                                | "valueLength"
+                                | "contentLength"
+                                | "namespace-uri"
+                                | "local-name"
+                                | "nilled"
+                                | "occursIndex"
+                                | "testBit"
+                        )
+                    {
+                        return false;
+                    }
+                    args.iter().all(is_pure_constant_ast)
                 }
             }
         }
@@ -166,75 +230,18 @@ impl SchemaBuilder {
                     properties.input_value_calc_prop
                 {
                     let ast = &prop_expr.ast;
-                    fn is_pure_constant_ast(node: &crate::expr::ast::ExprAst) -> bool {
-                        match node {
-                            crate::expr::ast::ExprAst::Literal(_) => true,
-                            crate::expr::ast::ExprAst::Variable(_)
-                            | crate::expr::ast::ExprAst::Path(_) => false,
-                            crate::expr::ast::ExprAst::Unary { expr, .. } => {
-                                is_pure_constant_ast(expr)
-                            }
-                            crate::expr::ast::ExprAst::Binary { left, right, .. } => {
-                                is_pure_constant_ast(left) && is_pure_constant_ast(right)
-                            }
-                            crate::expr::ast::ExprAst::IfThenElse {
-                                cond,
-                                then_expr,
-                                else_expr,
-                            } => {
-                                is_pure_constant_ast(cond)
-                                    && is_pure_constant_ast(then_expr)
-                                    && is_pure_constant_ast(else_expr)
-                            }
-                            crate::expr::ast::ExprAst::FnCall { name, args } => {
-                                let is_dfdl_cast = name.prefix.as_deref() == Some("dfdl")
-                                    && matches!(
-                                        name.local_name.as_str(),
-                                        "byte"
-                                            | "short"
-                                            | "int"
-                                            | "long"
-                                            | "unsignedByte"
-                                            | "unsignedShort"
-                                            | "unsignedInt"
-                                            | "unsignedLong"
-                                    );
-                                if (matches!(name.prefix.as_deref(), Some("dfdl") | Some("dfdlx"))
-                                    && !is_dfdl_cast)
-                                    || matches!(
-                                        name.local_name.as_str(),
-                                        "error"
-                                            | "checkConstraints"
-                                            | "count"
-                                            | "exists"
-                                            | "empty"
-                                            | "valueLength"
-                                            | "contentLength"
-                                            | "namespace-uri"
-                                            | "local-name"
-                                            | "nilled"
-                                            | "occursIndex"
-                                            | "testBit"
-                                    )
-                                {
-                                    return false;
-                                }
-                                args.iter().all(is_pure_constant_ast)
-                            }
-                        }
-                    }
 
                     if st.is_numeric() && is_pure_constant_ast(ast) {
                         let root_path = crate::types::InfosetPath::root();
                         let mut ctx = crate::expr::ExprContext::new(None, &root_path, &[]);
                         match crate::expr::eval_expr(ast, &mut ctx) {
                             Ok(raw_val) => {
-                                if let Err(err) = crate::kernel::parser::element::coerce_and_validate_ivc_value(
+                                if let Err(err) = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
                                     &raw_val,
                                     &st,
                                     &properties,
                                 ) {
-                                    if err.message.as_str().contains("out of range") {
+                                    if err.code == Some(crate::error::DFDLErrorCode::ValueOutOfRange) {
                                         let msg = alloc::format!(
                                             "Schema Definition Error: Cannot convert on element '{}': {}",
                                             name.local_name, err.message
@@ -244,11 +251,18 @@ impl SchemaBuilder {
                                 }
                             }
                             Err(err) => {
-                                let m = err.message.as_str();
-                                if m.contains("Cannot convert") || m.contains("out of range") || m.contains("integer division by zero") {
+                                if matches!(
+                                    err.code,
+                                    Some(
+                                        crate::error::DFDLErrorCode::ConversionFailed
+                                            | crate::error::DFDLErrorCode::ValueOutOfRange
+                                            | crate::error::DFDLErrorCode::IntegerDivByZero
+                                            | crate::error::DFDLErrorCode::MaxHexDigitsExceeded
+                                    )
+                                ) {
                                     let msg = alloc::format!(
                                         "Schema Definition Error: on element '{}': {}",
-                                        name.local_name, m
+                                        name.local_name, err.message
                                     );
                                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                                 }
@@ -260,18 +274,43 @@ impl SchemaBuilder {
         }
         for (_, ast_opt, raw) in &mut properties.set_variables_compiled {
             if ast_opt.is_none() {
-                let inner = strip_expr_braces(raw);
-                if raw.trim().starts_with('{') && raw.trim().ends_with('}') && !raw.trim().starts_with("{{") {
-                    *ast_opt = crate::expr::parse_expr(inner).ok();
+                match crate::expr::PropertySyntax::parse(raw) {
+                    crate::expr::PropertySyntax::Expression(body) => {
+                        *ast_opt = Some(crate::expr::parse_expr(body)?);
+                    }
+                    crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                        return Err(crate::expr::PropertySyntax::unterminated_error(u));
+                    }
+                    crate::expr::PropertySyntax::Literal(_) => {}
+                }
+            }
+            if let Some(ref ast) = *ast_opt {
+                if is_pure_constant_ast(ast) {
+                    let root_path = crate::types::InfosetPath::root();
+                    let mut ctx = crate::expr::ExprContext::new(None, &root_path, &[]);
+                    if let Err(err) = crate::expr::eval_expr(ast, &mut ctx) {
+                        if err.code == Some(crate::error::DFDLErrorCode::ConversionFailed) {
+                            let msg = alloc::format!(
+                                "Schema Definition Error: {} (from string to long)",
+                                err.message
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        }
+                    }
                 }
             }
         }
         for (_, ast_opt, raw_opt) in &mut properties.new_variable_instances_compiled {
             if ast_opt.is_none() {
                 if let Some(ref raw) = raw_opt {
-                    let trimmed = raw.trim();
-                    if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-                        *ast_opt = crate::expr::parse_expr(strip_expr_braces(trimmed)).ok();
+                    match crate::expr::PropertySyntax::parse(raw) {
+                        crate::expr::PropertySyntax::Expression(body) => {
+                            *ast_opt = Some(crate::expr::parse_expr(body)?);
+                        }
+                        crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                            return Err(crate::expr::PropertySyntax::unterminated_error(u));
+                        }
+                        crate::expr::PropertySyntax::Literal(_) => {}
                     }
                 }
             }
@@ -280,52 +319,91 @@ impl SchemaBuilder {
             if ext.length_pattern_regex.is_none() {
                 if let Some(ref lp) = ext.length_pattern {
                     if !lp.is_empty() {
-                        if let Ok(re) = crate::pattern::DfdlRegex::new(lp) {
-                            ext.length_pattern_regex = Some(Arc::new(re));
-                        }
+                        let re = crate::pattern::DfdlRegex::new(lp).map_err(|e| {
+                            DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: Invalid dfdl:lengthPattern '{}': {}",
+                                    lp,
+                                    e
+                                ),
+                            )
+                        })?;
+                        ext.length_pattern_regex = Some(Arc::new(re));
                     }
                 }
             }
         }
         if properties.facets.compiled_pattern.is_none() {
             if let Some(ref pat) = properties.facets.pattern {
-                if let Ok(re) = crate::pattern::DfdlRegex::new_xsd_pattern(pat) {
-                    properties.facets.compiled_pattern = Some(Arc::new(re));
-                }
+                // Leave uncompilable XSD xs:pattern facets (e.g. lookarounds rejected by XSD Part 2)
+                // uncompiled so dfdl:checkConstraints(.) fails at parse time per regexLookaheadFail2.
+                properties.facets.compiled_pattern =
+                    crate::pattern::DfdlRegex::new_xsd_pattern(pat)
+                        .ok()
+                        .map(Arc::new);
+            }
+        }
+        for (pat, compiled) in properties.facets.extra_patterns.iter_mut() {
+            if compiled.is_none() {
+                *compiled = crate::pattern::DfdlRegex::new_xsd_pattern(pat)
+                    .ok()
+                    .map(Arc::new);
             }
         }
         for assert_item in &mut properties.asserts {
             match assert_item.test_kind {
                 crate::schema::ir::TestKind::Pattern => {
                     if assert_item.compiled_regex.is_none() {
-                        if let Ok(re) = crate::pattern::DfdlRegex::new(assert_item.test_expr.trim()) {
-                            assert_item.compiled_regex = Some(re);
-                        }
+                        let re = crate::pattern::DfdlRegex::new(&assert_item.test_expr).map_err(
+                            |e| {
+                                DFDLError::new(
+                                    DFDLErrorKind::SchemaDefinition,
+                                    &alloc::format!(
+                                        "Schema Definition Error: Invalid regex pattern in dfdl:assert: '{}': {}",
+                                        assert_item.test_expr, e
+                                    ),
+                                )
+                            },
+                        )?;
+                        assert_item.compiled_regex = Some(re);
                     }
                 }
                 crate::schema::ir::TestKind::Expression => {
-                    if assert_item.test_ast.is_none() && !assert_item.test_expr.trim().is_empty() {
-                        if let Ok(ast) = crate::expr::parse_expr(strip_expr_braces(&assert_item.test_expr)) {
-                            assert_item.test_ast = Some(ast);
+                    if assert_item.test_ast.is_none() {
+                        if let Some(inner) =
+                            crate::expr::PropertySyntax::parse_expression_body(&assert_item.test_expr)?
+                        {
+                            assert_item.test_ast = Some(crate::expr::parse_expr(inner)?);
                         }
                     }
                 }
             }
         }
         if let Some(ref disc) = properties.discriminator {
-            if !disc.trim().is_empty() {
+            if !disc.is_empty() {
                 match properties.discriminator_test_kind {
                     crate::schema::ir::TestKind::Pattern => {
                         if properties.discriminator_regex.is_none() {
-                            if let Ok(re) = crate::pattern::DfdlRegex::new(disc.trim()) {
-                                properties.discriminator_regex = Some(alloc::boxed::Box::new(re));
-                            }
+                            let re = crate::pattern::DfdlRegex::new(disc).map_err(|e| {
+                                DFDLError::new(
+                                    DFDLErrorKind::SchemaDefinition,
+                                    &alloc::format!(
+                                        "Schema Definition Error: Invalid regex pattern in dfdl:discriminator: '{}': {}",
+                                        disc, e
+                                    ),
+                                )
+                            })?;
+                            properties.discriminator_regex = Some(alloc::boxed::Box::new(re));
                         }
                     }
                     crate::schema::ir::TestKind::Expression => {
-                        if properties.discriminator_ast.is_none() {
-                            if let Ok(ast) = crate::expr::parse_expr(strip_expr_braces(disc)) {
-                                properties.discriminator_ast = Some(alloc::boxed::Box::new(ast));
+                        if properties.discriminator_ast.is_none() && !disc.trim().is_empty() {
+                            if let Some(inner) =
+                                crate::expr::PropertySyntax::parse_expression_body(disc)?
+                            {
+                                properties.discriminator_ast =
+                                    Some(alloc::boxed::Box::new(crate::expr::parse_expr(inner)?));
                             }
                         }
                     }
@@ -334,14 +412,27 @@ impl SchemaBuilder {
         }
         if properties.choice_dispatch_key_ast.is_none() {
             if let Some(ref key_expr) = properties.choice_dispatch_key {
-                if !key_expr.trim().is_empty() {
-                    if let Ok(ast) = crate::expr::parse_expr(strip_expr_braces(key_expr)) {
-                        properties.choice_dispatch_key_ast = Some(alloc::boxed::Box::new(ast));
+                let trimmed = key_expr.trim();
+                if !trimmed.is_empty() {
+                    match crate::expr::PropertySyntax::parse(trimmed) {
+                        crate::expr::PropertySyntax::Expression(inner) => {
+                            properties.choice_dispatch_key_ast =
+                                Some(alloc::boxed::Box::new(crate::expr::parse_expr(inner)?));
+                        }
+                        crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                            return Err(crate::expr::PropertySyntax::unterminated_error(u));
+                        }
+                        crate::expr::PropertySyntax::Literal(_) => {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
+                            ));
+                        }
                     }
                 }
             }
         }
-        let id = self.alloc_id();
+        let id = self.alloc_id()?;
         let interned = self.intern_props(properties)?;
         let term = CompiledTerm {
             id,
@@ -399,68 +490,304 @@ impl SchemaBuilder {
             max_skip_length_in_bytes: self.max_skip_length_in_bytes,
             disallow_expression_result_coercion: false,
             term_representation: Vec::new(),
+            term_can_suspend: Vec::new(),
+            needs_unparsed_start_bits: false,
             warnings: self.warnings,
             source_name: None,
         };
+        // Pass 1: resolve non-complex terms (simple elements, sequences, choices, group refs).
+        for term in &mut schema.terms {
+            if term.properties.is_alignment_implicit()
+                && !matches!(
+                    term.kind,
+                    TermKind::Element(ref e)
+                        if matches!(e.type_ir, crate::schema::ir::CompiledType::Complex(_))
+                )
+            {
+                let implicit_bits =
+                    compute_term_implicit_alignment_bits(&term.kind, &term.properties);
+                let props_mut = alloc::sync::Arc::make_mut(&mut term.properties);
+                props_mut.ext_mut().implicit_alignment_bits = implicit_bits;
+                props_mut.alignment = match props_mut.alignment_units {
+                    crate::schema::ir::AlignmentUnits::Bits => implicit_bits,
+                    crate::schema::ir::AlignmentUnits::Bytes => implicit_bits.div_ceil(8).max(1),
+                };
+            }
+        }
+        // Pass 2: DFDL §12.1.1 — complex element with `alignment="implicit"` inherits its model group's alignment.
+        let complex_aligns: Vec<(usize, usize)> = schema
+            .terms
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, term)| {
+                if !term.properties.is_alignment_implicit() {
+                    return None;
+                }
+                let TermKind::Element(ref elem) = term.kind else {
+                    return None;
+                };
+                let crate::schema::ir::CompiledType::Complex(mg_id) = elem.type_ir else {
+                    return None;
+                };
+                let mut cur_id = mg_id;
+                let mut steps = 0usize;
+                let mg_align = loop {
+                    if steps >= schema.terms.len() {
+                        break 1usize;
+                    }
+                    steps = steps.saturating_add(1);
+                    let Some(mg_term) = schema.get_term(cur_id) else {
+                        break 1usize;
+                    };
+                    if let TermKind::GroupRef(target_id) = mg_term.kind {
+                        if mg_term.properties.is_alignment_implicit() {
+                            cur_id = target_id;
+                            continue;
+                        }
+                    }
+                    break mg_term.properties.alignment_in_bits().max(1);
+                };
+                Some((idx, mg_align))
+            })
+            .collect();
+        for (idx, mg_align) in complex_aligns {
+            if let Some(term) = schema.terms.get_mut(idx) {
+                let props_mut = alloc::sync::Arc::make_mut(&mut term.properties);
+                props_mut.ext_mut().implicit_alignment_bits = mg_align;
+                props_mut.alignment = match props_mut.alignment_units {
+                    crate::schema::ir::AlignmentUnits::Bits => mg_align,
+                    crate::schema::ir::AlignmentUnits::Bytes => mg_align.div_ceil(8).max(1),
+                };
+            }
+        }
         schema.precompute_term_representations();
+        schema.precompute_term_can_suspend();
 
         validate_schema_ir(&schema)?;
         Ok(schema)
     }
 }
 
+/// Computes DFDL Table 14 implicit alignment in bits for a [`crate::schema::ir::CompiledType`].
+#[must_use]
+pub fn compute_type_implicit_alignment_bits(
+    compiled_type: &crate::schema::ir::CompiledType,
+    props: &crate::schema::ir::ResolvedProperties,
+) -> usize {
+    use crate::infoset::DfdlSimpleType;
+    use crate::schema::ir::{BinaryCalendarRep, BinaryNumberRep, CompiledType, Representation};
+
+    let mta_bits = || crate::encoding::encoding_mandatory_alignment_bits(&props.encoding);
+    match compiled_type {
+        CompiledType::Complex(_) => 1,
+        CompiledType::Simple(st) => {
+            if *st == DfdlSimpleType::String {
+                return mta_bits();
+            }
+            if *st != DfdlSimpleType::HexBinary && props.representation == Representation::Text {
+                return mta_bits();
+            }
+            match st {
+                DfdlSimpleType::String => mta_bits(),
+                DfdlSimpleType::Boolean => 32,
+                DfdlSimpleType::HexBinary
+                | DfdlSimpleType::Byte
+                | DfdlSimpleType::UnsignedByte
+                | DfdlSimpleType::Decimal
+                | DfdlSimpleType::Integer
+                | DfdlSimpleType::NonNegativeInteger => 8,
+                DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
+                    if props.binary_number_rep == BinaryNumberRep::Binary {
+                        16
+                    } else {
+                        8
+                    }
+                }
+                DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => {
+                    if props.binary_number_rep == BinaryNumberRep::Binary {
+                        32
+                    } else {
+                        8
+                    }
+                }
+                DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => {
+                    if props.binary_number_rep == BinaryNumberRep::Binary {
+                        64
+                    } else {
+                        8
+                    }
+                }
+                DfdlSimpleType::Float => 32,
+                DfdlSimpleType::Double => 64,
+                DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
+                    match props.binary_calendar_rep() {
+                        BinaryCalendarRep::BinarySeconds => 32,
+                        BinaryCalendarRep::BinaryMilliseconds => 64,
+                        BinaryCalendarRep::Packed
+                        | BinaryCalendarRep::Bcd
+                        | BinaryCalendarRep::Ibm4690Packed => 8,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Computes DFDL Table 14 implicit alignment for `compiled_type` converted to `props.alignment_units`.
+#[must_use]
+pub fn compute_type_implicit_alignment(
+    compiled_type: &crate::schema::ir::CompiledType,
+    props: &crate::schema::ir::ResolvedProperties,
+) -> usize {
+    let bits = compute_type_implicit_alignment_bits(compiled_type, props);
+    match props.alignment_units {
+        crate::schema::ir::AlignmentUnits::Bits => bits,
+        crate::schema::ir::AlignmentUnits::Bytes => bits.div_ceil(8).max(1),
+    }
+}
+
+/// Computes DFDL Table 14 implicit alignment bits for a compiled term.
+#[must_use]
+pub fn compute_term_implicit_alignment_bits(
+    kind: &TermKind,
+    props: &crate::schema::ir::ResolvedProperties,
+) -> usize {
+    match kind {
+        TermKind::Sequence(_) | TermKind::Choice(_) | TermKind::GroupRef(_) => 1,
+        TermKind::Element(elem) => compute_type_implicit_alignment_bits(&elem.type_ir, props),
+    }
+}
+
+fn is_empty_only_delim_token(tok: &str) -> bool {
+    let mut rest = tok;
+    if rest.is_empty() {
+        return true;
+    }
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("%ES;") {
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("%WSP*;") {
+            rest = r;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+fn validate_initiated_content_child(
+    schema: &CompiledSchema,
+    child_id: NodeId,
+    parent_kind: &str,
+) -> DFDLResult<()> {
+    let direct_ivc = schema
+        .get_term(child_id)
+        .is_some_and(|t| t.properties.input_value_calc_prop.is_some());
+    let mut cur_id = child_id;
+    let mut resolved_init: Option<&crate::schema::ir::DfdlProp<alloc::string::String>> = None;
+    let mut child_name: &str = "member";
+    let mut target_term_opt: Option<&CompiledTerm> = None;
+    for _ in 0..16 {
+        let Some(t) = schema.get_term(cur_id) else {
+            break;
+        };
+        if child_name == "member" {
+            child_name = t.name.local_name.as_str();
+        }
+        target_term_opt = Some(t);
+        if let Some(ref ip) = t.properties.initiator_prop {
+            let empty_const = ip.as_constant().is_some_and(|s| s.trim().is_empty());
+            if !empty_const || resolved_init.is_none() {
+                resolved_init = Some(ip);
+            }
+            if !empty_const {
+                break;
+            }
+        }
+        match &t.kind {
+            TermKind::GroupRef(inner_id) => {
+                cur_id = *inner_id;
+            }
+            _ => break,
+        }
+    }
+    if direct_ivc || target_term_opt.is_some_and(|t| t.properties.input_value_calc_prop.is_some()) {
+        return Ok(());
+    }
+    match resolved_init {
+        None => {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: {parent_kind} child '{child_name}' must define a non-empty dfdl:initiator when dfdl:initiatedContent=\"yes\""
+                ),
+            ));
+        }
+        Some(crate::schema::ir::DfdlProp::Constant(lit)) => {
+            if lit.trim().is_empty() || lit.split_whitespace().any(is_empty_only_delim_token) {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: {parent_kind} child '{child_name}' dfdl:initiator '{lit}' is not defined or cannot match empty string / zero-length data under dfdl:initiatedContent=\"yes\""
+                    ),
+                ));
+            }
+        }
+        Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
+            if expr.raw.contains("%ES;") || expr.raw.contains("%WSP*;") {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: initiatedContent is 'yes' but {parent_kind} child '{child_name}' dfdl:initiator '{}' can match zero-length data",
+                        expr.raw
+                    ),
+                ));
+            }
+        }
+    }
+    if let Some(target_term) = target_term_opt {
+        if let TermKind::Element(ref el) = target_term.kind {
+            if el.is_nillable
+                && matches!(
+                    target_term.properties.nil_value_delimiter_policy,
+                    crate::schema::ir::NilValueDelimiterPolicy::None
+                        | crate::schema::ir::NilValueDelimiterPolicy::Terminator
+                )
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: nilValueDelimiterPolicy cannot be 'none' or 'terminator' on nillable element '{}' when enclosing group has initiatedContent='yes'",
+                        el.name.local_name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validates a [`CompiledSchema`] graph for missing references, invalid property sets, and cycle loops.
 pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
-    // 1. Verify root element exists
-    if schema.get_term(schema.root_element_id).is_none() {
+    let Some(root_term) = schema.get_term(schema.root_element_id) else {
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             "Schema root_element_id refers to missing term in IR graph",
         ));
+    };
+    if !matches!(root_term.kind, TermKind::Element(_)) {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Schema root term must be an Element",
+        ));
     }
 
-    // 2. Validate all term references and properties
     for term in &schema.terms {
-        // Validate explicit length property consistency
-        if term.properties.length_kind == LengthKind::Explicit && term.properties.length.is_none() {
-            // Checked during execution or compilation if dynamically defined
-        }
-
+        validate_term_skip_bounds(schema, term)?;
         match term.kind {
-            TermKind::Element(ref elem) => {
-                if elem.min_occurs > elem.max_occurs.unwrap_or(usize::MAX) {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        "minOccurs cannot be greater than maxOccurs",
-                    ));
-                }
-                if term.properties.length_kind == LengthKind::Pattern {
-                    if let crate::schema::ir::CompiledType::Complex(complex_id) = elem.type_ir {
-                        let mut visited_descendants = Vec::new();
-                        check_pattern_complex_descendants(schema, complex_id, &mut visited_descendants)?;
-                    }
-                }
-            }
-            TermKind::Sequence(ref seq) => {
-                for member_id in &seq.members {
-                    if schema.get_term(*member_id).is_none() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            "Sequence member NodeId reference does not exist in schema graph",
-                        ));
-                    }
-                }
-            }
-            TermKind::Choice(ref choice) => {
-                for branch_id in &choice.branches {
-                    if schema.get_term(*branch_id).is_none() {
-                        return Err(DFDLError::new(
-                            DFDLErrorKind::SchemaDefinition,
-                            "Choice branch NodeId reference does not exist in schema graph",
-                        ));
-                    }
-                }
-            }
+            TermKind::Element(ref elem) => validate_element_term(schema, term, elem)?,
+            TermKind::Sequence(ref seq) => validate_sequence_term(schema, term, seq)?,
+            TermKind::Choice(ref choice) => validate_choice_term(schema, term, choice)?,
             TermKind::GroupRef(target_id) => {
                 if schema.get_term(target_id).is_none() {
                     return Err(DFDLError::new(
@@ -472,10 +799,551 @@ pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
         }
     }
 
-    // 3. Cycle detection in group references
     let mut visited = Vec::new();
-    detect_reference_cycles(schema, schema.root_element_id, &mut visited)?;
+    let mut completed = alloc::collections::BTreeSet::new();
+    detect_reference_cycles(schema, schema.root_element_id, &mut visited, &mut completed)?;
 
+    Ok(())
+}
+
+fn validate_term_skip_bounds(schema: &CompiledSchema, term: &CompiledTerm) -> DFDLResult<()> {
+    let (lead_bytes, trail_bytes) = match term.properties.alignment_units {
+        crate::schema::ir::AlignmentUnits::Bits => (
+            term.properties.leading_skip.div_ceil(8),
+            term.properties.trailing_skip.div_ceil(8),
+        ),
+        crate::schema::ir::AlignmentUnits::Bytes => {
+            (term.properties.leading_skip, term.properties.trailing_skip)
+        }
+    };
+    if lead_bytes > schema.max_skip_length_in_bytes
+        || trail_bytes > schema.max_skip_length_in_bytes
+    {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Tunable Limit Exceeded Error: leadingSkip or trailingSkip exceeds max_skip_length_in_bytes",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_element_term(
+    schema: &CompiledSchema,
+    term: &CompiledTerm,
+    elem: &CompiledElement,
+) -> DFDLResult<()> {
+    if let crate::schema::ir::CompiledType::Simple(st) = elem.type_ir {
+        let is_eff_text = st == crate::infoset::DfdlSimpleType::String
+            || (st != crate::infoset::DfdlSimpleType::HexBinary
+                && term.properties.representation == crate::schema::ir::Representation::Text);
+        if is_eff_text
+            && !term.properties.is_alignment_implicit()
+            && term.properties.input_value_calc_prop.is_none()
+            && term.properties.rep_type().is_none()
+            && term.properties.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
+            && term.properties.alignment_units == crate::schema::ir::AlignmentUnits::Bits
+        {
+            let mta = crate::encoding::encoding_mandatory_alignment_bits(&term.properties.encoding);
+            if !term.properties.alignment.is_multiple_of(mta) {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: The given alignment ({} bits) must be a multiple of the encoding specified alignment ({} bits)",
+                        term.properties.alignment, mta
+                    ),
+                ));
+            }
+        }
+    }
+    if elem.min_occurs > elem.max_occurs.unwrap_or(usize::MAX) {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "minOccurs cannot be greater than maxOccurs",
+        ));
+    }
+    if term.properties.input_value_calc_prop.is_some()
+        && term.properties.output_value_calc_prop.is_some()
+    {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Cannot have both dfdl:inputValueCalc and dfdl:outputValueCalc on the same element",
+        ));
+    }
+    if term.properties.input_value_calc_prop.is_some()
+        && matches!(elem.type_ir, crate::schema::ir::CompiledType::Complex(_))
+    {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:inputValueCalc cannot be used on complex elements",
+        ));
+    }
+
+    validate_element_occurs_count(term, elem)?;
+    validate_element_pattern_and_type(schema, term, elem)?;
+    validate_element_delimiters_and_nil(term, elem)
+}
+
+fn validate_element_occurs_count(
+    term: &CompiledTerm,
+    elem: &CompiledElement,
+) -> DFDLResult<()> {
+    let is_optional_or_array =
+        elem.max_occurs.is_none() || elem.max_occurs > Some(1) || elem.min_occurs == 0;
+    if !is_optional_or_array {
+        return Ok(());
+    }
+    match term.properties.occurs_count_kind {
+        crate::schema::ir::OccursCountKind::Fixed => {
+            if elem.max_occurs != Some(elem.min_occurs) {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: dfdl:occursCountKind=\"fixed\" requires minOccurs == maxOccurs",
+                ));
+            }
+        }
+        crate::schema::ir::OccursCountKind::Expression => {
+            if term.properties.occurs_count_prop.is_none() {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: dfdl:occursCountKind=\"expression\" requires dfdl:occursCount",
+                ));
+            }
+        }
+        crate::schema::ir::OccursCountKind::StopValue => {
+            validate_occurs_stop_value(term, elem)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_occurs_stop_value(
+    term: &CompiledTerm,
+    elem: &CompiledElement,
+) -> DFDLResult<()> {
+    if matches!(elem.type_ir, crate::schema::ir::CompiledType::Complex(_)) {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:occursCountKind=\"stopValue\" cannot be used on complex elements",
+        ));
+    }
+    let Some(sv_raw) = term.properties.occurs_stop_value() else {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:occursCountKind=\"stopValue\" requires dfdl:occursStopValue",
+        ));
+    };
+    if sv_raw.split_whitespace().next().is_none() {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:occursStopValue cannot be empty",
+        ));
+    }
+    match crate::expr::PropertySyntax::parse(sv_raw.trim()) {
+        crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+            Err(crate::expr::PropertySyntax::unterminated_error(u))
+        }
+        crate::expr::PropertySyntax::Expression(_) => Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:occursStopValue cannot be a DFDL expression",
+        )),
+        crate::expr::PropertySyntax::Literal(lit) => {
+            if let crate::schema::ir::CompiledType::Simple(st) = elem.type_ir {
+                if st != crate::infoset::DfdlSimpleType::String {
+                    for tok in lit.split_whitespace() {
+                        if tok == "%ES;" {
+                            if st == crate::infoset::DfdlSimpleType::HexBinary {
+                                continue;
+                            }
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: dfdl:occursStopValue token '%ES;' is only permitted on xs:string or xs:hexBinary, not {:?}",
+                                    st
+                                ),
+                            ));
+                        }
+                        let decoded = crate::expr::properties::decode_dfdl_character_entities(tok);
+                        if crate::kernel::shared::coercion::parse_typed_literal_token(
+                            &decoded,
+                            st,
+                            &term.properties,
+                        )
+                        .is_none()
+                        {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: dfdl:occursStopValue '{}' is not valid for element type {:?}",
+                                    tok,
+                                    st
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_element_pattern_and_type(
+    schema: &CompiledSchema,
+    term: &CompiledTerm,
+    elem: &CompiledElement,
+) -> DFDLResult<()> {
+    if term.properties.length_kind == LengthKind::Pattern
+        && term.properties.input_value_calc_prop.is_none()
+        && !term.properties.encoding_prop.is_expression()
+    {
+        match elem.type_ir {
+            crate::schema::ir::CompiledType::Simple(st) => {
+                let is_iso8859_hex = st == crate::infoset::value::DfdlSimpleType::HexBinary
+                    && matches!(
+                        term.properties.encoding,
+                        crate::encoding::EncodingKind::Iso8859_1
+                    );
+                let bad_hex =
+                    st == crate::infoset::value::DfdlSimpleType::HexBinary && !is_iso8859_hex;
+                let bad_bin = st != crate::infoset::value::DfdlSimpleType::HexBinary
+                    && st != crate::infoset::value::DfdlSimpleType::String
+                    && term.properties.representation != crate::schema::ir::Representation::Text;
+                if bad_hex || bad_bin {
+                    let msg = alloc::format!(
+                        "Schema Definition Error: dfdl:lengthKind='pattern' requires ISO-8859-1 encoding for xs:hexBinary or representation='text' (DFDL-12-088R), but element '{}' has invalid representation/encoding",
+                        elem.name.local_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+            }
+            crate::schema::ir::CompiledType::Complex(complex_id) => {
+                if schema.get_term(complex_id).is_none() {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "ComplexType target NodeId reference does not exist in schema graph",
+                    ));
+                }
+                let mut visited_descendants = Vec::new();
+                check_pattern_complex_descendants(schema, complex_id, &mut visited_descendants)?;
+            }
+        }
+    } else if let crate::schema::ir::CompiledType::Complex(complex_id) = elem.type_ir {
+        if schema.get_term(complex_id).is_none() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "ComplexType target NodeId reference does not exist in schema graph",
+            ));
+        }
+        if term.properties.length_kind == LengthKind::Pattern {
+            let mut visited_descendants = Vec::new();
+            check_pattern_complex_descendants(schema, complex_id, &mut visited_descendants)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_element_delimiters_and_nil(
+    term: &CompiledTerm,
+    elem: &CompiledElement,
+) -> DFDLResult<()> {
+    if term.properties.length_kind == LengthKind::Delimited
+        && term.properties.input_value_calc_prop.is_none()
+    {
+        if let Some(crate::schema::ir::DfdlProp::Constant(t)) =
+            term.properties.terminator_prop.as_ref()
+        {
+            if !t.is_empty()
+                && t.split_whitespace()
+                    .any(crate::kernel::shared::delimiters::delim_token_matches_empty)
+            {
+                if t.split_whitespace().any(|tok| tok == "%ES;") {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: dfdl:terminator cannot contain %ES; when dfdl:lengthKind=\"delimited\" (ES entity cannot appear on its own)",
+                    ));
+                }
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: dfdl:terminator cannot match empty string when dfdl:lengthKind=\"delimited\" (%WSP*; can match empty string)",
+                ));
+            }
+        }
+    }
+    if term.properties.input_value_calc_prop.is_some() {
+        return Ok(());
+    }
+    if elem.is_nillable && matches!(elem.type_ir, crate::schema::ir::CompiledType::Complex(_)) {
+        if term.properties.nil_kind != crate::schema::ir::NilKind::LiteralValue {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &alloc::format!(
+                    "Schema Definition Error: Complex nillable element '{}' only supports nilKind='literalValue'",
+                    elem.name.local_name
+                ),
+            ));
+        }
+        if let Some(nv) = term.properties.nil_value_str() {
+            if nv.trim() != "%ES;" {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Complex nillable element '{}' only supports nilValue='%ES;', found '{}'",
+                        elem.name.local_name, nv
+                    ),
+                ));
+            }
+        }
+    }
+    let has_non_empty_delim = |p: Option<&crate::schema::ir::DfdlProp<alloc::string::String>>| {
+        p.is_some_and(|d| d.is_expression() || d.as_constant().is_some_and(|s| !s.is_empty()))
+    };
+    if matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_)) {
+        match term.properties.empty_value_delimiter_policy {
+            crate::schema::ir::EmptyValueDelimiterPolicy::Initiator
+                if !has_non_empty_delim(term.properties.initiator_prop.as_ref()) =>
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Element '{}' has dfdl:emptyValueDelimiterPolicy='initiator' with empty or missing dfdl:initiator",
+                        elem.name.local_name
+                    ),
+                ));
+            }
+            crate::schema::ir::EmptyValueDelimiterPolicy::Terminator
+                if !has_non_empty_delim(term.properties.terminator_prop.as_ref()) =>
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Element '{}' has dfdl:emptyValueDelimiterPolicy='terminator' with empty or missing dfdl:terminator",
+                        elem.name.local_name
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if elem.is_nillable {
+        match term.properties.nil_value_delimiter_policy {
+            crate::schema::ir::NilValueDelimiterPolicy::Initiator
+                if !has_non_empty_delim(term.properties.initiator_prop.as_ref()) =>
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Nillable element '{}' has dfdl:nilValueDelimiterPolicy='initiator' with empty or missing dfdl:initiator",
+                        elem.name.local_name
+                    ),
+                ));
+            }
+            crate::schema::ir::NilValueDelimiterPolicy::Terminator
+                if !has_non_empty_delim(term.properties.terminator_prop.as_ref()) =>
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Nillable element '{}' has dfdl:nilValueDelimiterPolicy='terminator' with empty or missing dfdl:terminator",
+                        elem.name.local_name
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn validate_sequence_term(
+    schema: &CompiledSchema,
+    term: &CompiledTerm,
+    seq: &crate::schema::ir::CompiledSequence,
+) -> DFDLResult<()> {
+    for member_id in &seq.members {
+        if schema.get_term(*member_id).is_none() {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Sequence member NodeId reference does not exist in schema graph",
+            ));
+        }
+        if term.properties.initiated_content && schema.term_has_representation(*member_id) {
+            validate_initiated_content_child(schema, *member_id, "Sequence")?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_choice_term(
+    schema: &CompiledSchema,
+    term: &CompiledTerm,
+    choice: &crate::schema::ir::CompiledChoice,
+) -> DFDLResult<()> {
+    if term.properties.choice_length_kind == LengthKind::Explicit
+        && term.properties.choice_length.is_none()
+    {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:choiceLengthKind=\"explicit\" requires dfdl:choiceLength",
+        ));
+    }
+    if let Some(ref raw_cdk) = term.properties.choice_dispatch_key {
+        let trimmed = raw_cdk.trim();
+        if !trimmed.is_empty() {
+            match crate::expr::PropertySyntax::parse(trimmed) {
+                crate::expr::PropertySyntax::Expression(_) => {}
+                crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                    return Err(crate::expr::PropertySyntax::unterminated_error(u));
+                }
+                crate::expr::PropertySyntax::Literal(_) => {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{...}'",
+                    ));
+                }
+            }
+        }
+    }
+    let has_dispatch_key = term
+        .properties
+        .choice_dispatch_key
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || term.properties.choice_dispatch_key_ast.is_some();
+    if has_dispatch_key && term.properties.initiated_content {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:choiceDispatchKey cannot be used with dfdl:initiatedContent=\"yes\"",
+        ));
+    }
+
+    let mut seen_keys = alloc::collections::BTreeSet::new();
+    let mut seen_ranges = Vec::new();
+    for branch_id in &choice.branches {
+        let Some(branch_term) = schema.get_term(*branch_id) else {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Choice branch NodeId reference does not exist in schema graph",
+            ));
+        };
+        if term.properties.initiated_content
+            && matches!(branch_term.kind, TermKind::Element(_))
+            && branch_term.properties.input_value_calc_prop.is_some()
+        {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:inputValueCalc element cannot be a direct branch of a choice with dfdl:initiatedContent=\"yes\"",
+            ));
+        }
+        if term.properties.initiated_content {
+            validate_initiated_content_child(schema, *branch_id, "Choice")?;
+        }
+        let bk = branch_term.properties.choice_branch_key.as_deref();
+        let br = branch_term.properties.choice_branch_key_ranges.as_deref();
+        if has_dispatch_key && bk.is_none() && br.is_none() {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Choice branch must specify dfdl:choiceBranchKey or dfdl:choiceBranchKeyRanges when dfdl:choiceDispatchKey is set",
+            ));
+        }
+        if let Some(key_str) = bk {
+            validate_choice_branch_keys(key_str, &mut seen_keys, &seen_ranges)?;
+        }
+        if let Some(range_str) = br {
+            validate_choice_branch_ranges(range_str, &seen_keys, &mut seen_ranges)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_choice_branch_keys(
+    key_str: &str,
+    seen_keys: &mut alloc::collections::BTreeSet<alloc::string::String>,
+    seen_ranges: &[(i128, i128)],
+) -> DFDLResult<()> {
+    let mut any_tok = false;
+    for tok in key_str.split_whitespace() {
+        any_tok = true;
+        let decoded = crate::expr::properties::decode_dfdl_character_entities(tok);
+        if decoded.is_empty() {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:choiceBranchKey token cannot decode to empty string",
+            ));
+        }
+        if let Ok(k_num) = decoded.parse::<i128>() {
+            if seen_ranges
+                .iter()
+                .any(|&(r_min, r_max)| k_num >= r_min && k_num <= r_max)
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: dfdl:choiceBranchKey conflicts with dfdl:choiceBranchKeyRanges",
+                ));
+            }
+        }
+        if !seen_keys.insert(decoded) {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Duplicate dfdl:choiceBranchKey across choice branches",
+            ));
+        }
+    }
+    if !any_tok {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:choiceBranchKey cannot be empty or whitespace-only",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_choice_branch_ranges(
+    range_str: &str,
+    seen_keys: &alloc::collections::BTreeSet<alloc::string::String>,
+    seen_ranges: &mut Vec<(i128, i128)>,
+) -> DFDLResult<()> {
+    let toks: Vec<&str> = range_str.split_whitespace().collect();
+    if toks.is_empty() || !toks.len().is_multiple_of(2) {
+        return Err(DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: dfdl:choiceBranchKeyRanges must contain pairs of integers",
+        ));
+    }
+    for &[r_min_s, r_max_s] in toks.as_chunks::<2>().0 {
+        let r_min = r_min_s.parse::<i128>().map_err(|_| {
+            DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:choiceBranchKeyRanges bounds must be integers",
+            )
+        })?;
+        let r_max = r_max_s.parse::<i128>().map_err(|_| {
+            DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:choiceBranchKeyRanges bounds must be integers",
+            )
+        })?;
+        if r_min > r_max {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:choiceBranchKeyRanges lower bound exceeds upper bound",
+            ));
+        }
+        if seen_keys
+            .iter()
+            .filter_map(|s| s.parse::<i128>().ok())
+            .any(|k| k >= r_min && k <= r_max)
+            || seen_ranges
+                .iter()
+                .any(|&(o_min, o_max)| r_min <= o_max && o_min <= r_max)
+        {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Overlapping dfdl:choiceBranchKeyRanges across choice branches",
+            ));
+        }
+        seen_ranges.push((r_min, r_max));
+    }
     Ok(())
 }
 
@@ -483,11 +1351,21 @@ fn detect_reference_cycles(
     schema: &CompiledSchema,
     current_id: NodeId,
     visited: &mut Vec<NodeId>,
+    completed: &mut alloc::collections::BTreeSet<NodeId>,
 ) -> DFDLResult<()> {
+    if completed.contains(&current_id) {
+        return Ok(());
+    }
     if visited.contains(&current_id) {
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             "Recursive cycle detected in schema graph references",
+        ));
+    }
+    if visited.len() > schema.terms.len() {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema graph traversal depth exceeded term count",
         ));
     }
 
@@ -497,26 +1375,27 @@ fn detect_reference_cycles(
         match term.kind {
             TermKind::Sequence(ref seq) => {
                 for &child_id in &seq.members {
-                    detect_reference_cycles(schema, child_id, visited)?;
+                    detect_reference_cycles(schema, child_id, visited, completed)?;
                 }
             }
             TermKind::Choice(ref choice) => {
                 for &branch_id in &choice.branches {
-                    detect_reference_cycles(schema, branch_id, visited)?;
+                    detect_reference_cycles(schema, branch_id, visited, completed)?;
                 }
             }
             TermKind::GroupRef(target_id) => {
-                detect_reference_cycles(schema, target_id, visited)?;
+                detect_reference_cycles(schema, target_id, visited, completed)?;
             }
             TermKind::Element(ref elem) => {
                 if let crate::schema::ir::CompiledType::Complex(complex_id) = elem.type_ir {
-                    detect_reference_cycles(schema, complex_id, visited)?;
+                    detect_reference_cycles(schema, complex_id, visited, completed)?;
                 }
             }
         }
     }
 
     visited.pop();
+    completed.insert(current_id);
     Ok(())
 }
 
@@ -532,15 +1411,34 @@ fn check_pattern_complex_descendants(
     if let Some(term) = schema.get_term(current_id) {
         match term.kind {
             TermKind::Element(ref elem) => {
-                if term.properties.representation != crate::schema::ir::Representation::Text {
-                    let msg = alloc::format!(
-                        "Schema Definition Error: Elements of complex type with dfdl:lengthKind='pattern' must have child content with representation 'text' (DFDL-12-088R), but element '{}' has representation='binary'",
-                        elem.name.local_name
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                if let crate::schema::ir::CompiledType::Complex(child_complex_id) = elem.type_ir {
-                    check_pattern_complex_descendants(schema, child_complex_id, visited)?;
+                if term.properties.input_value_calc_prop.is_none() {
+                    match elem.type_ir {
+                        crate::schema::ir::CompiledType::Simple(st) => {
+                            let is_iso8859_hex = st
+                                == crate::infoset::value::DfdlSimpleType::HexBinary
+                                && matches!(
+                                    term.properties.encoding,
+                                    crate::encoding::EncodingKind::Iso8859_1
+                                );
+                            let bad_hex = st == crate::infoset::value::DfdlSimpleType::HexBinary
+                                && !term.properties.encoding_prop.is_expression()
+                                && !is_iso8859_hex;
+                            let bad_bin = st != crate::infoset::value::DfdlSimpleType::HexBinary
+                                && st != crate::infoset::value::DfdlSimpleType::String
+                                && term.properties.representation
+                                    != crate::schema::ir::Representation::Text;
+                            if bad_hex || bad_bin {
+                                let msg = alloc::format!(
+                                    "Schema Definition Error: Elements of complex type with dfdl:lengthKind='pattern' must have child content with representation 'text' (or ISO-8859-1 xs:hexBinary) (DFDL-12-088R), but element '{}' has incompatible representation/encoding",
+                                    elem.name.local_name
+                                );
+                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            }
+                        }
+                        crate::schema::ir::CompiledType::Complex(child_complex_id) => {
+                            check_pattern_complex_descendants(schema, child_complex_id, visited)?;
+                        }
+                    }
                 }
             }
             TermKind::Sequence(ref seq) => {
@@ -771,7 +1669,20 @@ mod tests {
                 }),
             )
             .unwrap();
-        b_intern.set_root(seq);
+        let doc = b_intern
+            .add_term(
+                QName::local("doc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("doc"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_intern.set_root(doc);
         let built = b_intern.build().unwrap();
         assert!(Arc::ptr_eq(
             &built.get_term(e1).unwrap().properties,
@@ -779,13 +1690,13 @@ mod tests {
         ));
 
         // Verify builder precompilation populates all remaining regex/AST/DfdlProp fields
+        // (P2-3: inputValueCalc and outputValueCalc cannot coexist on the same element)
         let mut b_pre = SchemaBuilder::new();
         let p_pre = ResolvedProperties {
             separator_prop: Some(",".into()),
             length_prop: Some(crate::schema::ir::DfdlProp::constant(4)),
             occurs_count_prop: Some(crate::schema::ir::DfdlProp::constant(2)),
             input_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("{ 1 + 2 }".into())),
-            output_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("{ ../a }".into())),
             discriminator: Some("{ fn:true() }".into()),
             discriminator_test_kind: crate::schema::ir::TestKind::Expression,
             choice_dispatch_key: Some("{ 'A' }".into()),
@@ -803,6 +1714,10 @@ mod tests {
             },
             ..Default::default()
         };
+        let p_pre_ovc = ResolvedProperties {
+            output_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("{ ../a }".into())),
+            ..Default::default()
+        };
         let ep = b_pre
             .add_term_with_props(
                 QName::local("pre"),
@@ -817,17 +1732,680 @@ mod tests {
                 p_pre,
             )
             .unwrap();
-        b_pre.set_root(ep);
+        let ep_ovc = b_pre
+            .add_term_with_props(
+                QName::local("preOvc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("preOvc"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                p_pre_ovc,
+            )
+            .unwrap();
+        let pre_seq = b_pre
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence { members: alloc::vec![ep, ep_ovc] }),
+            )
+            .unwrap();
+        let pre_root = b_pre
+            .add_term(
+                QName::local("doc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("doc"),
+                    type_ir: CompiledType::Complex(pre_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_pre.set_root(pre_root);
         let built_pre = b_pre.build().unwrap();
         let tp = &built_pre.get_term(ep).unwrap().properties;
+        let tp_ovc = &built_pre.get_term(ep_ovc).unwrap().properties;
         assert!(tp.separator_prop.is_some());
         assert!(tp.length_prop.is_some());
         assert!(tp.occurs_count_prop.is_some());
         assert!(tp.input_value_calc_prop.as_ref().is_some_and(|p| p.is_expression()));
-        assert!(tp.output_value_calc_prop.as_ref().is_some_and(|p| p.is_expression()));
+        assert!(tp_ovc.output_value_calc_prop.as_ref().is_some_and(|p| p.is_expression()));
         assert!(tp.discriminator_ast.is_some());
         assert!(tp.choice_dispatch_key_ast.is_some());
         assert!(tp.asserts.first().is_some_and(|a| a.compiled_regex.is_some()));
         assert!(tp.facets.compiled_pattern.is_some());
+
+        // Wave C2: invalid regex / expression / non-element root / dangling & cyclic refs propagate SDE
+        let mut b_bad_pat = SchemaBuilder::new();
+        let mut bad_pat_props = ResolvedProperties {
+            length_kind: crate::schema::ir::LengthKind::Pattern,
+            ..Default::default()
+        };
+        bad_pat_props.ext_mut().length_pattern = Some("[unclosed".into());
+        let add_res = b_bad_pat.add_term_with_props(
+            QName::local("bp"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("bp"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bad_pat_props,
+        );
+        let build_ok = add_res.map(|id| {
+            b_bad_pat.set_root(id);
+            b_bad_pat.build()
+        });
+        assert!(matches!(build_ok, Err(_) | Ok(Err(_))));
+
+        let mut b_non_elem = SchemaBuilder::new();
+        let seq_root = b_non_elem
+            .add_term(
+                QName::local("s"),
+                TermKind::Sequence(CompiledSequence { members: alloc::vec![] }),
+            )
+            .unwrap();
+        b_non_elem.set_root(seq_root);
+        assert!(b_non_elem.build().is_err());
+
+        let mut b_dangling = SchemaBuilder::new();
+        let d_id = b_dangling
+            .add_term(
+                QName::local("d"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("d"),
+                    type_ir: CompiledType::Complex(crate::schema::ir::NodeId(999)),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_dangling.set_root(d_id);
+        assert!(b_dangling.build().is_err());
+
+        let mut b_cyc = SchemaBuilder::new();
+        let c1 = b_cyc
+            .add_term(
+                QName::local("c1"),
+                TermKind::Sequence(CompiledSequence { members: alloc::vec![] }),
+            )
+            .unwrap();
+        let c2 = b_cyc.add_term(QName::local("c2"), TermKind::GroupRef(c1)).unwrap();
+        b_cyc.terms[0].kind = TermKind::Sequence(CompiledSequence { members: alloc::vec![c2] });
+        let cyc_doc = b_cyc
+            .add_term(
+                QName::local("doc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("doc"),
+                    type_ir: CompiledType::Complex(c1),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_cyc.set_root(cyc_doc);
+        assert!(b_cyc.build().is_err());
+    }
+
+    #[test]
+    fn test_wave_pu31_builder_validations() {
+        use crate::infoset::{DfdlSimpleType, DfdlValue};
+        use crate::schema::ir::{
+            CompiledChoice, CompiledElement, CompiledSequence, CompiledType, OccursCountKind,
+            SimpleTypeFacets,
+        };
+
+        // Helper to build a single-element root schema
+        let build_elem = |props: ResolvedProperties,
+                          ty: CompiledType,
+                          min: usize,
+                          max: Option<usize>| {
+            let mut b = SchemaBuilder::new();
+            let id = b
+                .add_term_with_props(
+                    QName::local("e"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("e"),
+                        type_ir: ty,
+                        min_occurs: min,
+                        max_occurs: max,
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    props,
+                )
+                .unwrap();
+            b.set_root(id);
+            b.build()
+        };
+
+        // P1-9: xs:float range bounds in native f32 + clean formatting + INF/NaN bounds
+        let f_facets = SimpleTypeFacets {
+            min_inclusive: Some("0.1".into()),
+            max_inclusive: Some("0.7".into()),
+            ..Default::default()
+        };
+        assert!(f_facets.validate_value_detailed(&DfdlValue::Float(0.1_f32)).is_ok());
+        assert!(f_facets.validate_value_detailed(&DfdlValue::Float(0.7_f32)).is_ok());
+        let f_err = f_facets.validate_value_detailed(&DfdlValue::Float(0.8_f32)).unwrap_err();
+        assert!(!f_err.message.as_str().contains("0.800000"), "{}", f_err.message);
+        let inf_facets = SimpleTypeFacets {
+            min_inclusive: Some("-INF".into()),
+            max_inclusive: Some("INF".into()),
+            ..Default::default()
+        };
+        assert!(inf_facets.validate_value_detailed(&DfdlValue::Float(f32::INFINITY)).is_ok());
+        assert!(inf_facets.validate_value_detailed(&DfdlValue::Float(f32::NEG_INFINITY)).is_ok());
+        let inf_err = SimpleTypeFacets {
+            max_exclusive: Some("INF".into()),
+            ..Default::default()
+        }
+        .validate_value_detailed(&DfdlValue::Float(f32::INFINITY))
+        .unwrap_err();
+        assert!(!inf_err.message.as_str().contains("INF.0"), "{}", inf_err.message);
+
+        // P1-10: choice SDE checks
+        let mut b_exp = SchemaBuilder::new();
+        let e1 = b_exp
+            .add_term(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        let ch_exp = b_exp
+            .add_term_with_props(
+                QName::local("ch"),
+                TermKind::Choice(CompiledChoice { branches: alloc::vec![e1] }),
+                ResolvedProperties {
+                    choice_length_kind: LengthKind::Explicit,
+                    choice_length: None,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let r_exp = b_exp
+            .add_term(
+                QName::local("doc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("doc"),
+                    type_ir: CompiledType::Complex(ch_exp),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_exp.set_root(r_exp);
+        assert_eq!(b_exp.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+
+        // Unbraced literal choiceDispatchKey in SchemaBuilder + choiceDispatchKey & initiatedContent="yes"
+        for (dk, ic) in [("1", false), ("{ 'a' }", true)] {
+            let mut b = SchemaBuilder::new();
+            let br = b
+                .add_term_with_props(
+                    QName::local("a"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("a"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        choice_branch_key: Some("a".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let ch_res = b.add_term_with_props(
+                QName::local("ch"),
+                TermKind::Choice(CompiledChoice { branches: alloc::vec![br] }),
+                ResolvedProperties {
+                    choice_dispatch_key: Some(dk.into()),
+                    initiated_content: ic,
+                    ..Default::default()
+                },
+            );
+            let build_res = ch_res.map(|ch| {
+                let r = b
+                    .add_term(
+                        QName::local("doc"),
+                        TermKind::Element(CompiledElement {
+                            name: QName::local("doc"),
+                            type_ir: CompiledType::Complex(ch),
+                            min_occurs: 1,
+                            max_occurs: Some(1),
+                            is_nillable: false,
+                            default_value: None,
+                        }),
+                    )
+                    .unwrap();
+                b.set_root(r);
+                b.build()
+            });
+            assert!(matches!(build_res, Err(_) | Ok(Err(_))));
+        }
+
+        // Duplicate choiceBranchKey and overlapping choiceBranchKeyRanges -> SDE
+        for (k1, r1, k2, r2) in [
+            (Some("x"), None, Some("x"), None),
+            (None, Some("1 5"), None, Some("5 10")),
+            (None, None, Some("y"), None),
+        ] {
+            let mut b = SchemaBuilder::new();
+            let b1 = b
+                .add_term_with_props(
+                    QName::local("a"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("a"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        choice_branch_key: k1.map(Into::into),
+                        choice_branch_key_ranges: r1.map(Into::into),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let b2 = b
+                .add_term_with_props(
+                    QName::local("b"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("b"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        choice_branch_key: k2.map(Into::into),
+                        choice_branch_key_ranges: r2.map(Into::into),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let ch = b
+                .add_term_with_props(
+                    QName::local("ch"),
+                    TermKind::Choice(CompiledChoice { branches: alloc::vec![b1, b2] }),
+                    ResolvedProperties {
+                        choice_dispatch_key: Some("{ ../k }".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let r = b
+                .add_term(
+                    QName::local("doc"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("doc"),
+                        type_ir: CompiledType::Complex(ch),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            b.set_root(r);
+            assert_eq!(b.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+        }
+
+        // P1-11: occursCountKind SDEs gated by is_optional_or_array
+        assert!(build_elem(
+            ResolvedProperties { occurs_count_kind: OccursCountKind::Fixed, ..Default::default() },
+            CompiledType::Simple(DfdlSimpleType::Int),
+            1,
+            Some(2),
+        )
+        .is_err());
+        assert!(build_elem(
+            ResolvedProperties {
+                occurs_count_kind: OccursCountKind::Expression,
+                ..Default::default()
+            },
+            CompiledType::Simple(DfdlSimpleType::Int),
+            0,
+            Some(2),
+        )
+        .is_err());
+        // Scalar (1, Some(1)) inheriting Fixed or Expression remains valid per DFDL §16.1
+        assert!(build_elem(
+            ResolvedProperties {
+                occurs_count_kind: OccursCountKind::Expression,
+                ..Default::default()
+            },
+            CompiledType::Simple(DfdlSimpleType::Int),
+            1,
+            Some(1),
+        )
+        .is_ok());
+        // StopValue with invalid non-string token fails SDE
+        let mut sv_props = ResolvedProperties {
+            occurs_count_kind: OccursCountKind::StopValue,
+            ..Default::default()
+        };
+        sv_props.ext_mut().occurs_stop_value = Some("NOT_AN_INT".into());
+        assert!(
+            build_elem(sv_props, CompiledType::Simple(DfdlSimpleType::Int), 0, None).is_err()
+        );
+
+        // P2-3: IVC+OVC, IVC on Complex, IVC direct branch under initiatedContent="yes"
+        assert!(build_elem(
+            ResolvedProperties {
+                input_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("1".into())),
+                output_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("2".into())),
+                ..Default::default()
+            },
+            CompiledType::Simple(DfdlSimpleType::Int),
+            1,
+            Some(1),
+        )
+        .is_err());
+
+        let mut b_c = SchemaBuilder::new();
+        let seq_c = b_c
+            .add_term(QName::local("s"), TermKind::Sequence(CompiledSequence { members: alloc::vec![] }))
+            .unwrap();
+        let e_c = b_c
+            .add_term_with_props(
+                QName::local("doc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("doc"),
+                    type_ir: CompiledType::Complex(seq_c),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    input_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("1".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        b_c.set_root(e_c);
+        assert!(b_c.build().is_err());
+
+        let mut b_ic = SchemaBuilder::new();
+        let ivc_br = b_ic
+            .add_term_with_props(
+                QName::local("ivc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("ivc"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    input_value_calc_prop: Some(crate::schema::ir::DfdlProp::constant("1".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ch_ic = b_ic
+            .add_term_with_props(
+                QName::local("ch"),
+                TermKind::Choice(CompiledChoice { branches: alloc::vec![ivc_br] }),
+                ResolvedProperties { initiated_content: true, ..Default::default() },
+            )
+            .unwrap();
+        let r_ic = b_ic
+            .add_term(
+                QName::local("doc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("doc"),
+                    type_ir: CompiledType::Complex(ch_ic),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_ic.set_root(r_ic);
+        assert!(b_ic.build().is_err());
+    }
+
+    #[test]
+    fn test_wave_pu37_builder_validations() {
+        use crate::infoset::DfdlSimpleType;
+        use crate::schema::ir::{
+            CompiledChoice, CompiledElement, CompiledSequence, CompiledType, DfdlProp,
+            OccursCountKind,
+        };
+
+        // 1. P2-5: occursStopValue rejects expressions and %ES; on non-string/non-hexBinary.
+        for bad_sv in ["{ ../s }", "%ES;"] {
+            let mut sb = SchemaBuilder::new();
+            let mut props = ResolvedProperties {
+                occurs_count_kind: OccursCountKind::StopValue,
+                ..Default::default()
+            };
+            props.ext_mut().occurs_stop_value = Some(bad_sv.into());
+            let r = sb
+                .add_term_with_props(
+                    QName::local("arr"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("arr"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 0,
+                        max_occurs: None,
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    props,
+                )
+                .unwrap();
+            sb.set_root(r);
+            assert_eq!(sb.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+        }
+        for (st, sv) in [
+            (DfdlSimpleType::String, "%ES;"),
+            (DfdlSimpleType::HexBinary, "%ES;"),
+            (DfdlSimpleType::String, "{{stop}"),
+        ] {
+            let mut sb = SchemaBuilder::new();
+            let mut props = ResolvedProperties {
+                occurs_count_kind: OccursCountKind::StopValue,
+                ..Default::default()
+            };
+            props.ext_mut().occurs_stop_value = Some(sv.into());
+            let r = sb
+                .add_term_with_props(
+                    QName::local("arr"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("arr"),
+                        type_ir: CompiledType::Simple(st),
+                        min_occurs: 0,
+                        max_occurs: None,
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    props,
+                )
+                .unwrap();
+            sb.set_root(r);
+            assert!(sb.build().is_ok());
+        }
+
+        // 2. P1-13: initiatedContent="yes" validates represented members & branches.
+        for bad_init in [None, Some(""), Some("%ES;"), Some("A %WSP*;")] {
+            let mut sb = SchemaBuilder::new();
+            let el = sb
+                .add_term_with_props(
+                    QName::local("a"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("a"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        initiator_prop: bad_init.map(DfdlProp::from),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let seq = sb
+                .add_term_with_props(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: alloc::vec![el],
+                    }),
+                    ResolvedProperties {
+                        initiated_content: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let root = sb
+                .add_term(
+                    QName::local("doc"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("doc"),
+                        type_ir: CompiledType::Complex(seq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            sb.set_root(root);
+            assert_eq!(sb.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+        }
+
+        // GroupRef with initiator on target + non-represented IVC member inside Sequence succeeds.
+        {
+            let mut sb = SchemaBuilder::new();
+            let gseq = sb
+                .add_term_with_props(
+                    QName::local("gseq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: alloc::vec![],
+                    }),
+                    ResolvedProperties {
+                        initiator_prop: Some("G:".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let gref = sb.add_term(QName::local("gref"), TermKind::GroupRef(gseq)).unwrap();
+            let ivc = sb
+                .add_term_with_props(
+                    QName::local("ivc"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("ivc"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        input_value_calc_prop: Some(DfdlProp::constant("1".into())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let seq = sb
+                .add_term_with_props(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: alloc::vec![gref, ivc],
+                    }),
+                    ResolvedProperties {
+                        initiated_content: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let root = sb
+                .add_term(
+                    QName::local("doc"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("doc"),
+                        type_ir: CompiledType::Complex(seq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            sb.set_root(root);
+            assert!(sb.build().is_ok());
+
+            let mut sb_ch = SchemaBuilder::new();
+            let br_bad = sb_ch
+                .add_term(
+                    QName::local("br"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("br"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            let ch = sb_ch
+                .add_term_with_props(
+                    QName::local("ch"),
+                    TermKind::Choice(CompiledChoice {
+                        branches: alloc::vec![br_bad],
+                    }),
+                    ResolvedProperties {
+                        initiated_content: true,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let root_ch = sb_ch
+                .add_term(
+                    QName::local("doc"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("doc"),
+                        type_ir: CompiledType::Complex(ch),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            sb_ch.set_root(root_ch);
+            assert_eq!(sb_ch.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+        }
     }
 }

@@ -4,6 +4,7 @@
 //! Handles property bindings, assertions, variables, enumerations, and parent merging.
 
 extern crate alloc;
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -14,6 +15,7 @@ use crate::util::try_push;
 
 use super::entities::validate_dfdl_property_entities;
 use super::keys::{PropertyBinding, PropertyKey, PropertyKeyName};
+use super::meta::{EMPTY_META, PropertyMeta};
 
 /// Scoped property store handling property binding and inheritance resolution.
 #[derive(Debug, Clone, Default)]
@@ -25,10 +27,12 @@ pub struct PropertyStore {
     pub(crate) new_variable_instances: Vec<(crate::types::QName, Option<String>)>,
     /// Number of discriminator statements attached locally.
     pub discriminator_count: usize,
-    pub(crate) assert_errors: Vec<String>,
+    pub(crate) deferred_schema_errors: Vec<String>,
     pub(crate) in_scope_namespaces: Vec<(String, String)>,
     /// Facet property stores of `xs:union` member simpleTypes.
     pub union_members: Vec<PropertyStore>,
+    /// Lazily allocated compiler-internal metadata (`__doc_key`, `element_ref`, diagnostics, etc.).
+    pub(crate) meta: Option<Box<PropertyMeta>>,
 }
 
 impl PartialEq for PropertyStore {
@@ -38,9 +42,10 @@ impl PartialEq for PropertyStore {
             && self.set_variables == other.set_variables
             && self.new_variable_instances == other.new_variable_instances
             && self.discriminator_count == other.discriminator_count
-            && self.assert_errors == other.assert_errors
+            && self.deferred_schema_errors == other.deferred_schema_errors
             && self.in_scope_namespaces == other.in_scope_namespaces
             && self.union_members == other.union_members
+            && self.meta() == other.meta()
     }
 }
 
@@ -58,10 +63,34 @@ impl PropertyStore {
             set_variables: Vec::new(),
             new_variable_instances: Vec::new(),
             discriminator_count: 0,
-            assert_errors: Vec::new(),
+            deferred_schema_errors: Vec::new(),
             in_scope_namespaces: Vec::new(),
             union_members: Vec::new(),
+            meta: None,
         }
+    }
+
+    /// Returns read-only compiler-internal metadata for this property store without allocating.
+    #[inline]
+    #[must_use]
+    pub fn meta(&self) -> &PropertyMeta {
+        self.meta.as_deref().unwrap_or(&EMPTY_META)
+    }
+
+    /// Returns mutable compiler-internal metadata for this property store, allocating lazily on demand.
+    #[inline]
+    pub fn meta_mut(&mut self) -> &mut PropertyMeta {
+        self.meta.get_or_insert_with(|| Box::new(PropertyMeta::new()))
+    }
+
+    /// Returns this store's `doc_key` if set, falling back to `parent`'s `doc_key`.
+    #[inline]
+    #[must_use]
+    pub fn doc_key_or_inherited<'a>(&'a self, parent: Option<&'a PropertyStore>) -> Option<&'a str> {
+        self.meta()
+            .doc_key
+            .as_deref()
+            .or_else(|| parent.and_then(|p| p.meta().doc_key.as_deref()))
     }
 
     /// Returns resolved `xs:union` member property stores.
@@ -132,7 +161,7 @@ impl PropertyStore {
         }
     }
 
-    /// Returns `true` if the property store contains no bindings, asserts, set_variables, or assert_errors.
+    /// Returns `true` if the property store contains no bindings, statements, namespaces, validation errors, or metadata.
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -140,7 +169,11 @@ impl PropertyStore {
             && self.asserts.is_empty()
             && self.set_variables.is_empty()
             && self.new_variable_instances.is_empty()
-            && self.assert_errors.is_empty()
+            && self.deferred_schema_errors.is_empty()
+            && self.discriminator_count == 0
+            && self.union_members.is_empty()
+            && self.in_scope_namespaces.is_empty()
+            && self.meta.as_deref().is_none_or(PropertyMeta::is_empty)
     }
 
     /// Resolves a variable reference or declaration name using `self.in_scope_namespaces`.
@@ -160,6 +193,21 @@ impl PropertyStore {
                     Some(pfx.as_str()),
                 );
             }
+        } else if parsed.namespace.is_some() {
+            return parsed;
+        } else if let Some((_, uri)) = self
+            .in_scope_namespaces
+            .iter()
+            .rev()
+            .find(|(p, _)| p.is_empty())
+        {
+            if !uri.is_empty() {
+                return crate::types::QName::with_namespace(
+                    uri.as_str(),
+                    parsed.local_name.as_str(),
+                    None,
+                );
+            }
         }
         crate::types::QName::local(parsed.local_name.as_str())
     }
@@ -172,7 +220,30 @@ impl PropertyStore {
 
     /// Adds a pre-resolved QName `dfdl:setVariable` declaration to this property store (§7.7).
     pub fn add_set_variable_qname(&mut self, qname: crate::types::QName, value_expr: &str) {
-        let _ = try_push(&mut self.set_variables, (qname, value_expr.to_string()));
+        self.add_set_variable_qname_with_line(qname, value_expr, None);
+    }
+
+    /// Adds a pre-resolved QName `dfdl:setVariable` declaration along with its optional source line number.
+    pub fn add_set_variable_qname_with_line(
+        &mut self,
+        qname: crate::types::QName,
+        value_expr: &str,
+        source_line: Option<usize>,
+    ) {
+        let prev_len = self.set_variables.len();
+        if try_push(&mut self.set_variables, (qname, value_expr.to_string())).is_ok()
+            && (source_line.is_some()
+                || self
+                    .meta
+                    .as_deref()
+                    .is_some_and(|m| !m.set_variable_lines.is_empty()))
+        {
+            let lines = &mut self.meta_mut().set_variable_lines;
+            if lines.len() < prev_len {
+                lines.resize(prev_len, None);
+            }
+            lines.push(source_line);
+        }
     }
 
     /// Adds a DFDL newVariableInstance declaration to this property store (§7.7).
@@ -187,25 +258,49 @@ impl PropertyStore {
         qname: crate::types::QName,
         default_val_expr: Option<&str>,
     ) {
-        let _ = try_push(
+        self.add_new_variable_instance_qname_with_line(qname, default_val_expr, None);
+    }
+
+    /// Adds a pre-resolved QName `dfdl:newVariableInstance` declaration with an optional source line number.
+    pub fn add_new_variable_instance_qname_with_line(
+        &mut self,
+        qname: crate::types::QName,
+        default_val_expr: Option<&str>,
+        source_line: Option<usize>,
+    ) {
+        let prev_len = self.new_variable_instances.len();
+        if try_push(
             &mut self.new_variable_instances,
             (
                 qname,
                 default_val_expr.map(alloc::string::ToString::to_string),
             ),
-        );
+        )
+        .is_ok()
+            && (source_line.is_some()
+                || self
+                    .meta
+                    .as_deref()
+                    .is_some_and(|m| !m.new_variable_instance_lines.is_empty()))
+        {
+            let lines = &mut self.meta_mut().new_variable_instance_lines;
+            if lines.len() < prev_len {
+                lines.resize(prev_len, None);
+            }
+            lines.push(source_line);
+        }
     }
 
     /// Adds a recorded assertion definition error to be reported during term validation.
-    pub fn add_assert_error(&mut self, err: &str) {
-        let _ = try_push(&mut self.assert_errors, err.to_string());
+    pub fn add_deferred_schema_error(&mut self, err: &str) {
+        let _ = try_push(&mut self.deferred_schema_errors, err.to_string());
     }
 
     /// Returns recorded assertion definition errors for this property store.
     #[inline]
     #[must_use]
-    pub fn assert_errors(&self) -> &[String] {
-        &self.assert_errors
+    pub fn deferred_schema_errors(&self) -> &[String] {
+        &self.deferred_schema_errors
     }
 
     /// Returns recorded newVariableInstances declarations on this property store.
@@ -220,6 +315,31 @@ impl PropertyStore {
     #[must_use]
     pub fn set_variables(&self) -> &[(crate::types::QName, String)] {
         &self.set_variables
+    }
+
+    /// Adopts `ns` onto unprefixed targetless `setVariable` and `newVariableInstance`
+    /// references during chameleon `xs:include` composition (W3C XSD 1.0 §4.2.1).
+    pub fn adopt_chameleon_namespace(&mut self, ns: &crate::types::Namespace) {
+        for (qn, _) in &mut self.set_variables {
+            if qn.prefix.is_none()
+                && qn
+                    .namespace
+                    .as_ref()
+                    .is_none_or(|existing| existing.as_str().is_empty())
+            {
+                qn.set_namespace(Some(ns.clone()));
+            }
+        }
+        for (qn, _) in &mut self.new_variable_instances {
+            if qn.prefix.is_none()
+                && qn
+                    .namespace
+                    .as_ref()
+                    .is_none_or(|existing| existing.as_str().is_empty())
+            {
+                qn.set_namespace(Some(ns.clone()));
+            }
+        }
     }
 
     /// Copies all local properties, assertions, and setVariables from `other` into `self`.
@@ -243,18 +363,25 @@ impl PropertyStore {
         for assert in &other.asserts {
             let _ = try_push(&mut self.asserts, assert.clone());
         }
-        for (k, v) in &other.set_variables {
+        for (idx, (k, v)) in other.set_variables.iter().enumerate() {
             if !self.set_variables.iter().any(|(name, _)| name == k) {
-                let _ = try_push(&mut self.set_variables, (k.clone(), v.clone()));
+                let line = other.meta().set_variable_lines.get(idx).copied().flatten();
+                self.add_set_variable_qname_with_line(k.clone(), v, line);
             }
         }
-        for (k, v) in &other.new_variable_instances {
+        for (idx, (k, v)) in other.new_variable_instances.iter().enumerate() {
             if !self.new_variable_instances.iter().any(|(name, _)| name == k) {
-                let _ = try_push(&mut self.new_variable_instances, (k.clone(), v.clone()));
+                let line = other
+                    .meta()
+                    .new_variable_instance_lines
+                    .get(idx)
+                    .copied()
+                    .flatten();
+                self.add_new_variable_instance_qname_with_line(k.clone(), v.as_deref(), line);
             }
         }
-        for err in &other.assert_errors {
-            let _ = try_push(&mut self.assert_errors, err.clone());
+        for err in &other.deferred_schema_errors {
+            let _ = try_push(&mut self.deferred_schema_errors, err.clone());
         }
         self.add_namespaces(&other.in_scope_namespaces);
         if self.union_members.is_empty() && !other.union_members.is_empty() {
@@ -263,6 +390,11 @@ impl PropertyStore {
         self.discriminator_count = self
             .discriminator_count
             .saturating_add(other.discriminator_count);
+        if let Some(ref other_meta) = other.meta {
+            if !other_meta.is_empty() {
+                self.meta_mut().extend_from(other_meta, None);
+            }
+        }
     }
 
     /// Copies local properties, assertions, and setVariables from `other` into `self`,
@@ -289,27 +421,28 @@ impl PropertyStore {
         for assert in &other.asserts {
             let _ = try_push(&mut self.asserts, assert.clone());
         }
-        for (k, v) in &other.set_variables {
+        for (idx, (k, v)) in other.set_variables.iter().enumerate() {
             if !self.set_variables.iter().any(|(name, _)| name == k) {
-                let _ = try_push(&mut self.set_variables, (k.clone(), v.clone()));
+                let line = other.meta().set_variable_lines.get(idx).copied().flatten();
+                self.add_set_variable_qname_with_line(k.clone(), v, line);
             }
         }
-        for (k, v) in &other.new_variable_instances {
+        for (idx, (k, v)) in other.new_variable_instances.iter().enumerate() {
             if !self.new_variable_instances.iter().any(|(name, _)| name == k) {
-                let _ = try_push(&mut self.new_variable_instances, (k.clone(), v.clone()));
+                let line = other
+                    .meta()
+                    .new_variable_instance_lines
+                    .get(idx)
+                    .copied()
+                    .flatten();
+                self.add_new_variable_instance_qname_with_line(k.clone(), v.as_deref(), line);
             }
         }
-        for err in &other.assert_errors {
-            let _ = try_push(&mut self.assert_errors, err.clone());
+        for err in &other.deferred_schema_errors {
+            let _ = try_push(&mut self.deferred_schema_errors, err.clone());
         }
         for (prefix, uri) in &other.in_scope_namespaces {
-            if prefix.is_empty() {
-                if !self.in_scope_namespaces.iter().any(|(p, _)| p.is_empty()) {
-                    let _ = try_push(&mut self.in_scope_namespaces, (String::new(), uri.clone()));
-                }
-            } else if let Some(existing) = self.in_scope_namespaces.iter_mut().find(|(p, _)| p == prefix) {
-                existing.1 = uri.clone();
-            } else {
+            if !self.in_scope_namespaces.iter().any(|(p, _)| p == prefix) {
                 let _ = try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()));
             }
         }
@@ -319,13 +452,27 @@ impl PropertyStore {
         self.discriminator_count = self
             .discriminator_count
             .saturating_add(other.discriminator_count);
+        if let Some(ref other_meta) = other.meta {
+            if !other_meta.is_empty() {
+                self.meta_mut()
+                    .extend_from(other_meta, exclude.meta.as_deref());
+            }
+        }
     }
 
     /// Overrides local properties, assertions, and setVariables with those from `other`.
     pub fn override_with(&mut self, other: &PropertyStore) {
         for binding in &other.bindings {
-            if binding.key.starts_with("repValue:") || binding.key == "enumeration" {
-                if !self.bindings.iter().any(|b| b.key == binding.key && b.value == binding.value) {
+            if binding.key.starts_with("repValue:")
+                || binding.key == "enumeration"
+                || binding.key == "pattern"
+            {
+                if binding.key == "pattern"
+                    || !self
+                        .bindings
+                        .iter()
+                        .any(|b| b.key == binding.key && b.value == binding.value)
+                {
                     let _ = self.push_binding_indexed(binding.clone());
                 }
             } else if let Some(&idx) = self.index.get(&binding.key) {
@@ -339,22 +486,77 @@ impl PropertyStore {
         for assert in &other.asserts {
             let _ = try_push(&mut self.asserts, assert.clone());
         }
-        for (k, v) in &other.set_variables {
-            if !self.set_variables.iter().any(|(name, _)| name == k) {
-                let _ = try_push(&mut self.set_variables, (k.clone(), v.clone()));
+        for (idx, (k, v)) in other.set_variables.iter().enumerate() {
+            let line = other.meta().set_variable_lines.get(idx).copied().flatten();
+            if let Some(pos) = self.set_variables.iter().position(|(name, _)| name == k) {
+                if let Some(slot) = self.set_variables.get_mut(pos) {
+                    slot.1 = v.clone();
+                }
+                if line.is_some()
+                    || self
+                        .meta
+                        .as_deref()
+                        .is_some_and(|m| !m.set_variable_lines.is_empty())
+                {
+                    let total_vars = self.set_variables.len();
+                    let lines = &mut self.meta_mut().set_variable_lines;
+                    if lines.len() <= pos {
+                        lines.resize(total_vars, None);
+                    }
+                    if let Some(line_slot) = lines.get_mut(pos) {
+                        *line_slot = line;
+                    }
+                }
+            } else {
+                self.add_set_variable_qname_with_line(k.clone(), v, line);
             }
         }
-        for (k, v) in &other.new_variable_instances {
-            if !self.new_variable_instances.iter().any(|(name, _)| name == k) {
-                let _ = try_push(&mut self.new_variable_instances, (k.clone(), v.clone()));
+        for (idx, (k, v)) in other.new_variable_instances.iter().enumerate() {
+            let line = other
+                .meta()
+                .new_variable_instance_lines
+                .get(idx)
+                .copied()
+                .flatten();
+            if let Some(pos) = self
+                .new_variable_instances
+                .iter()
+                .position(|(name, _)| name == k)
+            {
+                if let Some(slot) = self.new_variable_instances.get_mut(pos) {
+                    slot.1 = v.clone();
+                }
+                if line.is_some()
+                    || self
+                        .meta
+                        .as_deref()
+                        .is_some_and(|m| !m.new_variable_instance_lines.is_empty())
+                {
+                    let total_nvi = self.new_variable_instances.len();
+                    let lines = &mut self.meta_mut().new_variable_instance_lines;
+                    if lines.len() <= pos {
+                        lines.resize(total_nvi, None);
+                    }
+                    if let Some(line_slot) = lines.get_mut(pos) {
+                        *line_slot = line;
+                    }
+                }
+            } else {
+                self.add_new_variable_instance_qname_with_line(k.clone(), v.as_deref(), line);
             }
         }
-        for err in &other.assert_errors {
-            let _ = try_push(&mut self.assert_errors, err.clone());
+        self.add_namespaces(&other.in_scope_namespaces);
+        for err in &other.deferred_schema_errors {
+            let _ = try_push(&mut self.deferred_schema_errors, err.clone());
         }
         self.discriminator_count = self
             .discriminator_count
             .saturating_add(other.discriminator_count);
+        if let Some(ref other_meta) = other.meta {
+            if !other_meta.is_empty() {
+                self.meta_mut().override_from(other_meta);
+            }
+        }
     }
 
     /// Returns reference to attached assert items.
@@ -376,53 +578,27 @@ impl PropertyStore {
         self.merge_parent(parent);
     }
 
-    /// Merges missing inheritable parent properties into this property store.
+    /// Merges missing inheritable properties from `parent` using [`PropertyKeyName::is_inheritable`]
+    /// as the single source of truth alongside statement/facet/internal exclusions.
     pub fn merge_parent(&mut self, parent: &PropertyStore) {
         for binding in &parent.bindings {
-            if binding.key == "inputValueCalc"
-                || binding.key == "outputValueCalc"
-                || binding.key == "initiator"
-                || binding.key == "terminator"
-                || binding.key == "separator"
-                || binding.key == "separatorPosition"
-                || binding.key == "separatorSuppressionPolicy"
-                || binding.key == "sequenceKind"
-                || binding.key == "initiatedContent"
-                || binding.key == "hiddenGroupRef"
-                || binding.key == "choiceDispatchKey"
-                || binding.key == "choiceBranchKey"
-                || binding.key == "choiceLengthKind"
-                || binding.key == "choiceLength"
-                || binding.key == "leadingSkip"
-                || binding.key == "trailingSkip"
-                || binding.key == "occursCount"
-                || binding.key == "assert"
-                || binding.key == "discriminator"
-                || binding.key == "setVariable"
-                || binding.key == "newVariableInstance"
-                || binding.key == "testKind"
-                || binding.key == "length"
-                || binding.key == "lengthKind"
-                || binding.key == "lengthUnits"
-                || binding.key == "alignmentUnits"
-                || binding.key == "occursCountKind"
-                || binding.key == "fillByte"
-                || binding.key == "prefixLengthType"
-                || binding.key == "prefixIncludesPrefixLength"
-                || binding.key == "representation"
-                || binding.key == "layer"
-                || binding.key == "layerTransform"
-                || binding.key == "layerLength"
-                || binding.key == "layerLengthUnits"
-                || binding.key == "layerBoundaryMark"
-                || binding.key == "repType"
-                || binding.key == "repValues"
-                || binding.key == "repValueRanges"
-            {
+            if !binding.key.is_inheritable() {
                 continue;
             }
-            if self.get_property(&binding.key).is_none() {
-                let _ = self.set_property(&binding.key, &binding.value);
+            if self.lookup_key_name(&binding.key).is_none() {
+                let _ = self.push_binding_indexed(binding.clone());
+            }
+        }
+        if let Some(ref parent_meta) = parent.meta {
+            if self.meta().doc_key.is_none() {
+                if let Some(ref dk) = parent_meta.doc_key {
+                    self.meta_mut().doc_key = Some(dk.clone());
+                }
+            }
+            if self.meta().target_ns.is_none() {
+                if let Some(ref tns) = parent_meta.target_ns {
+                    self.meta_mut().target_ns = Some(tns.clone());
+                }
             }
         }
     }
@@ -487,8 +663,8 @@ impl PropertyStore {
     }
 
     /// Sets or overrides a property key-value binding.
-    pub fn set_property(&mut self, key: &str, value: &str) -> DFDLResult<()> {
-        let prop_name = PropertyKeyName::parse(key);
+    pub fn set_property(&mut self, key: impl Into<PropertyKeyName>, value: &str) -> DFDLResult<()> {
+        let prop_name = key.into();
         if let Some(&idx) = self.index.get(&prop_name) {
             if let Some(binding) = self.bindings.get_mut(idx) {
                 binding.value = value.to_string();
@@ -501,33 +677,9 @@ impl PropertyStore {
         })
     }
 
-    /// Sets or overrides a property using a strongly typed [`PropertyKey`].
-    pub fn set_property_key(&mut self, key: PropertyKey, value: &str) -> DFDLResult<()> {
-        let prop_name = PropertyKeyName::Known(key);
-        if let Some(&idx) = self.index.get(&prop_name) {
-            if let Some(binding) = self.bindings.get_mut(idx) {
-                binding.value = value.to_string();
-                return Ok(());
-            }
-        }
-        self.push_binding_indexed(PropertyBinding {
-            key: prop_name,
-            value: value.to_string(),
-        })
-    }
-
-    /// Removes a property binding by key (with or without `dfdl:` prefix).
-    pub fn remove_property(&mut self, key: &str) {
-        let prop_name = PropertyKeyName::parse(key);
-        if self.index.contains_key(&prop_name) {
-            self.bindings.retain(|b| b.key != prop_name);
-            self.rebuild_index();
-        }
-    }
-
-    /// Removes a property binding by strongly typed [`PropertyKey`].
-    pub fn remove_property_key(&mut self, key: PropertyKey) {
-        let prop_name = PropertyKeyName::Known(key);
+    /// Removes a property binding by [`PropertyKeyName`], [`PropertyKey`], or string key.
+    pub fn remove_property(&mut self, key: impl Into<PropertyKeyName>) {
+        let prop_name = key.into();
         if self.index.contains_key(&prop_name) {
             self.bindings.retain(|b| b.key != prop_name);
             self.rebuild_index();
@@ -559,23 +711,43 @@ impl PropertyStore {
         });
     }
 
-    /// Retrieves an explicitly set local property value by key name.
+    #[inline]
     #[must_use]
-    pub fn get_property(&self, key: &str) -> Option<&str> {
-        let prop_name = PropertyKeyName::parse(key);
+    pub(crate) fn lookup_key_name(&self, key: &PropertyKeyName) -> Option<&str> {
         self.index
-            .get(&prop_name)
+            .get(key)
             .and_then(|&idx| self.bindings.get(idx))
             .map(|b| b.value.as_str())
     }
 
-    /// Retrieves an explicitly set local property value by strongly typed [`PropertyKey`].
+    /// Retrieves an explicitly set local property value by [`PropertyKeyName`], [`PropertyKey`], or string key.
     #[must_use]
-    pub fn get_property_key(&self, key: PropertyKey) -> Option<&str> {
-        self.index
-            .get(&PropertyKeyName::Known(key))
-            .and_then(|&idx| self.bindings.get(idx))
-            .map(|b| b.value.as_str())
+    pub fn get_property(&self, key: impl Into<PropertyKeyName>) -> Option<&str> {
+        let prop_name = key.into();
+        self.lookup_key_name(&prop_name)
+    }
+
+    /// Retrieves a property from this store, falling back to `parent` if not set locally.
+    #[must_use]
+    pub fn get_property_or_inherited<'a>(
+        &'a self,
+        key: impl Into<PropertyKeyName>,
+        parent: Option<&'a PropertyStore>,
+    ) -> Option<&'a str> {
+        let prop_name = key.into();
+        self.lookup_key_name(&prop_name)
+            .or_else(|| parent.and_then(|p| p.lookup_key_name(&prop_name)))
+    }
+
+    /// Retrieves a property by primary key, falling back to an alternative key on the same store.
+    #[must_use]
+    pub fn get_property_or_alternative(
+        &self,
+        key: impl Into<PropertyKeyName>,
+        alternative: impl Into<PropertyKeyName>,
+    ) -> Option<&str> {
+        self.get_property(key)
+            .or_else(|| self.get_property(alternative))
     }
 
     /// Returns a reference slice of all property bindings stored locally.
@@ -584,22 +756,15 @@ impl PropertyStore {
         &self.bindings
     }
 
-    /// Resolves property value along inheritance chain (local -> parent -> default).
+    /// Resolves property value along lookup chain (local -> supplied parent/default store -> default).
     #[must_use]
     pub fn resolve_property<'a>(
         &'a self,
         parent: Option<&'a PropertyStore>,
-        key: &str,
+        key: impl Into<PropertyKeyName>,
         default_val: &'a str,
     ) -> &'a str {
-        if let Some(val) = self.get_property(key) {
-            return val;
-        }
-        if let Some(p) = parent {
-            if let Some(val) = p.get_property(key) {
-                return val;
-            }
-        }
-        default_val
+        self.get_property_or_inherited(key, parent)
+            .unwrap_or(default_val)
     }
 }

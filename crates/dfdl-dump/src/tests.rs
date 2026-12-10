@@ -148,9 +148,11 @@ fn test_end_to_end_dump_files_with_include_and_root() {
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
 <xs:annotation>
     <xs:appinfo source="http://www.dfdl.org/7793">
-        <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
-                     alignment="1" alignmentUnits="bytes"
-                     lengthUnits="bytes" representation="binary"/>
+        <dfdl:defineFormat name="BinFmt">
+            <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                         alignment="1" alignmentUnits="bytes"
+                         lengthUnits="bytes" representation="binary"/>
+        </dfdl:defineFormat>
     </xs:appinfo>
 </xs:annotation>
 </xs:schema>"#,
@@ -162,6 +164,11 @@ fn test_end_to_end_dump_files_with_include_and_root() {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
 <xs:include schemaLocation="types.dfdl.xsd"/>
+<xs:annotation>
+    <xs:appinfo source="http://www.dfdl.org/7793">
+        <dfdl:format ref="BinFmt"/>
+    </xs:appinfo>
+</xs:annotation>
 <xs:group name="HiddenPad">
     <xs:sequence>
         <xs:element name="Pad" type="xs:unsignedByte" default="255" dfdl:lengthKind="explicit" dfdl:length="1"/>
@@ -1057,4 +1064,38 @@ fn test_filesystem_resolver_blocks_path_traversal() {
         .is_some());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_infoset_to_xml_namespaces_pua_cr_and_inf() {
+    use dfdl_core::infoset::value::DfdlValue;
+    use dfdl_core::infoset::{ElementState, InfosetDocument, InfosetElement, InfosetNode};
+    use dfdl_core::types::QName;
+
+    let mut root = InfosetElement::complex(QName::with_namespace("urn:root", "root", Some("r")));
+    let child_same = InfosetElement::simple(
+        QName::with_namespace("urn:root", "same", Some("r")),
+        ElementState::Value(DfdlValue::Double(f64::INFINITY)),
+    );
+    let child_neg_inf = InfosetElement::simple(
+        QName::with_namespace("urn:default", "d", None),
+        ElementState::Value(DfdlValue::Float(f32::NEG_INFINITY)),
+    );
+    let mut default_parent = InfosetElement::complex(QName::with_namespace("urn:default", "wrap", None));
+    let local_child = InfosetElement::simple(
+        QName::local("plain"),
+        ElementState::Value(DfdlValue::String(String::from("a\x00b\rc\u{FFFE}\u{FFFF}"))),
+    );
+    default_parent.children.push(InfosetNode::Element(local_child));
+    root.children.push(InfosetNode::Element(child_same));
+    root.children.push(InfosetNode::Element(child_neg_inf));
+    root.children.push(InfosetNode::Element(default_parent));
+
+    let doc = InfosetDocument { root: Some(root), total_nodes: 5 };
+    let xml = infoset_to_xml(&doc);
+    assert!(xml.contains("<r:root xmlns:r=\"urn:root\">"));
+    assert!(xml.contains("<r:same>INF</r:same>"));
+    assert!(xml.contains("<d xmlns=\"urn:default\">-INF</d>"));
+    assert!(xml.contains("<wrap xmlns=\"urn:default\">"));
+    assert!(xml.contains("<plain xmlns=\"\">a\u{E000}b&#xD;c\u{F0FE}\u{F0FF}</plain>"));
 }

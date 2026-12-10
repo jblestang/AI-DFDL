@@ -1,6 +1,7 @@
 //! Text parsing and character decoding logic for the DFDL parser engine.
 
 mod delim_scan;
+mod escape;
 mod parse_scalar;
 mod read_payload;
 mod zoned;
@@ -11,12 +12,34 @@ use alloc::vec::Vec;
 
 use crate::error::DFDLResult;
 use crate::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
-use crate::io::traits::ByteSource;
 use crate::schema::ir::ResolvedProperties;
 
 use super::ParserEngine;
 
-impl<'a, S: ByteSource> ParserEngine<'a, S> {
+/// Selects the effective text pad character property for `simple_type` (DFDL §13.2).
+#[inline]
+pub(super) fn pad_char_for_type(simple_type: DfdlSimpleType, props: &ResolvedProperties) -> &str {
+    if simple_type.is_numeric() {
+        props
+            .text_number_pad_character()
+            .unwrap_or(&props.text_pad_char)
+    } else if matches!(
+        simple_type,
+        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
+    ) {
+        props
+            .text_calendar_pad_character()
+            .unwrap_or(&props.text_pad_char)
+    } else if simple_type == DfdlSimpleType::Boolean {
+        props
+            .text_boolean_pad_character()
+            .unwrap_or(&props.text_pad_char)
+    } else {
+        &props.text_pad_char
+    }
+}
+
+impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_text_value(
         &mut self,
         simple_type: DfdlSimpleType,
@@ -25,13 +48,16 @@ impl<'a, S: ByteSource> ParserEngine<'a, S> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
-        let (raw_val_string, bytes): (String, Vec<u8>) =
-            self.read_text_payload(props, dynamic_len, builder, elem_name)?;
+        let (raw_val_string, bytes, already_trimmed): (String, Vec<u8>, bool) =
+            self.read_text_payload(simple_type, props, dynamic_len, builder, elem_name)?;
         self.decode_text_scalar_value(
             simple_type,
             props,
-            raw_val_string,
-            bytes,
+            parse_scalar::TextScalarPayload {
+                raw_val_string,
+                bytes,
+                already_trimmed,
+            },
             builder,
             elem_name,
         )

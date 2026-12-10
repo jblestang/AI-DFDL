@@ -11,8 +11,36 @@ use crate::types::InfosetPath;
 /// Maximum evaluation recursion depth to prevent stack overflow.
 pub const MAX_EVAL_DEPTH: usize = 64;
 
-/// Memoization cache mapping `(infoset_elem_ptr, term_id)` to measured content length in bits.
-pub type ContentLengthCache = alloc::collections::BTreeMap<(usize, u32), usize>;
+/// Cache key for unparser content/value length measurement (§23.5.3.1).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ContentLengthCacheKey {
+    /// Target element address pointer (stable within an evaluation pass).
+    pub elem_ptr: usize,
+    /// Schema term NodeId index.
+    pub term_id: u32,
+    /// Whether element unused alignment/skip bits are included (`contentLength` vs `valueLength`).
+    pub include_element_unused: bool,
+    /// Bit offset where the element begins in the output stream.
+    pub start_bit_offset: usize,
+    /// 1-based array occurrence index.
+    pub occurs_index: usize,
+    /// Whether evaluated in an array context.
+    pub in_array_context: bool,
+    /// FNV-1a hash of the element infoset state and subtree.
+    pub state_hash: u64,
+    /// FNV-1a hash of variable bindings and OVC values visible to expressions.
+    pub env_hash: u64,
+}
+
+/// Memoization cache mapping [`ContentLengthCacheKey`] to measured content length in bits.
+pub type ContentLengthCache = alloc::collections::BTreeMap<ContentLengthCacheKey, usize>;
+
+/// Stack-linked frame tracking active `dfdl:property(...)` lookups to detect real cycles without
+/// false-positive depth rejections.
+pub(crate) struct PropertyEvalFrame<'a> {
+    pub name: &'a str,
+    pub prev: Option<&'a PropertyEvalFrame<'a>>,
+}
 
 /// Evaluation context containing variables and target document.
 pub struct ExprContext<'a> {
@@ -32,6 +60,8 @@ pub struct ExprContext<'a> {
     pub depth: usize,
     /// Current 1-based array iteration index (DFDL §23.1 dfdl:occursIndex()).
     pub occurs_index: usize,
+    /// True when currently inside an array element (required by `dfdl:occursIndex()` §23.5.3.2).
+    pub in_array_context: bool,
     /// Indicates whether evaluation is occurring during parsing (`true`) or unparsing (`false`).
     pub is_parsing: bool,
     /// Optional lookahead function to read bits from the bitstream without advancing position.
@@ -46,8 +76,20 @@ pub struct ExprContext<'a> {
     pub ovc_values: Option<&'a alloc::collections::BTreeMap<alloc::string::String, DfdlValue>>,
     /// Memoization cache for `measure_element_content_bits` during unparsing.
     pub content_length_cache: Option<&'a core::cell::RefCell<ContentLengthCache>>,
-    /// Current 0-based reader bit position during parsing for `dfdlx:currentPosition()`.
+    /// Current 0-based reader or writer bit position for `dfdlx:currentPosition()` and length alignment.
     pub current_bit_pos: Option<usize>,
+    /// Recorded element start bit offsets during unparsing, keyed by canonical element path.
+    pub(crate) unparsed_start_bits: Option<&'a alloc::collections::BTreeMap<alloc::string::String, usize>>,
+    /// Active compiled schema properties for the current term (`dfdl:property()`).
+    pub current_props: Option<&'a crate::schema::ir::ResolvedProperties>,
+    /// Stack of active `dfdl:property(...)` property names for circularity detection.
+    pub(crate) active_property: Option<&'a PropertyEvalFrame<'a>>,
+    /// True while evaluating an element's own `dfdl:length` expression (§23.5.3.1).
+    pub evaluating_length_expr: bool,
+    /// Optional context-scoped user-defined function registry; overrides the global fallback when set.
+    pub function_registry: Option<&'a crate::expr::eval::functions::FunctionRegistry>,
+    /// Optional context-scoped layer registry; overrides the global fallback when set.
+    pub(crate) layer_registry: Option<&'a crate::kernel::layer::LayerRegistry>,
 }
 
 impl<'a> ExprContext<'a> {
@@ -66,6 +108,7 @@ impl<'a> ExprContext<'a> {
             schema: None,
             depth: 0,
             occurs_index: 1,
+            in_array_context: false,
             is_parsing: true,
             lookahead_fn: None,
             enclosing_lengths: &[],
@@ -74,6 +117,12 @@ impl<'a> ExprContext<'a> {
             ovc_values: None,
             content_length_cache: None,
             current_bit_pos: None,
+            unparsed_start_bits: None,
+            current_props: None,
+            active_property: None,
+            evaluating_length_expr: false,
+            function_registry: None,
+            layer_registry: None,
         }
     }
 
@@ -93,6 +142,7 @@ impl<'a> ExprContext<'a> {
             schema: None,
             depth: 0,
             occurs_index: 1,
+            in_array_context: false,
             is_parsing: true,
             lookahead_fn: None,
             enclosing_lengths: &[],
@@ -101,7 +151,118 @@ impl<'a> ExprContext<'a> {
             ovc_values: None,
             content_length_cache: None,
             current_bit_pos: None,
+            unparsed_start_bits: None,
+            current_props: None,
+            active_property: None,
+            evaluating_length_expr: false,
+            function_registry: None,
+            layer_registry: None,
         }
+    }
+
+    /// Attaches active schema properties for `dfdl:property($propertyName)` evaluation.
+    #[inline]
+    #[must_use]
+    pub fn with_current_props(
+        mut self,
+        props: &'a crate::schema::ir::ResolvedProperties,
+    ) -> Self {
+        self.current_props = Some(props);
+        self
+    }
+
+    /// Attaches recorded element start bit offsets from the unparser.
+    #[inline]
+    #[must_use]
+    pub fn with_unparsed_start_bits(
+        mut self,
+        bits: Option<&'a alloc::collections::BTreeMap<alloc::string::String, usize>>,
+    ) -> Self {
+        self.unparsed_start_bits = bits;
+        self
+    }
+
+    /// Marks whether this evaluation is computing an element's `dfdl:length` expression.
+    #[inline]
+    #[must_use]
+    pub fn with_evaluating_length_expr(mut self, evaluating: bool) -> Self {
+        self.evaluating_length_expr = evaluating;
+        self
+    }
+
+    /// Returns the DFDL processing error kind (`Parse` or `Unparse`) for the active phase (§2.3, §23.3).
+    #[inline]
+    #[must_use]
+    pub const fn processing_error_kind(&self) -> crate::error::DFDLErrorKind {
+        if self.is_parsing {
+            crate::error::DFDLErrorKind::Parse
+        } else {
+            crate::error::DFDLErrorKind::Unparse
+        }
+    }
+
+    /// Derives a child [`ExprContext`] targeting `path` while preserving all runtime bindings,
+    /// phase flags, caches, and namespace/property scope.
+    #[must_use]
+    pub(crate) fn derive_for_path<'b>(&'b self, path: &'b InfosetPath) -> ExprContext<'b> {
+        ExprContext {
+            doc: self.doc,
+            builder: self.builder,
+            current_path: path,
+            variables: self.variables,
+            variable_map: self.variable_map,
+            schema: self.schema,
+            depth: self.depth.saturating_add(1),
+            occurs_index: self.occurs_index,
+            in_array_context: self.in_array_context,
+            is_parsing: self.is_parsing,
+            lookahead_fn: self.lookahead_fn,
+            enclosing_lengths: self.enclosing_lengths,
+            unqualified_path_step_policy: self.unqualified_path_step_policy,
+            in_scope_namespaces: self.in_scope_namespaces,
+            ovc_values: self.ovc_values,
+            content_length_cache: self.content_length_cache,
+            current_bit_pos: self.current_bit_pos,
+            unparsed_start_bits: self.unparsed_start_bits,
+            current_props: self.current_props,
+            active_property: self.active_property,
+            evaluating_length_expr: false,
+            function_registry: self.function_registry,
+            layer_registry: self.layer_registry,
+        }
+    }
+
+    /// Attaches a context-scoped [`FunctionRegistry`](crate::expr::FunctionRegistry) for user-defined functions.
+    #[inline]
+    #[must_use]
+    pub fn with_function_registry(
+        mut self,
+        registry: &'a crate::expr::eval::functions::FunctionRegistry,
+    ) -> Self {
+        self.function_registry = Some(registry);
+        self
+    }
+
+    /// Attaches an optional context-scoped [`FunctionRegistry`](crate::expr::FunctionRegistry).
+    #[inline]
+    #[must_use]
+    pub(crate) fn with_function_registry_opt(
+        mut self,
+        registry: Option<&'a crate::expr::eval::functions::FunctionRegistry>,
+    ) -> Self {
+        self.function_registry = registry;
+        self
+    }
+
+    /// Attaches an optional context-scoped [`LayerRegistry`](crate::kernel::layer::LayerRegistry).
+    #[inline]
+    #[must_use]
+    pub(crate) fn with_layer_registry_opt(
+        mut self,
+        registry: Option<&'a crate::kernel::layer::LayerRegistry>,
+    ) -> Self {
+        self.layer_registry = registry;
+        self
     }
 
     /// Attaches a memoization cache for unparser content-length measurement.
@@ -166,6 +327,14 @@ impl<'a> ExprContext<'a> {
     #[must_use]
     pub fn with_occurs_index(mut self, idx: usize) -> Self {
         self.occurs_index = idx;
+        self.in_array_context = true;
+        self
+    }
+
+    /// Overrides whether evaluation is inside an array element for `dfdl:occursIndex()`.
+    #[must_use]
+    pub fn with_in_array(mut self, in_array: bool) -> Self {
+        self.in_array_context = in_array;
         self
     }
 

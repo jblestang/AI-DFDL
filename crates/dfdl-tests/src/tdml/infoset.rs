@@ -40,6 +40,8 @@ fn parse_xsi_simple_type(type_attr: &str) -> (Option<DfdlSimpleType>, bool) {
         "unsignedInt" => (Some(DfdlSimpleType::UnsignedInt), false),
         "unsignedLong" => (Some(DfdlSimpleType::UnsignedLong), false),
         "decimal" => (Some(DfdlSimpleType::Decimal), false),
+        "integer" => (Some(DfdlSimpleType::Integer), false),
+        "nonNegativeInteger" => (Some(DfdlSimpleType::NonNegativeInteger), false),
         "float" => (Some(DfdlSimpleType::Float), false),
         "double" => (Some(DfdlSimpleType::Double), false),
         "hexBinary" => (Some(DfdlSimpleType::HexBinary), false),
@@ -48,6 +50,24 @@ fn parse_xsi_simple_type(type_attr: &str) -> (Option<DfdlSimpleType>, bool) {
         "dateTime" => (Some(DfdlSimpleType::DateTime), false),
         "anyURI" => (None, true),
         _ => (None, false),
+    }
+}
+
+/// Checks whether a parsed [`DfdlValue`] satisfies the expected TDML/schema simple type.
+///
+/// `DfdlValue::Decimal` backs `xs:decimal`, `xs:integer`, and `xs:nonNegativeInteger`,
+/// so integer-backed schema expectations require integer lexical form (and non-negativity
+/// for `xs:nonNegativeInteger`).
+fn value_matches_expected_simple_type(val: &DfdlValue, expected: DfdlSimpleType) -> bool {
+    if val.simple_type() == expected {
+        return true;
+    }
+    match (val, expected) {
+        (DfdlValue::Decimal(s), DfdlSimpleType::Integer) => !s.contains('.'),
+        (DfdlValue::Decimal(s), DfdlSimpleType::NonNegativeInteger) => {
+            !s.contains('.') && !s.starts_with('-')
+        }
+        _ => false,
     }
 }
 
@@ -332,23 +352,41 @@ impl TdmlRunner {
     fn float_matches_expected(
         actual: f64,
         expected_str: &str,
+        is_f32: bool,
         rel_tol: f64,
         allow_unsigned_zero: bool,
     ) -> bool {
-        let Ok(e_f) = expected_str.trim().parse::<f64>() else {
+        let trimmed = expected_str.trim();
+        match trimmed {
+            "NaN" => return actual.is_nan(),
+            "INF" | "+INF" => return actual == f64::INFINITY,
+            "-INF" => return actual == f64::NEG_INFINITY,
+            _ => {}
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "nan" | "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity"
+        ) {
+            return false;
+        }
+        let Ok(e_f) = trimmed.parse::<f64>() else {
             return false;
         };
-        if actual.is_nan() && e_f.is_nan() {
-            return true;
-        }
-        if actual.is_infinite() || e_f.is_infinite() {
-            return actual == e_f;
-        }
         if actual == 0.0 && e_f == 0.0 {
             return allow_unsigned_zero || actual.is_sign_negative() == e_f.is_sign_negative();
         }
         if actual == 0.0 || e_f == 0.0 {
             return false;
+        }
+        if is_f32 {
+            if let Ok(e_f32) = trimmed.parse::<f32>() {
+                if (actual as f32) == e_f32 {
+                    return true;
+                }
+            }
+        } else if actual == e_f {
+            return true;
         }
         let scale = actual.abs().max(e_f.abs());
         (actual - e_f).abs() <= rel_tol * scale
@@ -400,7 +438,9 @@ impl TdmlRunner {
                 let ns_ok = match (&actual.name.namespace, &expected.name.namespace) {
                     (Some(a_ns), Some(e_ns)) => a_ns == e_ns,
                     (None, None) => true,
-                    (Some(_), None) => !(is_root && (has_expected_root_ns || expected_root_has_explicit_empty_xmlns)),
+                    (Some(_), None) => {
+                        !(is_root && (has_expected_root_ns || expected_root_has_explicit_empty_xmlns))
+                    }
                     (None, Some(e_ns)) => {
                         !is_root
                             && !has_expected_root_ns
@@ -432,7 +472,7 @@ impl TdmlRunner {
 
         if let Some(exp_st) = expected_types.and_then(|t| t.xsi_type) {
             if let ElementState::Value(ref a_val) = actual.state {
-                if a_val.simple_type() != exp_st {
+                if !value_matches_expected_simple_type(a_val, exp_st) {
                     if debug {
                         eprintln!(
                             "XSI:TYPE MISMATCH on '{}': actual {:?} vs expected {:?}",
@@ -470,7 +510,8 @@ impl TdmlRunner {
                         let val_ok = match actual.state {
                             ElementState::Value(ref a_val) => matches!(
                                 el.type_ir,
-                                CompiledType::Simple(expected_st) if a_val.simple_type() == expected_st
+                                CompiledType::Simple(expected_st)
+                                    if value_matches_expected_simple_type(a_val, expected_st)
                             ),
                             _ => true,
                         };
@@ -492,6 +533,19 @@ impl TdmlRunner {
             }
         }
 
+        let schema_is_complex = schema.is_some_and(|sch| {
+            schema_cands.iter().any(|&cid| {
+                sch.get_term(cid).is_some_and(|t| {
+                    matches!(
+                        &t.kind,
+                        TermKind::Element(el)
+                            if el.name.namespace == actual.name.namespace
+                                && matches!(el.type_ir, CompiledType::Complex(_))
+                    )
+                })
+            })
+        });
+
         match (&actual.state, &expected.state) {
             (ElementState::Value(a_val), ElementState::Value(e_val)) => {
                 let a_str = a_val.to_string();
@@ -501,12 +555,14 @@ impl TdmlRunner {
                         DfdlValue::Float(af) => Self::float_matches_expected(
                             f64::from(*af),
                             &e_str,
+                            true,
                             1e-6_f64,
                             opts.allow_unsigned_zero,
                         ),
                         DfdlValue::Double(ad) => Self::float_matches_expected(
                             *ad,
                             &e_str,
+                            false,
                             1e-14_f64,
                             opts.allow_unsigned_zero,
                         ),
@@ -541,7 +597,6 @@ impl TdmlRunner {
                                     && !e_str.contains('\r')
                                     && !e_str.contains('\u{E00D}')
                                 {
-                                    // Per XML 1.0 §2.11, unescaped CR/CRLF in expected TDML XML is normalized to LF.
                                     let norm_eol = a_str.replace("\r\n", "\n").replace('\r', "\n");
                                     dfdl_core::util::remap_raw_chars_to_pua(&norm_eol) == e_str
                                         || xml10_pua(&norm_eol) == e_str
@@ -612,7 +667,8 @@ impl TdmlRunner {
                 let expected_has_visible_children = expected.children.iter().any(|c| match c {
                     InfosetNode::Element(e) => !e.is_hidden,
                 });
-                if !is_empty_scalar || expected_has_visible_children {
+                let state_ok = if schema.is_some() { !schema_is_complex } else { true };
+                if !state_ok || !is_empty_scalar || expected_has_visible_children {
                     if debug {
                         eprintln!(
                             "STATE MISMATCH on '{}': actual has value {:?}, expected empty/NoValue (children={})",
@@ -633,7 +689,8 @@ impl TdmlRunner {
                 let actual_has_visible_children = actual.children.iter().any(|c| match c {
                     InfosetNode::Element(e) => !e.is_hidden,
                 });
-                if !is_empty_scalar || actual_has_visible_children {
+                let state_ok = if schema.is_some() { !schema_is_complex } else { true };
+                if !state_ok || !is_empty_scalar || actual_has_visible_children {
                     if debug {
                         eprintln!(
                             "STATE MISMATCH on '{}': actual empty/NoValue (children={}), expected has value {:?}",
@@ -646,11 +703,18 @@ impl TdmlRunner {
                 }
             }
             (ElementState::Nil, ElementState::Nil)
-            | (
-                ElementState::NoValue | ElementState::Empty,
-                ElementState::NoValue | ElementState::Empty,
-            )
+            | (ElementState::Empty, ElementState::Empty)
+            | (ElementState::NoValue, ElementState::NoValue)
             | (ElementState::Absent, ElementState::Absent) => {}
+            (ElementState::NoValue, ElementState::Empty)
+            | (ElementState::Empty, ElementState::NoValue) => {
+                if schema.is_some()
+                    && !schema_is_complex
+                    && !(actual.children.is_empty() && expected.children.is_empty())
+                {
+                    return false;
+                }
+            }
             (ElementState::Absent, _) | (_, ElementState::Absent) => {
                 if debug {
                     eprintln!(
@@ -738,6 +802,26 @@ impl TdmlRunner {
         true
     }
 
+    /// Remaps XML-escaped DFDL PUA characters back to raw control codepoints in `InfosetDocument`
+    /// strings after parsing an XML infoset for `unparserTestCase` (DFDL §4.1.2.1).
+    pub(super) fn remap_infoset_pua_to_raw(doc: &mut InfosetDocument) {
+        fn visit_elem(elem: &mut InfosetElement) {
+            if let ElementState::Value(dfdl_core::infoset::value::DfdlValue::String(ref mut s)) =
+                elem.state
+            {
+                *s = dfdl_core::util::remap_pua_to_raw_chars(s);
+            }
+            for child in &mut elem.children {
+                match child {
+                    InfosetNode::Element(e) => visit_elem(e),
+                }
+            }
+        }
+        if let Some(ref mut root) = doc.root {
+            visit_elem(root);
+        }
+    }
+
     pub(super) fn parse_infoset_xml(xml: &str) -> DFDLResult<InfosetDocument> {
         let (doc, _) = Self::parse_infoset_xml_with_types(xml)?;
         Ok(doc)
@@ -765,7 +849,10 @@ impl TdmlRunner {
                     let mut xsi_type: Option<DfdlSimpleType> = None;
                     let mut is_uri = false;
                     for attr in &attributes {
-                        if attr.name.local_name == "nil" {
+                        if attr.name.local_name == "nil"
+                            && attr.name.namespace.as_deref()
+                                == Some("http://www.w3.org/2001/XMLSchema-instance")
+                        {
                             let val = attr.value.trim();
                             match val {
                                 "true" | "1" => nil_attr = Some(true),
@@ -780,7 +867,7 @@ impl TdmlRunner {
                             }
                         } else if attr.name.local_name == "type"
                             && (attr.name.prefix == Some("xsi")
-                                || attr.name.namespace
+                                || attr.name.namespace.as_deref()
                                     == Some("http://www.w3.org/2001/XMLSchema-instance"))
                         {
                             let (parsed_ty, attr_is_uri) = parse_xsi_simple_type(&attr.value);
@@ -832,7 +919,7 @@ impl TdmlRunner {
                             ));
                         }
                         if let Some(buf) = text_stack.last_mut() {
-                            buf.push_str(content);
+                            buf.push_str(content.as_ref());
                         }
                     }
                 }

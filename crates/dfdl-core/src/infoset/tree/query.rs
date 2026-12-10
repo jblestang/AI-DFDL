@@ -118,6 +118,131 @@ pub(crate) fn find_element_in_tree<'a>(
     .map(|mut v| v.pop())
 }
 
+#[inline]
+fn bare_local_name(s: &str) -> &str {
+    crate::types::QNameRef::parse(s).local
+}
+
+fn non_prefixed_step_matches(
+    elem: &InfosetElement,
+    local_target: &str,
+    policy: crate::types::UnqualifiedPathStepPolicy,
+    default_ns: Option<&str>,
+) -> bool {
+    if bare_local_name(&elem.name.local_name) != local_target {
+        return false;
+    }
+    match policy {
+        crate::types::UnqualifiedPathStepPolicy::NoNamespace => {
+            elem.name.namespace.is_none() && elem.name.prefix.is_none()
+        }
+        crate::types::UnqualifiedPathStepPolicy::DefaultNamespace => {
+            if let Some(def_uri) = default_ns {
+                elem.name.namespace.as_deref() == Some(def_uri)
+            } else {
+                elem.name.namespace.is_none() && elem.name.prefix.is_none()
+            }
+        }
+        crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace => {
+            if let Some(def_uri) = default_ns {
+                elem.name.namespace.as_deref() == Some(def_uri)
+                    || (elem.name.namespace.is_none() && elem.name.prefix.is_none())
+            } else {
+                elem.name.namespace.is_none() && elem.name.prefix.is_none()
+            }
+        }
+    }
+}
+
+fn step_matches_elem(
+    elem: &InfosetElement,
+    step: &crate::types::PathStep,
+    policy: crate::types::UnqualifiedPathStepPolicy,
+    default_ns: Option<&str>,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+) -> bool {
+    let clean_elem = bare_local_name(&elem.name.local_name);
+    match &step.target {
+        StepTarget::Wildcard => true,
+        StepTarget::Clark { uri, local, .. } => {
+            clean_elem == local.as_str() && elem.name.namespace.as_deref() == Some(uri.as_str())
+        }
+        StepTarget::Prefixed { prefix, local, .. } => {
+            if clean_elem != local.as_str()
+                || (elem.name.namespace.is_none() && elem.name.prefix.is_none())
+            {
+                return false;
+            }
+            if let Some(uri) = in_scope_namespaces
+                .iter()
+                .rev()
+                .find(|(p, _)| p == prefix)
+                .map(|(_, u)| u.as_str())
+            {
+                elem.name.namespace.as_deref() == Some(uri)
+            } else {
+                elem.name.prefix.as_deref() == Some(prefix.as_str())
+            }
+        }
+        StepTarget::Unprefixed(unpref) => {
+            non_prefixed_step_matches(elem, unpref.as_str(), policy, default_ns)
+        }
+        StepTarget::SelfNode | StepTarget::ParentNode => false,
+    }
+}
+
+fn check_index_bounds(
+    idx_i64: i64,
+    match_len: usize,
+    allow_multi_final: bool,
+    clean_step: &str,
+) -> DFDLResult<Option<usize>> {
+    if idx_i64 <= 0 || (idx_i64 as usize) > match_len {
+        if allow_multi_final {
+            return Ok(None);
+        }
+        let msg = alloc::format!(
+            "Expression Evaluation Error (expression evaluation error): Path index out of range: Value {} is out of range for element '{}' with length {}",
+            idx_i64,
+            clean_step,
+            match_len
+        );
+        return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+            .with_code(crate::error::DFDLErrorCode::ArrayIndexOutOfRange));
+    }
+    Ok(Some(idx_i64 as usize))
+}
+
+fn resolve_step_index(
+    step: &crate::types::PathStep,
+    match_len: usize,
+    allow_multi_final: bool,
+    clean_step: &str,
+) -> DFDLResult<Option<Option<usize>>> {
+    if let Some(idx_usize) = step.index_predicate {
+        let Some(checked) = check_index_bounds(idx_usize as i64, match_len, allow_multi_final, clean_step)? else {
+            return Ok(None);
+        };
+        return Ok(Some(Some(checked)));
+    }
+    if let Some(ref pred_str) = step.predicate_expr {
+        let trimmed = pred_str.trim();
+        let Ok(idx_i64) = trimmed.parse::<i64>() else {
+            let msg = alloc::format!(
+                "Schema Definition Error: Non-integer path predicate '[{}]' on step '{}'",
+                trimmed,
+                clean_step
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        };
+        let Some(checked) = check_index_bounds(idx_i64, match_len, allow_multi_final, clean_step)? else {
+            return Ok(None);
+        };
+        return Ok(Some(Some(checked)));
+    }
+    Ok(Some(None))
+}
+
 pub(crate) fn find_elements_in_tree_impl<'a>(
     root: Option<&'a InfosetElement>,
     open_stack: Option<&'a [InfosetElement]>,
@@ -143,21 +268,30 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
     }
 
     let mut stack: Vec<&'a InfosetElement> = Vec::new();
-    let _ = try_push(&mut stack, root);
+    try_push(&mut stack, root)?;
 
-    let clean_root_name = root
-        .name
-        .local_name
-        .split(':')
-        .next_back()
-        .unwrap_or(&root.name.local_name);
+    let default_ns = in_scope_namespaces
+        .iter()
+        .rev()
+        .find(|(p, _)| p.is_empty())
+        .map(|(_, u)| u.as_str());
 
     let mut idx: usize = 0;
     if path.is_absolute() {
         if let Some(first_step) = steps.first() {
-            if first_step.local_name() == clean_root_name {
-                idx = 1;
+            if !step_matches_elem(root, first_step, policy, default_ns, in_scope_namespaces) {
+                return Ok(Vec::new());
             }
+            if let Some(req_idx) = first_step.index_predicate {
+                if req_idx != 1 {
+                    return Ok(Vec::new());
+                }
+            } else if let Some(ref pred) = first_step.predicate_expr {
+                if pred.trim().parse::<i64>().is_ok_and(|v| v != 1) {
+                    return Ok(Vec::new());
+                }
+            }
+            idx = 1;
         }
     }
 
@@ -185,11 +319,6 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
             None => break,
         };
 
-        let default_ns = in_scope_namespaces
-            .iter()
-            .find(|(p, _)| p.is_empty())
-            .map(|(_, u)| u.as_str());
-
         let mut matches = Vec::new();
         let clean_step = step.local_name();
 
@@ -209,145 +338,31 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
             })
             .chain(active_child);
 
-        for elem in child_elements.clone() {
-            let clean_elem = elem
-                .name
-                .local_name
-                .split(':')
-                .next_back()
-                .unwrap_or(&elem.name.local_name);
-
-            match &step.target {
-                StepTarget::Wildcard => {
-                    let _ = try_push(&mut matches, elem);
+        for elem in child_elements {
+            if step_matches_elem(elem, step, policy, default_ns, in_scope_namespaces) {
+                try_push(&mut matches, elem)?;
+            }
+        }
+        // Single-pass PreferDefaultNamespace resolution: prefer default-ns matches when any exist.
+        if policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
+            && matches!(step.target, StepTarget::Unprefixed(_))
+        {
+            if let Some(def_uri) = default_ns {
+                if matches.iter().any(|e| e.name.namespace.as_deref() == Some(def_uri)) {
+                    matches.retain(|e| e.name.namespace.as_deref() == Some(def_uri));
                 }
-                StepTarget::Clark { uri, local, .. } => {
-                    if clean_elem == local.as_str()
-                        && elem.name.namespace.as_deref() == Some(uri.as_str())
-                    {
-                        let _ = try_push(&mut matches, elem);
-                    }
-                }
-                StepTarget::Prefixed { prefix, local, .. } => {
-                    if clean_elem == local.as_str()
-                        && (elem.name.namespace.is_some() || elem.name.prefix.is_some())
-                    {
-                        let resolved_uri = in_scope_namespaces
-                            .iter()
-                            .find(|(p, _)| p == prefix)
-                            .map(|(_, u)| u.as_str());
-
-                        if let Some(uri) = resolved_uri {
-                            if elem.name.namespace.as_deref() == Some(uri) {
-                                let _ = try_push(&mut matches, elem);
-                            }
-                        } else if elem.name.prefix.as_deref() == Some(prefix.as_str()) {
-                            let _ = try_push(&mut matches, elem);
-                        }
-                    }
-                }
-                StepTarget::Unprefixed(unpref_name) => {
-                    if clean_elem == unpref_name.as_str() {
-                        match policy {
-                            crate::types::UnqualifiedPathStepPolicy::NoNamespace => {
-                                if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                                    let _ = try_push(&mut matches, elem);
-                                }
-                            }
-                            crate::types::UnqualifiedPathStepPolicy::DefaultNamespace => {
-                                if let Some(def_uri) = default_ns {
-                                    if elem.name.namespace.as_deref() == Some(def_uri) {
-                                        let _ = try_push(&mut matches, elem);
-                                    }
-                                } else if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                                    let _ = try_push(&mut matches, elem);
-                                }
-                            }
-                            crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace => {
-                                if let Some(def_uri) = default_ns {
-                                    let has_default_ns_child = child_elements.clone().any(|e| {
-                                        let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
-                                        c_name == unpref_name.as_str() && e.name.namespace.as_deref() == Some(def_uri)
-                                    });
-                                    if has_default_ns_child {
-                                        if elem.name.namespace.as_deref() == Some(def_uri) {
-                                            let _ = try_push(&mut matches, elem);
-                                        }
-                                    } else {
-                                        let has_no_ns_child = child_elements.clone().any(|e| {
-                                            let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
-                                            c_name == unpref_name.as_str() && e.name.namespace.is_none() && e.name.prefix.is_none()
-                                        });
-                                        if has_no_ns_child {
-                                            if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                                                let _ = try_push(&mut matches, elem);
-                                            }
-                                        } else {
-                                            let _ = try_push(&mut matches, elem);
-                                        }
-                                    }
-                                } else {
-                                    let has_no_ns_child = child_elements.clone().any(|e| {
-                                        let c_name = e.name.local_name.split(':').next_back().unwrap_or(&e.name.local_name);
-                                        c_name == unpref_name.as_str() && e.name.namespace.is_none() && e.name.prefix.is_none()
-                                    });
-                                    if has_no_ns_child {
-                                        if elem.name.namespace.is_none() && elem.name.prefix.is_none() {
-                                            let _ = try_push(&mut matches, elem);
-                                        }
-                                    } else {
-                                        let _ = try_push(&mut matches, elem);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                StepTarget::SelfNode | StepTarget::ParentNode => {}
             }
         }
 
         if matches.is_empty() {
-            if stack.len() == 1 && clean_step == clean_root_name {
-                idx = idx.saturating_add(1);
-                continue;
-            }
             return Ok(Vec::new());
         }
         let is_last_step = idx == steps.len().saturating_sub(1);
-        let mut explicit_index = None;
-        if let Some(idx_usize) = step.index_predicate {
-            if idx_usize == 0 || idx_usize > matches.len() {
-                if allow_multi_final && is_last_step {
-                    return Ok(Vec::new());
-                }
-                let msg = alloc::format!(
-                    "Schema Definition Error: expression evaluation error: Value {} is out of range for element '{}' with length {}",
-                    idx_usize,
-                    clean_step,
-                    matches.len()
-                );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
-            explicit_index = Some(idx_usize);
-        } else if let Some(ref pred_str) = step.predicate_expr {
-            let trimmed = pred_str.trim();
-            if let Ok(idx_i64) = trimmed.parse::<i64>() {
-                if idx_i64 <= 0 || (idx_i64 as usize) > matches.len() {
-                    if allow_multi_final && is_last_step {
-                        return Ok(Vec::new());
-                    }
-                    let msg = alloc::format!(
-                        "Schema Definition Error: expression evaluation error: Value {} is out of range for element '{}' with length {}",
-                        idx_i64,
-                        clean_step,
-                        matches.len()
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                explicit_index = Some(idx_i64 as usize);
-            }
-        }
+        let Some(explicit_index) =
+            resolve_step_index(step, matches.len(), allow_multi_final, clean_step)?
+        else {
+            return Ok(Vec::new());
+        };
 
         if allow_multi_final && is_last_step {
             if let Some(exp_idx) = explicit_index {
@@ -397,7 +412,7 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
         } else {
             matches.last().copied().unwrap_or(curr)
         };
-        let _ = try_push(&mut stack, chosen_elem);
+        try_push(&mut stack, chosen_elem)?;
         idx = idx.saturating_add(1);
     }
 

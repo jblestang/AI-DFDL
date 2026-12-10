@@ -85,161 +85,216 @@ pub fn deflate_raw(bytes: &[u8], level: u8) -> Vec<u8> {
 /// the trailing CRC-32 checksum and modulo-2^32 uncompressed ISIZE. Returns `(decompressed_bytes,
 /// consumed_compressed_bytes)` so any DFDL fields following the layer remain readable.
 pub fn gzip_decompress_with_limit(bytes: &[u8], max_bytes: usize) -> DFDLResult<(Vec<u8>, usize)> {
-    if bytes.len() < 18 {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
-            "Parse Error: Insufficient data for GZIP member header and trailer",
-        ));
-    }
-    if bytes.first() != Some(&0x1f) || bytes.get(1) != Some(&0x8b) {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
-            "Parse Error: Invalid GZIP magic header (expected 0x1F, 0x8B)",
-        ));
-    }
-    if bytes.get(2) != Some(&0x08) {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
-            "Parse Error: Unsupported GZIP compression method (only method 8 / DEFLATE supported)",
-        ));
-    }
-
-    let flg = bytes.get(3).copied().unwrap_or(0);
-    let mut offset = 10usize;
-
-    // FEXTRA flag
-    if (flg & 0x04) != 0 {
-        if offset.saturating_add(2) > bytes.len() {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::Parse,
-                "Parse Error: Truncated GZIP FEXTRA length",
-            ));
-        }
-        let xlen = u16::from_le_bytes([
-            bytes.get(offset).copied().unwrap_or(0),
-            bytes.get(offset.saturating_add(1)).copied().unwrap_or(0),
-        ]) as usize;
-        offset = offset.saturating_add(2).saturating_add(xlen);
-    }
-
-    // FNAME flag
-    if (flg & 0x08) != 0 {
-        while offset < bytes.len() && bytes.get(offset) != Some(&0) {
-            offset = offset.saturating_add(1);
-        }
-        offset = offset.saturating_add(1);
-    }
-
-    // FCOMMENT flag
-    if (flg & 0x10) != 0 {
-        while offset < bytes.len() && bytes.get(offset) != Some(&0) {
-            offset = offset.saturating_add(1);
-        }
-        offset = offset.saturating_add(1);
-    }
-
-    // FHCRC flag
-    if (flg & 0x02) != 0 {
-        offset = offset.saturating_add(2);
-    }
-
-    if offset.saturating_add(8) > bytes.len() {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::Parse,
-            "Parse Error: Truncated GZIP stream before compressed payload",
-        ));
-    }
-
-    let mut state = miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
     let mut decompressed = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let mut in_pos = offset;
+    let mut member_start = 0usize;
 
     loop {
-        let input_slice = bytes.get(in_pos..).unwrap_or(&[]);
-        let res = miniz_oxide::inflate::stream::inflate(
-            &mut state,
-            input_slice,
-            &mut chunk,
-            miniz_oxide::MZFlush::None,
-        );
-        if res.bytes_written > 0 {
-            let new_len = decompressed
-                .len()
-                .checked_add(res.bytes_written)
-                .ok_or_else(|| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
-                        "Implementation Limit: GZIP decompressed size overflow",
-                    )
-                })?;
-            if new_len > max_bytes {
-                let msg = alloc::format!(
-                    "Implementation Limit: GZIP decompression exceeded maximum output limit ({} bytes)",
-                    max_bytes
-                );
-                return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
-            }
-            if let Some(written) = chunk.get(..res.bytes_written) {
-                decompressed.extend_from_slice(written);
-            }
+        let member_bytes = bytes.get(member_start..).unwrap_or(&[]);
+        if member_bytes.len() < 18 {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Insufficient data for GZIP member header and trailer",
+            ));
         }
-        in_pos = in_pos.saturating_add(res.bytes_consumed);
-        match res.status {
-            Ok(miniz_oxide::MZStatus::StreamEnd) => break,
-            Ok(miniz_oxide::MZStatus::Ok | miniz_oxide::MZStatus::NeedDict) => {
-                if res.bytes_consumed == 0 && res.bytes_written == 0 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::Parse,
-                        "Parse Error: Truncated or malformed DEFLATE stream in GZIP layer",
-                    ));
-                }
+        if member_bytes.first() != Some(&0x1f) || member_bytes.get(1) != Some(&0x8b) {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Invalid GZIP magic header (expected 0x1F, 0x8B)",
+            ));
+        }
+        if member_bytes.get(2) != Some(&0x08) {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Unsupported GZIP compression method (only method 8 / DEFLATE supported)",
+            ));
+        }
+
+        let flg = member_bytes.get(3).copied().unwrap_or(0);
+        // RFC 1952 §2.3.1: reserved FLG bits 5..7 must be zero.
+        if (flg & 0xE0) != 0 {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Invalid non-zero reserved GZIP FLG bits",
+            ));
+        }
+        let mut offset = member_start.saturating_add(10);
+
+        // FEXTRA flag
+        if (flg & 0x04) != 0 {
+            if offset.saturating_add(2) > bytes.len() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Truncated GZIP FEXTRA length",
+                ));
             }
-            Err(err) => {
-                let msg = alloc::format!("Parse Error: DEFLATE decompression error: {:?}", err);
+            let xlen = u16::from_le_bytes([
+                bytes.get(offset).copied().unwrap_or(0),
+                bytes.get(offset.saturating_add(1)).copied().unwrap_or(0),
+            ]) as usize;
+            offset = offset.saturating_add(2).saturating_add(xlen);
+        }
+
+        // FNAME flag
+        if (flg & 0x08) != 0 {
+            while offset < bytes.len() && bytes.get(offset) != Some(&0) {
+                offset = offset.saturating_add(1);
+            }
+            if offset >= bytes.len() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Unterminated GZIP FNAME string",
+                ));
+            }
+            offset = offset.saturating_add(1);
+        }
+
+        // FCOMMENT flag
+        if (flg & 0x10) != 0 {
+            while offset < bytes.len() && bytes.get(offset) != Some(&0) {
+                offset = offset.saturating_add(1);
+            }
+            if offset >= bytes.len() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Unterminated GZIP FCOMMENT string",
+                ));
+            }
+            offset = offset.saturating_add(1);
+        }
+
+        // FHCRC flag (CRC16 = lower 16 bits of CRC32 over GZIP header up to offset)
+        if (flg & 0x02) != 0 {
+            if offset.saturating_add(2) > bytes.len() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Truncated GZIP FHCRC header field",
+                ));
+            }
+            let hdr_slice = bytes.get(member_start..offset).ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Invalid GZIP header range for FHCRC validation",
+                )
+            })?;
+            let expected_fhcrc = (compute_crc32(hdr_slice) & 0xFFFF) as u16;
+            let actual_fhcrc = u16::from_le_bytes([
+                bytes.get(offset).copied().unwrap_or(0),
+                bytes.get(offset.saturating_add(1)).copied().unwrap_or(0),
+            ]);
+            if actual_fhcrc != expected_fhcrc {
+                let msg = alloc::format!(
+                    "Parse Error: GZIP FHCRC mismatch (expected 0x{:04X}, got 0x{:04X})",
+                    expected_fhcrc, actual_fhcrc
+                );
                 return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
             }
+            offset = offset.saturating_add(2);
+        }
+
+        if offset.saturating_add(8) > bytes.len() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Truncated GZIP stream before compressed payload",
+            ));
+        }
+
+        let member_out_start = decompressed.len();
+        let mut state = miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
+        let mut chunk = [0u8; 4096];
+        let mut in_pos = offset;
+
+        loop {
+            let input_slice = bytes.get(in_pos..).unwrap_or(&[]);
+            let res = miniz_oxide::inflate::stream::inflate(
+                &mut state,
+                input_slice,
+                &mut chunk,
+                miniz_oxide::MZFlush::None,
+            );
+            if res.bytes_written > 0 {
+                let new_len = decompressed
+                    .len()
+                    .checked_add(res.bytes_written)
+                    .ok_or_else(|| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit: GZIP decompressed size overflow",
+                        )
+                    })?;
+                if new_len > max_bytes {
+                    let msg = alloc::format!(
+                        "Implementation Limit: GZIP decompression exceeded maximum output limit ({} bytes)",
+                        max_bytes
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
+                }
+                if let Some(written) = chunk.get(..res.bytes_written) {
+                    decompressed.extend_from_slice(written);
+                }
+            }
+            in_pos = in_pos.saturating_add(res.bytes_consumed);
+            match res.status {
+                Ok(miniz_oxide::MZStatus::StreamEnd) => break,
+                Ok(miniz_oxide::MZStatus::Ok | miniz_oxide::MZStatus::NeedDict) => {
+                    if res.bytes_consumed == 0 && res.bytes_written == 0 {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::Parse,
+                            "Parse Error: Truncated or malformed DEFLATE stream in GZIP layer",
+                        ));
+                    }
+                }
+                Err(err) => {
+                    let msg = alloc::format!("Parse Error: DEFLATE decompression error: {:?}", err);
+                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                }
+            }
+        }
+
+        let trailer_end = in_pos.saturating_add(8);
+        let trailer = bytes.get(in_pos..trailer_end).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Truncated GZIP trailer (missing CRC-32 / ISIZE)",
+            )
+        })?;
+        let expected_crc = u32::from_le_bytes([
+            trailer.first().copied().unwrap_or(0),
+            trailer.get(1).copied().unwrap_or(0),
+            trailer.get(2).copied().unwrap_or(0),
+            trailer.get(3).copied().unwrap_or(0),
+        ]);
+        let member_plain = decompressed.get(member_out_start..).unwrap_or(&[]);
+        let actual_crc = compute_crc32(member_plain);
+        if actual_crc != expected_crc {
+            let msg = alloc::format!(
+                "Parse Error: GZIP CRC-32 mismatch (expected 0x{:08X}, computed 0x{:08X})",
+                expected_crc, actual_crc
+            );
+            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+        }
+
+        let expected_isize = u32::from_le_bytes([
+            trailer.get(4).copied().unwrap_or(0),
+            trailer.get(5).copied().unwrap_or(0),
+            trailer.get(6).copied().unwrap_or(0),
+            trailer.get(7).copied().unwrap_or(0),
+        ]);
+        let actual_isize = member_plain.len() as u32;
+        if actual_isize != expected_isize {
+            let msg = alloc::format!(
+                "Parse Error: GZIP ISIZE mismatch (expected {}, decompressed {})",
+                expected_isize, actual_isize
+            );
+            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+        }
+
+        member_start = trailer_end;
+        if bytes.get(member_start..member_start.saturating_add(2)) != Some(&[0x1f, 0x8b]) {
+            break;
         }
     }
 
-    let trailer_end = in_pos.saturating_add(8);
-    let trailer = bytes.get(in_pos..trailer_end).ok_or_else(|| {
-        DFDLError::new_static(
-            DFDLErrorKind::Parse,
-            "Parse Error: Truncated GZIP trailer (missing CRC-32 / ISIZE)",
-        )
-    })?;
-    let expected_crc = u32::from_le_bytes([
-        trailer.first().copied().unwrap_or(0),
-        trailer.get(1).copied().unwrap_or(0),
-        trailer.get(2).copied().unwrap_or(0),
-        trailer.get(3).copied().unwrap_or(0),
-    ]);
-    let actual_crc = compute_crc32(&decompressed);
-    if actual_crc != expected_crc {
-        let msg = alloc::format!(
-            "Parse Error: GZIP CRC-32 mismatch (expected 0x{:08X}, computed 0x{:08X})",
-            expected_crc, actual_crc
-        );
-        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
-    }
-
-    let expected_isize = u32::from_le_bytes([
-        trailer.get(4).copied().unwrap_or(0),
-        trailer.get(5).copied().unwrap_or(0),
-        trailer.get(6).copied().unwrap_or(0),
-        trailer.get(7).copied().unwrap_or(0),
-    ]);
-    let actual_isize = decompressed.len() as u32;
-    if actual_isize != expected_isize {
-        let msg = alloc::format!(
-            "Parse Error: GZIP ISIZE mismatch (expected {}, decompressed {})",
-            expected_isize, actual_isize
-        );
-        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
-    }
-
-    Ok((decompressed, trailer_end))
+    Ok((decompressed, member_start))
 }
 
 /// Decompresses an RFC 1952 GZIP stream member bounded by [`MAX_GZIP_DECOMPRESSED_BYTES`].
@@ -249,14 +304,25 @@ pub fn gzip_decompress(bytes: &[u8]) -> DFDLResult<(Vec<u8>, usize)> {
     gzip_decompress_with_limit(bytes, MAX_GZIP_DECOMPRESSED_BYTES)
 }
 
-/// Compresses raw bytes into an RFC 1952 GZIP stream.
-#[must_use]
-pub fn gzip_compress(bytes: &[u8], level: u8) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len().saturating_add(32));
+/// Compresses raw bytes into an RFC 1952 GZIP stream with checked allocation.
+pub fn try_gzip_compress(bytes: &[u8], level: u8) -> DFDLResult<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve(bytes.len().saturating_add(32)).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed compressing gzip layer",
+        )
+    })?;
     // 10-byte GZIP header
     out.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
 
     let deflated = deflate_raw(bytes, level);
+    out.try_reserve(deflated.len().saturating_add(8)).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed writing gzip layer output",
+        )
+    })?;
     out.extend_from_slice(&deflated);
 
     let crc = compute_crc32(bytes);
@@ -265,7 +331,13 @@ pub fn gzip_compress(bytes: &[u8], level: u8) -> Vec<u8> {
     let isize = (bytes.len() as u32).to_le_bytes();
     out.extend_from_slice(&isize);
 
-    out
+    Ok(out)
+}
+
+/// Compresses raw bytes into an RFC 1952 GZIP stream.
+#[must_use]
+pub fn gzip_compress(bytes: &[u8], level: u8) -> Vec<u8> {
+    try_gzip_compress(bytes, level).unwrap_or_default()
 }
 
 /// Layer implementation for GZIP stream compression and decompression.
@@ -292,6 +364,7 @@ impl Layer for GzipLayer {
             data: decompressed,
             orig_byte_offsets: None,
             orig_consumed_bytes: Some(consumed_compressed),
+            data_bit_limit: None,
         })
     }
 
@@ -313,7 +386,7 @@ impl Layer for GzipLayer {
             })
             .unwrap_or(6);
 
-        *buffer = gzip_compress(buffer, level);
+        *buffer = try_gzip_compress(buffer, level)?;
         Ok(())
     }
 }
@@ -380,5 +453,48 @@ mod tests {
     fn test_compute_crc32_standard_vector() {
         assert_eq!(compute_crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(compute_crc32(b""), 0x0000_0000);
+    }
+
+    #[test]
+    fn test_gzip_rfc1952_flg_reserved_fhcrc_and_multi_member() {
+        // 1. Reject reserved FLG bits (0xE0)
+        let mut bad_flg = gzip_compress(b"abc", 6);
+        if let Some(f) = bad_flg.get_mut(3) {
+            *f = 0x20;
+        }
+        assert!(matches!(
+            gzip_decompress(&bad_flg),
+            Err(ref e) if e.kind == DFDLErrorKind::Parse && e.message.as_str().contains("reserved")
+        ));
+
+        // 2. Validate FHCRC (valid vs corrupt)
+        let base = gzip_compress(b"hdr crc test", 6);
+        let mut with_fhcrc = Vec::new();
+        with_fhcrc.extend_from_slice(&[0x1f, 0x8b, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff]);
+        let fhcrc = (compute_crc32(&with_fhcrc) & 0xFFFF) as u16;
+        with_fhcrc.extend_from_slice(&fhcrc.to_le_bytes());
+        with_fhcrc.extend_from_slice(base.get(10..).unwrap_or(&[]));
+        let (dec_ok, _) = gzip_decompress(&with_fhcrc).unwrap_or_default();
+        assert_eq!(dec_ok, b"hdr crc test");
+
+        if let Some(b) = with_fhcrc.get_mut(10) {
+            *b ^= 0xFF;
+        }
+        assert!(matches!(
+            gzip_decompress(&with_fhcrc),
+            Err(ref e) if e.kind == DFDLErrorKind::Parse && e.message.as_str().contains("FHCRC")
+        ));
+
+        // 3. Concatenated multi-member stream + trailing raw non-gzip data
+        let m1 = gzip_compress(b"first-", 6);
+        let m2 = gzip_compress(b"second", 6);
+        let mut multi = Vec::new();
+        multi.extend_from_slice(&m1);
+        multi.extend_from_slice(&m2);
+        let total_gz_len = multi.len();
+        multi.extend_from_slice(b"POST");
+        let (dec_multi, consumed) = gzip_decompress(&multi).unwrap_or_default();
+        assert_eq!(dec_multi, b"first-second");
+        assert_eq!(consumed, total_gz_len);
     }
 }

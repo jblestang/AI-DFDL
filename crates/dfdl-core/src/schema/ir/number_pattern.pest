@@ -1,0 +1,175 @@
+// ICU DecimalFormat & DFDL 1.0 §13.6.1 / §13.6.2 textNumberPattern grammar.
+//
+// Primary entry points:
+// - `strict_pattern`: Full ICU/DFDL standard textNumberPattern grammar (affixes,
+//   all 4 pad positions `*<char>`, optional negative subpattern `;`, and all 4
+//   numeric body variants: `@` significant digits, `V` virtual decimal,
+//   `P` implied scaling, and standard/scientific decimal `#0,.E+`).
+// - `zoned_pattern`: DFDL §13.6.2 grammar for `textNumberRep="zoned"`.
+// - `diag_pattern`: Fallback lexical tokenizer used only for detailed SDE
+//   diagnostics when `strict_pattern` fails or for `parse_lenient`.
+
+// =========================================================================
+// 1. Strict ICU / DFDL textNumberPattern Grammar (§13.6.1)
+// =========================================================================
+
+strict_pattern = { SOI ~ pos_subpattern ~ (subpattern_sep ~ neg_subpattern?)? ~ EOI }
+
+// Ordering preserves exact pad priority:
+// - `*0#,##0`   -> `pad_before_prefix`
+// - `#,##0*0`   -> `pad_before_suffix`
+// - `*` padding is forbidden on `V` and `P` patterns (`paddable_body` excludes them).
+pos_subpattern = {
+      pad_before_prefix ~ prefix? ~ paddable_body ~ suffix?
+    | prefix ~ pad_after_prefix ~ paddable_body ~ suffix?
+    | prefix? ~ paddable_body ~ pad_before_suffix ~ suffix?
+    | prefix? ~ paddable_body ~ suffix ~ pad_after_suffix
+    | prefix? ~ positive_body ~ suffix?
+}
+
+neg_subpattern = {
+      pad_before_prefix ~ prefix? ~ paddable_body ~ suffix?
+    | prefix ~ pad_after_prefix ~ paddable_body ~ suffix?
+    | prefix? ~ paddable_body ~ pad_before_suffix ~ suffix?
+    | prefix? ~ paddable_body ~ suffix ~ pad_after_suffix
+    | prefix? ~ positive_body ~ suffix?
+    | prefix
+}
+
+paddable_body = _{ sig_digits_body | standard_body }
+positive_body = _{ sig_digits_body | virtual_decimal_body | scaling_p_body | standard_body }
+
+// -------------------------------------------------------------------------
+// Numeric Body Variants
+// -------------------------------------------------------------------------
+
+// Significant digits (`@` followed by optional `#`, with optional `E` exponent).
+sig_digits_body = { sig_at ~ sig_hash? ~ exponent? }
+
+// Virtual decimal point (`V` with mandatory trailing `0-9` digits).
+virtual_decimal_body = { grouped_int_with_dot? ~ virtual_v ~ v_frac_part }
+v_frac_part          = @{ ASCII_DIGIT+ }
+
+// Implied scaling (`P` strictly leading `P+0+` or strictly trailing `#*0+P+`).
+scaling_p_body = { p_leading | p_trailing }
+p_leading      = { p_run ~ p_digits }
+p_trailing     = { p_hashes? ~ p_digits ~ p_run }
+p_hashes       = @{ "#"+ }
+p_digits       = @{ ASCII_DIGIT+ }
+
+// Standard decimal or scientific notation (grouping `,` forbidden with `E`).
+standard_body = { sci_body | decimal_body }
+
+sci_body = {
+    (sci_int ~ (decimal_dot ~ frac_part?)? | decimal_dot ~ frac_part)
+    ~ exponent
+}
+sci_int  = @{ "#"+ ~ ASCII_DIGIT* | ASCII_DIGIT+ }
+exponent = { exp_marker ~ exp_plus? ~ exp_digits }
+
+decimal_body = {
+      grouped_int_with_dot ~ decimal_dot ~ frac_part?
+    | decimal_dot ~ frac_part
+    | grouped_int_no_dot
+}
+
+// Integer grouping: `#` must precede `0-9` even across `,` separators.
+// `!("#" | ASCII_DIGIT)` ensures `hash_only_seg` never splits a `##0` run.
+hash_only_seg      = @{ "#"+ ~ !("#" | ASCII_DIGIT) }
+mixed_or_digit_seg = @{ "#"* ~ ASCII_DIGIT+ }
+digit_only_seg     = @{ ASCII_DIGIT+ }
+grouped_int_no_dot = {
+      mixed_or_digit_seg ~ (group_sep+ ~ digit_only_seg)*
+    | hash_only_seg ~ (group_sep+ ~ hash_only_seg)* ~ (group_sep+ ~ mixed_or_digit_seg ~ (group_sep+ ~ digit_only_seg)*)?
+}
+grouped_int_with_dot = { grouped_int_no_dot ~ group_sep* }
+
+// Fraction part: `0-9` must precede optional `#`.
+frac_part      = { frac_mandatory ~ frac_optional? | frac_optional }
+frac_mandatory = @{ ASCII_DIGIT+ }
+frac_optional  = @{ "#"+ }
+
+// -------------------------------------------------------------------------
+// Affixes, Quotes, Pad Specifiers, and Named Token Rules
+// -------------------------------------------------------------------------
+
+prefix = { affix_item+ }
+suffix = { affix_item+ }
+
+affix_item = _{
+      escaped_quote
+    | quoted_literal
+    | plus_sign
+    | minus_sign
+    | percent_sign
+    | permille_sign
+    | affix_ws
+    | affix_literal
+}
+
+subpattern_sep = @{ ";" }
+escaped_quote  = @{ "''" }
+quoted_literal = @{ "'" ~ ("''" | !"'" ~ ANY)* ~ "'" }
+
+pad_char          = @{ ANY }
+pad_before_prefix = ${ "*" ~ pad_char }
+pad_after_prefix  = ${ "*" ~ pad_char }
+pad_before_suffix = ${ "*" ~ pad_char }
+pad_after_suffix  = ${ "*" ~ pad_char }
+
+plus_sign     = @{ "+" }
+minus_sign    = @{ "-" }
+percent_sign  = @{ "%" }
+permille_sign = @{ "\u{2030}" }
+decimal_dot   = @{ "." }
+group_sep     = @{ "," }
+exp_marker    = @{ "E" }
+exp_plus      = @{ "+" }
+exp_digits    = @{ ASCII_DIGIT+ }
+virtual_v     = @{ "V" }
+p_run         = @{ "P"+ }
+sig_at        = @{ "@"+ }
+sig_hash      = @{ "#"+ }
+
+affix_ws = @{ WHITE_SPACE+ }
+affix_forbidden = _{
+      "'" | "*" | ";" | "#" | ASCII_DIGIT | "@" | "V" | "P" | "E"
+    | "." | "," | "\u{00A4}" | "_" | "+" | "-" | "%" | "\u{2030}" | WHITE_SPACE
+}
+affix_literal = @{ (!affix_forbidden ~ ANY)+ }
+
+// =========================================================================
+// 2. DFDL §13.6.2 Zoned textNumberPattern Grammar
+// =========================================================================
+
+zoned_pattern = {
+    SOI ~ (
+          plus_sign ~ zoned_body
+        | zoned_body ~ plus_sign?
+    ) ~ EOI
+}
+zoned_body            = _{ zoned_virtual_decimal | scaling_p_body | zoned_digits }
+zoned_virtual_decimal = { "#"* ~ ASCII_DIGIT* ~ virtual_v ~ v_frac_part }
+zoned_digits          = @{ "#"+ ~ ASCII_DIGIT* | ASCII_DIGIT+ }
+
+// =========================================================================
+// 3. Fallback Diagnostic & Lenient Tokenizer
+// =========================================================================
+
+diag_pattern    = { SOI ~ diag_subpattern ~ (subpattern_sep ~ diag_subpattern)* ~ EOI }
+diag_subpattern = { diag_item* }
+diag_item = _{
+      escaped_quote
+    | quoted_literal
+    | unclosed_quote
+    | pad_escape
+    | dangling_star
+    | disallowed_special
+    | diag_unquoted_char
+}
+
+unclosed_quote     = @{ "'" ~ ("''" | !"'" ~ ANY)* }
+pad_escape         = @{ "*" ~ ANY }
+dangling_star      = @{ "*" }
+disallowed_special = @{ "\u{00A4}" | "_" }
+diag_unquoted_char = @{ !("'" | "*" | ";" | "\u{00A4}" | "_") ~ ANY }

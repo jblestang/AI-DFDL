@@ -156,6 +156,11 @@ pub enum MatchError {
         /// Maximum nested lookaround depth allowed during VM matching.
         limit: usize,
     },
+    /// Backtracking stack or undo log exceeded configured capacity / allocation budget.
+    BacktrackLimitExceeded {
+        /// Maximum number of backtrack frames or undo entries permitted.
+        limit: usize,
+    },
 }
 
 impl fmt::Display for MatchError {
@@ -168,6 +173,10 @@ impl fmt::Display for MatchError {
             Self::LookaroundDepthExceeded { limit } => write!(
                 f,
                 "Regular expression lookaround nesting exceeded maximum depth of {limit}"
+            ),
+            Self::BacktrackLimitExceeded { limit } => write!(
+                f,
+                "Regular expression backtracking state exceeded maximum capacity of {limit} entries"
             ),
         }
     }

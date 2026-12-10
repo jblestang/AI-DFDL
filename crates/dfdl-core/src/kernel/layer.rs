@@ -7,12 +7,7 @@
 extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-#[cfg(not(feature = "std"))]
-use core::cell::UnsafeCell;
-#[cfg(not(feature = "std"))]
-use core::ops::{Deref, DerefMut};
-#[cfg(not(feature = "std"))]
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::fmt;
 
 use crate::error::DFDLResult;
 use crate::expr::variables::VariableMap;
@@ -37,6 +32,8 @@ pub enum LayerParseInput {
         orig_byte_offsets: Option<Vec<usize>>,
         /// If specified, skips exactly this many original input bytes upon success.
         orig_consumed_bytes: Option<usize>,
+        /// Optional exact valid bit length of `data` (used to trim trailing pad bits in bit-packed layers such as AIS 6-bit armor).
+        data_bit_limit: Option<usize>,
     },
     /// In-place stream: layer inspects input bytes or sets variables without replacing the stream.
     InPlace {
@@ -51,6 +48,8 @@ pub enum LayerParseInput {
 pub struct LayerUnparseContext<'a> {
     /// Active variable map for the current sequence scope.
     pub variable_map: &'a mut VariableMap,
+    /// Exact bit length written to the layer buffer prior to final byte flush.
+    pub bit_length: usize,
 }
 
 /// Trait defining a DFDL Layer extension.
@@ -104,6 +103,14 @@ pub struct LayerRegistry {
     layers: Vec<Arc<dyn Layer>>,
 }
 
+impl fmt::Debug for LayerRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LayerRegistry")
+            .field("layer_count", &self.layers.len())
+            .finish()
+    }
+}
+
 impl LayerRegistry {
     /// Creates a new empty [`LayerRegistry`].
     #[must_use]
@@ -131,98 +138,29 @@ impl LayerRegistry {
     }
 }
 
-type LayerInitFn = fn(&mut LayerRegistry);
+/// Initialization callback invoked lazily on first access to [`get_global_registry`].
+#[cfg(any(feature = "std", test))]
+pub type LayerInitFn = fn(&mut LayerRegistry);
 
+#[cfg(any(feature = "std", test))]
 struct GlobalRegistryState {
     registry: Option<Arc<LayerRegistry>>,
     default_init: Option<LayerInitFn>,
 }
 
-/// Minimal `#![no_std]` spin-mutex synchronizing global layer registry access.
-#[cfg(not(feature = "std"))]
-struct SpinMutex<T> {
-    locked: AtomicBool,
-    data: UnsafeCell<T>,
-}
+/// Lock-free initialization flag so unconfigured `get_global_registry()` calls skip locking.
+#[cfg(any(feature = "std", test))]
+static HAS_GLOBAL_LAYER_REGISTRY: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
-// Safety: Mutual exclusion is enforced by `locked` acquire/release transitions.
-#[cfg(not(feature = "std"))]
-unsafe impl<T: Send> Sync for SpinMutex<T> {}
-#[cfg(not(feature = "std"))]
-unsafe impl<T: Send> Send for SpinMutex<T> {}
-
-#[cfg(not(feature = "std"))]
-impl<T> SpinMutex<T> {
-    const fn new(val: T) -> Self {
-        Self {
-            locked: AtomicBool::new(false),
-            data: UnsafeCell::new(val),
-        }
-    }
-
-    fn lock(&self) -> SpinGuard<'_, T> {
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            while self.locked.load(Ordering::Relaxed) {
-                core::hint::spin_loop();
-            }
-        }
-        SpinGuard { mutex: self }
-    }
-}
-
-#[cfg(not(feature = "std"))]
-struct SpinGuard<'a, T> {
-    mutex: &'a SpinMutex<T>,
-}
-
-#[cfg(not(feature = "std"))]
-impl<T> Deref for SpinGuard<'_, T> {
-    type Target = T;
-    fn deref(&self) -> &Self::Target {
-        // Safety: The spin guard holds exclusive access to `data`.
-        unsafe { &*self.mutex.data.get() }
-    }
-}
-
-#[cfg(not(feature = "std"))]
-impl<T> DerefMut for SpinGuard<'_, T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        // Safety: The spin guard holds exclusive access to `data`.
-        unsafe { &mut *self.mutex.data.get() }
-    }
-}
-
-#[cfg(not(feature = "std"))]
-impl<T> Drop for SpinGuard<'_, T> {
-    fn drop(&mut self) {
-        self.mutex.locked.store(false, Ordering::Release);
-    }
-}
-
-#[cfg(not(feature = "std"))]
-static GLOBAL_REGISTRY_STATE: SpinMutex<GlobalRegistryState> = SpinMutex::new(GlobalRegistryState {
-    registry: None,
-    default_init: None,
-});
-
-#[cfg(not(feature = "std"))]
-#[inline]
-fn lock_registry_state() -> SpinGuard<'static, GlobalRegistryState> {
-    GLOBAL_REGISTRY_STATE.lock()
-}
-
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 static GLOBAL_REGISTRY_STATE: std::sync::Mutex<GlobalRegistryState> =
     std::sync::Mutex::new(GlobalRegistryState {
         registry: None,
         default_init: None,
     });
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 #[inline]
 fn lock_registry_state() -> std::sync::MutexGuard<'static, GlobalRegistryState> {
     GLOBAL_REGISTRY_STATE
@@ -231,21 +169,33 @@ fn lock_registry_state() -> std::sync::MutexGuard<'static, GlobalRegistryState> 
 }
 
 /// Sets a fallback initialization function called when [`get_global_registry`] is first accessed.
+#[cfg(any(feature = "std", test))]
 pub fn set_default_layer_init(init_fn: LayerInitFn) {
     let mut state = lock_registry_state();
     state.default_init = Some(init_fn);
+    HAS_GLOBAL_LAYER_REGISTRY.store(true, core::sync::atomic::Ordering::Release);
 }
 
 /// Sets the global layer registry used by default by parser, unparser, and compiler.
+#[cfg(any(feature = "std", test))]
 pub fn set_global_registry(registry: LayerRegistry) {
     let arc_reg = Arc::new(registry);
     let mut state = lock_registry_state();
     state.registry = Some(arc_reg);
+    HAS_GLOBAL_LAYER_REGISTRY.store(true, core::sync::atomic::Ordering::Release);
 }
 
 /// Returns a shared handle to the global layer registry if initialized.
+#[cfg(any(feature = "std", test))]
 #[must_use]
 pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
+    // Fast-path: when neither a global registry nor a lazy init hook was configured,
+    // return immediately without acquiring the mutex.
+    #[cfg(not(test))]
+    if !HAS_GLOBAL_LAYER_REGISTRY.load(core::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+
     let init_fn = {
         let state = lock_registry_state();
         if let Some(ref reg) = state.registry {
@@ -263,6 +213,7 @@ pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
             return Some(Arc::clone(existing));
         }
         state.registry = Some(Arc::clone(&built));
+        HAS_GLOBAL_LAYER_REGISTRY.store(true, core::sync::atomic::Ordering::Release);
         return Some(built);
     }
 
@@ -274,12 +225,22 @@ pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
             return Some(Arc::clone(existing));
         }
         state.registry = Some(Arc::clone(&built));
+        HAS_GLOBAL_LAYER_REGISTRY.store(true, core::sync::atomic::Ordering::Release);
         Some(built)
     }
     #[cfg(not(test))]
     {
         None
     }
+}
+
+/// Returns `None` in strict `#![no_std]` builds without `std`; callers pass a [`LayerRegistry`]
+/// explicitly via `with_layer_registry`.
+#[cfg(not(any(feature = "std", test)))]
+#[inline]
+#[must_use]
+pub fn get_global_registry() -> Option<Arc<LayerRegistry>> {
+    None
 }
 
 #[cfg(test)]
@@ -293,27 +254,16 @@ fn build_test_layers() -> LayerRegistry {
     reg.register(Arc::new(test_mocks::MockGzipLayer));
     reg.register(Arc::new(test_mocks::MockBase64Layer));
     reg.register(Arc::new(test_mocks::MockStlOk1));
+    reg.register(Arc::new(test_mocks::MockIdentityTransformedLayer));
     reg
 }
 
 #[cfg(test)]
-#[cfg(feature = "std")]
 static LAYER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
-#[cfg(not(feature = "std"))]
-static LAYER_TEST_LOCK: SpinMutex<()> = SpinMutex::new(());
-
-#[cfg(test)]
-fn lock_registry_test() -> impl Drop {
-    #[cfg(feature = "std")]
-    {
-        LAYER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        LAYER_TEST_LOCK.lock()
-    }
+fn lock_registry_test() -> std::sync::MutexGuard<'static, ()> {
+    LAYER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -323,6 +273,7 @@ pub fn init_test_layers() {
     let mut state = lock_registry_state();
     if state.registry.is_none() && state.default_init.is_none() {
         state.registry = Some(Arc::new(build_test_layers()));
+        HAS_GLOBAL_LAYER_REGISTRY.store(true, core::sync::atomic::Ordering::Release);
     }
 }
 
@@ -421,5 +372,170 @@ mod tests {
             state.default_init = prev_default;
             state.registry = Some(Arc::new(build_test_layers()));
         }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn engines_with_layer_registry_support_custom_layers_and_isolate_from_globals() {
+        use crate::encoding::EncodingKind;
+        use crate::infoset::state::ElementState;
+        use crate::infoset::tree::{InfosetDocument, InfosetElement};
+        use crate::infoset::{DfdlSimpleType, DfdlValue};
+        use crate::io::bitstream::{BitReader, BitWriter};
+        use crate::io::sink::VecByteSink;
+        use crate::io::source::SliceByteSource;
+        use crate::io::traits::{BitOrder, ByteOrder};
+        use crate::kernel::{ParserEngine, UnparserEngine};
+        use crate::schema::builder::SchemaBuilder;
+        use crate::schema::ir::{
+            CompiledElement, CompiledSequence, CompiledType, DfdlProp, LengthKind, LengthUnits,
+            Representation, ResolvedProperties, TermKind,
+        };
+        use crate::types::QName;
+
+        struct XorInvertLayer;
+        impl Layer for XorInvertLayer {
+            fn name(&self) -> &'static str {
+                "xorInvert"
+            }
+
+            fn parse_wrap(
+                &self,
+                raw_bytes: &[u8],
+                _ctx: &mut LayerParseContext<'_>,
+            ) -> DFDLResult<LayerParseInput> {
+                let data: Vec<u8> = raw_bytes.iter().map(|b| b ^ 0xFF).collect();
+                let len = data.len();
+                Ok(LayerParseInput::Transformed {
+                    data,
+                    orig_byte_offsets: None,
+                    orig_consumed_bytes: Some(len),
+                    data_bit_limit: None,
+                })
+            }
+
+            fn unparse_transform(
+                &self,
+                buffer: &mut Vec<u8>,
+                _ctx: &mut LayerUnparseContext<'_>,
+            ) -> DFDLResult<()> {
+                for b in buffer.iter_mut() {
+                    *b ^= 0xFF;
+                }
+                Ok(())
+            }
+        }
+
+        let build_layered_schema = |layer_name: &str| {
+            let mut b = SchemaBuilder::new();
+            let leaf = b
+                .add_term_with_props(
+                    QName::local("val"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("val"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        representation: Representation::Text,
+                        encoding: EncodingKind::Ascii,
+                        length_kind: LengthKind::Explicit,
+                        length_prop: Some(DfdlProp::Constant(2)),
+                        length_units: LengthUnits::Bytes,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let mut lprops = ResolvedProperties::default();
+            lprops.ext_mut().layer = Some(layer_name.into());
+            let lseq = b
+                .add_term_with_props(
+                    QName::local("lseq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: alloc::vec![leaf],
+                    }),
+                    lprops,
+                )
+                .unwrap();
+            let root = b
+                .add_term_with_props(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(lseq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties::default(),
+                )
+                .unwrap();
+            b.set_root(root);
+            b.build().unwrap()
+        };
+
+        let make_doc = |text: &str| {
+            let mut root = InfosetElement::complex(QName::local("root"));
+            root.try_add_child(crate::infoset::tree::InfosetNode::Element(
+                InfosetElement::simple(
+                    QName::local("val"),
+                    ElementState::Value(DfdlValue::String(text.into())),
+                ),
+            ))
+            .unwrap();
+            InfosetDocument::with_root(root)
+        };
+
+        // 1. Custom layer registered ONLY locally (never in global registry).
+        let custom_schema = build_layered_schema("xorInvert");
+        let mut custom_reg = LayerRegistry::new();
+        custom_reg.register(Arc::new(XorInvertLayer));
+
+        let wire = [b'A' ^ 0xFF, b'B' ^ 0xFF];
+        let mut reader = BitReader::new(
+            SliceByteSource::new(&wire),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let parsed = ParserEngine::new(&custom_schema, &mut reader)
+            .with_layer_registry(&custom_reg)
+            .parse_document()
+            .unwrap();
+        let root = parsed.root.as_ref().unwrap();
+        let crate::infoset::tree::InfosetNode::Element(leaf_el) = root.children.first().unwrap();
+        assert_eq!(leaf_el.state, ElementState::Value(DfdlValue::String("AB".into())));
+
+        let doc = make_doc("AB");
+        let mut writer = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        UnparserEngine::new(&custom_schema, &mut writer)
+            .with_layer_registry(&custom_reg)
+            .unparse_document(&doc)
+            .unwrap();
+        assert_eq!(writer.sink().as_slice(), &wire);
+
+        // 2. Empty explicit registry strictly isolates engines from global layers (`twoByteSwap`).
+        let swap_schema = build_layered_schema("twoByteSwap");
+        let empty_reg = LayerRegistry::new();
+        let mut iso_writer = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let err = UnparserEngine::new(&swap_schema, &mut iso_writer)
+            .with_layer_registry(&empty_reg)
+            .unparse_document(&doc)
+            .unwrap_err();
+        // Global `twoByteSwap` is NOT visible to an engine given an explicit empty registry.
+        assert_eq!(err.kind, crate::error::DFDLErrorKind::SchemaDefinition);
+        assert!(err.message.as_str().contains("twoByteSwap"));
+        assert!(err.message.as_str().contains("not registered"));
     }
 }

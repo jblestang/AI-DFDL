@@ -17,7 +17,8 @@ use dfdl_core::infoset::tree::{InfosetBuilder, InfosetDocument, InfosetElement, 
 use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::kernel::ParserEngine;use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::kernel::ParserEngine;
+use dfdl_core::schema::ir::CompiledSchema;
 use dfdl_schema::resolver::SchemaResolver;
 use dfdl_schema::SchemaCompiler;
 
@@ -175,16 +176,19 @@ where
                 variables.push(split_var_binding(&val)?);
             }
             flag if flag.starts_with("--var=") => {
-                let rest = &flag["--var=".len()..];
-                variables.push(split_var_binding(rest)?);
+                if let Some(rest) = flag.strip_prefix("--var=") {
+                    variables.push(split_var_binding(rest)?);
+                }
             }
             flag if flag.starts_with("--variable=") => {
-                let rest = &flag["--variable=".len()..];
-                variables.push(split_var_binding(rest)?);
+                if let Some(rest) = flag.strip_prefix("--variable=") {
+                    variables.push(split_var_binding(rest)?);
+                }
             }
             flag if (flag.starts_with("-D") || flag.starts_with("-V")) && flag.len() > 2 => {
-                let rest = &flag[2..];
-                variables.push(split_var_binding(rest)?);
+                if let Some(rest) = flag.strip_prefix("-D").or_else(|| flag.strip_prefix("-V")) {
+                    variables.push(split_var_binding(rest)?);
+                }
             }
             flag if flag.starts_with('-') => {
                 return Err(DumpError::Cli(format!(
@@ -221,17 +225,6 @@ where
     }))
 }
 
-/// Built-in Apache Daffodil `DFDLGeneralFormat.dfdl.xsd` fallback for classpath-style includes.
-const BUILTIN_GENERAL_FORMAT_XSD: &str =
-    include_str!("../../dfdl-benchmark/assets/schemas/DFDLGeneralFormat.dfdl.xsd");
-
-/// Built-in Apache Daffodil `DFDLGeneralFormatBase.dfdl.xsd` fallback for classpath-style includes.
-const BUILTIN_GENERAL_FORMAT_BASE_XSD: &str =
-    include_str!("../../dfdl-benchmark/assets/schemas/DFDLGeneralFormatBase.dfdl.xsd");
-
-/// Filesystem-backed [`SchemaResolver`] that resolves relative and classpath-style
-/// `xs:include` / `xs:import` locations against the importing document's directory,
-/// the root schema directory, or built-in Apache Daffodil base format definitions.
 struct FilesystemResolver {
     root_dir: Option<PathBuf>,
     canonical_root_dir: Option<PathBuf>,
@@ -304,11 +297,8 @@ impl SchemaResolver for FilesystemResolver {
         }
 
         // 3. Built-in Apache Daffodil classpath format fallbacks.
-        if location.ends_with("DFDLGeneralFormat.dfdl.xsd") {
-            return Some(String::from(BUILTIN_GENERAL_FORMAT_XSD));
-        }
-        if location.ends_with("DFDLGeneralFormatBase.dfdl.xsd") {
-            return Some(String::from(BUILTIN_GENERAL_FORMAT_BASE_XSD));
+        if let Some(xml) = dfdl_schema::resolver::resolve_builtin_schema(location) {
+            return Some(String::from(xml));
         }
 
         None
@@ -461,7 +451,7 @@ pub fn infoset_to_xml(doc: &InfosetDocument) -> String {
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     if let Some(ref root) = doc.root {
         let emit_xsi_ns = contains_nil_element(root);
-        format_element_xml(root, 0, emit_xsi_ns, &mut xml);
+        format_element_xml(root, 0, emit_xsi_ns, None, &[], &mut xml);
     }
     xml
 }
@@ -484,51 +474,111 @@ fn format_element_xml(
     elem: &InfosetElement,
     indent: usize,
     declare_xsi_ns: bool,
+    default_ns: Option<&str>,
+    prefix_bindings: &[(String, String)],
     out: &mut String,
 ) {
     if elem.state.is_absent() || elem.is_hidden {
         return;
     }
 
-    let tag = &elem.name.local_name;
+    let mut next_default_ns = default_ns;
+    let mut next_bindings_opt: Option<Vec<(String, String)>> = None;
+    let mut ns_attr = String::new();
+    let tag: String = match (&elem.name.namespace, &elem.name.prefix) {
+        (Some(ns), Some(pfx)) => {
+            let ns_str = ns.as_str();
+            let already_bound = prefix_bindings
+                .iter()
+                .rfind(|(k, _)| k == pfx)
+                .is_some_and(|(_, v)| v == ns_str);
+            if !already_bound {
+                ns_attr.push_str(" xmlns:");
+                ns_attr.push_str(pfx);
+                ns_attr.push_str("=\"");
+                escape_xml_text(ns_str, &mut ns_attr);
+                ns_attr.push('"');
+                let mut v = prefix_bindings.to_vec();
+                v.push((pfx.clone(), String::from(ns_str)));
+                next_bindings_opt = Some(v);
+            }
+            format!("{}:{}", pfx, elem.name.local_name)
+        }
+        (Some(ns), None) => {
+            let ns_str = ns.as_str();
+            if default_ns != Some(ns_str) {
+                ns_attr.push_str(" xmlns=\"");
+                escape_xml_text(ns_str, &mut ns_attr);
+                ns_attr.push('"');
+                next_default_ns = Some(ns_str);
+            }
+            elem.name.local_name.clone()
+        }
+        (None, _) => {
+            if default_ns.is_some() {
+                ns_attr.push_str(" xmlns=\"\"");
+                next_default_ns = None;
+            }
+            elem.name.local_name.clone()
+        }
+    };
+
     for _ in 0..indent {
         out.push_str("  ");
     }
 
     let xsi_decl = if declare_xsi_ns {
-        " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""
+        const XSI_URI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+        let xsi_bound = next_bindings_opt
+            .as_deref()
+            .unwrap_or(prefix_bindings)
+            .iter()
+            .rfind(|(k, _)| k == "xsi")
+            .is_some_and(|(_, v)| v == XSI_URI);
+        if xsi_bound {
+            ""
+        } else {
+            let bindings = next_bindings_opt.get_or_insert_with(|| prefix_bindings.to_vec());
+            bindings.push((String::from("xsi"), String::from(XSI_URI)));
+            " xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\""
+        }
     } else {
         ""
     };
+    let child_bindings = next_bindings_opt.as_deref().unwrap_or(prefix_bindings);
 
     if elem.children.is_empty() {
         match &elem.state {
             ElementState::Value(val) => {
                 out.push('<');
-                out.push_str(tag);
+                out.push_str(&tag);
+                out.push_str(&ns_attr);
                 out.push_str(xsi_decl);
                 out.push('>');
                 escape_xml_text(&val.to_string(), out);
                 out.push_str("</");
-                out.push_str(tag);
+                out.push_str(&tag);
                 out.push_str(">\n");
             }
             ElementState::Nil => {
                 out.push('<');
-                out.push_str(tag);
+                out.push_str(&tag);
+                out.push_str(&ns_attr);
                 out.push_str(xsi_decl);
                 out.push_str(" xsi:nil=\"true\"/>\n");
             }
             ElementState::Empty | ElementState::NoValue | ElementState::Absent => {
                 out.push('<');
-                out.push_str(tag);
+                out.push_str(&tag);
+                out.push_str(&ns_attr);
                 out.push_str(xsi_decl);
                 out.push_str("/>\n");
             }
         }
     } else {
         out.push('<');
-        out.push_str(tag);
+        out.push_str(&tag);
+        out.push_str(&ns_attr);
         out.push_str(xsi_decl);
         out.push_str(">\n");
 
@@ -536,7 +586,14 @@ fn format_element_xml(
         for child in &elem.children {
             match child {
                 InfosetNode::Element(ref child_elem) => {
-                    format_element_xml(child_elem, next_indent, false, out);
+                    format_element_xml(
+                        child_elem,
+                        next_indent,
+                        false,
+                        next_default_ns,
+                        child_bindings,
+                        out,
+                    );
                 }
             }
         }
@@ -545,12 +602,13 @@ fn format_element_xml(
             out.push_str("  ");
         }
         out.push_str("</");
-        out.push_str(tag);
+        out.push_str(&tag);
         out.push_str(">\n");
     }
 }
 
-/// Escapes XML predefined entities (`&`, `<`, `>`, `"`, `'`) in element character data.
+/// Escapes XML predefined entities (`&`, `<`, `>`, `"`, `'`, `\r`) and remaps illegal
+/// XML 1.0 characters into the DFDL PUA block (`U+E000..`, `U+F0FE`, `U+F0FF`).
 fn escape_xml_text(input: &str, out: &mut String) {
     for ch in input.chars() {
         match ch {
@@ -559,7 +617,19 @@ fn escape_xml_text(input: &str, out: &mut String) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            other => out.push(other),
+            '\r' => out.push_str("&#xD;"),
+            other => {
+                let cp = other as u32;
+                if cp <= 0x1F && cp != 0x09 && cp != 0x0A {
+                    out.push(char::from_u32(cp.saturating_add(0xE000)).unwrap_or(other));
+                } else if cp == 0xFFFE {
+                    out.push('\u{F0FE}');
+                } else if cp == 0xFFFF {
+                    out.push('\u{F0FF}');
+                } else {
+                    out.push(other);
+                }
+            }
         }
     }
 }

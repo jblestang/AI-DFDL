@@ -6,7 +6,8 @@ use alloc::string::String;
 use crate::error::DFDLResult;
 use crate::schema::ir::{BinaryBooleanRep, DfdlProp, TextJustification};
 
-use super::super::entities::decode_dfdl_character_entities;
+use super::super::entities::decode_pad_character;
+use super::super::keys::PropertyKey;
 use super::super::store::PropertyStore;
 use super::text::parse_justification;
 
@@ -22,16 +23,37 @@ pub(super) struct BooleanProps {
     pub binary_boolean_false_rep: BinaryBooleanRep,
 }
 
-fn parse_binary_boolean_rep(raw: Option<&str>) -> BinaryBooleanRep {
-    raw.map_or(BinaryBooleanRep::NotSpecified, |s| {
-        if s.is_empty() {
-            BinaryBooleanRep::Empty
-        } else if let Ok(v) = s.parse::<i64>() {
-            BinaryBooleanRep::Value(v)
-        } else {
-            BinaryBooleanRep::NotSpecified
+fn parse_binary_boolean_rep(
+    prop_name: &str,
+    raw: Option<&str>,
+    allow_empty: bool,
+) -> DFDLResult<BinaryBooleanRep> {
+    let Some(s) = raw else {
+        return Ok(BinaryBooleanRep::NotSpecified);
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        if allow_empty {
+            return Ok(BinaryBooleanRep::Empty);
         }
-    })
+        return Err(crate::error::DFDLError::new(
+            crate::error::DFDLErrorKind::SchemaDefinition,
+            &alloc::format!(
+                "Schema Definition Error: Property {} cannot be empty string",
+                prop_name
+            ),
+        ));
+    }
+    match trimmed.parse::<u32>() {
+        Ok(v) => Ok(BinaryBooleanRep::Value(i64::from(v))),
+        _ => Err(crate::error::DFDLError::new(
+            crate::error::DFDLErrorKind::SchemaDefinition,
+            &alloc::format!(
+                "Schema Definition Error: Invalid value '{}' for property {} (must be an xs:unsignedInt in 0..=4294967295)",
+                s, prop_name
+            ),
+        )),
+    }
 }
 
 /// Resolves §13.9 (text boolean) and §13.10 (binary boolean) properties.
@@ -42,31 +64,39 @@ pub(super) fn resolve_boolean(
     let tbj_str = store.resolve_property(parent, "textBooleanJustification", "left");
     let text_boolean_justification = parse_justification("textBooleanJustification", tbj_str)?;
 
-    let text_boolean_true_rep_raw = store
-        .get_property("textBooleanTrueRep")
-        .or_else(|| parent.and_then(|p| p.get_property("textBooleanTrueRep")));
-    let text_boolean_true_rep_prop = super::parse_optional_prop_str(text_boolean_true_rep_raw);
+    let text_boolean_true_rep_raw =
+        store.get_property_or_inherited(PropertyKey::TextBooleanTrueRep, parent);
+    let text_boolean_true_rep_prop = super::parse_optional_prop_str(text_boolean_true_rep_raw)?;
 
-    let text_boolean_false_rep_raw = store
-        .get_property("textBooleanFalseRep")
-        .or_else(|| parent.and_then(|p| p.get_property("textBooleanFalseRep")));
-    let text_boolean_false_rep_prop = super::parse_optional_prop_str(text_boolean_false_rep_raw);
+    let text_boolean_false_rep_raw =
+        store.get_property_or_inherited(PropertyKey::TextBooleanFalseRep, parent);
+    let text_boolean_false_rep_prop = super::parse_optional_prop_str(text_boolean_false_rep_raw)?;
 
     let text_boolean_pad_character = store
-        .get_property("textBooleanPadCharacter")
-        .or_else(|| parent.and_then(|p| p.get_property("textBooleanPadCharacter")))
-        .map(decode_dfdl_character_entities);
+        .get_property_or_inherited(PropertyKey::TextBooleanPadCharacter, parent)
+        .map(decode_pad_character);
 
     let binary_boolean_true_rep = parse_binary_boolean_rep(
-        store
-            .get_property("binaryBooleanTrueRep")
-            .or_else(|| parent.and_then(|p| p.get_property("binaryBooleanTrueRep"))),
-    );
+        "binaryBooleanTrueRep",
+        store.get_property_or_inherited(PropertyKey::BinaryBooleanTrueRep, parent),
+        true,
+    )?;
     let binary_boolean_false_rep = parse_binary_boolean_rep(
-        store
-            .get_property("binaryBooleanFalseRep")
-            .or_else(|| parent.and_then(|p| p.get_property("binaryBooleanFalseRep"))),
-    );
+        "binaryBooleanFalseRep",
+        store.get_property_or_inherited(PropertyKey::BinaryBooleanFalseRep, parent),
+        false,
+    )?;
+
+    if let (BinaryBooleanRep::Value(t), BinaryBooleanRep::Value(f)) =
+        (binary_boolean_true_rep, binary_boolean_false_rep)
+    {
+        if t == f {
+            return Err(crate::error::DFDLError::new_static(
+                crate::error::DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: dfdl:binaryBooleanTrueRep and dfdl:binaryBooleanFalseRep must not be equal",
+            ));
+        }
+    }
 
     Ok(BooleanProps {
         text_boolean_true_rep_prop,

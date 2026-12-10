@@ -7,10 +7,12 @@
 
 extern crate alloc;
 
+pub mod error;
 pub mod event;
 pub mod limits;
 pub mod reader;
 
-pub use event::{Attribute, QNameRef, XmlEvent};
+pub use error::{SourceLocation, XmlError, XmlErrorKind, XmlErrorMessage, XmlResult};
+pub use event::{Attribute, QNameRef, XmlEvent, XmlQName};
 pub use limits::XmlReaderLimits;
 pub use reader::XmlReader;

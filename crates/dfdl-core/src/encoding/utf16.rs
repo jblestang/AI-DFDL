@@ -47,6 +47,9 @@ fn decode_utf16(bytes: &[u8], is_big_endian: bool) -> DFDLResult<String> {
         let ch = res.unwrap_or('\u{FFFD}');
         out.push(ch);
     }
+    if i < bytes.len() {
+        out.push('\u{FFFD}');
+    }
     Ok(out)
 }
 
@@ -78,8 +81,31 @@ fn decode_utf16_with_offsets(bytes: &[u8], is_big_endian: bool) -> (String, Vec<
         out.push(ch);
         u16_idx = u16_idx.saturating_add(if ch.len_utf16() == 2 { 2 } else { 1 });
     }
+    if i < bytes.len() {
+        let _ = try_push(&mut offsets, i);
+        out.push('\u{FFFD}');
+    }
     let _ = try_push(&mut offsets, bytes.len());
     (out, offsets)
+}
+
+/// Returns `true` if `bytes` has a trailing odd byte or unpaired UTF-16 surrogate code units.
+pub(crate) fn utf16_has_malformed(bytes: &[u8], is_big_endian: bool) -> bool {
+    if !bytes.len().is_multiple_of(2) {
+        return true;
+    }
+    let (chunks, rem) = bytes.as_chunks::<2>();
+    if !rem.is_empty() {
+        return true;
+    }
+    let iter = chunks.iter().map(|chunk| {
+        if is_big_endian {
+            u16::from_be_bytes(*chunk)
+        } else {
+            u16::from_le_bytes(*chunk)
+        }
+    });
+    char::decode_utf16(iter).any(|res| res.is_err())
 }
 
 impl Encoding for Utf16Encoding {
@@ -114,6 +140,11 @@ impl Encoding for Utf16Encoding {
             }
         }
         out
+    }
+
+    #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        utf16_has_malformed(bytes, self.is_big_endian)
     }
 
     #[inline]

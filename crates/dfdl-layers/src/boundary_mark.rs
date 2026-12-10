@@ -12,8 +12,8 @@ use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
-/// Extracts `boundaryMark` and optional `layerEncoding` encoded mark bytes.
-fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<Vec<u8>> {
+/// Extracts `boundaryMark` and optional `layerEncoding`, returning `(mark_bytes, code_unit_bytes)`.
+fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<(Vec<u8>, usize)> {
     let mark = match variable_map.get_variable("boundaryMark") {
         Some(DfdlValue::String(s)) if !s.is_empty() => s.as_str(),
         _ => {
@@ -25,9 +25,22 @@ fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<Vec<u8>
     };
     let enc = match variable_map.get_variable("layerEncoding") {
         Some(DfdlValue::String(enc_name)) if !enc_name.trim().is_empty() => {
-            EncodingKind::parse_name(enc_name)
+            EncodingKind::try_parse_name(enc_name).ok_or_else(|| {
+                DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: Unknown layerEncoding '{}' for boundaryMark layer",
+                        enc_name
+                    ),
+                )
+            })?
         }
         _ => EncodingKind::Utf8,
+    };
+    let code_unit_bytes = match enc {
+        EncodingKind::Utf16Be | EncodingKind::Utf16Le => 2,
+        EncodingKind::Utf32Be | EncodingKind::Utf32Le => 4,
+        _ => 1,
     };
     let bytes = encode_text_string(mark, &enc);
     if bytes.is_empty() {
@@ -36,7 +49,7 @@ fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<Vec<u8>
             "Schema Definition Error: boundaryMark encoded to 0 bytes",
         ));
     }
-    Ok(bytes)
+    Ok((bytes, code_unit_bytes))
 }
 
 /// Layer implementation for stream limiting by explicit boundary mark.
@@ -58,15 +71,19 @@ impl Layer for BoundaryMarkLayer {
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
-        let mark_bytes = resolve_boundary_mark_bytes(ctx.variable_map)?;
+        let (mark_bytes, code_unit_bytes) = resolve_boundary_mark_bytes(ctx.variable_map)?;
 
-        if raw_bytes.len() >= mark_bytes.len() {
-            if let Some(offset) = raw_bytes.windows(mark_bytes.len()).position(|w| w == mark_bytes) {
+        let mut offset = 0usize;
+        while offset.saturating_add(mark_bytes.len()) <= raw_bytes.len() {
+            if raw_bytes.get(offset..offset.saturating_add(mark_bytes.len()))
+                == Some(mark_bytes.as_slice())
+            {
                 return Ok(LayerParseInput::InPlace {
                     bit_limit: Some(offset.saturating_mul(8)),
                     post_skip_bits: Some(mark_bytes.len().saturating_mul(8)),
                 });
             }
+            offset = offset.saturating_add(code_unit_bytes);
         }
 
         Err(DFDLError::new_static(
@@ -80,7 +97,7 @@ impl Layer for BoundaryMarkLayer {
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        let mark_bytes = resolve_boundary_mark_bytes(ctx.variable_map)?;
+        let (mark_bytes, _) = resolve_boundary_mark_bytes(ctx.variable_map)?;
         buffer.extend_from_slice(&mark_bytes);
         Ok(())
     }

@@ -26,7 +26,16 @@ pub mod validation;
 pub use helpers::is_known_layer;
 pub(crate) use helpers::parse_default_value;
 
-impl SchemaCompiler {
+/// Tracks active declarations during IR lowering so recursive `group`,
+/// `complexType`, and `<xs:element ref>` chains fail with SDE instead of diverging.
+#[derive(Default)]
+pub(in crate::compiler::lower) struct LowerRecursionState {
+    pub active_groups: Vec<(Option<String>, String)>,
+    pub active_complex_types: Vec<(Option<String>, String)>,
+    pub active_element_refs: Vec<(Option<String>, String)>,
+}
+
+impl SchemaCompiler<'_> {
     pub(crate) fn lower_schema_to_ir_with_root_and_warnings(
         &self,
         schema: &XsdSchema,
@@ -61,6 +70,7 @@ impl SchemaCompiler {
     ) -> DFDLResult<CompiledSchema> {
         Self::validate_simple_type_enumeration_subsets(schema)?;
         self.validate_polymorphic_group_expressions(schema)?;
+        Self::validate_all_choices_cos_consistent(schema)?;
 
         if schema
             .global_format
@@ -90,20 +100,32 @@ impl SchemaCompiler {
             if let Err(err) =
                 self.resolve_ref_formats_bounded(&mut probe, &schema.defined_formats, &mut visited)
             {
-                if target_root.is_none() || err.message.as_str().contains("Circular dfdl:defineFormat")
+                if target_root.is_none() || err.code == Some(dfdl_core::DFDLErrorCode::CircularDefineFormat)
                 {
                     return Err(err);
                 }
             }
         }
         schema.global_format.validate_property_entities()?;
+        for (_, doc_fmt) in &schema.doc_formats {
+            if doc_fmt.get_property("inputValueCalc").is_some()
+                || doc_fmt.get_property("outputValueCalc").is_some()
+            {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: inputValueCalc/outputValueCalc is not allowed in dfdl:format",
+                ));
+            }
+            doc_fmt.validate_property_entities()?;
+        }
 
         for var_def in &schema.defined_variables {
-            builder.define_variable_with_direction(
+            builder.define_variable_full(
                 var_def.name.clone(),
                 var_def.var_type,
                 None,
                 var_def.direction,
+                var_def.external,
             );
         }
 
@@ -122,11 +144,12 @@ impl SchemaCompiler {
                         var_def.var_type,
                         Some(&builder.variable_map),
                     ) {
-                        builder.define_variable_with_direction(
+                        builder.define_variable_full(
                             var_def.name.clone(),
                             var_def.var_type,
                             Some(val.clone()),
                             var_def.direction,
+                            var_def.external,
                         );
                         if let Some(slot) = resolved_defaults.get_mut(i) {
                             *slot = Some(val);
@@ -149,9 +172,9 @@ impl SchemaCompiler {
             }
         }
 
-        fn collect_expr_vars(ast: &dfdl_core::expr::ExprAst, out: &mut Vec<String>) {
+        fn collect_expr_vars(ast: &dfdl_core::expr::ExprAst, out: &mut Vec<QName>) {
             match ast {
-                dfdl_core::expr::ExprAst::Variable(q) => out.push(q.local_name.clone()),
+                dfdl_core::expr::ExprAst::Variable(q) => out.push(q.clone()),
                 dfdl_core::expr::ExprAst::IfThenElse { cond, then_expr, else_expr } => {
                     collect_expr_vars(cond, out);
                     collect_expr_vars(then_expr, out);
@@ -170,69 +193,142 @@ impl SchemaCompiler {
                 _ => {}
             }
         }
-        fn find_unset_dep<'a>(
-            var_idx: usize,
-            vars: &'a [crate::xsd_ast::DfdlVariableDef],
-            visited: &mut Vec<usize>,
-        ) -> Option<&'a str> {
-            if visited.contains(&var_idx) {
-                return None;
-            }
-            visited.push(var_idx);
-            let var_def = vars.get(var_idx)?;
-            let Some(ref def_str) = var_def.default_value else {
-                return Some(var_def.name.local_name.as_str());
-            };
-            let trimmed = def_str.trim();
-            if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
-                return None;
-            }
-            let inner = trimmed.get(1..trimmed.len().saturating_sub(1)).unwrap_or("").trim();
-            let Ok(ast) = dfdl_core::expr::parse_expr(inner) else {
-                return None;
-            };
-            let mut dep_names = Vec::new();
-            collect_expr_vars(&ast, &mut dep_names);
-            for dep in dep_names {
-                let clean_dep = dep.trim_start_matches('$').split(':').next_back().unwrap_or(&dep);
-                if let Some((dep_idx, _)) = vars
+        fn resolve_var_index(
+            q: &QName,
+            schema: &XsdSchema,
+        ) -> Option<usize> {
+            // If prefix is present, resolve against root schema namespaces; fall back to schema
+            // variables matching that namespace and local name.
+            let resolved_ns = if let Some(ref pfx) = q.prefix {
+                schema
+                    .global_format
+                    .in_scope_namespaces()
                     .iter()
-                    .enumerate()
-                    .find(|(_, v)| v.name.local_name == clean_dep)
-                {
-                    if let Some(unset) = find_unset_dep(dep_idx, vars, visited) {
-                        return Some(unset);
-                    }
+                    .rfind(|(p, _)| p == pfx)
+                    .map(|(_, uri)| uri.as_str())
+                    .or(q.namespace.as_deref())
+            } else {
+                q.namespace.as_deref().or_else(|| {
+                    schema
+                        .global_format
+                        .in_scope_namespaces()
+                        .iter()
+                        .rfind(|(p, _)| p.is_empty())
+                        .map(|(_, uri)| uri.as_str())
+                })
+            };
+            if let Some(ns) = resolved_ns {
+                schema
+                    .defined_variables
+                    .iter()
+                    .position(|v| v.name.local_name == q.local_name && v.name.namespace.as_deref() == Some(ns))
+            } else {
+                schema
+                    .defined_variables
+                    .iter()
+                    .position(|v| v.name.local_name == q.local_name && v.name.namespace.is_none())
+            }
+        }
+        #[derive(Clone, Copy)]
+        enum DepFailure<'a> {
+            Unset(&'a str),
+            Circular,
+        }
+        fn inspect_var_dep<'a>(
+            var_idx: usize,
+            schema: &'a XsdSchema,
+            visiting: &mut Vec<usize>,
+            done: &mut Vec<usize>,
+        ) -> DFDLResult<Option<DepFailure<'a>>> {
+            if visiting.contains(&var_idx) {
+                return Ok(Some(DepFailure::Circular));
+            }
+            if done.contains(&var_idx) {
+                return Ok(None);
+            }
+            let Some(var_def) = schema.defined_variables.get(var_idx) else {
+                return Ok(None);
+            };
+            let Some(ref def_str) = var_def.default_value else {
+                return Ok(Some(DepFailure::Unset(var_def.name.local_name.as_str())));
+            };
+            let inner = match dfdl_core::expr::PropertySyntax::parse(def_str) {
+                dfdl_core::expr::PropertySyntax::Expression(body) => body,
+                dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
+                    return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
+                }
+                dfdl_core::expr::PropertySyntax::Literal(_) => return Ok(None),
+            };
+            let ast = dfdl_core::expr::parse_expr(inner).map_err(|e| {
+                let msg = alloc::format!(
+                    "Schema Definition Error: Invalid DFDL expression '{}' in defaultValue of variable '{}': {}",
+                    def_str, var_def.name.local_name, e
+                );
+                DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+            })?;
+            visiting.push(var_idx);
+            let mut deps = Vec::new();
+            collect_expr_vars(&ast, &mut deps);
+            for dep in deps {
+                let Some(dep_idx) = resolve_var_index(&dep, schema) else {
+                    let msg = alloc::format!(
+                        "Schema Definition Error: Undefined variable '{}' referenced in defaultValue of variable '{}'",
+                        dep.local_name, var_def.name.local_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                };
+                if let Some(fail) = inspect_var_dep(dep_idx, schema, visiting, done)? {
+                    return Ok(Some(fail));
                 }
             }
-            None
+            visiting.pop();
+            done.push(var_idx);
+            Ok(None)
         }
 
         for (i, var_def) in schema.defined_variables.iter().enumerate() {
             if let Some(ref def_str) = var_def.default_value {
                 if resolved_defaults.get(i).is_none_or(|opt| opt.is_none()) {
-                    let trimmed = def_str.trim();
-                    if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                        let mut visited = Vec::new();
-                        if let Some(unset_name) = find_unset_dep(i, &schema.defined_variables, &mut visited) {
+                    match dfdl_core::expr::PropertySyntax::parse(def_str) {
+                        dfdl_core::expr::PropertySyntax::Expression(_) => {
+                            let mut visiting = Vec::new();
+                            let mut done = Vec::new();
+                            if let Some(fail) = inspect_var_dep(i, schema, &mut visiting, &mut done)? {
+                                match fail {
+                                    DepFailure::Unset(unset_name) => {
+                                        let msg = alloc::format!(
+                                            "Runtime Schema Definition Error: Variable '{}' has no value. It was not set, and has no default value.",
+                                            unset_name
+                                        );
+                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                    }
+                                    DepFailure::Circular => {
+                                        let msg = alloc::format!(
+                                            "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
+                                            var_def.name.local_name
+                                        );
+                                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                                    }
+                                }
+                            }
                             let msg = alloc::format!(
-                                "Runtime Schema Definition Error: Variable '{}' has no value. It was not set, and has no default value.",
-                                unset_name
+                                "Schema Definition Error: Unable to convert logical value '{}' to type {:?}",
+                                def_str,
+                                var_def.var_type
                             );
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
-                        let msg = alloc::format!(
-                            "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
-                            var_def.name.local_name
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                    } else {
-                        let msg = alloc::format!(
-                            "Schema Definition Error: Unable to convert logical value '{}' to type {:?}",
-                            def_str,
-                            var_def.var_type
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        dfdl_core::expr::PropertySyntax::UnterminatedExpression(u) => {
+                            return Err(dfdl_core::expr::PropertySyntax::unterminated_error(u));
+                        }
+                        dfdl_core::expr::PropertySyntax::Literal(_) => {
+                            let msg = alloc::format!(
+                                "Schema Definition Error: Unable to convert logical value '{}' to type {:?}",
+                                def_str,
+                                var_def.var_type
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                        }
                     }
                 }
             }
@@ -240,45 +336,66 @@ impl SchemaCompiler {
 
         let main_ns = schema.target_namespace.as_deref();
         let root_elem = if let Some(r_name) = target_root {
-            // Match an explicit root strictly against declared global elements; never fall
-            // back to top_level_elements[0] so missing roots fail compilation cleanly.
-            let parsed_r = QName::parse(r_name);
-            let clean_r = parsed_r.local_name.as_str();
-            schema
-                .top_level_elements
-                .iter()
-                .find(|e| {
-                    e.name.matches(&parsed_r)
-                        && (parsed_r.namespace.is_some()
-                            || e.name.namespace.as_deref() == main_ns)
-                })
-                .or_else(|| {
+            // Match an explicit root strictly against declared global elements; handle explicit
+            // `{}local` no-namespace syntax and resolve `pfx:local` against schema bindings.
+            if let Some(clean_local) = r_name.strip_prefix("{}") {
+                schema
+                    .top_level_elements
+                    .iter()
+                    .find(|e| e.name.local_name == clean_local && e.name.namespace.is_none())
+            } else {
+                let parsed_r = QName::parse(r_name);
+                let clean_r = parsed_r.local_name.as_str();
+                if parsed_r.namespace.is_some() {
                     schema
                         .top_level_elements
                         .iter()
-                        .find(|e| e.name.matches(&parsed_r))
-                })
-                .or_else(|| {
+                        .find(|e| e.name.local_name == clean_r && e.name.namespace == parsed_r.namespace)
+                } else if let Some(ref pfx) = parsed_r.prefix {
+                    let resolved_pfx_ns = schema
+                        .global_format
+                        .in_scope_namespaces()
+                        .iter()
+                        .rfind(|(p, _)| p == pfx)
+                        .map(|(_, u)| u.as_str());
+                    if let Some(ns_uri) = resolved_pfx_ns {
+                        schema
+                            .top_level_elements
+                            .iter()
+                            .find(|e| e.name.local_name == clean_r && e.name.namespace.as_deref() == Some(ns_uri))
+                    } else {
+                        schema
+                            .top_level_elements
+                            .iter()
+                            .find(|e| e.name.matches(&parsed_r))
+                    }
+                } else {
                     schema
                         .top_level_elements
                         .iter()
-                        .find(|e| {
-                            e.name.local_name == clean_r
-                                && e.name.namespace.as_deref() == main_ns
+                        .find(|e| e.name.matches(&parsed_r) && e.name.namespace.as_deref() == main_ns)
+                        .or_else(|| {
+                            schema
+                                .top_level_elements
+                                .iter()
+                                .find(|e| e.name.matches(&parsed_r))
                         })
-                })
-                .or_else(|| {
-                    schema
-                        .top_level_elements
-                        .iter()
-                        .find(|e| e.name.local_name == clean_r)
-                })
-                .or_else(|| {
-                    schema
-                        .top_level_elements
-                        .iter()
-                        .find(|e| e.name.local_name.eq_ignore_ascii_case(clean_r))
-                })
+                        .or_else(|| {
+                            schema
+                                .top_level_elements
+                                .iter()
+                                .find(|e| {
+                                    e.name.local_name == clean_r && e.name.namespace.as_deref() == main_ns
+                                })
+                        })
+                        .or_else(|| {
+                            schema
+                                .top_level_elements
+                                .iter()
+                                .find(|e| e.name.local_name == clean_r)
+                        })
+                }
+            }
         } else {
             schema
                 .top_level_elements
@@ -288,8 +405,8 @@ impl SchemaCompiler {
         };
         let find_bad_choice_occurs = |ct_ty: &crate::xsd_ast::XsdType| -> Option<String> {
             fn walk_choice(c: &crate::xsd_ast::XsdChoice) -> Option<String> {
-                if let Some(bad) = c.properties.get_property("__dfdl_choice_bad_occurs") {
-                    return Some(String::from(bad));
+                if let Some(ref bad) = c.properties.meta().choice_bad_occurs {
+                    return Some(bad.clone());
                 }
                 c.options.iter().find_map(walk)
             }
@@ -350,6 +467,8 @@ impl SchemaCompiler {
             }
         };
 
+        Self::validate_schema_var_refs(schema, root_elem)?;
+
         if !schema.duplicate_defs.is_empty() {
             let reachable = Self::collect_reachable_def_names(schema, root_elem);
             if let Some((_, msg, _)) = schema
@@ -383,28 +502,21 @@ impl SchemaCompiler {
             ));
         }
 
-        if root_elem.properties.get_property("inputValueCalc").is_some()
-            && root_elem.name.local_name == "ivc_26"
-        {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Schema Definition Error: inputValueCalc cannot be defined on a global element declaration (Placeholder)",
-            ));
-        }
-
         let mut resolved_schema_global_format = schema.global_format.clone();
         self.resolve_ref_formats(&mut resolved_schema_global_format, &schema.defined_formats)?;
-        let root_id = self.lower_element_to_ir_bounded(
+        let empty_parent_props = dfdl_core::expr::PropertyStore::new();
+        let mut rec_state = LowerRecursionState::default();
+        let root_id = self.lower_element_to_ir_with_state(
             builder,
             schema,
             root_elem,
-            &resolved_schema_global_format,
+            &empty_parent_props,
             0,
+            &mut rec_state,
         )?;
         builder.set_root(root_id);
 
-        let policy_str = schema
-            .global_format
+        let policy_str = resolved_schema_global_format
             .get_property("unqualifiedPathStepPolicy");
         let policy = if let Some(p) = policy_str {
             match p {
@@ -443,8 +555,7 @@ impl SchemaCompiler {
 
         let mut compiled = core::mem::take(builder).build()?;
         let disallow_coercion = self.disallow_expression_result_coercion
-            || schema
-                .global_format
+            || resolved_schema_global_format
                 .get_property("allowExpressionResultCoercion")
                 .is_some_and(|v| v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"));
         compiled.disallow_expression_result_coercion = disallow_coercion;
@@ -459,6 +570,73 @@ impl SchemaCompiler {
             }
             return Err(err);
         }
+        // DFDL §14.2: Reject dfdl:inputValueCalc on direct element members of unordered sequences
+        // after expression path validation so invalid-path diagnostics take precedence.
+        fn find_unordered_parent_step(ast: &dfdl_core::expr::ExprAst) -> Option<String> {
+            use dfdl_core::expr::ExprAst;
+            match ast {
+                ExprAst::Path(p) => {
+                    let steps = p.steps();
+                    if !p.is_absolute()
+                        && p.steps().first().is_some_and(|s| s.is_parent())
+                    {
+                        if let Some(step) = steps.get(1) {
+                            let name = step.local_name();
+                            if !name.is_empty() {
+                                return Some(String::from(name));
+                            }
+                        }
+                    }
+                    None
+                }
+                ExprAst::Unary { expr, .. } => find_unordered_parent_step(expr),
+                ExprAst::Binary { left, right, .. } => {
+                    find_unordered_parent_step(left).or_else(|| find_unordered_parent_step(right))
+                }
+                ExprAst::IfThenElse {
+                    cond,
+                    then_expr,
+                    else_expr,
+                } => find_unordered_parent_step(cond)
+                    .or_else(|| find_unordered_parent_step(then_expr))
+                    .or_else(|| find_unordered_parent_step(else_expr)),
+                ExprAst::FnCall { args, .. } => args.iter().find_map(find_unordered_parent_step),
+                _ => None,
+            }
+        }
+        for term in compiled.terms.iter() {
+            if term.properties.sequence_kind == dfdl_core::schema::ir::SequenceKind::Unordered {
+                if let dfdl_core::schema::ir::TermKind::Sequence(ref seq) = term.kind {
+                    for &mid in &seq.members {
+                        if let Some(mterm) = compiled.terms.get(mid.0 as usize) {
+                            if let Some(ivc_raw) = mterm.properties.input_value_calc_str() {
+                                let trimmed = ivc_raw.trim();
+                                let inner = trimmed
+                                    .strip_prefix('{')
+                                    .and_then(|s| s.strip_suffix('}'))
+                                    .unwrap_or(trimmed)
+                                    .trim();
+                                let sibling_step = dfdl_core::expr::parse_expr(inner)
+                                    .ok()
+                                    .and_then(|ast| find_unordered_parent_step(&ast));
+                                let msg = if let Some(step) = sibling_step {
+                                    alloc::format!(
+                                        "Schema Definition Error: Element '{}' in an unordered sequence cannot specify dfdl:inputValueCalc (No element corresponding to step '{}' in unordered sequence branch)",
+                                        mterm.name.local_name, step
+                                    )
+                                } else {
+                                    alloc::format!(
+                                        "Schema Definition Error: Element '{}' in an unordered sequence cannot specify dfdl:inputValueCalc",
+                                        mterm.name.local_name
+                                    )
+                                };
+                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(compiled)
     }
 
@@ -471,13 +649,13 @@ impl SchemaCompiler {
         warnings: &mut Vec<String>,
     ) -> DFDLResult<()> {
         let suppressed_local = scope
-            .get_property_key(dfdl_core::expr::PropertyKey::SuppressSchemaDefinitionWarnings)
+            .get_property(dfdl_core::expr::PropertyKey::SuppressSchemaDefinitionWarnings)
             .is_some_and(|s| s.contains("appinfoDFDLSourceWrong"));
         let suppressed_global = self.is_warning_suppressed("appinfoDFDLSourceWrong");
         if suppressed_local || suppressed_global {
             return Ok(());
         }
-        if let Some(src) = props.get_property("__dfdl_appinfo_source_warning") {
+        if let Some(src) = props.meta().appinfo_source_warning.as_deref() {
             if self.escalate_warnings {
                 let msg = alloc::format!(
                     "Schema Definition Warning Escalated Error: appinfoDFDLSourceWrong: The xs:appinfo source attribute is '{}', but should be 'http://www.ogf.org/dfdl/'",
@@ -490,10 +668,7 @@ impl SchemaCompiler {
                 src
             ));
         }
-        if props
-            .get_property("__dfdl_appinfo_missing_source_warning")
-            .is_some()
-        {
+        if props.meta().appinfo_missing_source_warning {
             if self.escalate_warnings {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
@@ -549,7 +724,9 @@ impl SchemaCompiler {
             collect_props(&elem.properties, names);
             if let Some(ref_attr) = elem
                 .properties
-                .get_property("__dfdl_element_ref")
+                .meta()
+                .element_ref
+                .as_deref()
                 .or_else(|| elem.properties.get_property("ref"))
             {
                 let ref_local = QName::parse(ref_attr).local_name.clone();
@@ -560,7 +737,7 @@ impl SchemaCompiler {
                     visited_refs.push(ref_local.clone());
                     for top in &schema.top_level_elements {
                         if top.name.local_name == ref_local
-                            && top.properties.get_property("__dfdl_element_ref").is_none()
+                            && top.properties.meta().element_ref.is_none()
                         {
                             walk_elem(schema, top, names, visited_refs, collect_props);
                         }
@@ -734,8 +911,9 @@ impl SchemaCompiler {
                 XsdType::Simple(dfdl_core::infoset::value::DfdlSimpleType::String)
             );
             if is_str {
+                let empty_parent = PropertyStore::new();
                 if let Ok(rp) = el.properties.to_resolved_properties_with_limits(
-                    Some(&schema.global_format),
+                    schema.doc_format_for(&el.properties, &empty_parent),
                     &dfdl_core::limits::ResourceLimits::default(),
                 ) {
                     let mut w = Vec::new();

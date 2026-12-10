@@ -1,11 +1,14 @@
 //! Post-resolution `dfdlx:repType`, `prefixLengthType`, facet, and binary/decimal alignment validation.
 
+use alloc::collections::BTreeSet;
+
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use dfdl_core::expr::PropertyKey;
 use dfdl_core::infoset::value::DfdlSimpleType;
 use dfdl_core::schema::ir::{CompiledType, ResolvedProperties};
 use dfdl_core::types::QName;
 
-use crate::compiler::lower::helpers::compute_implicit_alignment;
+use dfdl_core::schema::builder::compute_type_implicit_alignment;
 use crate::compiler::{InvalidRestrictionPolicy, SchemaCompiler};
 use crate::xsd_ast::{XsdElement, XsdSchema, XsdType};
 
@@ -46,7 +49,7 @@ pub(crate) fn check_facets_contradict_warnings(
     }
 }
 
-impl SchemaCompiler {
+impl SchemaCompiler<'_> {
     pub(super) fn validate_rep_type_and_facets_resolved(
         &self,
         schema: &XsdSchema,
@@ -71,6 +74,8 @@ impl SchemaCompiler {
             if let CompiledType::Simple(st) = compiled_type {
                 if *st != DfdlSimpleType::String {
                     resolved_props.facets.pattern = None;
+                    resolved_props.facets.compiled_pattern = None;
+                    resolved_props.facets.extra_patterns = alloc::boxed::Box::new([]);
                 }
             }
         }
@@ -78,8 +83,7 @@ impl SchemaCompiler {
         if matches!(compiled_type, CompiledType::Complex(_)) {
             if let Some(rt) = elem
                 .properties
-                .get_property("repType")
-                .or_else(|| effective_elem_props.get_property("repType"))
+                .get_property_or_inherited(PropertyKey::RepType, Some(effective_elem_props))
             {
                 warnings.push(alloc::format!(
                     "Schema Definition Warning: DFDL property was ignored: repType=\"{}\"",
@@ -92,24 +96,109 @@ impl SchemaCompiler {
             }
         } else if let Some(rep_type_str) = resolved_props.rep_type().map(alloc::string::String::from) {
             let parsed_rep = QName::parse(&rep_type_str);
-            if let Some(rep_st) = schema.find_named_simple_type_qname(&parsed_rep) {
+            let rep_ns = if let Some(ref pfx) = parsed_rep.prefix {
+                let resolved = effective_elem_props
+                    .in_scope_namespaces()
+                    .iter()
+                    .rfind(|(p, _)| p == pfx)
+                    .map(|(_, uri)| uri.as_str());
+                if resolved.is_none() {
+                    let msg = alloc::format!(
+                        "Schema Definition Error: Undeclared prefix '{}' in dfdlx:repType '{}'",
+                        pfx, rep_type_str
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+                resolved
+            } else {
+                effective_elem_props
+                    .in_scope_namespaces()
+                    .iter()
+                    .rfind(|(p, _)| p.is_empty())
+                    .map(|(_, uri)| uri.as_str())
+                    .or(elem.name.namespace.as_deref())
+                    .or(schema.target_namespace.as_deref())
+            };
+            let rep_st_opt = if rep_ns == Some("http://www.w3.org/2001/XMLSchema") {
+                None
+            } else {
+                schema
+                    .find_named_simple_type(rep_ns, &parsed_rep.local_name)
+                    .or_else(|| {
+                        if parsed_rep.prefix.is_none() {
+                            schema.find_named_simple_type_by_local(&parsed_rep.local_name)
+                        } else {
+                            None
+                        }
+                    })
+            };
+            if let Some(rep_st) = rep_st_opt {
                 let mut rep_props_resolved = rep_st.effective_props.clone();
                 let mut curr_rep = &rep_st.xsd_type;
+                let mut curr_rep_ns = rep_st.local_props.in_scope_namespaces();
+                let mut visited: BTreeSet<(Option<alloc::string::String>, alloc::string::String)> =
+                    BTreeSet::new();
+                visited.insert((
+                    rep_st.name.namespace.as_deref().map(alloc::string::String::from),
+                    rep_st.name.local_name.clone(),
+                ));
+                let mut is_raw_dec =
+                    rep_st.local_props.meta().xsd_raw_type.as_deref() == Some("decimal");
                 while let XsdType::Complex(ref next_qname) = curr_rep {
-                    if let Some(next_st) = schema.find_named_simple_type_by_local(&next_qname.local_name) {
+                    let next_ns = if let Some(ref pfx) = next_qname.prefix {
+                        curr_rep_ns
+                            .iter()
+                            .rfind(|(p, _)| p == pfx)
+                            .map(|(_, u)| u.as_str())
+                    } else {
+                        next_qname.namespace.as_deref().or_else(|| {
+                            curr_rep_ns
+                                .iter()
+                                .rfind(|(p, _)| p.is_empty())
+                                .map(|(_, u)| u.as_str())
+                        })
+                    };
+                    let vkey = (
+                        next_ns.map(alloc::string::String::from),
+                        next_qname.local_name.clone(),
+                    );
+                    if !visited.insert(vkey) {
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Circular dfdlx:repType simpleType chain detected involving '{}'",
+                            next_qname.local_name
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    }
+                    if let Some(next_st) = schema
+                        .find_named_simple_type(next_ns, &next_qname.local_name)
+                        .or_else(|| {
+                            if next_qname.prefix.is_none() {
+                                schema.find_named_simple_type_by_local(&next_qname.local_name)
+                            } else {
+                                None
+                            }
+                        })
+                    {
+                        if next_st.local_props.meta().xsd_raw_type.as_deref() == Some("decimal") {
+                            is_raw_dec = true;
+                        }
                         for b in next_st.effective_props.bindings() {
                             if rep_props_resolved.get_property(&b.key).is_none() {
                                 let _ = rep_props_resolved.set_property(&b.key, &b.value);
                             }
                         }
                         curr_rep = &next_st.xsd_type;
+                        curr_rep_ns = next_st.local_props.in_scope_namespaces();
                     } else {
-                        break;
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Unresolved base simpleType '{}' in dfdlx:repType '{}'",
+                            next_qname.local_name, rep_type_str
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
                 }
                 self.resolve_ref_formats(&mut rep_props_resolved, &schema.defined_formats)?;
                 if let XsdType::Simple(st) = curr_rep {
-                    let is_raw_dec = rep_st.local_props.get_property("__dfdl_xsd_raw_type") == Some("decimal");
                     let is_int_subtype = !is_raw_dec
                         && matches!(
                             st,
@@ -122,6 +211,8 @@ impl SchemaCompiler {
                                 | DfdlSimpleType::Long
                                 | DfdlSimpleType::UnsignedLong
                                 | DfdlSimpleType::Decimal
+                                | DfdlSimpleType::Integer
+                                | DfdlSimpleType::NonNegativeInteger
                         );
                     if !is_int_subtype {
                         let actual_name = match st {
@@ -133,7 +224,6 @@ impl SchemaCompiler {
                             DfdlSimpleType::Date => "xs:date",
                             DfdlSimpleType::Time => "xs:time",
                             DfdlSimpleType::DateTime => "xs:dateTime",
-                            DfdlSimpleType::Decimal => "xs:decimal",
                             _ => "non-integer",
                         };
                         let msg = alloc::format!(
@@ -144,28 +234,55 @@ impl SchemaCompiler {
                     }
                     resolved_props.ext_mut().rep_simple_type = Some(*st);
                 }
-                if let Some(needs_rep) = effective_elem_props.get_property("__dfdl_needs_rep_values") {
+                if let Some(needs_rep) = effective_elem_props.meta().needs_rep_values.as_deref() {
                     let msg = alloc::format!(
                         "Schema Definition Error: enumerations must define dfdlx:repValues or dfdlx:repValueRanges when dfdlx:repType '{}' is defined",
                         needs_rep
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                if let Ok(resolved_rep_props) = rep_props_resolved
-                    .to_resolved_properties_with_limits(Some(parent_props), &self.resource_limits())
+                let structural_parent =
+                    crate::compiler::lower::helpers::structural_parent_context(parent_props);
+                let resolved_rep_props = rep_props_resolved
+                    .to_resolved_properties_with_limits(
+                        Some(&structural_parent),
+                        &self.resource_limits(),
+                    )?;
+                if resolved_rep_props.length_kind != dfdl_core::schema::ir::LengthKind::Implicit
+                    || resolved_rep_props.length.is_some()
                 {
-                    if resolved_rep_props.length_kind != dfdl_core::schema::ir::LengthKind::Implicit || resolved_rep_props.length.is_some() {
-                        resolved_props.length_kind = resolved_rep_props.length_kind;
-                        resolved_props.length = resolved_rep_props.length;
-                    }
-                    if resolved_rep_props.representation != dfdl_core::schema::ir::Representation::Text {
-                        resolved_props.representation = resolved_rep_props.representation;
-                    }
-                    resolved_props.length_units = resolved_rep_props.length_units;
-                    resolved_props.alignment = resolved_rep_props.alignment;
-                    resolved_props.alignment_units = resolved_rep_props.alignment_units;
-                    resolved_props.binary_number_rep = resolved_rep_props.binary_number_rep;
+                    resolved_props.length_kind = resolved_rep_props.length_kind;
+                    resolved_props.length = resolved_rep_props.length;
                 }
+                if resolved_rep_props.representation != dfdl_core::schema::ir::Representation::Text {
+                    resolved_props.representation = resolved_rep_props.representation;
+                }
+                resolved_props.length_units = resolved_rep_props.length_units;
+                resolved_props.alignment = resolved_rep_props.alignment;
+                resolved_props.alignment_units = resolved_rep_props.alignment_units;
+                resolved_props.binary_number_rep = resolved_rep_props.binary_number_rep;
+                resolved_props.byte_order = resolved_rep_props.byte_order;
+                resolved_props.bit_order = resolved_rep_props.bit_order;
+                resolved_props.encoding = resolved_rep_props.encoding.clone();
+                if resolved_props.prefix_length_type.is_none() {
+                    resolved_props.prefix_length_type = resolved_rep_props.prefix_length_type.clone();
+                }
+                resolved_props.text_number_extras_mut().text_number_pattern =
+                    resolved_rep_props.text_number_pattern().map(alloc::string::String::from);
+                resolved_props.text_number_rep = resolved_rep_props.text_number_rep;
+                resolved_props.text_standard_base = resolved_rep_props.text_standard_base;
+                if let Some(prop) = resolved_rep_props.text_standard_decimal_separator_prop() {
+                    resolved_props
+                        .text_number_extras_mut()
+                        .text_standard_decimal_separator_prop = prop.clone();
+                }
+                if let Some(prop) = resolved_rep_props.text_standard_grouping_separator_prop() {
+                    resolved_props
+                        .text_number_extras_mut()
+                        .text_standard_grouping_separator_prop = prop.clone();
+                }
+                resolved_props.text_pad_kind = resolved_rep_props.text_pad_kind;
+                resolved_props.text_trim_kind = resolved_rep_props.text_trim_kind;
             } else {
                 let parsed = self.parse_xsd_type_name(&rep_type_str, &schema.xsd_prefixes);
                 if matches!(parsed, XsdType::Simple(_)) {
@@ -175,6 +292,11 @@ impl SchemaCompiler {
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
+                let msg = alloc::format!(
+                    "Schema Definition Error: Unresolved dfdlx:repType '{}'",
+                    rep_type_str
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
         }
         if matches!(compiled_type, CompiledType::Simple(DfdlSimpleType::String)) {
@@ -197,6 +319,7 @@ impl SchemaCompiler {
                 && resolved_props.length_kind == dfdl_core::schema::ir::LengthKind::Explicit
                 && resolved_props.length.is_some_and(|l| l > 0)
                 && resolved_props.text_pad_kind == dfdl_core::schema::ir::TextPadKind::None
+                && args.effective_elem_props.get_property("nillable") != Some("true")
                 && !elem.is_nillable
                 && resolved_props
                     .initiator_prop
@@ -209,7 +332,7 @@ impl SchemaCompiler {
             {
                 let suppressed_local = args
                     .elem_scope
-                    .get_property_key(dfdl_core::expr::PropertyKey::SuppressSchemaDefinitionWarnings)
+                    .get_property(PropertyKey::SuppressSchemaDefinitionWarnings)
                     .is_some_and(|s| s.contains("noEmptyDefault") || s.contains("all"));
                 if !suppressed_local && !self.is_warning_suppressed("noEmptyDefault") {
                     warnings.push(alloc::format!(
@@ -221,18 +344,66 @@ impl SchemaCompiler {
         }
         if matches!(compiled_type, CompiledType::Simple(DfdlSimpleType::Float)) {
             if let Some(ivc) = resolved_props.input_value_calc_str() {
-                if ivc.contains(" div ")
-                    && (ivc.contains("xs:short(")
-                        || ivc.contains("xs:int(")
-                        || ivc.contains("xs:long(")
-                        || ivc.contains("xs:byte(")
-                        || ivc.contains("xs:integer("))
-                    && !self.is_warning_suppressed("deprecatedExpressionResultCoercion")
-                {
-                    warnings.push(alloc::format!(
-                        "Schema Definition Warning: Performing deprecated automatic conversion from xs:decimal to xs:float in expression '{}'",
-                        ivc
-                    ));
+                fn ast_has_int_div(ast: &dfdl_core::expr::ExprAst) -> bool {
+                    use dfdl_core::expr::{BinaryOp, ExprAst};
+                    fn contains_int_cast(e: &ExprAst) -> bool {
+                        match e {
+                            ExprAst::FnCall { name, args } => {
+                                matches!(
+                                    name.local_name.as_str(),
+                                    "short" | "int" | "long" | "byte" | "integer"
+                                ) || args.iter().any(contains_int_cast)
+                            }
+                            ExprAst::Unary { expr, .. } => contains_int_cast(expr),
+                            ExprAst::Binary { left, right, .. } => {
+                                contains_int_cast(left) || contains_int_cast(right)
+                            }
+                            ExprAst::IfThenElse {
+                                cond,
+                                then_expr,
+                                else_expr,
+                            } => {
+                                contains_int_cast(cond)
+                                    || contains_int_cast(then_expr)
+                                    || contains_int_cast(else_expr)
+                            }
+                            _ => false,
+                        }
+                    }
+                    match ast {
+                        ExprAst::Binary {
+                            op: BinaryOp::Div,
+                            left,
+                            right,
+                        } => contains_int_cast(left) || contains_int_cast(right),
+                        ExprAst::Binary { left, right, .. } => {
+                            ast_has_int_div(left) || ast_has_int_div(right)
+                        }
+                        ExprAst::Unary { expr, .. } => ast_has_int_div(expr),
+                        ExprAst::IfThenElse {
+                            cond,
+                            then_expr,
+                            else_expr,
+                        } => {
+                            ast_has_int_div(cond)
+                                || ast_has_int_div(then_expr)
+                                || ast_has_int_div(else_expr)
+                        }
+                        ExprAst::FnCall { args, .. } => args.iter().any(ast_has_int_div),
+                        _ => false,
+                    }
+                }
+                if let Some(inner) = dfdl_core::expr::PropertySyntax::parse(ivc).as_expression() {
+                    if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
+                        if ast_has_int_div(&ast)
+                            && !self.is_warning_suppressed("deprecatedExpressionResultCoercion")
+                        {
+                            warnings.push(alloc::format!(
+                                "Schema Definition Warning: Performing deprecated automatic conversion from xs:decimal to xs:float in expression '{}'",
+                                ivc
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -277,26 +448,19 @@ impl SchemaCompiler {
         }
 
         // Batch 1 element-level warnings: invalid annotation point, ignored properties, EVDP, vpattern, word-char, expression property.
-        if elem
-            .properties
-            .get_property("__dfdl_complex_type_annotation_warn")
-            .is_some()
-        {
+        if elem.properties.meta().complex_type_annotation_warn {
             warnings.push(alloc::string::String::from(
                 "Schema Definition Warning: complexType is not a valid annotation point. Annotation ignored.",
             ));
         }
-        if elem
-            .properties
-            .get_property("__dfdl_daf_parse_unparse_policy_warn")
-            .is_some()
+        if elem.properties.meta().daf_parse_unparse_policy_warn
             && !self.is_warning_suppressed("deprecatedParseUnparsePolicy")
         {
             warnings.push(alloc::string::String::from(
                 "Schema Definition Warning: Property daf:parseUnparsePolicy is deprecated. Use dfdlx:parseUnparsePolicy instead.",
             ));
         }
-        if elem.properties.get_property("__dfdl_element_ref").is_none()
+        if elem.properties.meta().element_ref.is_none()
             && resolved_props.length_kind == dfdl_core::schema::ir::LengthKind::Implicit
             && elem.properties.get_property("length").is_some()
         {
@@ -346,8 +510,7 @@ impl SchemaCompiler {
             "calendarPattern",
         ] {
             if let Some(val) = elem.properties.get_property(non_expr_prop) {
-                let trimmed = val.trim();
-                if trimmed.starts_with('{') && trimmed.ends_with('}') {
+                if !dfdl_core::expr::PropertySyntax::parse(val).is_literal() {
                     warnings.push(alloc::format!(
                         "Schema Definition Warning: Property {} value '{}' looks like an expression but expressions are not allowed.",
                         non_expr_prop, val
@@ -372,6 +535,7 @@ impl SchemaCompiler {
         if resolved_props.representation == dfdl_core::schema::ir::Representation::Text
             && elem.properties.get_property("emptyValueDelimiterPolicy") == Some("none")
             && elem.min_occurs >= 1
+            && args.effective_elem_props.get_property("nillable") != Some("true")
             && !elem.is_nillable
             && (elem
                 .properties
@@ -403,7 +567,11 @@ impl SchemaCompiler {
         }
 
         // Standard built-in simple type restrictions (§5.1, §5.2)
-        let clean_type_name = super::clean_elem_type_name(elem);
+        let clean_type_name = effective_elem_props
+            .meta()
+            .xsd_raw_type
+            .as_deref()
+            .unwrap_or_else(|| super::clean_elem_type_name(elem));
         if let CompiledType::Simple(ref _st) = compiled_type {
             match clean_type_name {
                 "integer" => {
@@ -419,7 +587,6 @@ impl SchemaCompiler {
                         resolved_props.facets.min_inclusive =
                             Some(alloc::string::ToString::to_string("0"));
                     }
-                    resolved_props.decimal_signed = false;
                 }
                 "positiveInteger" => {
                     if resolved_props.facets.fraction_digits.is_none() {
@@ -429,7 +596,6 @@ impl SchemaCompiler {
                         resolved_props.facets.min_exclusive =
                             Some(alloc::string::ToString::to_string("0"));
                     }
-                    resolved_props.decimal_signed = false;
                 }
                 "nonPositiveInteger" => {
                     if resolved_props.facets.fraction_digits.is_none() {
@@ -456,18 +622,20 @@ impl SchemaCompiler {
         if matches!(
             compiled_type,
             CompiledType::Simple(dfdl_core::infoset::DfdlSimpleType::String)
-        ) && resolved_props.rep_type().is_none() {
+        ) && resolved_props.rep_type().is_none()
+        {
             resolved_props.representation = dfdl_core::schema::ir::Representation::Text;
+        } else if matches!(
+            compiled_type,
+            CompiledType::Simple(dfdl_core::infoset::DfdlSimpleType::HexBinary)
+        ) {
+            // DFDL §13.1/§13.14: xs:hexBinary is always binary-represented regardless of text defaults.
+            resolved_props.representation = dfdl_core::schema::ir::Representation::Binary;
         }
         let align_prop =
             effective_elem_props.resolve_property(Some(parent_props), "alignment", "1");
         if align_prop == "implicit" {
-            resolved_props.alignment = compute_implicit_alignment(
-                compiled_type,
-                resolved_props.representation,
-                &resolved_props.encoding,
-                resolved_props.alignment_units,
-            );
+            resolved_props.alignment = compute_type_implicit_alignment(compiled_type, resolved_props);
         }
 
         if matches!(compiled_type, CompiledType::Complex(_))
@@ -482,8 +650,13 @@ impl SchemaCompiler {
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
 
-        if matches!(compiled_type, CompiledType::Simple(_))
+        if matches!(compiled_type, CompiledType::Simple(st) if *st != dfdl_core::infoset::DfdlSimpleType::HexBinary)
             && resolved_props.representation == dfdl_core::schema::ir::Representation::Binary
+            && matches!(
+                resolved_props.length_kind,
+                dfdl_core::schema::ir::LengthKind::Explicit
+                    | dfdl_core::schema::ir::LengthKind::Prefixed
+            )
             && resolved_props.length_units == dfdl_core::schema::ir::LengthUnits::Characters
         {
             let msg = alloc::format!(
@@ -502,6 +675,10 @@ impl SchemaCompiler {
                 } else {
                     match st {
                         dfdl_core::infoset::DfdlSimpleType::Decimal => "decimal",
+                        dfdl_core::infoset::DfdlSimpleType::Integer => "integer",
+                        dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger => {
+                            "nonNegativeInteger"
+                        }
                         dfdl_core::infoset::DfdlSimpleType::Double => "double",
                         dfdl_core::infoset::DfdlSimpleType::Float => "float",
                         dfdl_core::infoset::DfdlSimpleType::Int => "int",
@@ -524,6 +701,8 @@ impl SchemaCompiler {
                 if resolved_props.representation == dfdl_core::schema::ir::Representation::Text {
                     let is_valid_implicit = match st {
                         dfdl_core::infoset::DfdlSimpleType::Decimal
+                        | dfdl_core::infoset::DfdlSimpleType::Integer
+                        | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger
                         | dfdl_core::infoset::DfdlSimpleType::Long
                         | dfdl_core::infoset::DfdlSimpleType::Int
                         | dfdl_core::infoset::DfdlSimpleType::Short
@@ -534,12 +713,11 @@ impl SchemaCompiler {
                         | dfdl_core::infoset::DfdlSimpleType::UnsignedByte
                         | dfdl_core::infoset::DfdlSimpleType::Double
                         | dfdl_core::infoset::DfdlSimpleType::Float => false,
-                        dfdl_core::infoset::DfdlSimpleType::Boolean
-                        | dfdl_core::infoset::DfdlSimpleType::Date
+                        dfdl_core::infoset::DfdlSimpleType::Date
                         | dfdl_core::infoset::DfdlSimpleType::Time
                         | dfdl_core::infoset::DfdlSimpleType::DateTime => true,
-                        dfdl_core::infoset::DfdlSimpleType::String
-                        | dfdl_core::infoset::DfdlSimpleType::HexBinary => {
+                        dfdl_core::infoset::DfdlSimpleType::Boolean => false,
+                        dfdl_core::infoset::DfdlSimpleType::String => {
                             let has_fixed_facets = match (
                                 resolved_props.facets.min_length,
                                 resolved_props.facets.max_length,
@@ -557,17 +735,35 @@ impl SchemaCompiler {
                                     .length
                                     .or(resolved_props.facets.max_length);
                             }
-                            resolved_props.length.is_some()
-                                || resolved_props.length_expr_str().is_some()
-                                || has_fixed_facets
+                            if resolved_props.length_units == dfdl_core::schema::ir::LengthUnits::Bytes
+                                && (dfdl_core::encoding::is_variable_width_encoding(&resolved_props.encoding)
+                                    || matches!(
+                                        resolved_props.encoding,
+                                        dfdl_core::encoding::EncodingKind::Utf16Be
+                                            | dfdl_core::encoding::EncodingKind::Utf16Le
+                                            | dfdl_core::encoding::EncodingKind::Utf32Be
+                                            | dfdl_core::encoding::EncodingKind::Utf32Le
+                                    ))
+                            {
+                                let msg = alloc::format!(
+                                    "Schema Definition Error: dfdl:lengthKind='implicit' with dfdl:lengthUnits='bytes' for xs:string requires a single-byte fixed-width encoding, not '{}' on element '{}'",
+                                    resolved_props.encoding,
+                                    elem.name.local_name
+                                );
+                                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                            }
+                            has_fixed_facets
+                                || resolved_props.facets.length.is_some()
                                 || (resolved_props.facets.min_length.is_none()
                                     && resolved_props.facets.max_length.is_none()
                                     && (resolved_props.initiator_prop.is_some()
                                         || resolved_props.terminator_prop.is_some()
                                         || resolved_props.separator_prop.is_some()
                                         || elem.min_occurs == 0
+                                        || args.effective_elem_props.get_property("nillable") == Some("true")
                                         || elem.is_nillable))
                         }
+                        dfdl_core::infoset::DfdlSimpleType::HexBinary => false,
                     };
                     if !is_valid_implicit {
                         let msg = alloc::format!(
@@ -579,7 +775,50 @@ impl SchemaCompiler {
                     }
                 } else if resolved_props.representation
                     == dfdl_core::schema::ir::Representation::Binary
-                    && matches!(st, dfdl_core::infoset::DfdlSimpleType::Decimal)
+                    && matches!(st, dfdl_core::infoset::DfdlSimpleType::HexBinary)
+                {
+                    let has_fixed_facets = match (
+                        resolved_props.facets.min_length,
+                        resolved_props.facets.max_length,
+                    ) {
+                        (Some(min), Some(max)) => min == max,
+                        _ => false,
+                    };
+                    if (has_fixed_facets
+                        || resolved_props.facets.max_length.is_some()
+                        || resolved_props.facets.length.is_some())
+                        && resolved_props.length.is_none()
+                    {
+                        resolved_props.length = resolved_props
+                            .facets
+                            .length
+                            .or(resolved_props.facets.max_length);
+                    }
+                    let valid_hex_implicit = has_fixed_facets
+                        || resolved_props.facets.length.is_some()
+                        || (resolved_props.facets.min_length.is_none()
+                            && resolved_props.facets.max_length.is_none()
+                            && (resolved_props.initiator_prop.is_some()
+                                || resolved_props.terminator_prop.is_some()
+                                || resolved_props.separator_prop.is_some()
+                                || elem.min_occurs == 0
+                                || args.effective_elem_props.get_property("nillable") == Some("true")
+                                || elem.is_nillable));
+                    if !valid_hex_implicit {
+                        let msg = alloc::format!(
+                            "Schema Definition Error: Length of binary data 'hexBinary' cannot be determined implicitly on element '{}'",
+                            elem.name.local_name
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                    }
+                } else if resolved_props.representation
+                    == dfdl_core::schema::ir::Representation::Binary
+                    && matches!(
+                        st,
+                        dfdl_core::infoset::DfdlSimpleType::Decimal
+                            | dfdl_core::infoset::DfdlSimpleType::Integer
+                            | dfdl_core::infoset::DfdlSimpleType::NonNegativeInteger
+                    )
                     && resolved_props.binary_number_rep
                         == dfdl_core::schema::ir::BinaryNumberRep::Binary
                 {

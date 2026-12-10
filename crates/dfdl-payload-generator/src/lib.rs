@@ -7,15 +7,6 @@
 //! - Semantically invalid payloads (out-of-bounds facets, wrong enums, unmatched dispatch keys, failed asserts)
 //! - Direct export to PCAP capture format with Ethernet, IPv4, and UDP encapsulation.
 
-#![allow(
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::chunks_exact_to_as_chunks
-)]
-
 pub mod generator;
 pub mod pcap;
 pub mod prng;
@@ -32,4 +23,4 @@ pub use prng::FastPrng;
 pub use schema_walk::{ChoiceBranchTarget, ElementFieldInfo, SchemaAnalysis};
 pub use semantic::{SemanticAnomaly, SemanticAnomalyInjector};
 pub use syntax::{SyntaxAnomaly, SyntaxAnomalyInjector};
-pub use valid::{GenerationConfig, ValidPayloadBuilder};
+pub use valid::{stanag5602_wire_fixup, GenerationConfig, ValidPayloadBuilder};

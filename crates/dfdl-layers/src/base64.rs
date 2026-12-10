@@ -19,7 +19,12 @@ pub const MAX_BASE64_DECODED_BYTES: usize = 64 * 1024 * 1024;
 pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<(Vec<u8>, usize)> {
     let cap = (input.len().saturating_mul(3) / 4).saturating_add(3);
     let mut decoded = Vec::new();
-    let _ = decoded.try_reserve(cap.min(max_bytes));
+    decoded.try_reserve(cap.min(max_bytes)).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed decoding base64_MIME layer",
+        )
+    })?;
 
     let mut quantum = [0u8; 4];
     let mut q_len = 0usize;
@@ -146,11 +151,17 @@ pub fn decode_base64_mime(input: &[u8]) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-/// Encodes raw bytes into MIME Base64 according to RFC 2045 section 6.8.
-#[must_use]
-pub fn encode_base64_mime(input: &[u8]) -> Vec<u8> {
+/// Encodes raw bytes into MIME Base64 according to RFC 2045 section 6.8 with checked allocation.
+pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
     const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = Vec::with_capacity((input.len().saturating_mul(4) / 3).saturating_add(64));
+    let cap = (input.len().saturating_mul(4) / 3).saturating_add(64);
+    let mut out = Vec::new();
+    out.try_reserve(cap).map_err(|_| {
+        DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit: Memory allocation failed encoding base64_MIME layer",
+        )
+    })?;
     let mut col: usize = 0;
 
     for chunk in input.chunks(3) {
@@ -212,7 +223,13 @@ pub fn encode_base64_mime(input: &[u8]) -> Vec<u8> {
         }
     }
 
-    out
+    Ok(out)
+}
+
+/// Encodes raw bytes into MIME Base64 according to RFC 2045 section 6.8.
+#[must_use]
+pub fn encode_base64_mime(input: &[u8]) -> Vec<u8> {
+    try_encode_base64_mime(input).unwrap_or_default()
 }
 
 /// Layer implementation for MIME Base64 encoding and decoding.
@@ -239,6 +256,7 @@ impl Layer for Base64MimeLayer {
             data: decoded,
             orig_byte_offsets: None,
             orig_consumed_bytes: Some(consumed),
+            data_bit_limit: None,
         })
     }
 
@@ -247,7 +265,7 @@ impl Layer for Base64MimeLayer {
         buffer: &mut Vec<u8>,
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
-        *buffer = encode_base64_mime(buffer);
+        *buffer = try_encode_base64_mime(buffer)?;
         Ok(())
     }
 }

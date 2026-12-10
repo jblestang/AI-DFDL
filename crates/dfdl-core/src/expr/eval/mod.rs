@@ -8,12 +8,15 @@ pub mod functions;
 pub mod helpers;
 pub mod navigation;
 pub mod operators;
+mod value_length;
+#[cfg(test)]
+use value_length::term_content_depends_on_bit_offset;
 #[cfg(test)]
 mod tests;
 
 extern crate alloc;
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
@@ -24,11 +27,113 @@ use crate::infoset::value::DfdlValue;
 use crate::types::{InfosetPath, QName};
 
 pub use context::{ExprContext, MAX_EVAL_DEPTH};
+pub use functions::{
+    get_global_function_registry, FnNamespace, FunctionNamespaceProvider, FunctionRegistry,
+    UserDefinedFunction,
+};
+#[cfg(any(feature = "std", test))]
+pub use functions::{set_default_function_init, set_global_function_registry};
 pub use navigation::resolve_path;
 
-use functions::eval_fn_call;
-use navigation::{calc_elem_value_length, eval_ovc_for_path, path_node_exists};
-use operators::{eval_binary, eval_unary};
+use functions::namespace::{resolve_fn_target, resolve_fn_uri};
+use functions::eval_fn_call_with_resolved;
+use navigation::path_node_exists;
+use operators::{eval_binary_with_kind, eval_unary};
+
+/// Unwraps nested `dfdlx:trace(expr)` and `if (cond) then A else B` wrappers when evaluating node-taking functions.
+fn unwrap_node_target<'a>(mut target: &'a ExprAst, ctx: &mut ExprContext) -> DFDLResult<&'a ExprAst> {
+    loop {
+        match target {
+            ExprAst::FnCall {
+                name: inner_name,
+                args: inner_args,
+            } if inner_name.local_name == "trace" && is_dfdlx_ns(inner_name, ctx) => {
+                if let Some(inner) = inner_args.first() {
+                    target = inner;
+                    continue;
+                }
+            }
+            ExprAst::IfThenElse {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let cond_val = eval_expr(cond, ctx)?;
+                let is_true = eval_xpath_ebv(&cond_val)?;
+                target = if is_true {
+                    then_expr.as_ref()
+                } else {
+                    else_expr.as_ref()
+                };
+                continue;
+            }
+            _ => {}
+        }
+        break;
+    }
+    Ok(target)
+}
+
+/// Normalizes a path argument for XPath/DFDL metadata functions, propagating schema and expression errors.
+#[inline]
+fn normalize_fn_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<InfosetPath> {
+    navigation::normalize_infoset_path(path, ctx, ctx.doc)
+}
+
+/// Converts a measured bit length into requested DFDL `dfdl:lengthUnits` for `dfdl:contentLength`/`dfdl:valueLength`.
+#[inline]
+fn bits_to_requested_units(
+    bit_len: usize,
+    req_units: crate::schema::ir::LengthUnits,
+    unit_bits: usize,
+    round_up_bytes: bool,
+) -> i64 {
+    match req_units {
+        crate::schema::ir::LengthUnits::Bits => bit_len as i64,
+        crate::schema::ir::LengthUnits::Characters => {
+            (bit_len.checked_div(unit_bits.max(1)).unwrap_or(0)) as i64
+        }
+        crate::schema::ir::LengthUnits::Bytes => {
+            if round_up_bytes {
+                bit_len.div_ceil(8) as i64
+            } else {
+                (bit_len.checked_div(8).unwrap_or(0)) as i64
+            }
+        }
+    }
+}
+
+pub(crate) use functions::DFDL_NS;
+
+#[inline]
+pub(crate) fn is_dfdlx_ns(name: &QName, ctx: &ExprContext) -> bool {
+    resolve_fn_uri(name, ctx.in_scope_namespaces)
+        .map(FnNamespace::from_uri)
+        == Some(FnNamespace::Dfdlx)
+}
+
+/// Computes XPath 2.0 Effective Boolean Value (FORG0006 on unsupported types).
+pub(crate) fn eval_xpath_ebv(val: &DfdlValue) -> DFDLResult<bool> {
+    match val {
+        DfdlValue::Boolean(b) => Ok(*b),
+        DfdlValue::String(s) => Ok(!s.is_empty()),
+        DfdlValue::Int(n) => Ok(*n != 0),
+        DfdlValue::Long(n) => Ok(*n != 0),
+        DfdlValue::Short(n) => Ok(*n != 0),
+        DfdlValue::Byte(n) => Ok(*n != 0),
+        DfdlValue::UnsignedLong(n) => Ok(*n != 0),
+        DfdlValue::UnsignedInt(n) => Ok(*n != 0),
+        DfdlValue::UnsignedShort(n) => Ok(*n != 0),
+        DfdlValue::UnsignedByte(n) => Ok(*n != 0),
+        DfdlValue::Float(f) => Ok(*f != 0.0 && !f.is_nan()),
+        DfdlValue::Double(f) => Ok(*f != 0.0 && !f.is_nan()),
+        DfdlValue::Decimal(_) => Ok(val.effective_boolean_value()),
+        _ => Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: cannot compute effective boolean value (FORG0006)",
+        )),
+    }
+}
 
 /// Evaluates a compiled [`ExprAst`] within an [`ExprContext`].
 pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> {
@@ -42,155 +147,253 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
     match ast {
         ExprAst::Literal(val) => Ok(val.clone()),
         ExprAst::Variable(qname) => lookup_variable(qname, ctx),
-        ExprAst::Path(path) => resolve_path(path, ctx),
+        ExprAst::Path(path) => {
+            if ctx.doc.is_none()
+                && ctx.builder.is_none()
+                && ctx.schema.is_none()
+                && ctx.ovc_values.is_none()
+                && !path.is_absolute()
+                && path.steps().len() == 1
+            {
+                if let Some(step) = path.steps().first() {
+                    if step.axis == crate::types::PathAxis::Child
+                        && step.index_predicate.is_none()
+                        && step.predicate_expr.is_none()
+                    {
+                        if let crate::types::StepTarget::Unprefixed(ref s) = step.target {
+                            if s == "true" || s == "false" {
+                                return Ok(DfdlValue::Boolean(s == "true"));
+                            }
+                        }
+                    }
+                }
+            }
+            resolve_path(path, ctx)
+        }
         ExprAst::IfThenElse {
             cond,
             then_expr,
             else_expr,
         } => {
-            ctx.depth = ctx.depth.saturating_add(1);
-            let cond_val = eval_expr(cond, ctx)?;
-            ctx.depth = ctx.depth.saturating_sub(1);
-            let is_true = match cond_val {
-                DfdlValue::Boolean(b) => b,
-                DfdlValue::Int(n) => n != 0,
-                DfdlValue::Long(n) => n != 0,
-                DfdlValue::Short(n) => n != 0,
-                DfdlValue::Byte(n) => n != 0,
-                DfdlValue::UnsignedLong(n) => n != 0,
-                DfdlValue::UnsignedInt(n) => n != 0,
-                DfdlValue::UnsignedShort(n) => n != 0,
-                DfdlValue::UnsignedByte(n) => n != 0,
-                DfdlValue::Float(f) => f != 0.0 && !f.is_nan(),
-                DfdlValue::Double(f) => f != 0.0 && !f.is_nan(),
-                DfdlValue::String(ref s) => match s.as_str() {
-                    "true" | "1" => true,
-                    "false" | "0" | "" => false,
-                    _ => !s.is_empty(),
-                },
-                _ => {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::TypeError,
-                        "Condition in if-then-else must evaluate to boolean",
-                    ));
-                }
-            };
+            let is_true = eval_expr_ebv(cond, ctx)?;
             if is_true {
-                ctx.depth = ctx.depth.saturating_add(1);
-                let res = eval_expr(then_expr, ctx)?;
-                ctx.depth = ctx.depth.saturating_sub(1);
-                Ok(res)
+                eval_nested(then_expr, ctx)
             } else {
-                ctx.depth = ctx.depth.saturating_add(1);
-                let res = eval_expr(else_expr, ctx)?;
-                ctx.depth = ctx.depth.saturating_sub(1);
-                Ok(res)
+                eval_nested(else_expr, ctx)
             }
         }
         ExprAst::Unary { op, expr } => {
-            ctx.depth = ctx.depth.saturating_add(1);
-            let val = eval_expr(expr, ctx)?;
-            ctx.depth = ctx.depth.saturating_sub(1);
+            let val = eval_nested(expr, ctx)?;
             eval_unary(*op, val)
         }
-        ExprAst::Binary { op, left, right } => {
-            ctx.depth = ctx.depth.saturating_add(1);
-            match op {
-                BinaryOp::And => {
-                    let left_val = eval_expr(left, ctx)?;
-                    match left_val {
-                        DfdlValue::Boolean(false) => {
-                            ctx.depth = ctx.depth.saturating_sub(1);
-                            Ok(DfdlValue::Boolean(false))
-                        }
-                        DfdlValue::Boolean(true) => {
-                            let right_val = eval_expr(right, ctx)?;
-                            ctx.depth = ctx.depth.saturating_sub(1);
-                            match right_val {
-                                DfdlValue::Boolean(b) => Ok(DfdlValue::Boolean(b)),
-                                _ => Err(DFDLError::new_static(
-                                    DFDLErrorKind::TypeError,
-                                    "Logical AND requires boolean operands",
-                                )),
-                            }
-                        }
-                        _ => {
-                            ctx.depth = ctx.depth.saturating_sub(1);
-                            Err(DFDLError::new_static(
-                                DFDLErrorKind::TypeError,
-                                "Logical AND requires boolean operands",
-                            ))
-                        }
+        ExprAst::Binary { op, left, right } => match op {
+            BinaryOp::And => {
+                if !eval_expr_ebv(left, ctx)? {
+                    return Ok(DfdlValue::Boolean(false));
+                }
+                Ok(DfdlValue::Boolean(eval_expr_ebv(right, ctx)?))
+            }
+            BinaryOp::Or => {
+                if eval_expr_ebv(left, ctx)? {
+                    return Ok(DfdlValue::Boolean(true));
+                }
+                Ok(DfdlValue::Boolean(eval_expr_ebv(right, ctx)?))
+            }
+            _ => {
+                let left_val = eval_nested(left, ctx)?;
+                let right_val = eval_nested(right, ctx)?;
+                eval_binary_with_kind(*op, left_val, right_val, ctx.processing_error_kind())
+            }
+        },
+        ExprAst::FnCall { name, args } => eval_expr_fn_call(name, args, ctx),
+    }
+}
+
+/// Evaluates the XPath 2.0 Effective Boolean Value of `ast`, supporting node-sequence paths
+/// consistently across `fn:boolean`, `fn:not`, `if/then/else`, and `and`/`or`.
+fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
+    let target = unwrap_node_target(ast, ctx)?;
+    if let ExprAst::Path(path) = target {
+        if ctx.doc.is_some() || ctx.builder.is_some() || ctx.ovc_values.is_some() {
+            if ctx.depth >= MAX_EVAL_DEPTH {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::ExpressionError,
+                    "Expression evaluation depth limit exceeded",
+                ));
+            }
+            let norm = navigation::normalize_infoset_path(path, ctx, ctx.doc)?;
+            let matches = ctx.find_elements_sequence(&norm)?;
+            return match matches.as_slice() {
+                [] => {
+                    if let Some(ovc_val) = ctx
+                        .ovc_values
+                        .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
+                    {
+                        eval_xpath_ebv(ovc_val)
+                    } else if !ctx.is_parsing
+                        && ctx
+                            .schema
+                            .and_then(|s| s.find_term_by_path(&norm))
+                            .is_some_and(|t| t.properties.output_value_calc_prop.is_some())
+                    {
+                        Err(DFDLError::new_static(
+                            DFDLErrorKind::Unparse,
+                            "Unparse Error: Forward reference to unresolved outputValueCalc element",
+                        )
+                        .into_suspension_retryable())
+                    } else {
+                        Ok(false)
                     }
                 }
-                BinaryOp::Or => {
-                    let left_val = eval_expr(left, ctx)?;
-                    match left_val {
-                        DfdlValue::Boolean(true) => {
-                            ctx.depth = ctx.depth.saturating_sub(1);
-                            Ok(DfdlValue::Boolean(true))
-                        }
-                        DfdlValue::Boolean(false) => {
-                            let right_val = eval_expr(right, ctx)?;
-                            ctx.depth = ctx.depth.saturating_sub(1);
-                            match right_val {
-                                DfdlValue::Boolean(b) => Ok(DfdlValue::Boolean(b)),
-                                _ => Err(DFDLError::new_static(
-                                    DFDLErrorKind::TypeError,
-                                    "Logical OR requires boolean operands",
-                                )),
-                            }
-                        }
-                        _ => {
-                            ctx.depth = ctx.depth.saturating_sub(1);
+                [elem] => match &elem.state {
+                    ElementState::Nil => Ok(false),
+                    ElementState::Absent | ElementState::NoValue => {
+                        if let Some(ovc_val) = ctx
+                            .ovc_values
+                            .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
+                        {
+                            eval_xpath_ebv(ovc_val)
+                        } else if !ctx.is_parsing
+                            && matches!(elem.state, ElementState::NoValue)
+                            && ctx
+                                .schema
+                                .and_then(|s| s.find_term_by_path(&norm))
+                                .is_some_and(|t| t.properties.output_value_calc_prop.is_some())
+                        {
                             Err(DFDLError::new_static(
-                                DFDLErrorKind::TypeError,
-                                "Logical OR requires boolean operands",
-                            ))
+                                DFDLErrorKind::Unparse,
+                                "Unparse Error: Forward reference to unresolved outputValueCalc element",
+                            )
+                            .into_suspension_retryable())
+                        } else {
+                            Ok(matches!(elem.state, ElementState::NoValue))
                         }
                     }
-                }
-                _ => {
-                    let left_val = eval_expr(left, ctx)?;
-                    let right_val = eval_expr(right, ctx)?;
-                    ctx.depth = ctx.depth.saturating_sub(1);
-                    eval_binary(*op, left_val, right_val)
+                    ElementState::Empty if elem.children.is_empty() => {
+                        if let Some(ovc_val) = ctx
+                            .ovc_values
+                            .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
+                        {
+                            eval_xpath_ebv(ovc_val)
+                        } else if !ctx.is_parsing
+                            && ctx
+                                .schema
+                                .and_then(|s| s.find_term_by_path(&norm))
+                                .is_some_and(|t| t.properties.output_value_calc_prop.is_some())
+                        {
+                            Err(DFDLError::new_static(
+                                DFDLErrorKind::Unparse,
+                                "Unparse Error: Forward reference to unresolved outputValueCalc element",
+                            )
+                            .into_suspension_retryable())
+                        } else {
+                            match ctx.schema.and_then(|s| s.find_term_by_path(&norm)) {
+                                Some(t)
+                                    if matches!(
+                                        &t.kind,
+                                        crate::schema::ir::TermKind::Element(el)
+                                            if matches!(
+                                                el.type_ir,
+                                                crate::schema::ir::CompiledType::Complex(_)
+                                            )
+                                    ) =>
+                                {
+                                    Ok(true)
+                                }
+                                Some(t)
+                                    if matches!(
+                                        &t.kind,
+                                        crate::schema::ir::TermKind::Element(el)
+                                            if matches!(
+                                                el.type_ir,
+                                                crate::schema::ir::CompiledType::Simple(
+                                                    crate::infoset::DfdlSimpleType::HexBinary
+                                                )
+                                            )
+                                    ) =>
+                                {
+                                    Err(DFDLError::new_static(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        "Schema Definition Error: cannot compute effective boolean value (FORG0006)",
+                                    ))
+                                }
+                                _ => Ok(false),
+                            }
+                        }
+                    }
+                    ElementState::Empty => Ok(true),
+                    ElementState::Value(v) => eval_xpath_ebv(v),
+                },
+                _ => Ok(true),
+            };
+        }
+    }
+    let val = eval_nested(ast, ctx)?;
+    eval_xpath_ebv(&val)
+}
+
+/// Evaluates `ast` at `ctx.depth + 1`, guaranteeing `ctx.depth` is restored on both `Ok` and `Err`.
+#[inline]
+fn eval_nested(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> {
+    ctx.depth = ctx.depth.saturating_add(1);
+    let res = eval_expr(ast, ctx);
+    ctx.depth = ctx.depth.saturating_sub(1);
+    res
+}
+
+/// Evaluates a DFDL/XPath function call AST node without bloating [`eval_expr`]'s stack frame.
+#[inline(never)]
+fn eval_expr_fn_call<'a>(
+    name: &QName,
+    args: &[ExprAst],
+    ctx: &mut ExprContext<'a>,
+) -> DFDLResult<DfdlValue> {
+    let global_reg = if ctx.function_registry.is_none() {
+        get_global_function_registry()
+    } else {
+        None
+    };
+    let active_registry = ctx.function_registry.or(global_reg.as_deref());
+    let (ns, resolved_uri) = resolve_fn_target(name, ctx.in_scope_namespaces, active_registry);
+
+    match (ns, name.local_name.as_str()) {
+        (FnNamespace::Fn, "trace") => {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: Unsupported function: fn:trace",
+            ));
+        }
+        (FnNamespace::Dfdlx, "trace") => {
+            let target_arg = args.first().map(|a| unwrap_node_target(a, ctx)).transpose()?;
+            if let Some(ExprAst::Path(path)) = target_arg {
+                match resolve_path(path, ctx) {
+                    Ok(val) => return Ok(val),
+                    Err(e) if e.code == Some(crate::error::DFDLErrorCode::NotSimpleValue) => {
+                        let elem_name = path
+                            .last_step()
+                            .map(|s| s.local_name())
+                            .unwrap_or("complex");
+                        return Ok(DfdlValue::String(alloc::string::ToString::to_string(
+                            elem_name,
+                        )));
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         }
-        ExprAst::FnCall { name, args } => {
-            if name.local_name == "trace" {
-                if name.prefix.as_deref() == Some("fn") {
-                    let msg = "Schema Definition Error: Unsupported function: fn:trace";
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
-                }
-                if let Some(ExprAst::Path(path)) = args.first() {
-                    match resolve_path(path, ctx) {
-                        Ok(val) => return Ok(val),
-                        Err(e) if e.to_string().contains("does not have a simple value") => {
-                            let elem_name = path
-                                .last_step()
-                                .map(|s| s.local_name())
-                                .unwrap_or("complex");
-                            return Ok(DfdlValue::String(alloc::string::ToString::to_string(
-                                elem_name,
-                            )));
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
+        (FnNamespace::Fn, "exists" | "empty") => {
+            if args.len() != 1 {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: The fn:{} function requires 1 argument(s).",
+                        name.local_name
+                    ),
+                ));
             }
-            if name.local_name == "exists" || name.local_name == "empty" {
-                let mut target = args.first();
-                while let Some(ExprAst::FnCall { name: inner_name, args: inner_args }) = target {
-                    if inner_name.local_name == "trace" && inner_name.prefix.as_deref() != Some("fn")
-                    {
-                        target = inner_args.first();
-                    } else {
-                        break;
-                    }
-                }
-                if let Some(ExprAst::Path(path)) = target {
+            if let Some(first) = args.first() {
+                let target = unwrap_node_target(first, ctx)?;
+                if let ExprAst::Path(path) = target {
                     let exists = path_node_exists(path, ctx)?;
                     return Ok(DfdlValue::Boolean(if name.local_name == "exists" {
                         exists
@@ -199,100 +402,80 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                     }));
                 }
             }
-            if name.local_name == "count" && args.len() == 1 {
-                let mut target = args.first();
-                let evaled_branch;
-                if let Some(ExprAst::IfThenElse {
-                    cond,
-                    then_expr,
-                    else_expr,
-                }) = target
-                {
-                    let cond_val = eval_expr(cond, ctx)?;
-                    target = Some(if cond_val.effective_boolean_value() {
-                        then_expr.as_ref()
-                    } else {
-                        else_expr.as_ref()
-                    });
-                }
-                while let Some(ExprAst::FnCall { name: inner_name, args: inner_args }) = target {
-                    if inner_name.local_name == "trace" && inner_name.prefix.as_deref() != Some("fn")
-                    {
-                        target = inner_args.first();
-                    } else {
-                        break;
-                    }
-                }
-                if let Some(ExprAst::Path(path)) = target {
-                    if ctx.doc.is_some() || ctx.builder.is_some() {
-                        let norm = navigation::normalize_infoset_path(path, ctx, ctx.doc)
-                            .unwrap_or_else(|_| path.normalized_against(ctx.current_path));
-                        evaled_branch = ctx.find_elements_sequence(&norm)?;
-                        return Ok(DfdlValue::Long(evaled_branch.len() as i64));
-                    }
-                }
+        }
+        (FnNamespace::Fn, "count") => {
+            if args.len() != 1 {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: The fn:count function requires 1 argument(s).",
+                ));
             }
-            if name.local_name == "not" && args.len() == 1 {
-                let mut target = args.first();
-                while let Some(ExprAst::FnCall { name: inner_name, args: inner_args }) = target {
-                    if inner_name.local_name == "trace" && inner_name.prefix.as_deref() != Some("fn")
-                    {
-                        target = inner_args.first();
-                    } else {
-                        break;
-                    }
-                }
-                if let Some(ExprAst::Path(path)) = target {
-                    if ctx.doc.is_some() || ctx.builder.is_some() {
-                        let norm = navigation::normalize_infoset_path(path, ctx, ctx.doc)
-                            .unwrap_or_else(|_| path.normalized_against(ctx.current_path));
-                        let matches = ctx.find_elements_sequence(&norm)?;
-                        let ebv = match matches.as_slice() {
-                            [] => false,
-                            [elem] => match &elem.state {
-                                ElementState::Nil | ElementState::Absent => false,
-                                ElementState::Empty => !elem.children.is_empty(),
-                                ElementState::Value(v) => {
-                                    if matches!(v, DfdlValue::HexBinary(_)) {
-                                        return Err(DFDLError::new_static(
-                                            DFDLErrorKind::SchemaDefinition,
-                                            "Schema Definition Error: fn:not cannot convert xs:hexBinary to xs:boolean",
-                                        ));
-                                    }
-                                    match v {
-                                        DfdlValue::String(s) => !s.is_empty(),
-                                        _ => v.effective_boolean_value(),
-                                    }
-                                }
-                                ElementState::NoValue => true,
-                            },
-                            _ => true,
+            let evaled_branch;
+            if let Some(first) = args.first() {
+                let target = unwrap_node_target(first, ctx)?;
+                if let ExprAst::Path(path) = target {
+                    if ctx.doc.is_some() || ctx.builder.is_some() || ctx.ovc_values.is_some() {
+                        let norm = match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
+                            Ok(n) => n,
+                            Err(e)
+                                if e.kind == DFDLErrorKind::SchemaDefinition
+                                    || e.is_suspension_retryable() =>
+                            {
+                                return Err(e);
+                            }
+                            Err(_) => path.normalized_against(ctx.current_path),
                         };
-                        return Ok(DfdlValue::Boolean(!ebv));
+                        evaled_branch = ctx.find_elements_sequence(&norm)?;
+                        let mut present_count = evaled_branch
+                            .iter()
+                            .filter(|e| !matches!(e.state, ElementState::Absent))
+                            .count();
+                        if present_count == 0 {
+                            if let Some(m) = ctx.ovc_values {
+                                present_count = navigation::count_ovc_matches(m, &norm, ctx);
+                            }
+                        }
+                        return Ok(DfdlValue::Long(present_count as i64));
                     }
                 }
             }
-            if name.local_name == "exactly-one" {
-                if args.len() != 1 {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: The function fn:exactly-one requires 1 argument",
-                    ));
-                }
-                let mut target = args.first();
-                while let Some(ExprAst::FnCall { name: inner_name, args: inner_args }) = target {
-                    if inner_name.local_name == "trace" && inner_name.prefix.as_deref() != Some("fn")
-                    {
-                        target = inner_args.first();
-                    } else {
-                        break;
-                    }
-                }
-                if let Some(ExprAst::Path(path)) = target {
+        }
+        (FnNamespace::Fn, "not") if args.len() == 1 => {
+            if let Some(first) = args.first() {
+                return Ok(DfdlValue::Boolean(!eval_expr_ebv(first, ctx)?));
+            }
+        }
+        (FnNamespace::Fn, "boolean") if args.len() == 1 => {
+            if let Some(first) = args.first() {
+                return Ok(DfdlValue::Boolean(eval_expr_ebv(first, ctx)?));
+            }
+        }
+        (FnNamespace::Fn, "exactly-one") => {
+            if args.len() != 1 {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: The function fn:exactly-one requires 1 argument",
+                ));
+            }
+            if let Some(first) = args.first() {
+                let target = unwrap_node_target(first, ctx)?;
+                if let ExprAst::Path(path) = target {
                     if ctx.doc.is_some() || ctx.builder.is_some() {
-                        let norm = navigation::normalize_infoset_path(path, ctx, ctx.doc)
-                            .unwrap_or_else(|_| path.normalized_against(ctx.current_path));
-                        let matches = ctx.find_elements_sequence(&norm)?;
+                        let norm = match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
+                            Ok(n) => n,
+                            Err(e)
+                                if e.kind == DFDLErrorKind::SchemaDefinition
+                                    || e.is_suspension_retryable() =>
+                            {
+                                return Err(e);
+                            }
+                            Err(_) => path.normalized_against(ctx.current_path),
+                        };
+                        let matches: Vec<&InfosetElement> = ctx
+                            .find_elements_sequence(&norm)?
+                            .into_iter()
+                            .filter(|e| !matches!(e.state, ElementState::Absent))
+                            .collect();
                         if matches.len() != 1 {
                             let msg = alloc::format!(
                                 "Schema Definition Error: fn:exactly-one sequence does not contain exactly one item (found {})",
@@ -304,407 +487,263 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                             if let ElementState::Value(ref v) = elem.state {
                                 return Ok(v.clone());
                             }
+                            if matches!(elem.state, ElementState::Empty) && elem.children.is_empty()
+                            {
+                                match ctx.schema.and_then(|s| s.find_term_by_path(&norm)) {
+                                    Some(t) => match &t.kind {
+                                        crate::schema::ir::TermKind::Element(el) => match el.type_ir {
+                                            crate::schema::ir::CompiledType::Simple(
+                                                crate::infoset::DfdlSimpleType::HexBinary,
+                                            ) => return Ok(DfdlValue::HexBinary(alloc::vec![])),
+                                            crate::schema::ir::CompiledType::Simple(
+                                                crate::infoset::DfdlSimpleType::String,
+                                            ) => return Ok(DfdlValue::String(String::new())),
+                                            crate::schema::ir::CompiledType::Simple(_) => {
+                                                let elem_name =
+                                                    norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+                                                let msg = alloc::format!(
+                                                    "Expression Evaluation Error: Empty non-string element '{}' has no value",
+                                                    elem_name
+                                                );
+                                                return Err(DFDLError::new(
+                                                    DFDLErrorKind::ExpressionError,
+                                                    &msg,
+                                                ));
+                                            }
+                                            crate::schema::ir::CompiledType::Complex(_) => {}
+                                        },
+                                        _ => return Ok(DfdlValue::String(String::new())),
+                                    },
+                                    None => return Ok(DfdlValue::String(String::new())),
+                                }
+                            }
                             let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
                             let msg = alloc::format!(
                                 "Expression Evaluation Error: Complex element '{}' does not have a simple value",
                                 elem_name
                             );
-                            return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg));
+                            return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                                .with_code(crate::error::DFDLErrorCode::NotSimpleValue));
                         }
                     }
                 }
             }
-            if name.local_name == "local-name" {
-                let target_path = match args.first() {
-                    Some(first) => {
-                        let mut target = first;
-                        while let ExprAst::FnCall {
-                            name: inner_name,
-                            args: inner_args,
-                        } = target
-                        {
-                            if inner_name.local_name == "trace"
-                                && inner_name.prefix.as_deref() != Some("fn")
-                            {
-                                if let Some(inner) = inner_args.first() {
-                                    target = inner;
-                                    continue;
-                                }
-                            }
-                            break;
-                        }
-                        if let ExprAst::Path(path) = target {
-                            Some(path.normalized_against(ctx.current_path))
-                        } else {
-                            None
-                        }
-                    }
-                    None => Some(ctx.current_path.clone()),
-                };
-                if let Some(norm) = target_path {
-                    let local = ctx
-                        .find_element_with_context(&norm, ctx.occurs_index)
-                        .map(|elem| elem.name.local_name.clone())
-                        .or_else(|| {
-                            ctx.schema
-                                .and_then(|s| s.find_term_by_path(&norm))
-                                .map(|t| t.name.local_name.clone())
-                        })
-                        .or_else(|| {
-                            norm.last_step()
-                                .map(|s| alloc::string::ToString::to_string(s.local_name()))
-                        })
-                        .unwrap_or_default();
-                    return Ok(DfdlValue::String(local));
-                }
+        }
+        (FnNamespace::Fn, "string" | "string-length") if args.is_empty() => {
+            let self_val = eval_expr(&ExprAst::Path(InfosetPath::parse(".")), ctx)?;
+            return eval_fn_call_with_resolved(
+                name,
+                ns,
+                resolved_uri,
+                active_registry,
+                &[self_val],
+                ctx,
+            );
+        }
+        (FnNamespace::Fn, "local-name") => {
+            if args.len() > 1 {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: fn:local-name accepts at most 1 argument",
+                ));
             }
-            if name.local_name == "nilled" {
-                let target_path = match args.first() {
-                    Some(ExprAst::Path(path)) => Some(path.normalized_against(ctx.current_path)),
-                    None => Some(ctx.current_path.clone()),
-                    _ => None,
+            let target_path = match args.first() {
+                Some(first) => {
+                    let target = unwrap_node_target(first, ctx)?;
+                    if let ExprAst::Path(path) = target {
+                        Some((path.is_self_only(), normalize_fn_path(path, ctx)?))
+                    } else {
+                        None
+                    }
+                }
+                None => Some((true, ctx.current_path.clone())),
+            };
+            if let Some((is_self_only, norm)) = target_path {
+                let is_self_ref = args.is_empty()
+                    || is_self_only
+                    || norm == *ctx.current_path
+                    || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
+                let elem_opt =
+                    ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+                let local = if let Some(elem) = elem_opt {
+                    elem.name.local_name.clone()
+                } else {
+                    let in_ovc = ctx
+                        .ovc_values
+                        .is_some_and(|m| navigation::lookup_ovc_map(m, &norm, ctx).is_some());
+                    if is_self_ref || in_ovc {
+                        ctx.schema
+                            .and_then(|s| s.find_term_by_path(&norm))
+                            .map(|t| t.name.local_name.clone())
+                            .or_else(|| {
+                                norm.last_step()
+                                    .map(|s| alloc::string::ToString::to_string(s.local_name()))
+                            })
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    }
                 };
-                if let Some(norm) = target_path {
-                    let elem = ctx
-                        .find_element_with_context(&norm, ctx.occurs_index)
-                        .ok_or_else(|| {
-                            let step_name = norm
-                                .last_step()
-                                .map(|s| s.local_name())
-                                .unwrap_or("element");
-                            let msg = alloc::format!(
-                                "Expression Evaluation Error: Element '{}' does not exist",
-                                step_name
-                            );
-                            DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                        })?;
+                return Ok(DfdlValue::String(local));
+            }
+        }
+        (FnNamespace::Fn, "nilled") => {
+            if args.len() > 1 {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: fn:nilled accepts at most 1 argument",
+                ));
+            }
+            let target_path = match args.first() {
+                Some(first) => {
+                    let target = unwrap_node_target(first, ctx)?;
+                    if let ExprAst::Path(path) = target {
+                        Some((path.is_self_only(), normalize_fn_path(path, ctx)?))
+                    } else {
+                        None
+                    }
+                }
+                None => Some((true, ctx.current_path.clone())),
+            };
+            if let Some((is_self_only, norm)) = target_path {
+                let is_self_ref = args.is_empty()
+                    || is_self_only
+                    || norm == *ctx.current_path
+                    || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
+                let elem_opt =
+                    ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+                if let Some(elem) = elem_opt {
                     let is_nilled =
                         elem.state == ElementState::Nil || elem.nil_attribute == Some(true);
                     return Ok(DfdlValue::Boolean(is_nilled));
                 }
+                let in_ovc = ctx
+                    .ovc_values
+                    .is_some_and(|m| navigation::lookup_ovc_map(m, &norm, ctx).is_some());
+                if in_ovc {
+                    return Ok(DfdlValue::Boolean(false));
+                }
+                let step_name = norm
+                    .last_step()
+                    .map(|s| s.local_name())
+                    .unwrap_or("element");
+                let msg = alloc::format!(
+                    "Expression Evaluation Error: Element '{}' does not exist",
+                    step_name
+                );
+                return Err(
+                    DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                        .with_code(crate::error::DFDLErrorCode::MissingNode)
+                        .into_suspension_retryable(),
+                );
             }
-            if name.local_name == "namespace-uri" {
-                let target_path = match args.first() {
-                    Some(ExprAst::Path(path)) => Some(path.normalized_against(ctx.current_path)),
-                    None => Some(ctx.current_path.clone()),
-                    Some(_) => {
+        }
+        (FnNamespace::Fn, "namespace-uri") => {
+            if args.len() > 1 {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: fn:namespace-uri accepts at most 1 argument",
+                ));
+            }
+            let target_path = match args.first() {
+                Some(first) => {
+                    let target = unwrap_node_target(first, ctx)?;
+                    if let ExprAst::Path(path) = target {
+                        Some((path.is_self_only(), normalize_fn_path(path, ctx)?))
+                    } else {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::SchemaDefinition,
                             "Schema Definition Error: fn:namespace-uri argument is not an element",
                         ));
                     }
-                };
-                if let Some(norm) = target_path {
-                    let ns_uri = if args.is_empty() || norm == *ctx.current_path {
+                }
+                None => Some((true, ctx.current_path.clone())),
+            };
+            if let Some((is_self_only, norm)) = target_path {
+                let is_self_ref = args.is_empty()
+                    || is_self_only
+                    || norm == *ctx.current_path
+                    || navigation::paths_refer_to_same_node(&norm, ctx.current_path, ctx);
+                let elem_opt =
+                    ctx.find_element_with_policy_checked(&norm, ctx.occurs_index, is_self_ref)?;
+                let ns_uri = if let Some(elem) = elem_opt {
+                    elem.name
+                        .namespace
+                        .as_ref()
+                        .map(|ns| alloc::string::ToString::to_string(ns.as_str()))
+                        .unwrap_or_default()
+                } else {
+                    let in_ovc = ctx
+                        .ovc_values
+                        .is_some_and(|m| navigation::lookup_ovc_map(m, &norm, ctx).is_some());
+                    if is_self_ref || in_ovc {
                         ctx.schema
                             .and_then(|s| s.find_term_by_path(&norm))
                             .and_then(|t| t.name.namespace.as_ref())
+                            .map(|ns| alloc::string::ToString::to_string(ns.as_str()))
                             .or_else(|| {
-                                ctx.find_element_with_context(&norm, ctx.occurs_index)
-                                    .and_then(|elem| elem.name.namespace.as_ref())
-                            })
-                    } else {
-                        ctx.find_element_with_context(&norm, ctx.occurs_index)
-                            .and_then(|elem| elem.name.namespace.as_ref())
-                            .or_else(|| {
-                                ctx.schema
-                                    .and_then(|s| s.find_term_by_path(&norm))
-                                    .and_then(|t| t.name.namespace.as_ref())
-                            })
-                    }
-                    .map(|ns| alloc::string::ToString::to_string(ns.as_str()))
-                    .unwrap_or_default();
-                    return Ok(DfdlValue::String(ns_uri));
-                }
-            }
-            if name.local_name == "valueLength" || name.local_name == "contentLength" {
-                if let Some(ExprAst::Path(path)) = args.first() {
-                    let units_val = if let Some(arg1) = args.get(1) {
-                        eval_expr(arg1, ctx).ok()
-                    } else {
-                        None
-                    };
-                    let units = units_val
-                        .map(|u| alloc::format!("{}", u))
-                        .unwrap_or_else(|| String::from("bytes"));
-
-                    let norm = navigation::normalize_infoset_path(path, ctx, ctx.doc)
-                        .unwrap_or_else(|_| path.normalized_against(ctx.current_path));
-                    let norm_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
-                    if let Some((_, len, len_units, enc)) =
-                        ctx.enclosing_lengths.iter().rev().find(|(name, _, _, _)| {
-                            name == norm_name || norm_name.ends_with(name.as_str())
-                        })
-                    {
-                        let bit_len = match len_units {
-                            crate::schema::ir::LengthUnits::Bits => *len,
-                            crate::schema::ir::LengthUnits::Bytes => len.saturating_mul(8),
-                            crate::schema::ir::LengthUnits::Characters => {
-                                len.saturating_mul(crate::encoding::encoding_unit_bits(enc))
-                            }
-                        };
-                        let res_len = match units.to_lowercase().as_str() {
-                            "bits" => bit_len as i64,
-                            "characters" => {
-                                (bit_len
-                                    .checked_div(crate::encoding::encoding_unit_bits(enc))
-                                    .unwrap_or(0)) as i64
-                            }
-                            _ => (bit_len.checked_div(8).unwrap_or(0)) as i64,
-                        };
-                        return Ok(DfdlValue::Long(res_len));
-                    }
-
-                    let is_enclosing = if norm.steps().len() < ctx.current_path.steps().len()
-                        && ctx.current_path.steps().starts_with(norm.steps())
-                    {
-                        true
-                    } else if norm == *ctx.current_path {
-                        let is_self_length_calc = if let Some(sch) = ctx.schema {
-                            let clean_name = norm.last_step().map(|s| s.local_name()).unwrap_or("");
-                            if let Some(term) = sch
-                                .find_term_by_name(clean_name)
-                                .and_then(|id| sch.get_term(id))
-                            {
-                                term.properties.length_prop.as_ref().is_some_and(|p| p.is_expression())
-                                    || term.properties.truncate_specified_length_string
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                        if is_self_length_calc {
-                            let current_name = ctx
-                                .current_path
-                                .last_step()
-                                .map(|s| s.local_name())
-                                .unwrap_or("");
-                            let msg = alloc::format!(
-                                "Runtime Schema Definition Error: Value length unknown: cannot evaluate dfdl:valueLength for element '{}' while evaluating its length expression",
-                                current_name
-                            );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                        }
-                        let is_completed = ctx
-                            .find_element_with_context(&norm, ctx.occurs_index)
-                            .or_else(|| {
-                                if path.is_self_only() || matches!(norm.steps(), [s] if s.is_self()) {
-                                    ctx.builder.and_then(|b| b.last_child_element())
-                                } else {
-                                    None
-                                }
-                            })
-                            .is_some_and(|elem| {
-                                elem.location.is_some()
-                                    || matches!(
-                                        &elem.state,
-                                        ElementState::Value(_) | ElementState::Nil
-                                    )
-                                    || !elem.children.is_empty()
-                            });
-                        !is_completed
-                    } else {
-                        false
-                    };
-
-                    if is_enclosing {
-                        let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
-                        let qname = if elem_name.contains(':') {
-                            alloc::string::ToString::to_string(elem_name)
-                        } else {
-                            alloc::format!("ex:{}", elem_name)
-                        };
-                        let current_name = ctx
-                            .current_path
-                            .last_step()
-                            .map(|s| s.local_name())
-                            .unwrap_or("");
-                        let kind_label = if name.local_name == "contentLength" {
-                            "Content length unknown - Content Length"
-                        } else {
-                            "Value length unknown - Value Length"
-                        };
-                        let msg = alloc::format!(
-                            "Runtime Schema Definition Error: Expression Evaluation Error in '{}': {} cannot be computed for enclosing element '{}'",
-                            current_name, kind_label, qname
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                    }
-
-                    if let Some(sch) = ctx.schema {
-                        let clean_target = norm.last_step().map(|s| s.local_name()).unwrap_or("");
-                        let clean_curr = ctx
-                            .current_path
-                            .last_step()
-                            .map(|s| s.local_name())
-                            .unwrap_or("");
-                        if !clean_curr.is_empty() && clean_target != clean_curr {
-                            if let Some(target_term) = sch
-                                .find_term_by_name(clean_target)
-                                .and_then(|id| sch.get_term(id))
-                            {
-                                if target_term.properties.truncate_specified_length_string {
-                                    if let Some(len_expr) = target_term.properties.length_expr_str() {
-                                        if len_expr.contains(clean_curr) {
-                                            let msg = alloc::format!(
-                                                "Expression Evaluation Error: Circular reference / circular dependency: element '{}' does not have a value because its length depends on '{}'",
-                                                clean_target, clean_curr
-                                            );
-                                            return Err(DFDLError::new(
-                                                DFDLErrorKind::ExpressionError,
-                                                &msg,
-                                            ));
-                                        }
+                                norm.last_step().and_then(|step| match &step.target {
+                                    crate::types::StepTarget::Clark { uri, .. } => {
+                                        Some(uri.clone())
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    let val_opt = ctx
-                        .find_element_with_policy_checked(&norm, ctx.occurs_index, is_enclosing)
-                        .ok()
-                        .flatten()
-                        .or_else(|| ctx.find_element_with_context(&norm, ctx.occurs_index))
-                        .or_else(|| {
-                            if path.is_self_only() || matches!(norm.steps(), [s] if s.is_self()) {
-                                ctx.builder.and_then(|b| b.last_child_element())
-                            } else {
-                                None
-                            }
-                        })
-                        .filter(|elem| {
-                            matches!(&elem.state, ElementState::Value(_) | ElementState::Nil)
-                                || !elem.children.is_empty()
-                        });
-
-                    if let Some(elem) = val_opt {
-                        let skip_location_shortcut = name.local_name == "valueLength"
-                            && matches!(&elem.state, ElementState::Value(_))
-                            && ctx
-                                .schema
-                                .and_then(|sch| {
-                                    sch.find_term_by_path(&norm).or_else(|| {
-                                        sch.find_term_by_name(&elem.name.local_name)
-                                            .and_then(|id| sch.get_term(id))
-                                    })
+                                    crate::types::StepTarget::Prefixed { prefix, .. } => ctx
+                                        .in_scope_namespaces
+                                        .iter()
+                                        .rev()
+                                        .find(|(p, _)| p == prefix)
+                                        .map(|(_, u)| u.clone()),
+                                    _ => None,
                                 })
-                                .is_some_and(|t| {
-                                    t.properties.text_trim_kind
-                                        != crate::schema::ir::TextTrimKind::None
-                                        || t.properties.text_pad_kind
-                                            != crate::schema::ir::TextPadKind::None
-                                });
-                        if !skip_location_shortcut {
-                            if let Some((elem_start, bit_len)) = elem.location {
-                                let is_explicit_complex = ctx
-                                    .schema
-                                    .and_then(|sch| {
-                                        sch.find_term_by_path(&norm).or_else(|| {
-                                            sch.find_term_by_name(&elem.name.local_name)
-                                                .and_then(|id| sch.get_term(id))
-                                        })
-                                    })
-                                    .is_some_and(|t| {
-                                        t.properties.length_kind
-                                            == crate::schema::ir::LengthKind::Explicit
-                                    });
-                                let eff_bits = if name.local_name == "valueLength"
-                                    && !elem.children.is_empty()
-                                    && is_explicit_complex
-                                {
-                                    fn max_child_end_bit(
-                                        children: &[crate::infoset::InfosetNode],
-                                    ) -> Option<usize> {
-                                        let mut max_end: Option<usize> = None;
-                                        for crate::infoset::InfosetNode::Element(c) in children {
-                                            if let Some((s, l)) = c.location {
-                                                let end = s.saturating_add(l);
-                                                max_end = Some(max_end.map_or(end, |m| m.max(end)));
-                                            }
-                                            if let Some(sub) = max_child_end_bit(&c.children) {
-                                                max_end = Some(max_end.map_or(sub, |m| m.max(sub)));
-                                            }
-                                        }
-                                        max_end
-                                    }
-                                    if let Some(max_end) = max_child_end_bit(&elem.children) {
-                                        if max_end >= elem_start
-                                            && max_end <= elem_start.saturating_add(bit_len)
-                                        {
-                                            max_end.saturating_sub(elem_start)
-                                        } else {
-                                            bit_len
-                                        }
-                                    } else {
-                                        bit_len
-                                    }
-                                } else {
-                                    bit_len
-                                };
-                                let res_len = match units.to_lowercase().as_str() {
-                                    "bits" => eff_bits as i64,
-                                    _ if is_explicit_complex && !elem.children.is_empty() => {
-                                        eff_bits.div_ceil(8) as i64
-                                    }
-                                    _ => (eff_bits.checked_div(8).unwrap_or(0)) as i64,
-                                };
-                                return Ok(DfdlValue::Long(res_len));
-                            }
-                        }
-                        if !elem.children.is_empty() {
-                            if let Some(sch) = ctx.schema {
-                                if let Ok(bits) =
-                                    crate::kernel::unparser::element::measure_element_content_bits_with_cache(
-                                        sch,
-                                        ctx.doc,
-                                        elem,
-                                        &norm,
-                                        ctx.variable_map,
-                                        ctx.content_length_cache,
-                                    )
-                                {
-                                    let res_len = match units.to_lowercase().as_str() {
-                                        "bits" => bits as i64,
-                                        _ => (bits.checked_div(8).unwrap_or(0)) as i64,
-                                    };
-                                    return Ok(DfdlValue::Long(res_len));
-                                }
-                            }
-                        }
-                    }
-
-                    let computed_len: Option<usize> = if let Some(elem) = val_opt {
-                        Some(calc_elem_value_length(elem, ctx.schema, &norm, Some(ctx)))
-                    } else if let Some(ovc_val) = eval_ovc_for_path(ctx, &norm) {
-                        let clean_name = norm.last_step().map(|s| s.local_name()).unwrap_or("");
-                        let synth_elem = InfosetElement::simple(
-                            QName::local(clean_name),
-                            ElementState::Value(ovc_val),
-                        );
-                        Some(calc_elem_value_length(
-                            &synth_elem,
-                            ctx.schema,
-                            &norm,
-                            Some(ctx),
-                        ))
+                            })
+                            .unwrap_or_default()
                     } else {
-                        None
-                    };
-
-                    if let Some(byte_len) = computed_len {
-                        let res_len = match units.to_lowercase().as_str() {
-                            "bits" => (byte_len.saturating_mul(8)) as i64,
-                            _ => byte_len as i64,
-                        };
-                        return Ok(DfdlValue::Long(res_len));
+                        String::new()
                     }
-                }
+                };
+                return Ok(DfdlValue::String(ns_uri));
             }
-            if name.local_name == "checkConstraints" {
-                let norm = if let Some(ExprAst::Path(path)) = args.first() {
-                    path.normalized_against(ctx.current_path)
+        }
+        (FnNamespace::Dfdl, "valueLength" | "contentLength") => {
+            if let Some(val) =
+                value_length::eval_value_or_content_length(name.local_name.as_str(), args, ctx)?
+            {
+                return Ok(val);
+            }
+        }
+        (FnNamespace::Dfdl, "checkConstraints") => {
+            if args.len() > 1 {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: dfdl:checkConstraints requires at most 1 argument",
+                ));
+            }
+            let (path_arg, selected_ast): (Option<&InfosetPath>, Option<&ExprAst>) =
+                match args.first() {
+                    None => (None, None),
+                    Some(first) => {
+                        let target = unwrap_node_target(first, ctx)?;
+                        match target {
+                            ExprAst::Path(path) => (Some(path), Some(target)),
+                            _ => {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::SchemaDefinition,
+                                    "Schema Definition Error: dfdl:checkConstraints argument must be a path expression",
+                                ));
+                            }
+                        }
+                    }
+                };
+                let norm = if let Some(path) = path_arg {
+                    match navigation::normalize_infoset_path(path, ctx, ctx.doc) {
+                        Ok(n) => n,
+                        Err(e)
+                            if e.kind == DFDLErrorKind::SchemaDefinition
+                                || e.is_suspension_retryable() =>
+                        {
+                            return Err(e);
+                        }
+                        Err(_) => path.normalized_against(ctx.current_path),
+                    }
                 } else {
                     ctx.current_path.clone()
                 };
@@ -713,101 +752,228 @@ pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> 
                         return Ok(DfdlValue::Boolean(true));
                     }
                 }
-                if let Some(ExprAst::Path(path)) = args.first() {
+                if let Some(path) = path_arg {
                     if path.is_self_only() && ctx.doc.is_none() && ctx.builder.is_none() {
                         return Ok(DfdlValue::Boolean(true));
                     }
                 }
-            }
-            ctx.depth = ctx.depth.saturating_add(1);
-            let mut evaled_args = Vec::new();
-            for arg in args {
-                let v = match eval_expr(arg, ctx) {
-                    Ok(val) => val,
-                    Err(e) => {
-                        ctx.depth = ctx.depth.saturating_sub(1);
-                        return Err(e);
-                    }
+                let target_val = if let Some(arg_ast) = selected_ast {
+                    eval_expr(arg_ast, ctx)?
+                } else if let Some(val) = ctx
+                    .find_element_with_context(&norm, ctx.occurs_index)
+                    .and_then(|elem| match &elem.state {
+                        ElementState::Value(v) => Some(v.clone()),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        ctx.ovc_values
+                            .and_then(|m| navigation::lookup_ovc_map(m, &norm, ctx))
+                            .cloned()
+                    })
+                {
+                    val
+                } else {
+                    let elem_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
+                    let msg = alloc::format!(
+                        "Expression Evaluation Error: Self referencing element '{}' does not have a value",
+                        elem_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                        .with_code(crate::error::DFDLErrorCode::NodeHasNoValue)
+                        .into_suspension_retryable());
                 };
-                evaled_args.push(v);
+                if let Some(sch) = ctx.schema {
+                    if let Some(term) = sch.find_term_by_path(&norm) {
+                        return Ok(DfdlValue::Boolean(functions::check_term_constraints(
+                            term,
+                            &target_val,
+                        )));
+                    }
+                }
+                return Ok(DfdlValue::Boolean(true));
             }
-            ctx.depth = ctx.depth.saturating_sub(1);
-            eval_fn_call(name, &evaled_args, ctx)
+            _ => {}
+    }
+    ctx.depth = ctx.depth.saturating_add(1);
+    let mut evaled_args = Vec::new();
+    for arg in args {
+        let v = match eval_expr(arg, ctx) {
+            Ok(val) => val,
+            Err(e) => {
+                ctx.depth = ctx.depth.saturating_sub(1);
+                return Err(e);
+            }
+        };
+        evaled_args.push(v);
+    }
+    ctx.depth = ctx.depth.saturating_sub(1);
+    eval_fn_call_with_resolved(name, ns, resolved_uri, active_registry, &evaled_args, ctx)
+}
+
+/// Evaluates a pre-parsed `DfdlProp<String>` without double-parsing escaped `{{` constants.
+pub(crate) fn eval_dfdl_prop_str(
+    prop: &crate::schema::ir::DfdlProp<String>,
+    ctx: Option<&ExprContext>,
+    current_path: &InfosetPath,
+) -> Option<String> {
+    match prop {
+        crate::schema::ir::DfdlProp::Constant(s) => Some(s.clone()),
+        crate::schema::ir::DfdlProp::Expression(expr) => {
+            let c = ctx?;
+            if c.depth >= MAX_EVAL_DEPTH {
+                return None;
+            }
+            let mut sub_ctx = c.derive_for_path(current_path);
+            let val = crate::expr::eval_expr(&expr.ast, &mut sub_ctx).ok()?;
+            Some(alloc::format!("{}", val))
         }
     }
 }
 
-fn eval_prop_str_with_ctx(
+pub(crate) fn eval_prop_str_with_ctx(
     raw: &str,
     ctx: Option<&ExprContext>,
     current_path: &InfosetPath,
 ) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-        let expr_content = &trimmed[1..trimmed.len().saturating_sub(1)];
-        if let Some(c) = ctx {
-            if let Ok(ast) = crate::expr::parse_expr(expr_content) {
-                let mut sub_ctx = crate::expr::ExprContext::with_variable_map(
-                    c.doc,
-                    current_path,
-                    &[],
-                    c.variable_map,
-                );
-                if let Some(sch) = c.schema {
-                    sub_ctx = sub_ctx.with_schema(sch);
+    match crate::expr::PropertySyntax::parse(raw) {
+        crate::expr::PropertySyntax::Expression(expr_content) => {
+            if let Some(c) = ctx {
+                if c.depth >= MAX_EVAL_DEPTH {
+                    return None;
                 }
-                if let Ok(val) = crate::expr::eval_expr(&ast, &mut sub_ctx) {
-                    return Some(alloc::format!("{}", val));
+                if let Ok(ast) = crate::expr::parse_expr(expr_content) {
+                    let mut sub_ctx = c.derive_for_path(current_path);
+                    if let Ok(val) = crate::expr::eval_expr(&ast, &mut sub_ctx) {
+                        return Some(alloc::format!("{}", val));
+                    }
                 }
             }
+            None
         }
-        None
-    } else if let Some(stripped) = trimmed.strip_prefix("{{") {
-        Some(alloc::format!("{{{stripped}"))
-    } else {
-        Some(String::from(raw))
+        crate::expr::PropertySyntax::Literal(lit) => Some(String::from(lit)),
+        crate::expr::PropertySyntax::UnterminatedExpression(_) => None,
     }
 }
 
+/// Resolves the enclosing schema targetNamespace URI from `tns` or the root term (`P1-48`).
+pub(crate) fn schema_target_namespace<'a>(
+    in_scope_namespaces: &'a [(String, String)],
+    schema: Option<&'a crate::schema::CompiledSchema>,
+) -> Option<&'a str> {
+    in_scope_namespaces
+        .iter()
+        .rev()
+        .find(|(p, _)| p == "tns")
+        .map(|(_, uri)| uri.as_str())
+        .filter(|uri| !uri.is_empty())
+        .or_else(|| {
+            schema
+                .and_then(|s| s.get_term(s.root_element_id))
+                .and_then(|r| r.name.namespace.as_deref())
+                .filter(|uri| !uri.is_empty())
+        })
+}
+
+/// Resolves a variable reference [`QName`] against `in_scope_namespaces`, returning `(resolved, has_explicit_ns)`.
+pub(crate) fn resolve_var_qname_in_scope(
+    name: &QName,
+    in_scope_namespaces: &[(String, String)],
+) -> DFDLResult<(QName, bool)> {
+    if name.namespace.is_some() {
+        return Ok((name.clone(), true));
+    }
+    if let Some(ref pfx) = name.prefix {
+        if let Some((_, uri)) = in_scope_namespaces.iter().rev().find(|(p, _)| p == pfx) {
+            return Ok((
+                QName::with_namespace(uri.as_str(), name.local_name.as_str(), Some(pfx.as_str())),
+                true,
+            ));
+        }
+        if !in_scope_namespaces.is_empty() {
+            let msg = format!(
+                "Schema Definition Error: Unbound namespace prefix '{}' in variable '${}:{}'",
+                pfx, pfx, name.local_name
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+        if pfx == "dfdl" {
+            return Ok((
+                QName::with_namespace(DFDL_NS, name.local_name.as_str(), Some("dfdl")),
+                true,
+            ));
+        }
+        return Ok((name.clone(), false));
+    }
+    if let Some((_, uri)) = in_scope_namespaces
+        .iter()
+        .rev()
+        .find(|(p, _)| p.is_empty())
+        .filter(|(_, u)| !u.is_empty())
+    {
+        return Ok((
+            QName::with_namespace(uri.as_str(), name.local_name.as_str(), None),
+            true,
+        ));
+    }
+    Ok((name.clone(), false))
+}
+
 fn lookup_variable(name: &QName, ctx: &ExprContext) -> DFDLResult<DfdlValue> {
-    for (var_name, val) in ctx.variables {
-        if *var_name == name.local_name {
-            return Ok(val.clone());
+    let (resolved_qname, has_explicit_ns_or_default) =
+        resolve_var_qname_in_scope(name, ctx.in_scope_namespaces)?;
+
+    if name.prefix.is_none() && name.namespace.is_none() {
+        for (var_name, val) in ctx.variables {
+            if *var_name == name.local_name {
+                return Ok(val.clone());
+            }
         }
     }
     if let Some(vmap) = ctx.variable_map {
-        let resolved_qname = if name.namespace.is_some() {
-            name.clone()
-        } else if let Some(ref pfx) = name.prefix {
-            if let Some((_, uri)) = ctx
-                .in_scope_namespaces
-                .iter()
-                .rev()
-                .find(|(p, _)| p == pfx)
-            {
-                QName::with_namespace(uri.as_str(), name.local_name.as_str(), Some(pfx.as_str()))
-            } else {
-                name.clone()
-            }
-        } else {
-            name.clone()
-        };
         match vmap.get_variable_validated_qname(&resolved_qname, ctx.is_parsing) {
             Ok(val) => return Ok(val),
-            Err(e) if !e.message.to_string().contains("Undefined DFDL variable") => {
+            Err(e) if e.code != Some(crate::error::DFDLErrorCode::UndefinedVariable) => {
                 return Err(e);
             }
             _ => {}
         }
+        if !has_explicit_ns_or_default {
+            let fallback_res = if name.prefix.is_some() {
+                Some(vmap.get_variable_validated_non_dfdl_local(&name.local_name, ctx.is_parsing))
+            } else if let Some(tns) = schema_target_namespace(ctx.in_scope_namespaces, ctx.schema) {
+                let tns_qn = QName::with_namespace(tns, name.local_name.as_str(), None);
+                Some(vmap.get_variable_validated_qname(&tns_qn, ctx.is_parsing))
+            } else if ctx.in_scope_namespaces.is_empty()
+                && ctx.schema.is_none()
+                && ctx.current_path.steps().is_empty()
+            {
+                Some(vmap.get_variable_validated_non_dfdl_local(&name.local_name, ctx.is_parsing))
+            } else {
+                None
+            };
+            if let Some(res) = fallback_res {
+                match res {
+                    Ok(val) => return Ok(val),
+                    Err(e) if e.code != Some(crate::error::DFDLErrorCode::UndefinedVariable) => {
+                        return Err(e);
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
-    // DFDL 1.0 §7.4 Pre-defined standard variables
-    match name.local_name.as_str() {
-        "encoding" => return Ok(DfdlValue::String(String::from("UTF-8"))),
-        "byteOrder" => return Ok(DfdlValue::String(String::from("bigEndian"))),
-        "binaryFloatRep" => return Ok(DfdlValue::String(String::from("ieee"))),
-        "outputNewLine" => return Ok(DfdlValue::String(String::from("\n"))),
-        _ => {}
+    let is_dfdl_var = resolved_qname.namespace.as_deref() == Some(DFDL_NS)
+        || (ctx.in_scope_namespaces.is_empty() && name.prefix.as_deref() == Some("dfdl"));
+    if is_dfdl_var {
+        // DFDL 1.0 §7.4 Pre-defined standard variables
+        match name.local_name.as_str() {
+            "encoding" => return Ok(DfdlValue::String(String::from("UTF-8"))),
+            "byteOrder" => return Ok(DfdlValue::String(String::from("bigEndian"))),
+            "binaryFloatRep" => return Ok(DfdlValue::String(String::from("ieee"))),
+            "outputNewLine" => return Ok(DfdlValue::String(String::from("%LF;"))),
+            _ => {}
+        }
     }
     let msg = format!("Undefined expression variable: '${}'", name.local_name);
-    Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
+    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
 }

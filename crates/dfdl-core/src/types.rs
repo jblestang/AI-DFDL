@@ -33,6 +33,80 @@ impl Namespace {
     }
 }
 
+/// Zero-copy borrowed view of an XML Qualified Name (`{ns}local`, `prefix:local`, or `local`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QNameRef<'a> {
+    /// Optional Clark-notation namespace URI (`{ns}local`).
+    pub namespace: Option<&'a str>,
+    /// Optional lexical namespace prefix (`prefix:local`).
+    pub prefix: Option<&'a str>,
+    /// Local name component.
+    pub local: &'a str,
+}
+
+impl<'a> QNameRef<'a> {
+    /// Parses a trimmed QName reference without allocation.
+    ///
+    /// Supports Clark notation (`{namespace}local`), prefixed (`prefix:local`), and unprefixed (`local`).
+    #[must_use]
+    pub fn parse(raw: &'a str) -> Self {
+        let trimmed = raw.trim();
+        if let Some(after_open) = trimmed.strip_prefix('{') {
+            if let Some(close) = after_open.find('}') {
+                let ns = after_open.get(..close).unwrap_or("");
+                let local = after_open.get(close.saturating_add(1)..).unwrap_or("");
+                return Self {
+                    namespace: Some(ns),
+                    prefix: None,
+                    local,
+                };
+            }
+        }
+        if let Some((prefix, local)) = trimmed.split_once(':') {
+            return Self {
+                namespace: None,
+                prefix: Some(prefix),
+                local,
+            };
+        }
+        Self {
+            namespace: None,
+            prefix: None,
+            local: trimmed,
+        }
+    }
+
+    /// Returns the namespace override (`namespace` from Clark notation) or prefix (`prefix:local`), if present.
+    #[inline]
+    #[must_use]
+    pub fn qualifier(&self) -> Option<&'a str> {
+        self.namespace.or(self.prefix)
+    }
+}
+
+/// Resolves an XML namespace URI from an optional `prefix`, fallback `explicit_ns`, and in-scope bindings.
+#[must_use]
+pub fn resolve_prefix_namespace<'a>(
+    prefix: Option<&str>,
+    explicit_ns: Option<&'a str>,
+    in_scope: &'a [(String, String)],
+) -> Option<&'a str> {
+    if let Some(p) = prefix {
+        in_scope
+            .iter()
+            .rfind(|(k, _)| k == p)
+            .map(|(_, uri)| uri.as_str())
+            .or(explicit_ns)
+    } else {
+        explicit_ns.or_else(|| {
+            in_scope
+                .iter()
+                .rfind(|(k, _)| k.is_empty())
+                .map(|(_, uri)| uri.as_str())
+        })
+    }
+}
+
 impl core::ops::Deref for Namespace {
     type Target = str;
 
@@ -50,7 +124,7 @@ impl AsRef<str> for Namespace {
 }
 
 /// Inner representation of a qualified name, shared across clones via [`Arc`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Eq)]
 pub struct QNameInner {
     /// Optional namespace URI.
     pub namespace: Option<Namespace>,
@@ -58,6 +132,21 @@ pub struct QNameInner {
     pub local_name: String,
     /// Optional prefix used in XML declarations.
     pub prefix: Option<String>,
+}
+
+impl PartialEq for QNameInner {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.namespace == other.namespace && self.local_name == other.local_name
+    }
+}
+
+impl core::hash::Hash for QNameInner {
+    #[inline]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.namespace.hash(state);
+        self.local_name.hash(state);
+    }
 }
 
 /// Qualified Name (QName) containing optional namespace, local name, and optional prefix.
@@ -119,11 +208,12 @@ impl QName {
     /// Creates a QName with explicit namespace, local name, and optional prefix.
     #[inline]
     pub fn with_namespace(namespace: &str, local_name: &str, prefix: Option<&str>) -> Self {
-        Self::new(
-            local_name,
-            prefix.map(String::from),
-            Some(Namespace::new(namespace)),
-        )
+        let ns = if namespace.is_empty() {
+            None
+        } else {
+            Some(Namespace::new(namespace))
+        };
+        Self::new(local_name, prefix.map(String::from), ns)
     }
 
     /// Sets the namespace on this QName, cloning the inner data if shared.
@@ -167,7 +257,11 @@ impl QName {
             if let Some(end) = s.find('}') {
                 let uri = &s[1..end];
                 let local = &s[end.saturating_add(1)..];
-                Self::with_namespace(uri, local, None)
+                if uri.is_empty() {
+                    Self::local(local)
+                } else {
+                    Self::with_namespace(uri, local, None)
+                }
             } else {
                 Self::local(s)
             }
@@ -192,6 +286,15 @@ impl QName {
             (Some(ns1), Some(ns2)) => ns1 == ns2,
             _ => true,
         }
+    }
+
+    /// Returns whether two QNames have identical expanded names (`namespace == other.namespace`
+    /// and `local_name == other.local_name`), ignoring XML prefixes.
+    #[inline]
+    #[must_use]
+    pub fn matches_strict(&self, other: &QName) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+            || (self.local_name == other.local_name && self.namespace == other.namespace)
     }
 
     /// Formats this QName in Clark notation: `{namespace}local_name` or `{}local_name`.
@@ -230,44 +333,13 @@ impl QName {
 impl fmt::Display for QName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.namespace {
-            Some(ns) => write!(f, "{{{}}}:{}", ns.as_str(), self.local_name),
+            Some(ns) => write!(f, "{{{}}}{}", ns.as_str(), self.local_name),
             None => write!(f, "{}", self.local_name),
         }
     }
 }
 
-/// Source location in a schema or input document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SourceLocation {
-    /// 1-based line number if available.
-    pub line: Option<usize>,
-    /// 1-based column number if available.
-    pub column: Option<usize>,
-    /// 0-based byte offset in stream.
-    pub byte_offset: usize,
-}
-
-impl SourceLocation {
-    /// Creates a new [`SourceLocation`] with byte offset.
-    #[inline]
-    #[must_use]
-    pub const fn at_offset(byte_offset: usize) -> Self {
-        Self {
-            line: None,
-            column: None,
-            byte_offset,
-        }
-    }
-
-    /// Attaches 1-based line and column numbers.
-    #[inline]
-    #[must_use]
-    pub const fn with_line_col(mut self, line: usize, column: usize) -> Self {
-        self.line = Some(line);
-        self.column = Some(column);
-        self
-    }
-}
+pub use dfdl_xml::SourceLocation;
 
 /// Path navigation axis for an XPath step (§23.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -316,40 +388,45 @@ impl StepTarget {
     /// Parses a raw target string into a structured [`StepTarget`].
     #[must_use]
     pub fn parse(s: &str) -> Self {
-        if s == "*" {
+        let stripped = s
+            .strip_prefix("child::")
+            .or_else(|| s.strip_prefix("parent::"))
+            .or_else(|| s.strip_prefix("self::"))
+            .unwrap_or(s);
+        if stripped == "*" {
             Self::Wildcard
-        } else if s == "." {
+        } else if stripped == "." {
             Self::SelfNode
-        } else if s == ".." {
+        } else if stripped == ".." {
             Self::ParentNode
-        } else if s.starts_with('{') {
-            if let Some(end) = s.find('}') {
+        } else if stripped.starts_with('{') {
+            if let Some(end) = stripped.find('}') {
                 Self::Clark {
-                    uri: alloc::string::ToString::to_string(&s[1..end]),
-                    local: alloc::string::ToString::to_string(&s[end.saturating_add(1)..]),
-                    raw: alloc::string::ToString::to_string(s),
+                    uri: alloc::string::ToString::to_string(&stripped[1..end]),
+                    local: alloc::string::ToString::to_string(&stripped[end.saturating_add(1)..]),
+                    raw: alloc::string::ToString::to_string(stripped),
                 }
             } else {
-                Self::Unprefixed(alloc::string::ToString::to_string(s))
+                Self::Unprefixed(alloc::string::ToString::to_string(stripped))
             }
-        } else if let Some((pfx, loc)) = s.split_once(':') {
-            if !pfx.is_empty() && pfx != "." && pfx != ".." {
+        } else if let Some((pfx, loc)) = stripped.split_once(':') {
+            if !pfx.is_empty() && !loc.starts_with(':') && pfx != "." && pfx != ".." {
                 Self::Prefixed {
                     prefix: alloc::string::ToString::to_string(pfx),
                     local: alloc::string::ToString::to_string(loc),
-                    raw: alloc::string::ToString::to_string(s),
+                    raw: alloc::string::ToString::to_string(stripped),
                 }
             } else {
-                Self::Unprefixed(alloc::string::ToString::to_string(s))
+                Self::Unprefixed(alloc::string::ToString::to_string(stripped))
             }
         } else {
-            Self::Unprefixed(alloc::string::ToString::to_string(s))
+            Self::Unprefixed(alloc::string::ToString::to_string(stripped))
         }
     }
 }
 
 /// A structured step in an [`InfosetPath`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct PathStep {
     /// Navigation axis (Child, Parent, SelfAxis).
     pub axis: PathAxis,
@@ -359,7 +436,21 @@ pub struct PathStep {
     pub index_predicate: Option<usize>,
     /// Optional dynamic predicate expression string if not a simple positive integer literal.
     pub predicate_expr: Option<String>,
+    /// Pre-parsed predicate AST when constructed by [`crate::expr::parse_path`], avoiding runtime re-parsing.
+    pub predicate_ast: Option<alloc::boxed::Box<crate::expr::ast::ExprAst>>,
 }
+
+impl PartialEq for PathStep {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.axis == other.axis
+            && self.target == other.target
+            && self.index_predicate == other.index_predicate
+            && self.predicate_expr == other.predicate_expr
+    }
+}
+
+impl Eq for PathStep {}
 
 impl PathStep {
     /// Creates a new `PathStep` with the specified axis, target, index predicate, and expression predicate.
@@ -376,6 +467,7 @@ impl PathStep {
             target,
             index_predicate,
             predicate_expr,
+            predicate_ast: None,
         }
     }
 
@@ -390,6 +482,7 @@ impl PathStep {
             target,
             index_predicate: None,
             predicate_expr: None,
+            predicate_ast: None,
         }
     }
 
@@ -477,6 +570,7 @@ impl PathStep {
                 target: StepTarget::ParentNode,
                 index_predicate: index_pred,
                 predicate_expr: pred_expr,
+                predicate_ast: None,
             }
         } else if let Some(inner) = raw_step.strip_prefix("..(") {
             let target_name = inner.strip_suffix(')').unwrap_or(inner);
@@ -485,6 +579,7 @@ impl PathStep {
                 target: StepTarget::parse(target_name),
                 index_predicate: index_pred,
                 predicate_expr: pred_expr,
+                predicate_ast: None,
             }
         } else if raw_step == "." {
             Self {
@@ -492,6 +587,7 @@ impl PathStep {
                 target: StepTarget::SelfNode,
                 index_predicate: index_pred,
                 predicate_expr: pred_expr,
+                predicate_ast: None,
             }
         } else if let Some(inner) = raw_step.strip_prefix(".(") {
             let target_name = inner.strip_suffix(')').unwrap_or(inner);
@@ -500,6 +596,41 @@ impl PathStep {
                 target: StepTarget::parse(target_name),
                 index_predicate: index_pred,
                 predicate_expr: pred_expr,
+                predicate_ast: None,
+            }
+        } else if let Some(rest) = raw_step.strip_prefix("parent::") {
+            let target = if rest.is_empty() || rest == "node()" {
+                StepTarget::ParentNode
+            } else {
+                StepTarget::parse(rest)
+            };
+            Self {
+                axis: PathAxis::Parent,
+                target,
+                index_predicate: index_pred,
+                predicate_expr: pred_expr,
+                predicate_ast: None,
+            }
+        } else if let Some(rest) = raw_step.strip_prefix("self::") {
+            let target = if rest.is_empty() || rest == "node()" {
+                StepTarget::SelfNode
+            } else {
+                StepTarget::parse(rest)
+            };
+            Self {
+                axis: PathAxis::SelfAxis,
+                target,
+                index_predicate: index_pred,
+                predicate_expr: pred_expr,
+                predicate_ast: None,
+            }
+        } else if let Some(rest) = raw_step.strip_prefix("child::") {
+            Self {
+                axis: PathAxis::Child,
+                target: StepTarget::parse(rest),
+                index_predicate: index_pred,
+                predicate_expr: pred_expr,
+                predicate_ast: None,
             }
         } else if raw_step == "*" {
             Self {
@@ -507,6 +638,7 @@ impl PathStep {
                 target: StepTarget::Wildcard,
                 index_predicate: index_pred,
                 predicate_expr: pred_expr,
+                predicate_ast: None,
             }
         } else {
             Self {
@@ -514,6 +646,7 @@ impl PathStep {
                 target: StepTarget::parse(raw_step),
                 index_predicate: index_pred,
                 predicate_expr: pred_expr,
+                predicate_ast: None,
             }
         }
     }
@@ -628,20 +761,25 @@ impl InfosetPath {
         Ok(())
     }
 
-    /// Pushes a segment onto the path using fallible allocation, stripping any QName prefix while preserving index predicates.
+    /// Pushes a segment onto the path using fallible allocation, stripping any QName prefix while preserving Clark notation and index predicates.
     pub fn try_push(&mut self, segment: &str) -> DFDLResult<()> {
+        fn strip_qname_prefix(name_slice: &str) -> &str {
+            if name_slice.starts_with('{') && name_slice.contains('}') {
+                name_slice
+            } else {
+                name_slice.split(':').next_back().unwrap_or(name_slice)
+            }
+        }
         let clean = if let (Some(open), Some(close)) = (segment.find('['), segment.rfind(']')) {
             if open < close {
-                let name_part = segment[..open].split(':').next_back().unwrap_or(&segment[..open]);
-                let pred_part = &segment[open..=close];
-                alloc::format!("{}{}", name_part, pred_part)
+                let raw_name = segment.get(..open).unwrap_or("");
+                let pred_part = segment.get(open..=close).unwrap_or("");
+                alloc::format!("{}{}", strip_qname_prefix(raw_name), pred_part)
             } else {
-                let clean_ns = segment.split(':').next_back().unwrap_or(segment);
-                alloc::string::ToString::to_string(clean_ns)
+                alloc::string::ToString::to_string(strip_qname_prefix(segment))
             }
         } else {
-            let clean_ns = segment.split(':').next_back().unwrap_or(segment);
-            alloc::string::ToString::to_string(clean_ns)
+            alloc::string::ToString::to_string(strip_qname_prefix(segment))
         };
         let step = PathStep::from_segment(&clean);
         self.try_push_step(step)
@@ -721,11 +859,21 @@ impl InfosetPath {
 
 impl fmt::Display for InfosetPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.steps.is_empty() {
-            write!(f, "/")
+        if self.is_absolute {
+            if self.steps.is_empty() {
+                write!(f, "/")
+            } else {
+                for step in &self.steps {
+                    write!(f, "/{}", step.to_segment_string())?;
+                }
+                Ok(())
+            }
         } else {
-            for step in &self.steps {
-                write!(f, "/{}", step.to_segment_string())?;
+            for (i, step) in self.steps.iter().enumerate() {
+                if i > 0 {
+                    write!(f, "/")?;
+                }
+                write!(f, "{}", step.to_segment_string())?;
             }
             Ok(())
         }
@@ -846,7 +994,7 @@ mod tests {
         assert_eq!(qn_local.to_string(), "element");
 
         let qn_ns = QName::with_namespace("http://example.com", "element", Some("ex"));
-        assert_eq!(qn_ns.to_string(), "{http://example.com}:element");
+        assert_eq!(qn_ns.to_string(), "{http://example.com}element");
     }
 
     #[test]
@@ -928,7 +1076,7 @@ mod tests {
 
         path.try_push_raw("raw:segment").unwrap();
         assert_eq!(path.segments()[3], "raw:segment");
-        assert_eq!(alloc::format!("{}", path), "/root/item[1]/item]reversed[/raw:segment");
+        assert_eq!(alloc::format!("{}", path), "root/item[1]/item]reversed[/raw:segment");
 
         let popped = path.pop();
         assert_eq!(popped.as_ref().map(|s| s.raw_target()), Some("raw:segment"));
@@ -1084,6 +1232,128 @@ mod tests {
         q_cow.set_prefix(Some(String::from("pref2")));
         assert_eq!(Arc::as_ptr(q_cow.inner()), orig_ptr);
         assert_eq!(q_cow.prefix.as_deref(), Some("pref2"));
+    }
+
+    #[test]
+    fn test_qname_parse_empty_brace_prefix_is_local() {
+        let q = QName::parse("{}local");
+        assert_eq!(q.namespace, None);
+        assert_eq!(q.local_name, "local");
+        assert_eq!(q.prefix, None);
+    }
+
+    #[test]
+    fn test_qname_prefix_independent_eq_hash_and_display() {
+        use core::hash::{Hash, Hasher};
+
+        // Different prefixes in the same namespace are equal and hash identically per XML/XSD QName rules.
+        let a = QName::with_namespace("urn:example", "field", Some("ns1"));
+        let b = QName::with_namespace("urn:example", "field", Some("ns2"));
+        assert_eq!(a, b);
+        assert!(a.matches_strict(&b));
+        assert!(!a.matches_strict(&QName::local("field")));
+        assert!(!a.matches_strict(&QName::with_namespace("urn:other", "field", Some("ns1"))));
+
+        // Empty namespace string normalizes to None.
+        let empty_ns = QName::with_namespace("", "local", Some("p"));
+        assert_eq!(empty_ns.namespace, None);
+
+        // Clark notation Display uses `{ns}local` without a colon after `}`.
+        assert_eq!(alloc::format!("{}", a), "{urn:example}field");
+
+        struct Fnv(u64);
+        impl Hasher for Fnv {
+            fn finish(&self) -> u64 {
+                self.0
+            }
+            fn write(&mut self, bytes: &[u8]) {
+                for &byte in bytes {
+                    self.0 = self.0.wrapping_mul(16777619).wrapping_add(u64::from(byte));
+                }
+            }
+        }
+        let mut h_a = Fnv(0);
+        let mut h_b = Fnv(0);
+        a.hash(&mut h_a);
+        b.hash(&mut h_b);
+        assert_eq!(h_a.finish(), h_b.finish());
+    }
+
+    /// Verifies Wave C4B P2-3: `InfosetPath` relative vs absolute Display formatting,
+    /// Clark URI preservation in `try_push`, and axis prefixes (`child::`/`parent::`/`self::`).
+    #[test]
+    fn test_wave_c4b_infoset_path_display_clark_and_axis() {
+        let rel_empty = InfosetPath::from_parts(alloc::vec![], false);
+        assert_eq!(alloc::format!("{}", rel_empty), "");
+        let rel = InfosetPath::from_parts(alloc::vec!["a".into(), "b".into()], false);
+        assert_eq!(alloc::format!("{}", rel), "a/b");
+
+        let mut clark_path = InfosetPath::root();
+        clark_path.try_push("{http://example.com:8080/ns}elem[2]").unwrap();
+        assert_eq!(
+            alloc::format!("{}", clark_path),
+            "/{http://example.com:8080/ns}elem[2]"
+        );
+
+        assert_eq!(
+            StepTarget::parse("child::foo"),
+            StepTarget::Unprefixed("foo".into())
+        );
+        let p_step = PathStep::from_segment("parent::bar[1]");
+        assert_eq!(p_step.axis, PathAxis::Parent);
+        assert_eq!(p_step.target, StepTarget::Unprefixed("bar".into()));
+        assert_eq!(p_step.index_predicate, Some(1));
+        let s_step = PathStep::from_segment("self::baz");
+        assert_eq!(s_step.axis, PathAxis::SelfAxis);
+        assert_eq!(s_step.target, StepTarget::Unprefixed("baz".into()));
+    }
+
+    #[test]
+    fn test_qname_ref_parse_and_resolve_namespace() {
+        assert_eq!(
+            QNameRef::parse("  {urn:example}field  "),
+            QNameRef {
+                namespace: Some("urn:example"),
+                prefix: None,
+                local: "field",
+            }
+        );
+        assert_eq!(
+            QNameRef::parse("{}localOnly"),
+            QNameRef {
+                namespace: Some(""),
+                prefix: None,
+                local: "localOnly",
+            }
+        );
+        assert_eq!(
+            QNameRef::parse("pfx:item"),
+            QNameRef {
+                namespace: None,
+                prefix: Some("pfx"),
+                local: "item",
+            }
+        );
+        assert_eq!(
+            QNameRef::parse("bare"),
+            QNameRef {
+                namespace: None,
+                prefix: None,
+                local: "bare",
+            }
+        );
+        let bindings = alloc::vec![
+            (String::new(), String::from("urn:default")),
+            (String::from("p"), String::from("urn:p")),
+        ];
+        assert_eq!(
+            resolve_prefix_namespace(Some("p"), None, &bindings),
+            Some("urn:p")
+        );
+        assert_eq!(
+            resolve_prefix_namespace(None, None, &bindings),
+            Some("urn:default")
+        );
     }
 }
 

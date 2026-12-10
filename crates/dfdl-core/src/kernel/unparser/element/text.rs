@@ -1,53 +1,117 @@
 //! Text representation and sub-byte packed text unparsing methods.
 
 extern crate alloc;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::UnparserEngine;
-use super::validation::{remap_pua_to_raw_chars, validate_text_number_rounding};
+use super::validation::validate_text_number_rounding;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::DfdlValue;
-use crate::io::traits::ByteSink;
+use crate::kernel::shared::framing::check_raw_byte_pad_encoding;
 use crate::schema::ir::ResolvedProperties;
 
-impl<'a, S: ByteSink> UnparserEngine<'a, S> {
+impl<'a> UnparserEngine<'a> {
 
+    #[cfg(test)]
     pub(crate) fn unparse_text_value(
         &mut self,
         val: &DfdlValue,
         props: &ResolvedProperties,
     ) -> DFDLResult<()> {
+        self.unparse_text_value_for_type_with_trunc(val, props, None, true)
+    }
+
+    pub(crate) fn unparse_text_value_for_type_with_trunc(
+        &mut self,
+        val: &DfdlValue,
+        props: &ResolvedProperties,
+        simple_type: Option<crate::infoset::DfdlSimpleType>,
+        allow_truncate: bool,
+    ) -> DFDLResult<()> {
         let mut s: alloc::borrow::Cow<'_, str> = match val {
-            DfdlValue::String(ref s_val) => alloc::borrow::Cow::Borrowed(s_val.as_str()),
-            DfdlValue::Boolean(b) => {
-                let eval_rep_opt = if *b {
-                    match props.text_boolean_true_rep_prop() {
-                        Some(crate::schema::ir::DfdlProp::Constant(c)) => Some(c.clone()),
-                        Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                            let mut ctx = self.make_expr_context();
-                            crate::expr::eval_expr(&expr.ast, &mut ctx).ok().map(|v| alloc::format!("{}", v))
-                        }
-                        None => None,
-                    }
-                } else {
-                    match props.text_boolean_false_rep_prop() {
-                        Some(crate::schema::ir::DfdlProp::Constant(c)) => Some(c.clone()),
-                        Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                            let mut ctx = self.make_expr_context();
-                            crate::expr::eval_expr(&expr.ast, &mut ctx).ok().map(|v| alloc::format!("{}", v))
-                        }
-                        None => None,
-                    }
-                };
-                if let Some(eval_rep) = eval_rep_opt {
-                    let first_alt = eval_rep.split_whitespace().next().unwrap_or("").to_string();
-                    alloc::borrow::Cow::Owned(crate::expr::properties::decode_dfdl_character_entities(&first_alt))
-                } else {
-                    alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val))
-                }
+            DfdlValue::String(ref s_val)
+                if !(props.text_standard_base != 10
+                    && props.text_number_rep != crate::schema::ir::TextNumberRep::Zoned
+                    && simple_type.is_some_and(|st| {
+                        st.is_numeric()
+                            && !matches!(
+                                st,
+                                crate::infoset::DfdlSimpleType::Float
+                                    | crate::infoset::DfdlSimpleType::Double
+                                    | crate::infoset::DfdlSimpleType::Decimal
+                            )
+                    })) =>
+            {
+                alloc::borrow::Cow::Borrowed(s_val.as_str())
             }
-            _ if props.text_standard_base != 10 => {
+            DfdlValue::Boolean(b) => {
+                let true_raw = match props.text_boolean_true_rep_prop() {
+                    Some(p) => Some(
+                        self.eval_runtime_dfdl_prop(p, &props.in_scope_namespaces)?
+                            .into_owned(),
+                    ),
+                    None => None,
+                };
+                let false_raw = match props.text_boolean_false_rep_prop() {
+                    Some(p) => Some(
+                        self.eval_runtime_dfdl_prop(p, &props.in_scope_namespaces)?
+                            .into_owned(),
+                    ),
+                    None => None,
+                };
+                let enc = self.eff_encoding(props);
+                let (true_tokens, false_tokens) =
+                    crate::expr::properties::entities::validate_and_decode_text_boolean_reps(
+                        true_raw.as_deref(),
+                        false_raw.as_deref(),
+                        props.ignore_case,
+                        crate::expr::properties::entities::text_boolean_requires_equal_length(props),
+                        props.length_units == crate::schema::ir::LengthUnits::Characters,
+                        &enc,
+                    )?;
+                let chosen = if *b {
+                    true_tokens.into_iter().next().unwrap_or_default()
+                } else {
+                    false_tokens.into_iter().next().unwrap_or_default()
+                };
+                alloc::borrow::Cow::Owned(chosen)
+            }
+            DfdlValue::Float(_) | DfdlValue::Double(_)
+                if props.text_standard_base != 10
+                    && props.text_number_rep != crate::schema::ir::TextNumberRep::Zoned =>
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: dfdl:textStandardBase=\"{}\" is not allowed for floating-point values",
+                        props.text_standard_base
+                    ),
+                ));
+            }
+            DfdlValue::Decimal(_)
+            | DfdlValue::String(_)
+            | DfdlValue::Int(_)
+            | DfdlValue::Long(_)
+            | DfdlValue::Short(_)
+            | DfdlValue::Byte(_)
+            | DfdlValue::UnsignedInt(_)
+            | DfdlValue::UnsignedLong(_)
+            | DfdlValue::UnsignedShort(_)
+            | DfdlValue::UnsignedByte(_)
+                if props.text_standard_base != 10
+                    && props.text_number_rep != crate::schema::ir::TextNumberRep::Zoned
+                    && (!matches!(val, DfdlValue::String(_))
+                        || simple_type.is_some_and(|st| {
+                            st.is_numeric()
+                                && !matches!(
+                                    st,
+                                    crate::infoset::DfdlSimpleType::Float
+                                        | crate::infoset::DfdlSimpleType::Double
+                                        | crate::infoset::DfdlSimpleType::Decimal
+                                )
+                        })) =>
+            {
                 if let Some(n) = val.as_i128() {
                     if n < 0 {
                         return Err(DFDLError::new(
@@ -65,28 +129,51 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                         16 => alloc::borrow::Cow::Owned(alloc::format!("{:x}", n)),
                         _ => alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val)),
                     }
-                } else if let DfdlValue::String(ref s_val) = val {
-                    let trimmed = s_val.trim();
-                    if let Ok(n) = trimmed.parse::<i128>() {
-                        if n < 0 {
+                } else if let DfdlValue::Decimal(dec_str) | DfdlValue::String(dec_str) = val {
+                    let trimmed = dec_str.trim();
+                    let unsigned = if let Some(neg_body) = trimmed.strip_prefix('-') {
+                        let (ni, nf) = neg_body.split_once('.').unwrap_or((neg_body, ""));
+                        if ni.is_empty()
+                            || !ni.bytes().all(|b| b == b'0')
+                            || !nf.bytes().all(|b| b == b'0')
+                        {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Unparse,
                                 &alloc::format!(
                                     "Unparse Error: Unable to unparse negative value {} when textStandardBase=\"{}\"",
-                                    n,
+                                    trimmed,
                                     props.text_standard_base
                                 ),
                             ));
                         }
-                        match props.text_standard_base {
-                            2 => alloc::borrow::Cow::Owned(alloc::format!("{:b}", n)),
-                            8 => alloc::borrow::Cow::Owned(alloc::format!("{:o}", n)),
-                            16 => alloc::borrow::Cow::Owned(alloc::format!("{:x}", n)),
-                            _ => alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val)),
-                        }
+                        neg_body
                     } else {
-                        alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val))
+                        trimmed.strip_prefix('+').unwrap_or(trimmed)
+                    };
+                    let int_digits = if let Some((i, f)) = unsigned.split_once('.') {
+                        if !f.bytes().all(|b| b == b'0') {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::Unparse,
+                                &alloc::format!(
+                                    "Unparse Error: dfdl:textStandardBase=\"{}\" cannot unparse fractional value {}",
+                                    props.text_standard_base, dec_str
+                                ),
+                            ));
+                        }
+                        i
+                    } else {
+                        unsigned
+                    };
+                    if int_digits.is_empty() || !int_digits.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Unparse,
+                            &alloc::format!(
+                                "Unparse Error: Value {} is not a valid integer for textStandardBase=\"{}\"",
+                                dec_str, props.text_standard_base
+                            ),
+                        ));
                     }
+                    alloc::borrow::Cow::Owned(convert_big_dec_to_radix(int_digits, props.text_standard_base))
                 } else {
                     alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val))
                 }
@@ -103,146 +190,208 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
             | DfdlValue::UnsignedShort(_)
             | DfdlValue::UnsignedByte(_) => {
                 let zero_rep_opt = if props.text_number_rep != crate::schema::ir::TextNumberRep::Zoned
-                    && crate::kernel::parser::numbers::is_numeric_zero(val)
+                    && crate::kernel::shared::numbers::is_numeric_zero(val)
                 {
-                    props.text_standard_zero_rep().and_then(|raw_zero| {
-                        let eval_rep = self.eval_runtime_prop_str(raw_zero);
-                        let nl = self.resolve_output_new_line(props);
-                        eval_rep.split_whitespace().next().and_then(|first| {
-                            if !first.is_empty() {
-                                Some(
-                                    super::super::framing::decode_unparse_delimiter(first, &nl)
-                                        .into_owned(),
-                                )
-                            } else {
-                                None
-                            }
-                        })
-                    })
+                    let zero_tok_opt = if let Some(first) = props
+                        .text_standard_zero_rep()
+                        .and_then(|raw_zero| raw_zero.split_whitespace().next())
+                        .filter(|s| !s.is_empty())
+                    {
+                        let nl = self.resolve_output_new_line(props)?;
+                        Some(
+                            super::super::framing::decode_unparse_delimiter(first, &nl)
+                                .into_owned(),
+                        )
+                    } else {
+                        None
+                    };
+                    zero_tok_opt
                 } else {
                     None
                 };
                 if let Some(z) = zero_rep_opt {
                     alloc::borrow::Cow::Owned(z)
                 } else if props.text_number_rep == crate::schema::ir::TextNumberRep::Zoned {
-                    let is_ebcdic =
-                        self.eff_encoding(props) == crate::encoding::EncodingKind::Ebcdic;
+                    let eff_st = simple_type.unwrap_or_else(|| val.simple_type());
+                    if matches!(
+                        eff_st,
+                        crate::infoset::DfdlSimpleType::Float | crate::infoset::DfdlSimpleType::Double
+                    ) {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
+                                eff_st
+                            ),
+                        ));
+                    }
+                    let eff_signed = crate::util::effective_binary_signed(eff_st, props.decimal_signed);
+                    let eff_enc = self.eff_encoding(props);
+                    crate::kernel::shared::numbers::validate_zoned_encoding(
+                        &eff_enc,
+                        props.text_zoned_sign_style(),
+                    )?;
+                    if !eff_signed
+                        && props.text_number_check_policy
+                            == crate::schema::ir::TextNumberCheckPolicy::Lax
+                    {
+                        if let Some(pat) = props.text_number_pattern() {
+                            if !pat.starts_with('+') && !pat.ends_with('+') {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::SchemaDefinition,
+                                    "Schema Definition Error: textNumberPattern must have '+' at the beginning or end for unsigned numbers with textNumberRep='zoned' when textNumberCheckPolicy='lax'",
+                                ));
+                            }
+                        }
+                    }
+                    let is_ebcdic = eff_enc == crate::encoding::EncodingKind::Ebcdic;
                     alloc::borrow::Cow::Owned(
-                        crate::kernel::parser::numbers::encode_zoned_number(
+                        crate::kernel::shared::numbers::encode_zoned_number_with_compiled(
                             val,
+                            props.compiled_number_pattern(),
                             props.text_number_pattern(),
                             props.text_zoned_sign_style(),
                             is_ebcdic,
-                            props.decimal_signed,
+                            eff_signed,
+                            crate::kernel::shared::rounding::NumberRounding::from_props(props),
                         )?,
                     )
                 } else if let Some(special_str) = match val {
-                    DfdlValue::Float(f) if f.is_nan() => Some(
-                        crate::expr::properties::decode_dfdl_character_entities(
-                            props.text_standard_nan_rep().unwrap_or("NaN"),
-                        ),
-                    ),
-                    DfdlValue::Double(d) if d.is_nan() => Some(
-                        crate::expr::properties::decode_dfdl_character_entities(
-                            props.text_standard_nan_rep().unwrap_or("NaN"),
-                        ),
-                    ),
+                    DfdlValue::Float(f) if f.is_nan() => Some(alloc::string::String::from(
+                        props.text_standard_nan_rep().unwrap_or("NaN"),
+                    )),
+                    DfdlValue::Double(d) if d.is_nan() => Some(alloc::string::String::from(
+                        props.text_standard_nan_rep().unwrap_or("NaN"),
+                    )),
                     DfdlValue::Float(f) if f.is_infinite() => {
-                        let rep = crate::expr::properties::decode_dfdl_character_entities(
-                            props.text_standard_infinity_rep().unwrap_or("Inf"),
-                        );
-                        Some(if f.is_sign_negative() {
-                            alloc::format!("-{rep}")
-                        } else {
-                            rep
-                        })
+                        let rep = props.text_standard_infinity_rep().unwrap_or("Inf");
+                        Some(format_infinity_with_pattern_affixes(
+                            rep,
+                            f.is_sign_negative(),
+                            props.text_number_pattern(),
+                            props.compiled_number_pattern(),
+                        ))
                     }
                     DfdlValue::Double(d) if d.is_infinite() => {
-                        let rep = crate::expr::properties::decode_dfdl_character_entities(
-                            props.text_standard_infinity_rep().unwrap_or("Inf"),
-                        );
-                        Some(if d.is_sign_negative() {
-                            alloc::format!("-{rep}")
-                        } else {
-                            rep
-                        })
+                        let rep = props.text_standard_infinity_rep().unwrap_or("Inf");
+                        Some(format_infinity_with_pattern_affixes(
+                            rep,
+                            d.is_sign_negative(),
+                            props.text_number_pattern(),
+                            props.compiled_number_pattern(),
+                        ))
                     }
                     _ => None,
                 } {
                     alloc::borrow::Cow::Owned(special_str)
                 } else {
-                    let dec = props
-                        .text_standard_decimal_separator_prop()
-                        .map_or(alloc::borrow::Cow::Borrowed("."), |p| self.eval_runtime_dfdl_prop(p));
-                    let grp = props
-                        .text_standard_grouping_separator_prop()
-                        .map_or(alloc::borrow::Cow::Borrowed(","), |p| self.eval_runtime_dfdl_prop(p));
-                    let exp = props
-                        .text_standard_exponent_rep_prop()
-                        .map(|p| self.eval_runtime_dfdl_prop(p));
-                    alloc::borrow::Cow::Owned(crate::kernel::parser::numbers::format_text_number(
+                    let mut eval_num_prop =
+                        |prop_name: &str,
+                         prop_opt: Option<&crate::schema::ir::DfdlProp<String>>,
+                         require_single_char: bool|
+                         -> DFDLResult<Option<String>> {
+                            let Some(prop) = prop_opt else {
+                                return Ok(None);
+                            };
+                            let raw = self
+                                .eval_runtime_dfdl_prop(prop, &props.in_scope_namespaces)?
+                                .into_owned();
+                            if prop.is_expression() {
+                                crate::expr::properties::entities::decode_and_validate_runtime_number_prop(
+                                    prop_name,
+                                    &raw,
+                                    require_single_char,
+                                )
+                                .map(Some)
+                            } else {
+                                Ok(Some(raw))
+                            }
+                        };
+                    let dec = eval_num_prop(
+                        "textStandardDecimalSeparator",
+                        props.text_standard_decimal_separator_prop(),
+                        true,
+                    )?
+                    .unwrap_or_else(|| String::from("."));
+                    let grp = eval_num_prop(
+                        "textStandardGroupingSeparator",
+                        props.text_standard_grouping_separator_prop(),
+                        true,
+                    )?
+                    .unwrap_or_else(|| String::from(","));
+                    let exp = eval_num_prop(
+                        "textStandardExponentRep",
+                        props.text_standard_exponent_rep_prop(),
+                        false,
+                    )?;
+                    crate::expr::properties::resolution::number_text::validate_runtime_text_standard_distinctness(
+                        props,
+                        (!dec.is_empty())
+                            .then_some((dec.as_str(), props.text_standard_decimal_separator_explicit())),
+                        (!grp.is_empty())
+                            .then_some((grp.as_str(), props.text_standard_grouping_separator_explicit())),
+                        exp.as_deref(),
+                    )?;
+                    let dec_first = crate::kernel::shared::numbers::first_decimal_sep(&dec);
+                    alloc::borrow::Cow::Owned(crate::kernel::shared::numbers::format_text_number_with_compiled(
                         val,
                         props.text_number_pattern(),
-                        &dec,
+                        props.compiled_number_pattern(),
+                        &dec_first,
                         &grp,
                         exp.as_deref(),
-                        crate::kernel::parser::rounding::NumberRounding::from_props(props),
+                        crate::kernel::shared::rounding::NumberRounding::from_props(props),
                     ))
                 }
             }
             DfdlValue::DateTime(s_val) | DfdlValue::Date(s_val) | DfdlValue::Time(s_val) => {
+                if props.calendar_pattern_kind_explicit()
+                    && props.calendar_pattern_str().is_none_or(str::is_empty)
+                {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
+                    ));
+                }
                 if let Some(pat) = props.calendar_pattern_str() {
                     if !pat.is_empty() {
                         let lang = match props.calendar_language_prop() {
-                            Some(crate::schema::ir::DfdlProp::Constant(c)) => {
-                                crate::kernel::parser::calendar::validate_calendar_language_syntax(c)?;
-                                Some(c.clone())
-                            }
-                            Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                                let mut ctx = self.make_expr_context();
-                                let v = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
-                                let s = alloc::format!("{}", v);
-                                crate::kernel::parser::calendar::validate_calendar_language_syntax(&s)?;
+                            Some(prop) => {
+                                let s = self
+                                    .eval_runtime_dfdl_prop(prop, &props.in_scope_namespaces)?
+                                    .into_owned();
+                                crate::kernel::shared::calendar::validate_calendar_language_syntax(&s)?;
                                 Some(s)
                             }
                             None => None,
                         };
-                        let dyn_tz;
-                        let tz_ref: Option<&str> = match props.calendar_time_zone_prop() {
-                            Some(crate::schema::ir::DfdlProp::Constant(c)) => Some(c.as_str()),
-                            Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                                let mut ctx = self.make_expr_context();
-                                dyn_tz = crate::expr::eval_expr(&expr.ast, &mut ctx)
-                                    .ok()
-                                    .map(|v| alloc::format!("{}", v));
-                                dyn_tz.as_deref()
-                            }
+                        let tz_owned = match props.calendar_time_zone_prop() {
+                            Some(prop) => Some(
+                                self.eval_runtime_dfdl_prop(prop, &props.in_scope_namespaces)?
+                                    .into_owned(),
+                            ),
                             None => None,
                         };
-                        alloc::borrow::Cow::Owned(crate::kernel::parser::calendar::format_calendar_with_pattern_opts(
+                        let tz_ref = tz_owned.as_deref();
+                        alloc::borrow::Cow::Owned(crate::kernel::shared::calendar::format_calendar_with_compiled_opts(
                             s_val,
                             pat,
+                            props.compiled_calendar_pattern(),
                             lang.as_deref(),
                             tz_ref,
                             props.calendar_first_day_of_week(),
                             props.calendar_days_in_first_week(),
+                            props.calendar_observe_dst(),
                         )?)
                     } else {
-                        alloc::borrow::Cow::Owned(implicit_calendar_string(s_val, val, props))
+                        alloc::borrow::Cow::Owned(implicit_calendar_string(s_val, val, props)?)
                     }
                 } else {
-                    alloc::borrow::Cow::Owned(implicit_calendar_string(s_val, val, props))
+                    alloc::borrow::Cow::Owned(implicit_calendar_string(s_val, val, props)?)
                 }
             }
             _ => alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val)),
         };
-        if s.chars().any(|c| {
-            (0xE000..=0xE01F).contains(&(c as u32))
-                || c == '\u{E07F}'
-                || (0xE080..=0xE09F).contains(&(c as u32))
-        }) {
-            s = alloc::borrow::Cow::Owned(remap_pua_to_raw_chars(&s));
-        }
         let eff_encoding = self.eff_encoding(props);
         if let crate::encoding::EncodingKind::Custom(ref name) = eff_encoding {
             return Err(DFDLError::new(
@@ -253,122 +402,135 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                 ),
             ));
         }
-        if let Some(cb) = self.eff_encoding_char_bits(props) {
-            return self.unparse_sub_byte_text(&s, val, props, cb);
-        }
-        if props.encoding_error_policy_error {
-            if let Some(ch) = crate::encoding::find_unmappable_char(&s, &eff_encoding) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::Unparse,
-                    &alloc::format!(
-                        "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
-                        ch,
-                        ch as u32,
-                        eff_encoding
-                    ),
-                ));
-            }
-        }
         validate_text_number_rounding(val, props)?;
 
-        if let Some(ref scheme) = props.escape_scheme {
-            s = alloc::borrow::Cow::Owned(self.apply_escape_scheme(&s, scheme));
+        let sub_byte_cb = self.eff_encoding_char_bits(props);
+        if allow_truncate {
+            if let Some(pre_trunc) = self.truncate_specified_string_before_encode(
+                &s,
+                val,
+                props,
+                &eff_encoding,
+                sub_byte_cb,
+            )? {
+                s = alloc::borrow::Cow::Owned(pre_trunc);
+            } else if matches!(val, DfdlValue::String(_)) {
+                if let Some(ref scheme) = props.escape_scheme {
+                    let use_active_delims =
+                        props.length_kind == crate::schema::ir::LengthKind::Delimited;
+                    s = alloc::borrow::Cow::Owned(self.apply_escape_scheme_with_delims(
+                        &s,
+                        scheme,
+                        use_active_delims,
+                        Some(&eff_encoding),
+                    )?);
+                }
+            }
+        } else if matches!(val, DfdlValue::String(_)) {
+            if let Some(ref scheme) = props.escape_scheme {
+                let use_active_delims =
+                    props.length_kind == crate::schema::ir::LengthKind::Delimited;
+                s = alloc::borrow::Cow::Owned(self.apply_escape_scheme_with_delims(
+                    &s,
+                    scheme,
+                    use_active_delims,
+                    Some(&eff_encoding),
+                )?);
+            }
         }
 
-        self.write_padded_text(s, val, props, true)
+        if let Some(cb) = sub_byte_cb {
+            return self.unparse_sub_byte_text(&s, val, props, cb, allow_truncate);
+        }
+
+        // DFDL §11.2 / T2-P0-2: Validate unmappable characters after escape scheme expansion.
+        check_unmappable_text(&s, &eff_encoding, props.encoding_error_policy_error)?;
+
+        self.write_padded_text_with_trunc(s, val, props, true, allow_truncate)
     }
 
-    /// Writes `s` with DFDL text padding, explicit-length justification/truncation, and target encoding.
-    pub(crate) fn write_padded_text(
+    /// Writes `s` with DFDL text padding, optional truncation control (`allow_truncate = false` for nils), and target encoding.
+    pub(crate) fn write_padded_text_with_trunc(
         &mut self,
         mut s: alloc::borrow::Cow<'_, str>,
         val: &DfdlValue,
         props: &ResolvedProperties,
         emit_facet_warnings: bool,
+        allow_truncate: bool,
     ) -> DFDLResult<()> {
         let eff_encoding = self.eff_encoding(props);
         if let Some(cb) = self.eff_encoding_char_bits(props) {
-            return self.unparse_sub_byte_text(&s, val, props, cb);
+            return self.unparse_sub_byte_text(&s, val, props, cb, allow_truncate);
         }
+        // DFDL §12.1.4: Align to Mandatory Text Alignment boundary before emitting text content.
+        self.align_for_delimiter(props)?;
 
-        let pad_str = match val {
-            DfdlValue::Int(_)
-            | DfdlValue::Long(_)
-            | DfdlValue::Short(_)
-            | DfdlValue::Byte(_)
-            | DfdlValue::UnsignedInt(_)
-            | DfdlValue::UnsignedLong(_)
-            | DfdlValue::UnsignedShort(_)
-            | DfdlValue::UnsignedByte(_)
-            | DfdlValue::Float(_)
-            | DfdlValue::Double(_)
-            | DfdlValue::Decimal(_) => props
-                .text_number_pad_character()
-                .unwrap_or(props.text_pad_char.as_str()),
-            DfdlValue::Boolean(_) => props
-                .text_boolean_pad_character()
-                .unwrap_or(props.text_pad_char.as_str()),
-            DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_) => props
-                .text_calendar_pad_character()
-                .unwrap_or(props.text_pad_char.as_str()),
-            _ => props.text_pad_char.as_str(),
+        let pad_str = pad_char_for_value(val, props);
+        let pad_raw_byte = crate::expr::properties::parse_raw_byte_entity(pad_str);
+        let pad_ch = if pad_raw_byte.is_some() {
+            '\0'
+        } else {
+            pad_str.chars().next().unwrap_or(' ')
         };
-        let mut pad_ch = pad_str.chars().next().unwrap_or(' ');
-        let mut pad_byte = pad_str.as_bytes().first().copied().unwrap_or(b' ');
-        if props.text_pad_kind == crate::schema::ir::TextPadKind::None && props.fill_byte_defined {
-            pad_byte = props.fill_byte;
-            pad_ch = props.fill_byte as char;
-        }
+        let mut pad_char_buf = [0u8; 4];
+        let pad_char_str = pad_ch.encode_utf8(&mut pad_char_buf);
 
         let is_chars = props.length_units == crate::schema::ir::LengthUnits::Characters;
         let justification = props.text_justification_for_value(val);
+        let utf16_width = props.utf16_width();
+        let pad_head = props.text_trim_kind == crate::schema::ir::TextTrimKind::Head;
 
+        // DFDL §13.2.1: textOutputMinLength applies ONLY to numbers/booleans/calendars;
+        // xs:string / xs:hexBinary use xs:minLength / xs:length facets.
+        let min_unparse_len = match val {
+            DfdlValue::String(_) | DfdlValue::HexBinary(_) => {
+                props.facets.min_length.or(props.facets.length).unwrap_or(0)
+            }
+            _ => props.text_output_min_length,
+        };
         if matches!(
             props.length_kind,
             crate::schema::ir::LengthKind::Delimited
                 | crate::schema::ir::LengthKind::Prefixed
                 | crate::schema::ir::LengthKind::Pattern
+                | crate::schema::ir::LengthKind::EndOfParent
         ) && props.text_pad_kind == crate::schema::ir::TextPadKind::PadChar
-            && props.text_output_min_length > 0
+            && min_unparse_len > 0
         {
-            let target_len = props.text_output_min_length;
-            if is_chars {
-                let char_count = s.chars().count();
+            let text_output_min_len_in_chars = !matches!(val, DfdlValue::HexBinary(_))
+                && matches!(
+                    props.length_kind,
+                    crate::schema::ir::LengthKind::Delimited
+                        | crate::schema::ir::LengthKind::Pattern
+                        | crate::schema::ir::LengthKind::EndOfParent
+                );
+            let target_len = min_unparse_len;
+            if is_chars || text_output_min_len_in_chars {
+                let char_count = dfdl_char_count(&s, &eff_encoding, utf16_width);
                 if char_count < target_len {
                     let pad_count = target_len.saturating_sub(char_count);
-                    let mut padded = String::with_capacity(s.len().saturating_add(pad_count.saturating_mul(4)));
-                    match justification {
-                        crate::schema::ir::TextJustification::Right => {
-                            for _ in 0..pad_count {
-                                padded.push(pad_ch);
-                            }
-                            padded.push_str(&s);
-                        }
-                        crate::schema::ir::TextJustification::Center => {
-                            let pad_left = pad_count.div_ceil(2);
-                            let pad_right = pad_count.checked_div(2).unwrap_or(0);
-                            for _ in 0..pad_left {
-                                padded.push(pad_ch);
-                            }
-                            padded.push_str(&s);
-                            for _ in 0..pad_right {
-                                padded.push(pad_ch);
-                            }
-                        }
-                        _ => {
-                            if props.text_trim_kind == crate::schema::ir::TextTrimKind::Head {
-                                for _ in 0..pad_count {
-                                    padded.push(pad_ch);
-                                }
-                                padded.push_str(&s);
-                            } else {
-                                padded.push_str(&s);
-                                for _ in 0..pad_count {
-                                    padded.push(pad_ch);
-                                }
-                            }
-                        }
+                    if let Some(rb) = pad_raw_byte {
+                        check_raw_byte_pad_encoding(rb, &eff_encoding)?;
+                        let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                        let padded_bytes = self.build_justified_bytes(
+                            &encoded,
+                            &[rb],
+                            pad_count,
+                            justification,
+                            pad_head,
+                            props,
+                        )?;
+                        self.writer.write_bytes(&padded_bytes)?;
+                        return Ok(());
                     }
+                    check_unmappable_text(
+                        pad_char_str,
+                        &eff_encoding,
+                        props.encoding_error_policy_error,
+                    )?;
+                    let mut padded =
+                        String::with_capacity(s.len().saturating_add(pad_count.saturating_mul(4)));
+                    append_justified_chars(&mut padded, &s, pad_ch, pad_count, justification, pad_head);
                     s = alloc::borrow::Cow::Owned(padded);
                 }
             } else {
@@ -378,124 +540,148 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                     _ => target_len,
                 };
                 if encoded.len() < target_bytes {
-                    let pad_count = target_bytes.saturating_sub(encoded.len());
-                    let mut padded_bytes = Vec::with_capacity(encoded.len().saturating_add(pad_count));
-                    match justification {
-                        crate::schema::ir::TextJustification::Right => {
-                            for _ in 0..pad_count {
-                                padded_bytes.push(pad_byte);
-                            }
-                            padded_bytes.extend_from_slice(&encoded);
-                        }
-                        crate::schema::ir::TextJustification::Center => {
-                            let pad_left = pad_count.div_ceil(2);
-                            let pad_right = pad_count.checked_div(2).unwrap_or(0);
-                            for _ in 0..pad_left {
-                                padded_bytes.push(pad_byte);
-                            }
-                            padded_bytes.extend_from_slice(&encoded);
-                            for _ in 0..pad_right {
-                                padded_bytes.push(pad_byte);
-                            }
-                        }
-                        _ => {
-                            if props.text_trim_kind == crate::schema::ir::TextTrimKind::Head {
-                                for _ in 0..pad_count {
-                                    padded_bytes.push(pad_byte);
-                                }
-                                padded_bytes.extend_from_slice(&encoded);
-                            } else {
-                                padded_bytes.extend_from_slice(&encoded);
-                                for _ in 0..pad_count {
-                                    padded_bytes.push(pad_byte);
-                                }
-                            }
-                        }
-                    }
+                    let pad_bytes = encode_pad_bytes_for_unparse(
+                        pad_str,
+                        &eff_encoding,
+                        props.encoding_error_policy_error,
+                    )?;
+                    let pad_len = target_bytes.saturating_sub(encoded.len());
+                    let padded_bytes = self.build_justified_bytes(
+                        &encoded,
+                        &pad_bytes,
+                        pad_len,
+                        justification,
+                        pad_head,
+                        props,
+                    )?;
                     self.writer.write_bytes(&padded_bytes)?;
                     return Ok(());
                 }
             }
         }
 
-        if props.length_kind == crate::schema::ir::LengthKind::Explicit {
-            if let Some(target_len) = self.resolve_explicit_length(props)? {
+        if props.length_kind == crate::schema::ir::LengthKind::Explicit
+            || (props.length_kind == crate::schema::ir::LengthKind::Implicit
+                && matches!(val, DfdlValue::String(_)))
+        {
+            let resolved_len = if props.length_kind == crate::schema::ir::LengthKind::Explicit {
+                self.resolve_explicit_length(props)?
+            } else {
+                Some(props.implicit_string_length().ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: xs:string with dfdl:lengthKind='implicit' requires xs:length or xs:maxLength facet (DFDL-12-054R)",
+                    )
+                })?)
+            };
+            if let Some(target_len) = resolved_len {
                 let eff_len = match props.length_units {
                     crate::schema::ir::LengthUnits::Bits => target_len.checked_div(8).unwrap_or(0),
                     _ => target_len,
                 };
-                if emit_facet_warnings {
-                    let facet_warn = if let Some(fl) = props.facets.length {
-                        (eff_len != fl).then(|| {
-                            alloc::format!(
+                if emit_facet_warnings && props.length_kind == crate::schema::ir::LengthKind::Explicit {
+                    if let Some(fl) = props.facets.length {
+                        if eff_len != fl {
+                            let w = alloc::format!(
                                 "Schema Definition Warning: Calculated infoset length ({}) is out of range of facet length ({})",
                                 eff_len, fl
-                            )
-                        })
-                    } else if let Some(min_l) = props.facets.min_length {
-                        (eff_len < min_l).then(|| {
-                            alloc::format!(
-                                "Schema Definition Warning: Calculated infoset length ({}) is out of range of facet minLength ({})",
-                                eff_len, min_l
-                            )
-                        })
-                    } else if let Some(max_l) = props.facets.max_length {
-                        (eff_len > max_l).then(|| {
-                            alloc::format!(
-                                "Schema Definition Warning: Calculated infoset length ({}) is out of range of facet maxLength ({})",
-                                eff_len, max_l
-                            )
-                        })
+                            );
+                            if !self.warnings.contains(&w) {
+                                self.warnings.push(w);
+                            }
+                        }
                     } else {
-                        None
-                    };
-                    if let Some(w) = facet_warn {
-                        if !self.warnings.contains(&w) {
-                            self.warnings.push(w);
+                        if let Some(min_l) = props.facets.min_length {
+                            if eff_len < min_l {
+                                let w = alloc::format!(
+                                    "Schema Definition Warning: Calculated infoset length ({}) is out of range of facet minLength ({})",
+                                    eff_len, min_l
+                                );
+                                if !self.warnings.contains(&w) {
+                                    self.warnings.push(w);
+                                }
+                            }
+                        }
+                        if let Some(max_l) = props.facets.max_length {
+                            if eff_len > max_l {
+                                let w = alloc::format!(
+                                    "Schema Definition Warning: Calculated infoset length ({}) is out of range of facet maxLength ({})",
+                                    eff_len, max_l
+                                );
+                                if !self.warnings.contains(&w) {
+                                    self.warnings.push(w);
+                                }
+                            }
                         }
                     }
                 }
                 if is_chars {
-                    let char_count = s.chars().count();
+                    let char_count = dfdl_char_count(&s, &eff_encoding, utf16_width);
                     if char_count < target_len {
                         let pad_count = target_len.saturating_sub(char_count);
-                        let mut padded = String::with_capacity(s.len().saturating_add(pad_count.saturating_mul(4)));
-                        match justification {
-                            crate::schema::ir::TextJustification::Right => {
-                                for _ in 0..pad_count {
-                                    padded.push(pad_ch);
-                                }
-                                padded.push_str(&s);
+                        if props.text_pad_kind == crate::schema::ir::TextPadKind::None {
+                            let is_var_width =
+                                crate::encoding::is_variable_width_encoding(&eff_encoding)
+                                    || (utf16_width == crate::schema::ir::Utf16Width::Variable
+                                        && matches!(
+                                            eff_encoding,
+                                            crate::encoding::EncodingKind::Utf16Be
+                                                | crate::encoding::EncodingKind::Utf16Le
+                                        ));
+                            if is_var_width {
+                                return Err(DFDLError::new(
+                                    DFDLErrorKind::Unparse,
+                                    &alloc::format!(
+                                        "Unparse Error: textPadKind is 'none' and string length ({}) is shorter than explicit character length ({})",
+                                        char_count, target_len
+                                    ),
+                                ));
                             }
-                            crate::schema::ir::TextJustification::Center => {
-                                let pad_left = pad_count.div_ceil(2);
-                                let pad_right = pad_count.checked_div(2).unwrap_or(0);
-                                for _ in 0..pad_left {
-                                    padded.push(pad_ch);
-                                }
-                                padded.push_str(&s);
-                                for _ in 0..pad_right {
-                                    padded.push(pad_ch);
-                                }
+                            let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                            let rem_bytes =
+                                pad_count.saturating_mul(fill_unit_bytes(&eff_encoding));
+                            let fill = self.eff_fill_byte_value(props)? as u8;
+                            self.writer.write_bytes(&encoded)?;
+                            for _ in 0..rem_bytes {
+                                self.writer.write_bytes(&[fill])?;
                             }
-                            _ => {
-                                if props.text_trim_kind == crate::schema::ir::TextTrimKind::Head {
-                                    for _ in 0..pad_count {
-                                        padded.push(pad_ch);
-                                    }
-                                    padded.push_str(&s);
-                                } else {
-                                    padded.push_str(&s);
-                                    for _ in 0..pad_count {
-                                        padded.push(pad_ch);
-                                    }
-                                }
-                            }
+                        } else if let Some(rb) = pad_raw_byte {
+                            check_raw_byte_pad_encoding(rb, &eff_encoding)?;
+                            let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                            let padded_bytes = self.build_justified_bytes(
+                                &encoded,
+                                &[rb],
+                                pad_count,
+                                justification,
+                                pad_head,
+                                props,
+                            )?;
+                            self.writer.write_bytes(&padded_bytes)?;
+                        } else {
+                            check_unmappable_text(
+                                pad_char_str,
+                                &eff_encoding,
+                                props.encoding_error_policy_error,
+                            )?;
+                            let mut padded = String::with_capacity(
+                                s.len().saturating_add(pad_count.saturating_mul(4)),
+                            );
+                            append_justified_chars(
+                                &mut padded,
+                                &s,
+                                pad_ch,
+                                pad_count,
+                                justification,
+                                pad_head,
+                            );
+                            let encoded = crate::encoding::encode_text_string(&padded, &eff_encoding);
+                            self.writer.write_bytes(&encoded)?;
                         }
-                        let encoded = crate::encoding::encode_text_string(&padded, &eff_encoding);
-                        self.writer.write_bytes(&encoded)?;
                     } else if char_count > target_len {
-                        let can_truncate = props.truncate_specified_length_string;
+                        // DFDL §13.7.1.3 / T2-P1-3: Only non-nil xs:string values can be truncated.
+                        let can_truncate = allow_truncate
+                            && matches!(val, DfdlValue::String(_))
+                            && props.truncate_specified_length_string;
                         if !can_truncate {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Unparse,
@@ -516,61 +702,108 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                                 ),
                             ));
                         }
-                        let truncated: String = match justification {
-                            crate::schema::ir::TextJustification::Right => {
-                                let skip = char_count.saturating_sub(target_len);
-                                s.chars().skip(skip).collect()
+                        let truncated = truncate_dfdl_chars(
+                            &s,
+                            target_len,
+                            justification == crate::schema::ir::TextJustification::Right,
+                            &eff_encoding,
+                            utf16_width,
+                        );
+                        let trunc_units = dfdl_char_count(&truncated, &eff_encoding, utf16_width);
+                        if trunc_units < target_len {
+                            let rem_units = target_len.saturating_sub(trunc_units);
+                            if props.text_pad_kind == crate::schema::ir::TextPadKind::PadChar {
+                                if let Some(rb) = pad_raw_byte {
+                                    check_raw_byte_pad_encoding(rb, &eff_encoding)?;
+                                    let encoded = crate::encoding::encode_text_string(
+                                        &truncated,
+                                        &eff_encoding,
+                                    );
+                                    let padded_bytes = self.build_justified_bytes(
+                                        &encoded,
+                                        &[rb],
+                                        rem_units,
+                                        justification,
+                                        pad_head,
+                                        props,
+                                    )?;
+                                    self.writer.write_bytes(&padded_bytes)?;
+                                } else {
+                                    check_unmappable_text(
+                                        pad_char_str,
+                                        &eff_encoding,
+                                        props.encoding_error_policy_error,
+                                    )?;
+                                    let mut padded = String::with_capacity(
+                                        truncated.len().saturating_add(rem_units.saturating_mul(4)),
+                                    );
+                                    append_justified_chars(
+                                        &mut padded,
+                                        &truncated,
+                                        pad_ch,
+                                        rem_units,
+                                        justification,
+                                        pad_head,
+                                    );
+                                    let encoded =
+                                        crate::encoding::encode_text_string(&padded, &eff_encoding);
+                                    self.writer.write_bytes(&encoded)?;
+                                }
+                            } else {
+                                let encoded =
+                                    crate::encoding::encode_text_string(&truncated, &eff_encoding);
+                                let rem_bytes = rem_units.saturating_mul(fill_unit_bytes(&eff_encoding));
+                                let fill = self.eff_fill_byte_value(props)? as u8;
+                                self.writer.write_bytes(&encoded)?;
+                                for _ in 0..rem_bytes {
+                                    self.writer.write_bytes(&[fill])?;
+                                }
                             }
-                            _ => s.chars().take(target_len).collect(),
-                        };
-                        let encoded = crate::encoding::encode_text_string(&truncated, &eff_encoding);
-                        self.writer.write_bytes(&encoded)?;
+                        } else {
+                            let encoded =
+                                crate::encoding::encode_text_string(&truncated, &eff_encoding);
+                            self.writer.write_bytes(&encoded)?;
+                        }
                     } else {
                         let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
                         self.writer.write_bytes(&encoded)?;
                     }
                 } else {
                     let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
-                    let target_bytes = match props.length_units {
-                        crate::schema::ir::LengthUnits::Bits => target_len.div_ceil(8),
-                        _ => target_len,
+                    let (target_bytes, trailing_unused_bits) = match props.length_units {
+                        crate::schema::ir::LengthUnits::Bits => (target_len / 8, target_len % 8),
+                        _ => (target_len, 0),
                     };
                     if encoded.len() < target_bytes {
-                        let pad_count = target_bytes.saturating_sub(encoded.len());
-                        match justification {
-                            crate::schema::ir::TextJustification::Right => {
-                                for _ in 0..pad_count {
-                                    self.writer.write_bits(pad_byte as u64, 8)?;
-                                }
-                                self.writer.write_bytes(&encoded)?;
+                        let pad_len = target_bytes.saturating_sub(encoded.len());
+                        if props.text_pad_kind == crate::schema::ir::TextPadKind::None {
+                            // DFDL §13.2.1 / T2-P1-2: Fill unused byte space directly with fillByte without justification.
+                            self.writer.write_bytes(&encoded)?;
+                            let fill = self.eff_fill_byte_value(props)? as u8;
+                            for _ in 0..pad_len {
+                                self.writer.write_bytes(&[fill])?;
                             }
-                            crate::schema::ir::TextJustification::Center => {
-                                let pad_left = pad_count.div_ceil(2);
-                                let pad_right = pad_count.checked_div(2).unwrap_or(0);
-                                for _ in 0..pad_left {
-                                    self.writer.write_bits(pad_byte as u64, 8)?;
-                                }
-                                self.writer.write_bytes(&encoded)?;
-                                for _ in 0..pad_right {
-                                    self.writer.write_bits(pad_byte as u64, 8)?;
-                                }
-                            }
-                            _ => {
-                                if props.text_trim_kind == crate::schema::ir::TextTrimKind::Head {
-                                    for _ in 0..pad_count {
-                                        self.writer.write_bits(pad_byte as u64, 8)?;
-                                    }
-                                    self.writer.write_bytes(&encoded)?;
-                                } else {
-                                    self.writer.write_bytes(&encoded)?;
-                                    for _ in 0..pad_count {
-                                        self.writer.write_bits(pad_byte as u64, 8)?;
-                                    }
-                                }
-                            }
+                        } else {
+                            let pad_bytes = encode_pad_bytes_for_unparse(
+                                pad_str,
+                                &eff_encoding,
+                                props.encoding_error_policy_error,
+                            )?;
+                            let padded_bytes = self.build_justified_bytes(
+                                &encoded,
+                                &pad_bytes,
+                                pad_len,
+                                justification,
+                                pad_head,
+                                props,
+                            )?;
+                            self.writer.write_bytes(&padded_bytes)?;
                         }
                     } else if encoded.len() > target_bytes {
-                        let can_truncate = props.truncate_specified_length_string;
+                        // DFDL §13.7.1.3 / T2-P1-3: Only non-nil xs:string values can be truncated, on whole char boundaries.
+                        let can_truncate = allow_truncate
+                            && matches!(val, DfdlValue::String(_))
+                            && props.truncate_specified_length_string;
                         if !can_truncate {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Unparse,
@@ -591,16 +824,49 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                                 ),
                             ));
                         }
-                        let truncated_bytes = match justification {
-                            crate::schema::ir::TextJustification::Right => {
-                                let skip = encoded.len().saturating_sub(target_bytes);
-                                encoded.get(skip..).unwrap_or(&[])
+                        let trunc_bytes = truncate_encoded_whole_chars(
+                            &s,
+                            &eff_encoding,
+                            target_bytes,
+                            justification == crate::schema::ir::TextJustification::Right,
+                        );
+                        if trunc_bytes.len() < target_bytes {
+                            let rem = target_bytes.saturating_sub(trunc_bytes.len());
+                            if props.text_pad_kind == crate::schema::ir::TextPadKind::PadChar {
+                                let pad_bytes = encode_pad_bytes_for_unparse(
+                                    pad_str,
+                                    &eff_encoding,
+                                    props.encoding_error_policy_error,
+                                )?;
+                                let padded_bytes = self.build_justified_bytes(
+                                    &trunc_bytes,
+                                    &pad_bytes,
+                                    rem,
+                                    justification,
+                                    pad_head,
+                                    props,
+                                )?;
+                                self.writer.write_bytes(&padded_bytes)?;
+                            } else {
+                                let fill = self.eff_fill_byte_value(props)? as u8;
+                                self.writer.write_bytes(&trunc_bytes)?;
+                                for _ in 0..rem {
+                                    self.writer.write_bytes(&[fill])?;
+                                }
                             }
-                            _ => encoded.get(..target_bytes).unwrap_or(&[]),
-                        };
-                        self.writer.write_bytes(truncated_bytes)?;
+                        } else {
+                            self.writer.write_bytes(&trunc_bytes)?;
+                        }
                     } else {
                         self.writer.write_bytes(&encoded)?;
+                    }
+                    if trailing_unused_bits > 0 {
+                        let fill = self.eff_fill_byte_value(props)?;
+                        super::super::framing::write_fill_padding(
+                            self.writer,
+                            fill,
+                            trailing_unused_bits,
+                        )?;
                     }
                 }
                 return Ok(());
@@ -613,6 +879,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                     eff_encoding,
                     crate::encoding::EncodingKind::Ascii
                         | crate::encoding::EncodingKind::Iso8859_1
+                        | crate::encoding::EncodingKind::Cp1252
                 ))
         {
             self.writer.write_bytes(s.as_bytes())?;
@@ -638,6 +905,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
         val: &DfdlValue,
         props: &ResolvedProperties,
         cb: usize,
+        allow_truncate: bool,
     ) -> DFDLResult<()> {
         let eff_encoding = self.eff_encoding(props);
         let mut codes: Vec<u64> = Vec::new();
@@ -659,17 +927,38 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
             };
             codes.push(code);
         }
-        if props.length_kind == crate::schema::ir::LengthKind::Explicit {
-            if let Some(len) = self.resolve_explicit_length(props)? {
+        let mut sub_byte_trailing_unused_bits = 0usize;
+        if props.length_kind == crate::schema::ir::LengthKind::Explicit
+            || (props.length_kind == crate::schema::ir::LengthKind::Implicit
+                && matches!(val, DfdlValue::String(_)))
+        {
+            let resolved_len = if props.length_kind == crate::schema::ir::LengthKind::Explicit {
+                self.resolve_explicit_length(props)?
+            } else {
+                Some(props.implicit_string_length().ok_or_else(|| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: xs:string with dfdl:lengthKind='implicit' requires xs:length or xs:maxLength facet (DFDL-12-054R)",
+                    )
+                })?)
+            };
+            if let Some(len) = resolved_len {
                 let target = match props.length_units {
                     crate::schema::ir::LengthUnits::Characters => len,
-                    crate::schema::ir::LengthUnits::Bits => len.checked_div(cb).unwrap_or(0),
+                    crate::schema::ir::LengthUnits::Bits => {
+                        sub_byte_trailing_unused_bits = len.checked_rem(cb).unwrap_or(0);
+                        len.checked_div(cb).unwrap_or(0)
+                    }
                     crate::schema::ir::LengthUnits::Bytes => {
-                        len.saturating_mul(8).checked_div(cb).unwrap_or(0)
+                        let total_bits = len.saturating_mul(8);
+                        sub_byte_trailing_unused_bits = total_bits.checked_rem(cb).unwrap_or(0);
+                        total_bits.checked_div(cb).unwrap_or(0)
                     }
                 };
+                let justification = props.text_justification_for_value(val);
                 if codes.len() > target {
-                    let can_truncate = matches!(val, DfdlValue::String(_))
+                    let can_truncate = allow_truncate
+                        && matches!(val, DfdlValue::String(_))
                         && props.truncate_specified_length_string;
                     if !can_truncate {
                         return Err(DFDLError::new(
@@ -681,7 +970,7 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                             ),
                         ));
                     }
-                    if props.text_string_justification == crate::schema::ir::TextJustification::Center {
+                    if justification == crate::schema::ir::TextJustification::Center {
                         return Err(DFDLError::new(
                             DFDLErrorKind::Unparse,
                             &alloc::format!(
@@ -691,36 +980,316 @@ impl<'a, S: ByteSink> UnparserEngine<'a, S> {
                             ),
                         ));
                     }
-                    codes.truncate(target);
-                } else {
-                    let pad_ch = props.text_pad_char.chars().next().unwrap_or(' ');
-                    let pad_code =
-                        crate::encoding::strict_sub_byte_code(pad_ch, &eff_encoding).unwrap_or(0);
-                    let pad = alloc::vec![pad_code; target.saturating_sub(codes.len())];
-                    if props.text_trim_kind == crate::schema::ir::TextTrimKind::Head {
-                        codes.splice(0..0, pad);
+                    if justification == crate::schema::ir::TextJustification::Right {
+                        let skip = codes.len().saturating_sub(target);
+                        codes.drain(..skip);
                     } else {
-                        codes.extend(pad);
+                        codes.truncate(target);
+                    }
+                } else if codes.len() < target {
+                    let pad_count = target.saturating_sub(codes.len());
+                    if props.text_pad_kind == crate::schema::ir::TextPadKind::None {
+                        if props.length_units == crate::schema::ir::LengthUnits::Characters {
+                            // Sub-byte `lengthUnits="characters"` with `textPadKind="none"` fills unused
+                            // character slots with the low `cb` bits of `fillByte` (DFDL §12.1.1 / ContentFramingProps.tdml).
+                            let fill = self.eff_fill_byte_value(props)?;
+                            let mask = (1u64 << cb).saturating_sub(1);
+                            codes.extend(core::iter::repeat_n(fill & mask, pad_count));
+                        } else {
+                            sub_byte_trailing_unused_bits = sub_byte_trailing_unused_bits
+                                .saturating_add(pad_count.saturating_mul(cb));
+                        }
+                    } else {
+                        let pad_str = pad_char_for_value(val, props);
+                        let pad_code = sub_byte_pad_code(
+                            pad_str,
+                            &eff_encoding,
+                            cb,
+                            props.encoding_error_policy_error,
+                        )?;
+                        match justification {
+                            crate::schema::ir::TextJustification::Right => {
+                                codes.splice(0..0, core::iter::repeat_n(pad_code, pad_count));
+                            }
+                            crate::schema::ir::TextJustification::Center => {
+                                let pad_left = pad_count.div_ceil(2);
+                                let pad_right = pad_count.checked_div(2).unwrap_or(0);
+                                codes.splice(0..0, core::iter::repeat_n(pad_code, pad_left));
+                                codes.extend(core::iter::repeat_n(pad_code, pad_right));
+                            }
+                            _ => {
+                                if props.text_trim_kind == crate::schema::ir::TextTrimKind::Head {
+                                    codes.splice(0..0, core::iter::repeat_n(pad_code, pad_count));
+                                } else {
+                                    codes.extend(core::iter::repeat_n(pad_code, pad_count));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if matches!(
+            props.length_kind,
+            crate::schema::ir::LengthKind::Delimited
+                | crate::schema::ir::LengthKind::Prefixed
+                | crate::schema::ir::LengthKind::Pattern
+                | crate::schema::ir::LengthKind::EndOfParent
+        ) && props.text_pad_kind == crate::schema::ir::TextPadKind::PadChar
+        {
+            let min_unparse_len = match val {
+                DfdlValue::String(_) | DfdlValue::HexBinary(_) => {
+                    props.facets.min_length.or(props.facets.length).unwrap_or(0)
+                }
+                _ => props.text_output_min_length,
+            };
+            if min_unparse_len > 0 {
+                let text_output_min_len_in_chars = !matches!(val, DfdlValue::HexBinary(_))
+                    && matches!(
+                        props.length_kind,
+                        crate::schema::ir::LengthKind::Delimited
+                            | crate::schema::ir::LengthKind::Pattern
+                            | crate::schema::ir::LengthKind::EndOfParent
+                    );
+                let target = if text_output_min_len_in_chars {
+                    min_unparse_len
+                } else {
+                    match props.length_units {
+                        crate::schema::ir::LengthUnits::Characters => min_unparse_len,
+                        crate::schema::ir::LengthUnits::Bits => {
+                            min_unparse_len.checked_div(cb).unwrap_or(0)
+                        }
+                        crate::schema::ir::LengthUnits::Bytes => {
+                            (min_unparse_len.saturating_mul(8)).checked_div(cb).unwrap_or(0)
+                        }
+                    }
+                };
+                if codes.len() < target {
+                    let pad_count = target.saturating_sub(codes.len());
+                    let pad_str = pad_char_for_value(val, props);
+                    let pad_code = sub_byte_pad_code(
+                        pad_str,
+                        &eff_encoding,
+                        cb,
+                        props.encoding_error_policy_error,
+                    )?;
+                    let justification = props.text_justification_for_value(val);
+                    match justification {
+                        crate::schema::ir::TextJustification::Right => {
+                            codes.splice(0..0, core::iter::repeat_n(pad_code, pad_count));
+                        }
+                        crate::schema::ir::TextJustification::Center => {
+                            let pad_left = pad_count.div_ceil(2);
+                            let pad_right = pad_count.checked_div(2).unwrap_or(0);
+                            codes.splice(0..0, core::iter::repeat_n(pad_code, pad_left));
+                            codes.extend(core::iter::repeat_n(pad_code, pad_right));
+                        }
+                        _ => {
+                            if props.text_trim_kind == crate::schema::ir::TextTrimKind::Head {
+                                codes.splice(0..0, core::iter::repeat_n(pad_code, pad_count));
+                            } else {
+                                codes.extend(core::iter::repeat_n(pad_code, pad_count));
+                            }
+                        }
                     }
                 }
             }
         }
-        let force_msbf = eff_encoding.is_inherently_msbf();
+        let req_bo = eff_encoding.required_bit_order();
         let prev_bit_order = self.writer.bit_order();
-        if force_msbf {
-            self.writer
-                .set_bit_order(crate::io::traits::BitOrder::MostSignificantBitFirst);
+        let switched_bo = req_bo.is_some_and(|bo| bo != prev_bit_order);
+        if let Some(bo) = req_bo.filter(|&bo| bo != prev_bit_order) {
+            self.ensure_bit_order(bo)?;
         }
         let write_res = (|| -> DFDLResult<()> {
             for code in codes {
                 self.writer.write_bits(code, cb)?;
             }
+            if sub_byte_trailing_unused_bits > 0 {
+                let fill = self.eff_fill_byte_value(props)?;
+                super::super::framing::write_fill_padding(
+                    self.writer,
+                    fill,
+                    sub_byte_trailing_unused_bits,
+                )?;
+            }
             Ok(())
         })();
-        if force_msbf {
+        if switched_bo && self.writer.position().0.is_multiple_of(8) {
             self.writer.set_bit_order(prev_bit_order);
         }
         write_res
+    }
+
+    /// Performs pre-encode/pre-escape truncation for `truncateSpecifiedLengthString="yes"` (`DFDL §13.2.1`).
+    fn truncate_specified_string_before_encode(
+        &mut self,
+        s: &str,
+        val: &DfdlValue,
+        props: &ResolvedProperties,
+        eff_encoding: &crate::encoding::EncodingKind,
+        sub_byte_cb: Option<usize>,
+    ) -> DFDLResult<Option<String>> {
+        if !matches!(val, DfdlValue::String(_))
+            || !props.truncate_specified_length_string
+            || !matches!(
+                props.length_kind,
+                crate::schema::ir::LengthKind::Explicit | crate::schema::ir::LengthKind::Implicit
+            )
+        {
+            return Ok(None);
+        }
+        let target_len = if props.length_kind == crate::schema::ir::LengthKind::Explicit {
+            match self.resolve_explicit_length(props)? {
+                Some(l) => l,
+                None => return Ok(None),
+            }
+        } else {
+            props.implicit_string_length().ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Implicit length not defined for unparse string",
+                )
+            })?
+        };
+        let justification = props.text_justification_for_value(val);
+        let is_center = justification == crate::schema::ir::TextJustification::Center;
+        let from_right = justification == crate::schema::ir::TextJustification::Right;
+        let utf16_width = props.utf16_width();
+        let budget = if let Some(cb) = sub_byte_cb {
+            match props.length_units {
+                crate::schema::ir::LengthUnits::Characters => target_len,
+                crate::schema::ir::LengthUnits::Bits => target_len.checked_div(cb).unwrap_or(0),
+                crate::schema::ir::LengthUnits::Bytes => {
+                    target_len.saturating_mul(8).checked_div(cb).unwrap_or(0)
+                }
+            }
+        } else if props.length_units == crate::schema::ir::LengthUnits::Characters {
+            target_len
+        } else {
+            match props.length_units {
+                crate::schema::ir::LengthUnits::Bits => target_len / 8,
+                _ => target_len,
+            }
+        };
+        let measure = |text: &str| -> usize {
+            if sub_byte_cb.is_some() {
+                text.chars().count()
+            } else if props.length_units == crate::schema::ir::LengthUnits::Characters {
+                dfdl_char_count(text, eff_encoding, utf16_width)
+            } else {
+                crate::encoding::encode_text_string(text, eff_encoding).len()
+            }
+        };
+
+        if let Some(ref scheme) = props.escape_scheme {
+            let escaped_full =
+                self.apply_escape_scheme_with_delims(s, scheme, false, Some(eff_encoding))?;
+            let cur = measure(&escaped_full);
+            if cur <= budget {
+                return Ok(Some(escaped_full));
+            }
+            if is_center {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: textStringJustification is 'center' but truncateSpecifiedLengthString is 'yes', cannot truncate data length ({}) to explicit length ({})",
+                        cur,
+                        budget
+                    ),
+                ));
+            }
+            let esc0 =
+                self.apply_escape_scheme_with_delims("", scheme, false, Some(eff_encoding))?;
+            if measure(&esc0) > budget {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: Data length ({}) exceeds explicit length ({}) and cannot truncate (data too long, unable to truncate)",
+                        cur,
+                        budget
+                    ),
+                ));
+            }
+            let mut boundaries: Vec<usize> = s.char_indices().map(|(i, _)| i).collect();
+            boundaries.push(s.len());
+            let n_chars = boundaries.len().saturating_sub(1);
+            let slice_k = |k: usize| -> &str {
+                if !from_right {
+                    s.get(..boundaries.get(k).copied().unwrap_or(0)).unwrap_or("")
+                } else {
+                    s.get(boundaries.get(n_chars.saturating_sub(k)).copied().unwrap_or(s.len())..)
+                        .unwrap_or("")
+                }
+            };
+            let mut lo = 0usize;
+            let mut hi = n_chars.min(budget);
+            let mut best_escaped = esc0;
+            while lo < hi {
+                let mid = lo.saturating_add(hi.saturating_sub(lo).div_ceil(2));
+                let esc_mid = self.apply_escape_scheme_with_delims(
+                    slice_k(mid),
+                    scheme,
+                    false,
+                    Some(eff_encoding),
+                )?;
+                if measure(&esc_mid) <= budget {
+                    lo = mid;
+                    best_escaped = esc_mid;
+                } else {
+                    hi = mid.saturating_sub(1);
+                }
+            }
+            if from_right
+                && scheme.escape_kind == crate::schema::ir::EscapeKind::EscapeBlock
+                && scheme.generate_escape_block == crate::schema::ir::GenerateEscapeBlock::WhenNeeded
+            {
+                let cap = n_chars.min(budget);
+                for extra in 1..=4 {
+                    let k = lo.saturating_add(extra);
+                    if k > cap {
+                        break;
+                    }
+                    let esc_k = self.apply_escape_scheme_with_delims(
+                        slice_k(k),
+                        scheme,
+                        false,
+                        Some(eff_encoding),
+                    )?;
+                    if measure(&esc_k) <= budget {
+                        best_escaped = esc_k;
+                    }
+                }
+            }
+            return Ok(Some(best_escaped));
+        }
+
+        let cur = measure(s);
+        if cur <= budget {
+            return Ok(None);
+        }
+        if is_center {
+            return Err(DFDLError::new(
+                DFDLErrorKind::Unparse,
+                &alloc::format!(
+                    "Unparse Error: textStringJustification is 'center' but truncateSpecifiedLengthString is 'yes', cannot truncate data length ({}) to explicit length ({})",
+                    cur,
+                    budget
+                ),
+            ));
+        }
+        let truncated = if sub_byte_cb.is_some() {
+            if !from_right {
+                s.chars().take(budget).collect()
+            } else {
+                let skip = cur.saturating_sub(budget);
+                s.chars().skip(skip).collect()
+            }
+        } else if props.length_units == crate::schema::ir::LengthUnits::Characters {
+            truncate_dfdl_chars(s, budget, from_right, eff_encoding, utf16_width)
+        } else {
+            truncate_str_to_encoded_bytes(s, eff_encoding, budget, from_right)
+        };
+        Ok(Some(truncated))
     }
 }
 
@@ -730,11 +1299,71 @@ fn implicit_calendar_string(
     s_val: &str,
     val: &DfdlValue,
     props: &ResolvedProperties,
-) -> String {
+) -> DFDLResult<String> {
+    let s_val = s_val.trim();
+    if let Some(tz) = props.calendar_time_zone_str() {
+        crate::kernel::shared::calendar::validate_calendar_time_zone(tz)?;
+    }
+    let has_date = matches!(val, DfdlValue::Date(_) | DfdlValue::DateTime(_));
+    let (y_dst, m_dst, d_dst) = if has_date {
+        let date_part = s_val.split_once('T').map_or(s_val, |(d, _)| d);
+        let (is_neg, abs_d) = match date_part.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, date_part),
+        };
+        let mut it = abs_d.split('-');
+        match (it.next(), it.next(), it.next()) {
+            (Some(ys), Some(ms), Some(ds)) => {
+                let raw_y = ys.parse::<i64>().unwrap_or(2020);
+                let y = if is_neg {
+                    raw_y.checked_neg().unwrap_or(2020)
+                } else {
+                    raw_y
+                };
+                let m = ms.parse::<usize>().unwrap_or(1);
+                let d_no_z = ds.strip_suffix('Z').unwrap_or(ds);
+                let d_clean = d_no_z
+                    .split_once('+')
+                    .or_else(|| d_no_z.split_once('-'))
+                    .map_or(d_no_z, |(dp, _)| dp);
+                let d = d_clean.parse::<i64>().unwrap_or(1);
+                (y, m, d)
+            }
+            _ => (2020, 1, 1),
+        }
+    } else {
+        (2020, 1, 1)
+    };
+    let (h_dst, min_dst, sec_dst) = if matches!(val, DfdlValue::DateTime(_)) {
+        if let Some((_, t)) = s_val.split_once('T') {
+            (
+                t.get(..2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(12),
+                t.get(3..5).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0),
+                t.get(6..8).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0),
+            )
+        } else {
+            (12, 0, 0)
+        }
+    } else {
+        (12, 0, 0)
+    };
+    let eff_observe_dst = props.calendar_observe_dst() && has_date;
     if let Some(schema_tz_off) = props
         .calendar_time_zone_str()
         .filter(|tz| !tz.is_empty())
-        .and_then(crate::kernel::parser::calendar::parse_tz_offset_minutes)
+        .and_then(|tz| {
+            crate::kernel::shared::calendar::effective_tz_offset_minutes_at_hms(
+                tz,
+                y_dst,
+                m_dst,
+                d_dst,
+                h_dst,
+                min_dst,
+                sec_dst,
+                eff_observe_dst,
+                false,
+            )
+        })
     {
         let split_opt = if let Some(prefix) = s_val.strip_suffix('Z') {
             Some((prefix, "Z"))
@@ -763,12 +1392,392 @@ fn implicit_calendar_string(
             }
         };
         if let Some((prefix, tz_suffix)) = split_opt {
-            if crate::kernel::parser::calendar::parse_tz_offset_minutes(tz_suffix)
+            if crate::kernel::shared::calendar::parse_tz_offset_minutes(tz_suffix)
                 == Some(schema_tz_off)
             {
-                return String::from(prefix);
+                return Ok(String::from(prefix));
             }
         }
     }
-    alloc::string::ToString::to_string(val)
+    Ok(alloc::string::ToString::to_string(val))
+}
+
+/// Checks `text` for characters unmappable in `eff_encoding` when `encodingErrorPolicy="error"`.
+pub(crate) fn check_unmappable_text(
+    text: &str,
+    eff_encoding: &crate::encoding::EncodingKind,
+    policy_error: bool,
+) -> DFDLResult<()> {
+    if policy_error {
+        if let Some(ch) = crate::encoding::find_unmappable_char(text, eff_encoding) {
+            return Err(DFDLError::new(
+                DFDLErrorKind::Unparse,
+                &alloc::format!(
+                    "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                    ch,
+                    ch as u32,
+                    eff_encoding
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Selects the effective pad character string based on the infoset value type.
+pub(crate) fn pad_char_for_value<'a>(val: &DfdlValue, props: &'a ResolvedProperties) -> &'a str {
+    match val {
+        DfdlValue::Int(_)
+        | DfdlValue::Long(_)
+        | DfdlValue::Short(_)
+        | DfdlValue::Byte(_)
+        | DfdlValue::UnsignedInt(_)
+        | DfdlValue::UnsignedLong(_)
+        | DfdlValue::UnsignedShort(_)
+        | DfdlValue::UnsignedByte(_)
+        | DfdlValue::Float(_)
+        | DfdlValue::Double(_)
+        | DfdlValue::Decimal(_) => props
+            .text_number_pad_character()
+            .unwrap_or(props.text_pad_char.as_str()),
+        DfdlValue::Boolean(_) => props
+            .text_boolean_pad_character()
+            .unwrap_or(props.text_pad_char.as_str()),
+        DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_) => props
+            .text_calendar_pad_character()
+            .unwrap_or(props.text_pad_char.as_str()),
+        _ => props.text_pad_char.as_str(),
+    }
+}
+
+/// Returns the DFDL character length of `s`, counting UTF-16 code units under `utf16Width="fixed"`.
+fn dfdl_char_count(
+    s: &str,
+    enc: &crate::encoding::EncodingKind,
+    utf16_width: crate::schema::ir::Utf16Width,
+) -> usize {
+    if matches!(
+        enc,
+        crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
+    ) && utf16_width == crate::schema::ir::Utf16Width::Fixed
+    {
+        s.encode_utf16().count()
+    } else {
+        s.chars().count()
+    }
+}
+
+/// Returns the byte width per character unit for `ElementUnused` `fillByte` emission.
+const fn fill_unit_bytes(enc: &crate::encoding::EncodingKind) -> usize {
+    match enc {
+        crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le => 2,
+        crate::encoding::EncodingKind::Utf32Be | crate::encoding::EncodingKind::Utf32Le => 4,
+        _ => 1,
+    }
+}
+
+/// Appends `s` padded with `pad_count` repetitions of `pad_ch` according to DFDL justification.
+fn append_justified_chars(
+    out: &mut String,
+    s: &str,
+    pad_ch: char,
+    pad_count: usize,
+    justification: crate::schema::ir::TextJustification,
+    pad_head: bool,
+) {
+    match justification {
+        crate::schema::ir::TextJustification::Right => {
+            out.extend(core::iter::repeat_n(pad_ch, pad_count));
+            out.push_str(s);
+        }
+        crate::schema::ir::TextJustification::Center => {
+            let pad_left = pad_count.div_ceil(2);
+            let pad_right = pad_count.checked_div(2).unwrap_or(0);
+            out.extend(core::iter::repeat_n(pad_ch, pad_left));
+            out.push_str(s);
+            out.extend(core::iter::repeat_n(pad_ch, pad_right));
+        }
+        _ => {
+            if pad_head {
+                out.extend(core::iter::repeat_n(pad_ch, pad_count));
+                out.push_str(s);
+            } else {
+                out.push_str(s);
+                out.extend(core::iter::repeat_n(pad_ch, pad_count));
+            }
+        }
+    }
+}
+
+impl<'a> UnparserEngine<'a> {
+    /// Builds a byte buffer containing `encoded` padded by whole `pad_bytes` characters up to
+    /// `pad_len` bytes, placing any sub-character remainder in `ElementUnusedRegion` at the end (§13.2.1).
+    pub(crate) fn build_justified_bytes(
+        &self,
+        encoded: &[u8],
+        pad_bytes: &[u8],
+        pad_len: usize,
+        justification: crate::schema::ir::TextJustification,
+        pad_head: bool,
+        props: &ResolvedProperties,
+    ) -> DFDLResult<Vec<u8>> {
+        let mut out = Vec::with_capacity(encoded.len().saturating_add(pad_len));
+        let unit = pad_bytes.len();
+        let total_pad_chars = if unit > 0 {
+            pad_len.checked_div(unit).unwrap_or(0)
+        } else {
+            0
+        };
+        let unused_rem = if unit > 0 {
+            pad_len.checked_rem(unit).unwrap_or(pad_len)
+        } else {
+            pad_len
+        };
+        let push_pad_chars = |buf: &mut Vec<u8>, char_count: usize| {
+            if char_count == 0 || unit == 0 {
+                return;
+            }
+            if unit == 1 {
+                if let Some(&b) = pad_bytes.first() {
+                    buf.extend(core::iter::repeat_n(b, char_count));
+                }
+            } else {
+                for _ in 0..char_count {
+                    buf.extend_from_slice(pad_bytes);
+                }
+            }
+        };
+        match justification {
+            crate::schema::ir::TextJustification::Right => {
+                push_pad_chars(&mut out, total_pad_chars);
+                out.extend_from_slice(encoded);
+            }
+            crate::schema::ir::TextJustification::Center => {
+                let left_chars = total_pad_chars.div_ceil(2);
+                let right_chars = total_pad_chars.checked_div(2).unwrap_or(0);
+                push_pad_chars(&mut out, left_chars);
+                out.extend_from_slice(encoded);
+                push_pad_chars(&mut out, right_chars);
+            }
+            _ => {
+                if pad_head {
+                    push_pad_chars(&mut out, total_pad_chars);
+                    out.extend_from_slice(encoded);
+                } else {
+                    out.extend_from_slice(encoded);
+                    push_pad_chars(&mut out, total_pad_chars);
+                }
+            }
+        }
+        if unused_rem > 0 {
+            let fill = self.eff_fill_byte_value(props)? as u8;
+            out.extend(core::iter::repeat_n(fill, unused_rem));
+        }
+        Ok(out)
+    }
+}
+
+/// Truncates `s` to at most `target_len` DFDL characters (taking tail if `from_right`).
+fn truncate_dfdl_chars(
+    s: &str,
+    target_len: usize,
+    from_right: bool,
+    enc: &crate::encoding::EncodingKind,
+    utf16_width: crate::schema::ir::Utf16Width,
+) -> String {
+    let fixed_utf16 = matches!(
+        enc,
+        crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
+    ) && utf16_width == crate::schema::ir::Utf16Width::Fixed;
+    let unit_len = |ch: char| -> usize {
+        if fixed_utf16 { ch.len_utf16() } else { 1 }
+    };
+    if !from_right {
+        let mut out = String::new();
+        let mut used = 0usize;
+        for ch in s.chars() {
+            let w = unit_len(ch);
+            if used.saturating_add(w) > target_len {
+                break;
+            }
+            out.push(ch);
+            used = used.saturating_add(w);
+        }
+        out
+    } else {
+        let mut rev: Vec<char> = Vec::new();
+        let mut used = 0usize;
+        for ch in s.chars().rev() {
+            let w = unit_len(ch);
+            if used.saturating_add(w) > target_len {
+                break;
+            }
+            rev.push(ch);
+            used = used.saturating_add(w);
+        }
+        rev.into_iter().rev().collect()
+    }
+}
+
+/// Truncates `s` to at most `target_bytes` encoded bytes without splitting multi-byte characters.
+fn truncate_encoded_whole_chars(
+    s: &str,
+    enc: &crate::encoding::EncodingKind,
+    target_bytes: usize,
+    from_right: bool,
+) -> Vec<u8> {
+    let mut char_buf = [0u8; 4];
+    if !from_right {
+        let mut out = Vec::with_capacity(target_bytes);
+        for ch in s.chars() {
+            let enc_ch = crate::encoding::encode_text_string(ch.encode_utf8(&mut char_buf), enc);
+            if out.len().saturating_add(enc_ch.len()) > target_bytes {
+                break;
+            }
+            out.extend_from_slice(&enc_ch);
+        }
+        out
+    } else {
+        let mut chunks: Vec<Vec<u8>> = Vec::new();
+        let mut used = 0usize;
+        for ch in s.chars().rev() {
+            let enc_ch = crate::encoding::encode_text_string(ch.encode_utf8(&mut char_buf), enc);
+            if used.saturating_add(enc_ch.len()) > target_bytes {
+                break;
+            }
+            used = used.saturating_add(enc_ch.len());
+            chunks.push(enc_ch);
+        }
+        let mut out = Vec::with_capacity(used);
+        for chunk in chunks.into_iter().rev() {
+            out.extend_from_slice(&chunk);
+        }
+        out
+    }
+}
+
+/// Formats `Infinity` / `-Infinity` including prefix and suffix affixes from `textNumberPattern`.
+/// Converts an arbitrary-precision base-10 non-negative integer digit string into lowercase base `radix`.
+pub(crate) fn convert_big_dec_to_radix(digits: &str, radix: u32) -> String {
+    let mut cur: alloc::vec::Vec<u8> = digits
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| b.saturating_sub(b'0'))
+        .collect();
+    if cur.is_empty() || cur.iter().all(|&d| d == 0) {
+        return String::from("0");
+    }
+    let r = radix.max(2);
+    let mut out_digits: alloc::vec::Vec<char> = alloc::vec::Vec::new();
+    while !cur.is_empty() {
+        let mut next: alloc::vec::Vec<u8> = alloc::vec::Vec::with_capacity(cur.len());
+        let mut rem: u32 = 0;
+        for &d in &cur {
+            let acc = rem.saturating_mul(10).saturating_add(u32::from(d));
+            let q = acc.checked_div(r).unwrap_or(0);
+            rem = acc.checked_rem(r).unwrap_or(0);
+            if !next.is_empty() || q > 0 {
+                next.push(q as u8);
+            }
+        }
+        out_digits.push(char::from_digit(rem, r).unwrap_or('0'));
+        cur = next;
+    }
+    out_digits.into_iter().rev().collect()
+}
+
+fn format_infinity_with_pattern_affixes(
+    rep: &str,
+    is_negative: bool,
+    pattern_opt: Option<&str>,
+    compiled_opt: Option<&crate::schema::ir::CompiledNumberPattern>,
+) -> String {
+    let Some(c_pat) = crate::kernel::shared::numbers::resolve_compiled_pattern(
+        pattern_opt.filter(|p| !p.is_empty()),
+        compiled_opt,
+    ) else {
+        return if is_negative {
+            alloc::format!("-{}", rep)
+        } else {
+            alloc::string::ToString::to_string(rep)
+        };
+    };
+    crate::kernel::shared::numbers::apply_pattern_affixes_and_pad_compiled(rep, is_negative, &c_pat)
+}
+
+/// Truncates `s` on whole character boundaries so its encoded byte length does not exceed `target_bytes`.
+fn truncate_str_to_encoded_bytes(
+    s: &str,
+    enc: &crate::encoding::EncodingKind,
+    target_bytes: usize,
+    from_right: bool,
+) -> String {
+    let mut char_buf = [0u8; 4];
+    if !from_right {
+        let mut out = String::new();
+        let mut used = 0usize;
+        for ch in s.chars() {
+            let enc_ch = crate::encoding::encode_text_string(ch.encode_utf8(&mut char_buf), enc);
+            if used.saturating_add(enc_ch.len()) > target_bytes {
+                break;
+            }
+            used = used.saturating_add(enc_ch.len());
+            out.push(ch);
+        }
+        out
+    } else {
+        let mut kept: Vec<char> = Vec::new();
+        let mut used = 0usize;
+        for ch in s.chars().rev() {
+            let enc_ch = crate::encoding::encode_text_string(ch.encode_utf8(&mut char_buf), enc);
+            if used.saturating_add(enc_ch.len()) > target_bytes {
+                break;
+            }
+            used = used.saturating_add(enc_ch.len());
+            kept.push(ch);
+        }
+        kept.into_iter().rev().collect()
+    }
+}
+
+/// Encodes a resolved pad character property (or exact `%#rXX;` raw byte entity) for byte-oriented unparsing.
+pub(crate) fn encode_pad_bytes_for_unparse(
+    pad_str: &str,
+    eff_enc: &crate::encoding::EncodingKind,
+    encoding_error_policy_error: bool,
+) -> DFDLResult<Vec<u8>> {
+    if let Some(rb) = crate::expr::properties::parse_raw_byte_entity(pad_str) {
+        crate::kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
+        return Ok(alloc::vec![rb]);
+    }
+    let pad_ch = pad_str.chars().next().unwrap_or(' ');
+    let mut pad_char_buf = [0u8; 4];
+    let pad_char_str = pad_ch.encode_utf8(&mut pad_char_buf);
+    check_unmappable_text(pad_char_str, eff_enc, encoding_error_policy_error)?;
+    Ok(crate::encoding::encode_text_string(pad_char_str, eff_enc))
+}
+
+fn sub_byte_pad_code(
+    pad_str: &str,
+    eff_enc: &crate::encoding::EncodingKind,
+    cb: usize,
+    encoding_error_policy_error: bool,
+) -> DFDLResult<u64> {
+    if let Some(rb) = crate::expr::properties::parse_raw_byte_entity(pad_str) {
+        return Ok(u64::from(rb) & (1u64 << cb).saturating_sub(1));
+    }
+    let pad_ch = pad_str.chars().next().unwrap_or(' ');
+    match crate::encoding::strict_sub_byte_code(pad_ch, eff_enc) {
+        Some(c) => Ok(c),
+        None if encoding_error_policy_error => Err(DFDLError::new(
+            DFDLErrorKind::Unparse,
+            &alloc::format!(
+                "Unparse Error: UnmappableCharacterException: character '{}' (U+{:04X}) cannot be encoded in {}",
+                pad_ch,
+                pad_ch as u32,
+                eff_enc
+            ),
+        )),
+        None => Ok(crate::encoding::sub_byte_replacement_code(eff_enc)),
+    }
 }

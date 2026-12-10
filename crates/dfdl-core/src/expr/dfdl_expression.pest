@@ -1,54 +1,59 @@
 WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
+COMMENT = _{ "(:" ~ (COMMENT | !("(:" | ":)") ~ ANY)* ~ ":)" }
 
 expression = { SOI ~ ("{" ~ expr ~ "}" | expr) ~ EOI }
+standalone_path = { SOI ~ path ~ EOI }
 
 expr = { if_expr | logic_or }
 
-if_expr = { "if" ~ "(" ~ expr ~ ")" ~ "then" ~ expr ~ "else" ~ expr }
+if_expr = { kw_if ~ "(" ~ expr ~ ")" ~ kw_then ~ expr ~ kw_else ~ expr }
+kw_if = @{ "if" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
+kw_then = @{ "then" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
+kw_else = @{ "else" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
 
 logic_or = { logic_and ~ (or_op ~ logic_and)* }
-or_op = { "or" }
+or_op = @{ "or" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
 
-logic_and = { equality ~ (and_op ~ equality)* }
-and_op = { "and" }
+logic_and = { comparison ~ (and_op ~ comparison)* }
+and_op = @{ "and" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
 
-equality = { relational ~ (eq_op ~ relational)* }
-eq_op = { "=" | "!=" | "eq" | "ne" }
-
-relational = { additive ~ (rel_op ~ additive)* }
-rel_op = { "<=" | ">=" | "<" | ">" | "lt" | "le" | "gt" | "ge" }
+comparison = { additive ~ (cmp_op ~ additive)? }
+cmp_op = _{ eq_op | rel_op }
+eq_op = @{ "=" | "!=" | ("eq" | "ne") ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
+rel_op = @{ "<=" | ">=" | "<" | ">" | ("lt" | "le" | "gt" | "ge") ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
 
 additive = { multiplicative ~ (add_op ~ multiplicative)* }
 add_op = { "+" | "-" }
 
 multiplicative = { unary ~ (mul_op ~ unary)* }
-mul_op = { "*" | "idiv" | "div" | "mod" }
+mul_op = @{ "*" | ("idiv" | "div" | "mod") ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
 
 unary = { unary_op ~ unary | primary }
-unary_op = { "+" | "-" | "not" }
+unary_op = @{ "+" | "-" }
 
 primary = { literal | fn_call | var_ref | path | "(" ~ expr ~ ")" }
 
-literal = { hex_literal | float_literal | int_literal | bool_literal | string_literal }
-hex_literal = @{ ("0x" | "0X") ~ ASCII_HEX_DIGIT+ }
-float_literal = @{ ("+" | "-")? ~ (ASCII_DIGIT+ ~ "." ~ ASCII_DIGIT* | "." ~ ASCII_DIGIT+ | ASCII_DIGIT+) ~ ("e" | "E") ~ ("+" | "-")? ~ ASCII_DIGIT+ | ("+" | "-")? ~ (ASCII_DIGIT+ ~ "." ~ ASCII_DIGIT* | "." ~ ASCII_DIGIT+) }
+literal = { double_literal | decimal_literal | int_literal | string_literal }
+double_literal = @{ ("+" | "-")? ~ (ASCII_DIGIT+ ~ "." ~ ASCII_DIGIT* | "." ~ ASCII_DIGIT+ | ASCII_DIGIT+) ~ ("e" | "E") ~ ("+" | "-")? ~ ASCII_DIGIT+ }
+decimal_literal = @{ ("+" | "-")? ~ (ASCII_DIGIT+ ~ "." ~ ASCII_DIGIT* | "." ~ ASCII_DIGIT+) }
 int_literal = @{ ("+" | "-")? ~ ASCII_DIGIT+ }
-bool_literal = { "true" | "false" }
 
 string_literal = { double_quoted_string | single_quoted_string }
 double_quoted_string = @{ "\"" ~ ( "\"\"" | !"\"" ~ ANY )* ~ "\"" }
 single_quoted_string = @{ "'" ~ ( "''" | !"'" ~ ANY )* ~ "'" }
 
-var_ref = ${ "$" ~ (qname_ident ~ ":")? ~ qname_ident }
+var_ref = ${ "$" ~ (prefix ~ ":")? ~ qname_ident }
 
 fn_call = { fn_name ~ "(" ~ (expr ~ ("," ~ expr)*)? ~ ")" }
-fn_name = ${ (qname_ident ~ ":")? ~ qname_ident }
+fn_name = ${ (prefix ~ ":")? ~ qname_ident }
 
-path = { ("//" | "/")? ~ path_step ~ (path_sep ~ path_step)* | "//" | "/" }
-path_sep = _{ "//" | "/" | &"@" }
+path = { (descendant_sep | "/")? ~ path_step ~ (path_sep ~ path_step)* | descendant_sep | "/" }
+path_sep = _{ descendant_sep | "/" | &"@" }
+descendant_sep = { "//" }
 path_step = { axis_specifier? ~ step_node ~ predicate* }
 axis_specifier = @{ "@" | (ASCII_ALPHA | "-")+ ~ "::" }
-step_node = { parent_step | self_step | wildcard_step | var_step | qname_step }
+step_node = { parent_step | self_step | wildcard_step | var_step | node_test | qname_step }
+node_test = @{ "node()" }
 parent_step = @{ ".." }
 self_step = @{ "." }
 wildcard_step = @{ "*" }
@@ -56,7 +61,8 @@ var_step = @{ "$" ~ (qname_ident ~ ":")? ~ qname_ident }
 qname_step = ${ (prefix ~ ":")? ~ local_name }
 prefix = @{ qname_ident }
 local_name = @{ qname_ident | "*" }
-predicate = { "[" ~ expr ~ "]" }
+predicate = { "[" ~ (int_predicate ~ &"]" | expr) ~ "]" }
+int_predicate = @{ ASCII_DIGIT+ }
 
 qname_ident = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_" | "-" | ".")* }
 

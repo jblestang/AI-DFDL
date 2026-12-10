@@ -86,21 +86,32 @@ impl SyntaxAnomalyInjector {
                     match field_width {
                         1 => {
                             if let Some(b) = corrupted.get_mut(*field_offset) {
-                                *b = (*b as i16).saturating_add(*delta as i16) as u8;
+                                *b = i32::from(*b).saturating_add(*delta).clamp(0, 255) as u8;
                             }
                         }
                         2 => {
-                            if let Some(slice) = corrupted.get_mut(*field_offset..field_offset.saturating_add(2)) {
-                                let orig = u16::from_be_bytes([slice[0], slice[1]]);
-                                let distorted = (orig as i32).saturating_add(*delta).max(0) as u16;
-                                slice.copy_from_slice(&distorted.to_be_bytes());
+                            if let Some(slice) =
+                                corrupted.get_mut(*field_offset..field_offset.saturating_add(2))
+                            {
+                                if let Ok(raw) = <[u8; 2]>::try_from(&*slice) {
+                                    let orig = u16::from_be_bytes(raw);
+                                    let distorted =
+                                        i32::from(orig).saturating_add(*delta).max(0) as u16;
+                                    slice.copy_from_slice(&distorted.to_be_bytes());
+                                }
                             }
                         }
                         4 => {
-                            if let Some(slice) = corrupted.get_mut(*field_offset..field_offset.saturating_add(4)) {
-                                let orig = u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]);
-                                let distorted = (orig as i64).saturating_add(*delta as i64).max(0) as u32;
-                                slice.copy_from_slice(&distorted.to_be_bytes());
+                            if let Some(slice) =
+                                corrupted.get_mut(*field_offset..field_offset.saturating_add(4))
+                            {
+                                if let Ok(raw) = <[u8; 4]>::try_from(&*slice) {
+                                    let orig = u32::from_be_bytes(raw);
+                                    let distorted =
+                                        i64::from(orig).saturating_add(i64::from(*delta)).max(0)
+                                            as u32;
+                                    slice.copy_from_slice(&distorted.to_be_bytes());
+                                }
                             }
                         }
                         _ => {}
@@ -113,15 +124,17 @@ impl SyntaxAnomalyInjector {
                 }
             }
             SyntaxAnomaly::BitMisaligned { extra_bits } => {
-                let shift = (*extra_bits % 8).max(1);
+                let shift = extra_bits.checked_rem(8).unwrap_or(1).max(1);
+                let inv_shift = 8u8.saturating_sub(shift);
+                let mask = 1u8.checked_shl(u32::from(shift)).unwrap_or(0).wrapping_sub(1);
                 let mut shifted = Vec::with_capacity(corrupted.len().saturating_add(1));
                 let mut carry = 0u8;
                 for &b in &corrupted {
-                    let new_byte = (carry << (8 - shift)) | (b >> shift);
+                    let new_byte = carry.wrapping_shl(u32::from(inv_shift)) | (b >> shift);
                     shifted.push(new_byte);
-                    carry = b & ((1 << shift) - 1);
+                    carry = b & mask;
                 }
-                shifted.push(carry << (8 - shift));
+                shifted.push(carry.wrapping_shl(u32::from(inv_shift)));
                 corrupted = shifted;
             }
             SyntaxAnomaly::EncodingViolation { offset } => {
@@ -135,5 +148,36 @@ impl SyntaxAnomalyInjector {
         }
 
         corrupted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_declared_length_mismatch_1byte_clamps_non_wrapping() {
+        let mut prng = FastPrng::new(1);
+        let out_neg = SyntaxAnomalyInjector::apply(
+            &[10],
+            &SyntaxAnomaly::DeclaredLengthMismatch {
+                field_offset: 0,
+                field_width: 1,
+                delta: -50,
+            },
+            &mut prng,
+        );
+        assert_eq!(out_neg, vec![0]);
+
+        let out_pos = SyntaxAnomalyInjector::apply(
+            &[240],
+            &SyntaxAnomaly::DeclaredLengthMismatch {
+                field_offset: 0,
+                field_width: 1,
+                delta: 100_000,
+            },
+            &mut prng,
+        );
+        assert_eq!(out_pos, vec![255]);
     }
 }

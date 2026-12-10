@@ -1,5 +1,26 @@
 use super::*;
 
+fn wrap_term_root(
+    mut b: crate::schema::builder::SchemaBuilder,
+    term_id: crate::schema::ir::NodeId,
+) -> crate::schema::ir::CompiledSchema {
+    let doc_id = b
+        .add_term(
+            QName::local("doc"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("doc"),
+                type_ir: CompiledType::Complex(term_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    b.set_root(doc_id);
+    b.build().unwrap()
+}
+
     /// Tests parser engine driver edge cases in `mod.rs` including reader position queries,
     /// bit order change boundary validation, sequence leading skip, and layer length variables.
     ///
@@ -34,10 +55,23 @@ use super::*;
             members: alloc::vec![],
         });
         let seq_id = b_seq.add_term_with_props(QName::local("child_seq"), seq_node, seq_props).unwrap();
-        b_seq.set_root(seq_id);
+        let doc_id = b_seq
+            .add_term(
+                QName::local("doc"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("doc"),
+                    type_ir: CompiledType::Complex(seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_seq.set_root(doc_id);
         let schema_sde = b_seq.build().unwrap();
 
-        let mut eng_sde = ParserEngine::new(&schema_sde, eng.reader);
+        let mut eng_sde = ParserEngine::new(&schema_sde, &mut r);
         let mut tree_builder = InfosetBuilder::new();
         let err_bit_order = eng_sde.parse_term_inner(seq_id, &mut tree_builder).unwrap_err();
         assert!(err_bit_order.message.as_str().contains("Can only change bitOrder on a byte boundary"));
@@ -53,8 +87,7 @@ use super::*;
             members: alloc::vec![],
         });
         let skip_id = b_skip.add_term_with_props(QName::local("skip_seq"), skip_seq, skip_props).unwrap();
-        b_skip.set_root(skip_id);
-        let schema_skip = b_skip.build().unwrap();
+        let schema_skip = wrap_term_root(b_skip, skip_id);
 
         let bytes_skip = [0x11, 0x22, 0x33];
         let src_skip = SliceByteSource::new(&bytes_skip);
@@ -78,8 +111,7 @@ use super::*;
             members: alloc::vec![],
         });
         let skip_bits_id = b_skip_bits.add_term_with_props(QName::local("skip_bits_seq"), skip_bits_seq, skip_bits_props).unwrap();
-        b_skip_bits.set_root(skip_bits_id);
-        let schema_skip_bits = b_skip_bits.build().unwrap();
+        let schema_skip_bits = wrap_term_root(b_skip_bits, skip_bits_id);
 
         let bytes_sb = [0xAA, 0x55];
         let src_sb = SliceByteSource::new(&bytes_sb);
@@ -97,8 +129,7 @@ use super::*;
             members: alloc::vec![],
         });
         let ipv4_id = b_ipv4.add_term_with_props(QName::local("ipv4_seq"), ipv4_seq, ipv4_props).unwrap();
-        b_ipv4.set_root(ipv4_id);
-        let schema_ipv4 = b_ipv4.build().unwrap();
+        let schema_ipv4 = wrap_term_root(b_ipv4, ipv4_id);
 
         let bytes_short = [0x01, 0x02]; // only 2 bytes < 20
         let src_ipv4 = SliceByteSource::new(&bytes_short);
@@ -116,8 +147,7 @@ use super::*;
             members: alloc::vec![],
         });
         let swap_id = b_swap.add_term_with_props(QName::local("swap_seq"), swap_seq, swap_props).unwrap();
-        b_swap.set_root(swap_id);
-        let schema_swap = b_swap.build().unwrap();
+        let schema_swap = wrap_term_root(b_swap, swap_id);
 
         let bytes_odd = [0x01, 0x02, 0x03]; // 3 bytes, odd
         let src_swap = SliceByteSource::new(&bytes_odd);
@@ -151,8 +181,7 @@ use super::*;
             members: alloc::vec![],
         });
         let cd_id = b_cd.add_term_with_props(QName::local("cd_seq"), cd_seq, cd_props).unwrap();
-        b_cd.set_root(cd_id);
-        let schema_cd = b_cd.build().unwrap();
+        let schema_cd = wrap_term_root(b_cd, cd_id);
 
         // Insufficient data (< 10 bytes default)
         let bytes_cd_short = [0x01, 0x02];
@@ -193,8 +222,7 @@ use super::*;
             members: alloc::vec![],
         });
         let bm_id = b_bm.add_term_with_props(QName::local("bm_seq"), bm_seq, bm_props).unwrap();
-        b_bm.set_root(bm_id);
-        let schema_bm = b_bm.build().unwrap();
+        let schema_bm = wrap_term_root(b_bm, bm_id);
 
         let bytes_bm = b"abc//def";
         let src_bm = SliceByteSource::new(bytes_bm);
@@ -213,8 +241,7 @@ use super::*;
             members: alloc::vec![],
         });
         let bomb_id = b_bomb.add_term_with_props(QName::local("bomb_seq"), bomb_seq, bomb_props).unwrap();
-        b_bomb.set_root(bomb_id);
-        let schema_bomb = b_bomb.build().unwrap();
+        let schema_bomb = wrap_term_root(b_bomb, bomb_id);
 
         let src_bomb1 = SliceByteSource::new(b"data");
         let mut r_bomb1 = BitReader::new(src_bomb1, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -258,8 +285,7 @@ use super::*;
             members: alloc::vec![],
         });
         let b64_id = b_b64.add_term_with_props(QName::local("b64_seq"), b64_seq, b64_props).unwrap();
-        b_b64.set_root(b64_id);
-        let schema_b64 = b_b64.build().unwrap();
+        let schema_b64 = wrap_term_root(b_b64, b64_id);
 
         let src_b64 = SliceByteSource::new(b"SGVsbG8=");
         let mut r_b64 = BitReader::new(src_b64, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -275,8 +301,7 @@ use super::*;
             members: alloc::vec![],
         });
         let ipv4_id = b_ipv4.add_term_with_props(QName::local("ipv4_seq"), ipv4_seq, ipv4_props).unwrap();
-        b_ipv4.set_root(ipv4_id);
-        let schema_ipv4 = b_ipv4.build().unwrap();
+        let schema_ipv4 = wrap_term_root(b_ipv4, ipv4_id);
 
         // Insufficient bytes (< 20)
         let src_ipv4_err = SliceByteSource::new(&[0u8; 10]);
@@ -306,8 +331,7 @@ use super::*;
             members: alloc::vec![],
         });
         let cd_id = b_cd.add_term_with_props(QName::local("cd_seq"), cd_seq, cd_props).unwrap();
-        b_cd.set_root(cd_id);
-        let schema_cd = b_cd.build().unwrap();
+        let schema_cd = wrap_term_root(b_cd, cd_id);
 
         // Insufficient bytes
         let src_cd_err = SliceByteSource::new(b"123");
@@ -347,8 +371,7 @@ use super::*;
             members: alloc::vec![],
         });
         let tbs_id = b_tbs.add_term_with_props(QName::local("tbs_seq"), tbs_seq, tbs_props).unwrap();
-        b_tbs.set_root(tbs_id);
-        let schema_tbs = b_tbs.build().unwrap();
+        let schema_tbs = wrap_term_root(b_tbs, tbs_id);
 
         let src_tbs = SliceByteSource::new(b"odd");
         let mut r_tbs = BitReader::new(src_tbs, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -370,8 +393,7 @@ use super::*;
             members: alloc::vec![],
         });
         let bm_id = b_bm.add_term_with_props(QName::local("bm_seq"), bm_seq, bm_props).unwrap();
-        b_bm.set_root(bm_id);
-        let schema_bm = b_bm.build().unwrap();
+        let schema_bm = wrap_term_root(b_bm, bm_id);
 
         let src_bm = SliceByteSource::new(b"hello//world");
         let mut r_bm = BitReader::new(src_bm, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -399,8 +421,7 @@ use super::*;
             members: alloc::vec![],
         });
         let tes_id = b_tes.add_term_with_props(QName::local("tes_seq"), tes_seq, tes_props).unwrap();
-        b_tes.set_root(tes_id);
-        let schema_tes = b_tes.build().unwrap();
+        let schema_tes = wrap_term_root(b_tes, tes_id);
 
         let src_tes = SliceByteSource::new(b",,,");
         let mut r_tes = BitReader::new(src_tes, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -429,8 +450,7 @@ use super::*;
         ok1_props.ext_mut().layer = Some("stlOk1".into());
         let ok1_seq = TermKind::Sequence(crate::schema::ir::CompiledSequence { members: alloc::vec![] });
         let ok1_id = b_ok1.add_term_with_props(QName::local("ok1"), ok1_seq, ok1_props).unwrap();
-        b_ok1.set_root(ok1_id);
-        let schema_ok1 = b_ok1.build().unwrap();
+        let schema_ok1 = wrap_term_root(b_ok1, ok1_id);
 
         let src_ok1 = SliceByteSource::new(b"ok");
         let mut r_ok1 = BitReader::new(src_ok1, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -453,8 +473,7 @@ use super::*;
         let child_seq_id = b_grp.add_term_with_props(QName::local("child"), child_seq, ResolvedProperties::default()).unwrap();
         let grp_term = TermKind::GroupRef(child_seq_id);
         let grp_id = b_grp.add_term_with_props(QName::local("grp"), grp_term, grp_props).unwrap();
-        b_grp.set_root(grp_id);
-        let schema_grp = b_grp.build().unwrap();
+        let schema_grp = wrap_term_root(b_grp, grp_id);
 
         let src_grp = SliceByteSource::new(b"data");
         let mut r_grp = BitReader::new(src_grp, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -484,8 +503,7 @@ use super::*;
             branches: alloc::vec![branch_id],
         });
         let cho_id = b_cho.add_term_with_props(QName::local("cho"), cho_term, cho_props).unwrap();
-        b_cho.set_root(cho_id);
-        let schema_cho = b_cho.build().unwrap();
+        let schema_cho = wrap_term_root(b_cho, cho_id);
 
         let src_cho = SliceByteSource::new(&[0x12, 0x34]);
         let mut r_cho = BitReader::new(src_cho, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -537,7 +555,7 @@ use super::*;
         let mut eng_he = ParserEngine::new(&schema, &mut r_he);
         let props_he = ResolvedProperties {
             representation: Representation::Binary,
-            length_kind: LengthKind::Implicit,
+            length_kind: LengthKind::Delimited,
             ..Default::default()
         };
         let val_he = eng_he.parse_binary_value(DfdlSimpleType::HexBinary, &props_he, None).unwrap();
@@ -569,6 +587,7 @@ use super::*;
             ..Default::default()
         };
         props_cd.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Packed;
+        props_cd.calendar_mut().calendar_pattern_kind_explicit = true;
         props_cd.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         let val_cd = eng_cd.parse_binary_value(DfdlSimpleType::Date, &props_cd, None).unwrap();
         assert!(matches!(val_cd, DfdlValue::Date(_)));
@@ -583,6 +602,7 @@ use super::*;
             ..Default::default()
         };
         props_cneg.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Packed;
+        props_cneg.calendar_mut().calendar_pattern_kind_explicit = true;
         props_cneg.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
         let err_dt = eng_cneg.parse_binary_value(DfdlSimpleType::DateTime, &props_cneg, Some(5)).unwrap_err();
         assert!(err_dt.message.as_str().contains("Unable to parse xs:dateTime from negative packed number"));
@@ -593,7 +613,7 @@ use super::*;
         let err_t = eng_ct.parse_binary_value(DfdlSimpleType::Time, &props_cneg, Some(5)).unwrap_err();
         assert!(err_t.message.as_str().contains("Unable to parse xs:time from negative packed number"));
 
-        // 6. Packed calendar non-decimal nibbles > 9 skipped (lines 705, 711, 716)
+        // 6. Packed calendar rejects invalid non-decimal data nibbles > 9 (DFDL §13.13 / T2-P0-4)
         let cal_nibble_data = [0xFA, 0x02, 0x02, 0x61, 0x00, 0x7C];
         let src_cnib = SliceByteSource::new(&cal_nibble_data);
         let mut r_cnib = BitReader::new(src_cnib, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -603,9 +623,9 @@ use super::*;
             ..Default::default()
         };
         props_cnib.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Packed;
+        props_cnib.calendar_mut().calendar_pattern_kind_explicit = true;
         props_cnib.calendar_mut().calendar_pattern_prop = Some("yyyyMMdd".into());
-        let val_cnib = eng_cnib.parse_binary_value(DfdlSimpleType::Date, &props_cnib, Some(6)).unwrap();
-        assert_eq!(val_cnib, DfdlValue::Date("2026-10-07".into()));
+        assert!(eng_cnib.parse_binary_value(DfdlSimpleType::Date, &props_cnib, Some(6)).is_err());
 
         // 7. Invalid date from digits in packed and BCD (lines 723, 750)
         let cal_inv_month = [0x20, 0x26, 0x99, 0x01, 0x7C];
@@ -794,6 +814,7 @@ use super::*;
             ..Default::default()
         };
         props_cpos.calendar_mut().binary_calendar_rep = BinaryCalendarRep::Packed;
+        props_cpos.calendar_mut().calendar_pattern_kind_explicit = true;
         props_cpos.calendar_mut().calendar_pattern_prop = Some("yyyyMMd".into());
         let v_cpos = eng_cpos.parse_binary_value(DfdlSimpleType::Date, &props_cpos, Some(4));
         assert!(v_cpos.is_ok());

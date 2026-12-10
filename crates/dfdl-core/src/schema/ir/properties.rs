@@ -1,4 +1,4 @@
-//! Pre-compiled property wrappers (`DfdlProp`), `ResolvedProperties`, and `SimpleTypeFacets`.
+//! Pre-compiled property wrappers (`DfdlProp`) and `ResolvedProperties`.
 
 extern crate alloc;
 use alloc::boxed::Box;
@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use super::enums::*;
 use super::escape::CompiledEscapeScheme;
+pub use super::facets::SimpleTypeFacets;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::{DfdlSimpleType, DfdlValue};
 use crate::io::traits::{BitOrder, ByteOrder};
@@ -103,31 +104,29 @@ impl<T> DfdlProp<T> {
     ///
     /// - If `raw` matches `{ expr }` (and is not an escaped `{{`), the expression body is parsed
     ///   into an [`ExprAst`] immediately using [`crate::expr::parse_expr`].
-    ///   If the expression evaluates to a constant literal at compile time, it is folded to `Constant(T)`.
-    /// - If `raw` starts with `{{`, it is treated as an escaped literal `{` and passed to `convert_const`.
+    /// - If `raw` starts with `{{`, the leading escape is collapsed to `{` without allocating and
+    ///   passed to `convert_const`.
+    /// - If `raw` starts with an unescaped `{` without a closing `}`, a Schema Definition Error is returned.
     /// - Otherwise, `convert_const` converts the static string into `T`.
     pub fn parse_with<F>(raw: &str, convert_const: F) -> DFDLResult<Self>
     where
         F: FnOnce(&str) -> DFDLResult<T>,
     {
-        let trimmed = raw.trim();
-        if trimmed.starts_with('{') && trimmed.ends_with('}') && !trimmed.starts_with("{{") {
-            let expr_body = trimmed
-                .get(1..trimmed.len().saturating_sub(1))
-                .unwrap_or("")
-                .trim();
-            let ast = crate::expr::parse_expr(expr_body)?;
-            Ok(Self::Expression(Box::new(DfdlPropExpr {
-                raw: String::from(raw),
-                ast,
-            })))
-        } else if let Some(stripped) = trimmed.strip_prefix("{{") {
-            let unescaped = alloc::format!("{{{stripped}");
-            let val = convert_const(&unescaped)?;
-            Ok(Self::Constant(val))
-        } else {
-            let val = convert_const(raw)?;
-            Ok(Self::Constant(val))
+        match crate::expr::PropertySyntax::parse(raw) {
+            crate::expr::PropertySyntax::Expression(expr_body) => {
+                let ast = crate::expr::parse_expr(expr_body)?;
+                Ok(Self::Expression(Box::new(DfdlPropExpr {
+                    raw: String::from(raw),
+                    ast,
+                })))
+            }
+            crate::expr::PropertySyntax::Literal(lit) => {
+                let val = convert_const(lit)?;
+                Ok(Self::Constant(val))
+            }
+            crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                Err(crate::expr::PropertySyntax::unterminated_error(unterminated))
+            }
         }
     }
 
@@ -185,6 +184,8 @@ impl DfdlProp<String> {
 pub struct CalendarProperties {
     /// Pre-compiled calendar pattern property (`dfdl:calendarPattern`).
     pub calendar_pattern_prop: Option<DfdlProp<String>>,
+    /// Pre-compiled `dfdl:calendarPattern` IR parsed at schema resolution time.
+    pub compiled_calendar_pattern: Option<super::CompiledCalendarPattern>,
     /// Pre-compiled calendar language property (`dfdl:calendarLanguage`).
     pub calendar_language_prop: Option<DfdlProp<String>>,
     /// Pre-compiled calendar time zone property (`dfdl:calendarTimeZone`).
@@ -205,12 +206,17 @@ pub struct CalendarProperties {
     pub calendar_days_in_first_week: u8,
     /// DFDL calendarCenturyStart property (`0..=99`, default `53`).
     pub calendar_century_start: u8,
+    /// DFDL calendarObserveDST property (`yes` = `true`, `no` = `false`, default `true`).
+    pub calendar_observe_dst: bool,
+    /// Whether `dfdl:calendarPatternKind` was explicitly set to `"explicit"`.
+    pub calendar_pattern_kind_explicit: bool,
 }
 
 impl Default for CalendarProperties {
     fn default() -> Self {
         Self {
             calendar_pattern_prop: None,
+            compiled_calendar_pattern: None,
             calendar_language_prop: None,
             calendar_time_zone_prop: None,
             calendar_check_policy: CalendarCheckPolicy::default(),
@@ -221,6 +227,8 @@ impl Default for CalendarProperties {
             binary_calendar_epoch: None,
             calendar_days_in_first_week: 1,
             calendar_century_start: 53,
+            calendar_observe_dst: true,
+            calendar_pattern_kind_explicit: false,
         }
     }
 }
@@ -231,10 +239,16 @@ impl Default for CalendarProperties {
 pub struct TextNumberExtras {
     /// Optional text number pattern (ICU DecimalFormat pattern string) (`dfdl:textNumberPattern`).
     pub text_number_pattern: Option<String>,
+    /// Pre-compiled `dfdl:textNumberPattern` IR parsed at schema resolution time.
+    pub compiled_number_pattern: Option<super::CompiledNumberPattern>,
     /// Pre-compiled decimal separator property (default `"."`).
     pub text_standard_decimal_separator_prop: DfdlProp<String>,
+    /// Whether `dfdl:textStandardDecimalSeparator` was explicitly specified in schema.
+    pub text_standard_decimal_separator_explicit: bool,
     /// Pre-compiled grouping separator property (default `","`).
     pub text_standard_grouping_separator_prop: DfdlProp<String>,
+    /// Whether `dfdl:textStandardGroupingSeparator` was explicitly specified in schema.
+    pub text_standard_grouping_separator_explicit: bool,
     /// Pre-compiled exponent rep property (`dfdl:textStandardExponentRep`).
     pub text_standard_exponent_rep_prop: Option<DfdlProp<String>>,
     /// DFDL textNumberPadCharacter property (`dfdl:textNumberPadCharacter`).
@@ -260,8 +274,11 @@ impl Default for TextNumberExtras {
     fn default() -> Self {
         Self {
             text_number_pattern: None,
+            compiled_number_pattern: None,
             text_standard_decimal_separator_prop: DfdlProp::constant(String::from(".")),
+            text_standard_decimal_separator_explicit: false,
             text_standard_grouping_separator_prop: DfdlProp::constant(String::from(",")),
+            text_standard_grouping_separator_explicit: false,
             text_standard_exponent_rep_prop: None,
             text_number_pad_character: None,
             text_standard_nan_rep: None,
@@ -305,6 +322,21 @@ impl Default for BooleanProperties {
     }
 }
 
+/// Cold bidirectional text properties (§13.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TextBidiProperties {
+    /// Bidirectional ordering mode (`dfdl:textBidiTextOrdering`).
+    pub text_ordering: Option<String>,
+    /// Bidirectional orientation (`dfdl:textBidiOrientation`).
+    pub orientation: Option<String>,
+    /// Bidirectional symmetric swapping (`dfdl:textBidiSymmetric`).
+    pub symmetric: Option<String>,
+    /// Bidirectional shaped text flag (`dfdl:textBidiTextShaped`).
+    pub text_shaped: Option<String>,
+    /// Bidirectional numeral shapes (`dfdl:textBidiNumeralShapes`).
+    pub numeral_shapes: Option<String>,
+}
+
 /// Cold extension and rare framing properties, boxed inside [`ResolvedProperties`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ColdExtProperties {
@@ -314,6 +346,10 @@ pub struct ColdExtProperties {
     pub layer: Option<String>,
     /// Optional hidden group reference string (`dfdl:hiddenGroupRef`).
     pub hidden_group_ref: Option<String>,
+    /// Optional escape scheme reference string (`dfdl:escapeSchemeRef`).
+    pub escape_scheme_ref: Option<String>,
+    /// Optional §13.3 bidirectional text properties.
+    pub text_bidi: Option<Box<TextBidiProperties>>,
     /// DFDL extension repType (`dfdlx:repType`).
     pub rep_type: Option<String>,
     /// Resolved representation simple type for `dfdlx:repType`.
@@ -332,6 +368,26 @@ pub struct ColdExtProperties {
     pub set_variable_lines: Vec<Option<usize>>,
     /// Optional 1-based XML source line numbers aligned by index with `new_variable_instances_compiled`.
     pub new_variable_instance_lines: Vec<Option<usize>>,
+    /// DFDL §13.16 `dfdl:useNilForDefault`: empty/defaulted nillable elements become `xsi:nil="true"`.
+    pub use_nil_for_default: bool,
+    /// DFDL §16.1.5 `dfdl:occursStopValue`: whitespace-separated stop values for `occursCountKind="stopValue"`.
+    pub occurs_stop_value: Option<String>,
+    /// DFDL §11.1 `dfdl:utf16Width`: fixed 16-bit code units vs variable surrogate pairs.
+    pub utf16_width: super::enums::Utf16Width,
+    /// DFDL §13.8 `dfdl:binaryFloatRep`: IEEE vs IBM System/390 hex float representation.
+    pub binary_float_rep: super::enums::BinaryFloatRep,
+    /// Optional dynamic expression for `dfdl:binaryFloatRep` (§13.8).
+    pub binary_float_rep_prop: Option<DfdlProp<super::enums::BinaryFloatRep>>,
+    /// DFDL §13.7 `dfdl:binaryNumberCheckPolicy`: strict vs lax packed/BCD sign validation.
+    pub binary_number_check_policy: super::enums::BinaryNumberCheckPolicy,
+    /// XSD `xs:element/@fixed` canonical value enforced during validation and `dfdl:checkConstraints`.
+    pub fixed_value: Option<DfdlValue>,
+    /// Whether `dfdl:alignment` was specified as `"implicit"` (§12.1.1).
+    pub alignment_is_implicit: bool,
+    /// DFDL §12.1.1 Table 14 implicit alignment in bits when `alignment_is_implicit` is true (`0` = resolve from term).
+    pub implicit_alignment_bits: usize,
+    /// Unsignaled UTF bit width (`16` or `32`) when `dfdl:encoding` is `"UTF-16"`/`"UTF-32"` and `byteOrder` is dynamic.
+    pub unsignaled_utf_bits: u8,
 }
 
 /// Resolved DFDL physical format properties bound to a schema term,
@@ -664,6 +720,114 @@ impl ResolvedProperties {
         self.ext.as_deref().and_then(|e| e.length_pattern_regex.as_ref())
     }
 
+    /// Returns `dfdl:useNilForDefault` (§13.16).
+    #[inline]
+    #[must_use]
+    pub fn use_nil_for_default(&self) -> bool {
+        self.ext.as_deref().is_some_and(|e| e.use_nil_for_default)
+    }
+
+    /// Returns `dfdl:occursStopValue` (§16.1.5).
+    #[inline]
+    #[must_use]
+    pub fn occurs_stop_value(&self) -> Option<&str> {
+        self.ext.as_deref().and_then(|e| e.occurs_stop_value.as_deref())
+    }
+
+    /// Returns `dfdl:utf16Width` (§11.1, default `Fixed`).
+    #[inline]
+    #[must_use]
+    pub fn utf16_width(&self) -> super::enums::Utf16Width {
+        self.ext.as_deref().map_or_else(Default::default, |e| e.utf16_width)
+    }
+
+    /// Returns `dfdl:binaryFloatRep` (§13.8, default `Ieee`).
+    #[inline]
+    #[must_use]
+    pub fn binary_float_rep(&self) -> super::enums::BinaryFloatRep {
+        self.ext.as_deref().map_or_else(Default::default, |e| e.binary_float_rep)
+    }
+
+    /// Returns the optional expression property for `dfdl:binaryFloatRep` (§13.8).
+    #[inline]
+    #[must_use]
+    pub fn binary_float_rep_prop(&self) -> Option<&DfdlProp<super::enums::BinaryFloatRep>> {
+        self.ext.as_deref().and_then(|e| e.binary_float_rep_prop.as_ref())
+    }
+
+    /// Returns `dfdl:binaryNumberCheckPolicy` (§13.7, default `Lax`).
+    #[inline]
+    #[must_use]
+    pub fn binary_number_check_policy(&self) -> super::enums::BinaryNumberCheckPolicy {
+        self.ext
+            .as_deref()
+            .map_or_else(Default::default, |e| e.binary_number_check_policy)
+    }
+
+    /// Returns the element's compiled XSD `fixed` constraint value if declared.
+    #[inline]
+    #[must_use]
+    pub fn fixed_value(&self) -> Option<&DfdlValue> {
+        self.ext.as_deref().and_then(|e| e.fixed_value.as_ref())
+    }
+
+    /// Returns whether `dfdl:alignment` was specified as `"implicit"` (§12.1.1).
+    #[inline]
+    #[must_use]
+    pub fn is_alignment_implicit(&self) -> bool {
+        self.ext.as_deref().is_some_and(|e| e.alignment_is_implicit)
+    }
+
+    /// Returns the unsignaled UTF width (`16` or `32`) if `encoding` is unsignaled `"UTF-16"`/`"UTF-32"` with dynamic `byteOrder`.
+    #[inline]
+    #[must_use]
+    pub fn unsignaled_utf_bits(&self) -> u8 {
+        self.ext.as_deref().map_or(0, |e| e.unsignaled_utf_bits)
+    }
+
+    /// Returns effective required alignment in bits (§12.1 / §12.1.1).
+    ///
+    /// When `alignment="implicit"`, uses the term/type's Table 14 implicit alignment bits
+    /// directly without consulting `alignmentUnits` (so `leadingSkip`/`trailingSkip` retain
+    /// their declared `alignmentUnits`).
+    #[inline]
+    #[must_use]
+    pub fn alignment_in_bits(&self) -> usize {
+        if let Some(ref ext) = self.ext {
+            if ext.alignment_is_implicit && ext.implicit_alignment_bits > 0 {
+                return ext.implicit_alignment_bits;
+            }
+        }
+        match self.alignment_units {
+            super::enums::AlignmentUnits::Bytes => self.alignment.saturating_mul(8),
+            super::enums::AlignmentUnits::Bits => self.alignment,
+        }
+    }
+
+    /// Returns whether a `lengthKind="prefixed"` element has any binary prefix
+    /// (`prefixLengthType`) that inherits `byteOrder` from this component.
+    #[inline]
+    #[must_use]
+    pub fn prefixed_inherits_byte_order(&self) -> bool {
+        self.length_kind == super::enums::LengthKind::Prefixed
+            && self
+                .prefix_length_type
+                .as_deref()
+                .is_none_or(super::enums::PrefixLengthDescriptor::inherits_binary_byte_order)
+    }
+
+    /// Returns effective fixed string length under `dfdl:lengthKind="implicit"` (§12.3.3),
+    /// preferring `xs:maxLength`, then `xs:length`.
+    #[inline]
+    #[must_use]
+    pub fn implicit_string_length(&self) -> Option<usize> {
+        if self.length_kind == super::enums::LengthKind::Implicit {
+            self.facets.max_length.or(self.facets.length)
+        } else {
+            None
+        }
+    }
+
     /// Mutable accessor initializing boxed [`ColdExtProperties`] on demand.
     #[inline]
     pub fn ext_mut(&mut self) -> &mut ColdExtProperties {
@@ -705,6 +869,15 @@ impl ResolvedProperties {
     #[must_use]
     pub fn calendar_pattern_prop(&self) -> Option<&DfdlProp<String>> {
         self.calendar.as_deref().and_then(|c| c.calendar_pattern_prop.as_ref())
+    }
+
+    /// Returns pre-compiled `dfdl:calendarPattern` IR if compiled at schema resolution time.
+    #[inline]
+    #[must_use]
+    pub fn compiled_calendar_pattern(&self) -> Option<&super::CompiledCalendarPattern> {
+        self.calendar
+            .as_deref()
+            .and_then(|c| c.compiled_calendar_pattern.as_ref())
     }
 
     /// Returns pre-compiled `dfdl:calendarLanguage` property if set.
@@ -791,6 +964,24 @@ impl ResolvedProperties {
         self.calendar
             .as_deref()
             .map_or(53, |c| c.calendar_century_start)
+    }
+
+    /// Returns `dfdl:calendarObserveDST` (default `true`).
+    #[inline]
+    #[must_use]
+    pub fn calendar_observe_dst(&self) -> bool {
+        self.calendar
+            .as_deref()
+            .is_none_or(|c| c.calendar_observe_dst)
+    }
+
+    /// Returns whether `dfdl:calendarPatternKind` is `"explicit"` (default `false`).
+    #[inline]
+    #[must_use]
+    pub fn calendar_pattern_kind_explicit(&self) -> bool {
+        self.calendar
+            .as_deref()
+            .is_some_and(|c| c.calendar_pattern_kind_explicit)
     }
 
     /// Mutable accessor initializing boxed [`CalendarProperties`] on demand.
@@ -886,6 +1077,15 @@ impl ResolvedProperties {
             .and_then(|t| t.text_number_pattern.as_deref())
     }
 
+    /// Returns pre-compiled `dfdl:textNumberPattern` IR, if present.
+    #[inline]
+    #[must_use]
+    pub fn compiled_number_pattern(&self) -> Option<&super::CompiledNumberPattern> {
+        self.text_number_extras
+            .as_deref()
+            .and_then(|t| t.compiled_number_pattern.as_ref())
+    }
+
     /// Returns `dfdl:textStandardDecimalSeparator` property if `text_number_extras` is present.
     #[inline]
     #[must_use]
@@ -895,6 +1095,15 @@ impl ResolvedProperties {
             .map(|t| &t.text_standard_decimal_separator_prop)
     }
 
+    /// Returns whether `dfdl:textStandardDecimalSeparator` was explicitly specified in schema.
+    #[inline]
+    #[must_use]
+    pub fn text_standard_decimal_separator_explicit(&self) -> bool {
+        self.text_number_extras
+            .as_deref()
+            .is_some_and(|t| t.text_standard_decimal_separator_explicit)
+    }
+
     /// Returns `dfdl:textStandardGroupingSeparator` property if `text_number_extras` is present.
     #[inline]
     #[must_use]
@@ -902,6 +1111,15 @@ impl ResolvedProperties {
         self.text_number_extras
             .as_deref()
             .map(|t| &t.text_standard_grouping_separator_prop)
+    }
+
+    /// Returns whether `dfdl:textStandardGroupingSeparator` was explicitly specified in schema.
+    #[inline]
+    #[must_use]
+    pub fn text_standard_grouping_separator_explicit(&self) -> bool {
+        self.text_number_extras
+            .as_deref()
+            .is_some_and(|t| t.text_standard_grouping_separator_explicit)
     }
 
     /// Returns `dfdl:textStandardExponentRep` property if defined.
@@ -1161,466 +1379,518 @@ impl ResolvedProperties {
             let _ = crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg));
         }
     }
-}
 
-/// XSD Simple Type Facet Restrictions (§5.2, §15.2).
-#[derive(Debug, Clone, Default)]
-pub struct SimpleTypeFacets {
-    /// xs:minInclusive value string.
-    pub min_inclusive: Option<String>,
-    /// xs:maxInclusive value string.
-    pub max_inclusive: Option<String>,
-    /// xs:minExclusive value string.
-    pub min_exclusive: Option<String>,
-    /// xs:maxExclusive value string.
-    pub max_exclusive: Option<String>,
-    /// xs:pattern regular expression string.
-    pub pattern: Option<String>,
-    /// Pre-compiled XSD `xs:pattern` facet regex for zero-recompile validation.
-    pub compiled_pattern: Option<Arc<crate::pattern::DfdlRegex>>,
-    /// xs:enumeration allowed value strings.
-    pub enumeration: Vec<String>,
-    /// xs:minLength constraint.
-    pub min_length: Option<usize>,
-    /// xs:maxLength constraint.
-    pub max_length: Option<usize>,
-    /// xs:length constraint.
-    pub length: Option<usize>,
-    /// xs:totalDigits constraint.
-    pub total_digits: Option<usize>,
-    /// xs:fractionDigits constraint.
-    pub fraction_digits: Option<usize>,
-    /// DFDL extension repValues mapping: (logical_value, canonical_rep_value).
-    pub rep_values: Vec<(String, String)>,
-    /// Pre-compiled numeric repValues mapping sorted by wire integer: (wire_integer, logical_value).
-    pub rep_values_numeric: Vec<(i64, String)>,
-    /// Member simple-type facets when this type is derived from `xs:union` (must satisfy >= 1).
-    pub union_members: Vec<SimpleTypeFacets>,
-}
-
-impl PartialEq for SimpleTypeFacets {
-    fn eq(&self, other: &Self) -> bool {
-        self.min_inclusive == other.min_inclusive
-            && self.max_inclusive == other.max_inclusive
-            && self.min_exclusive == other.min_exclusive
-            && self.max_exclusive == other.max_exclusive
-            && self.pattern == other.pattern
-            && self.enumeration == other.enumeration
-            && self.min_length == other.min_length
-            && self.max_length == other.max_length
-            && self.length == other.length
-            && self.total_digits == other.total_digits
-            && self.fraction_digits == other.fraction_digits
-            && self.rep_values == other.rep_values
-            && self.rep_values_numeric == other.rep_values_numeric
-            && self.union_members == other.union_members
-    }
-}
-
-impl Eq for SimpleTypeFacets {}
-
-impl SimpleTypeFacets {
-    /// Checks whether `val` satisfies all defined facets.
-    #[must_use]
-    pub fn validate_value(&self, val: &DfdlValue) -> bool {
-        self.validate_value_all(val).is_empty()
-    }
-
-    /// Checks whether `val` satisfies all defined facets and returns all failure descriptions.
-    pub fn validate_value_all(&self, val: &DfdlValue) -> Vec<String> {
-        let mut errors = Vec::new();
-        let pua_str;
-        let str_rep = match val {
-            DfdlValue::String(s) => {
-                pua_str = crate::util::remap_raw_chars_to_pua(s);
-                &pua_str
-            }
-            _ => {
-                pua_str = alloc::format!("{}", val);
-                &pua_str
-            }
+    /// Validates `val` against `xs:element/@fixed` when present and pushes a
+    /// `Validation` error into `out` on mismatch.
+    pub fn push_fixed_value_validation_error(
+        &self,
+        val: &DfdlValue,
+        st: crate::infoset::DfdlSimpleType,
+        name: &QName,
+        byte_pos: Option<usize>,
+        out: &mut Vec<DFDLError>,
+    ) {
+        let Some(fixed) = self.fixed_value() else {
+            return;
         };
-
-        if let Some(ref pattern) = self.pattern {
-            // W3C XML Schema 1.0 Part 2 §4.3.4 (Pattern Facet):
-            // Matches the entire literal representation and disallows lookarounds/backreferences.
-            let fallback_re;
-            let compiled_re = if let Some(ref cached) = self.compiled_pattern {
-                Some(cached.as_ref())
-            } else if let Ok(re) = crate::pattern::DfdlRegex::new_xsd_pattern(pattern) {
-                fallback_re = re;
-                Some(&fallback_re)
-            } else {
-                None
-            };
-            if let Some(re) = compiled_re {
-                if !re.is_full_match(str_rep) {
-                    errors.push(alloc::format!(
-                        "failed facet checks due to: facet pattern match failed for '{}' - Value '{}' is not facet-valid with respect to pattern '{}'",
-                        pattern,
-                        str_rep,
-                        pattern
-                    ));
-                }
-            } else {
-                errors.push(alloc::format!(
-                    "failed facet checks due to invalid facet pattern: {}",
-                    pattern
-                ));
-            }
-        }
-
-        if !self.enumeration.is_empty() {
-            let clean_val = str_rep.trim();
-            if !self.enumeration.iter().any(|e| e.trim() == clean_val) {
-                let pipe_joined = self.enumeration.join("|");
-                let comma_joined = self.enumeration.join(", ");
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet enumeration(s) ({}) - Value '{}' is not facet-valid with respect to enumeration '[{}]'. It must be a value from the enumeration.",
-                    pipe_joined,
-                    clean_val,
-                    comma_joined
-                ));
-            }
-        }
-
-        let actual_len = match val {
-            DfdlValue::HexBinary(b) => b.len(),
-            DfdlValue::String(s) => s.chars().count(),
-            _ => str_rep.chars().count(),
-        };
-
-        if let Some(expected_len) = self.length {
-            if actual_len != expected_len {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet length ({}) - Value '{}' with length = '{}' is not facet-valid with respect to length '{}'",
-                    expected_len,
-                    str_rep,
-                    actual_len,
-                    expected_len
-                ));
-            }
-        }
-
-        if let Some(min_len) = self.min_length {
-            if actual_len < min_len {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet minLength ({}) - Value '{}' with length = '{}' is not facet-valid with respect to minLength '{}'",
-                    min_len,
-                    str_rep,
-                    actual_len,
-                    min_len
-                ));
-            }
-        }
-
-        if let Some(max_len) = self.max_length {
-            if actual_len > max_len {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet maxLength ({}) - Value '{}' with length = '{}' is not facet-valid with respect to maxLength '{}'",
-                    max_len,
-                    str_rep,
-                    actual_len,
-                    max_len
-                ));
-            }
-        }
-
-        if let Some(total_digits) = self.total_digits {
-            let count = if let Some(dot_idx) = str_rep.find('.') {
-                let int_part = str_rep
-                    .get(..dot_idx)
-                    .unwrap_or("")
-                    .trim_start_matches('-')
-                    .trim_start_matches('+')
-                    .trim_start_matches('0');
-                let frac_part = str_rep
-                    .get(dot_idx.saturating_add(1)..)
-                    .unwrap_or("")
-                    .trim_end_matches('0');
-                let int_count = int_part.chars().filter(|c| c.is_ascii_digit()).count();
-                let frac_count = frac_part.chars().filter(|c| c.is_ascii_digit()).count();
-                let total = int_count.saturating_add(frac_count);
-                if total == 0 {
-                    1
-                } else {
-                    total
-                }
-            } else {
-                let digits_only: String = str_rep
-                    .trim_start_matches('-')
-                    .trim_start_matches('+')
-                    .chars()
-                    .filter(|c| c.is_ascii_digit())
-                    .collect();
-                let clean_digits = digits_only.trim_start_matches('0');
-                if clean_digits.is_empty() && !digits_only.is_empty() {
-                    1
-                } else {
-                    clean_digits.len()
-                }
-            };
-            if count > total_digits {
-                errors.push(alloc::format!(
-                    "failed facet checks due to: facet totalDigits ({}) - Value '{}' has {} total digits, number of total digits has been limited to {}. Value '{}' is not valid",
-                    total_digits,
-                    str_rep,
-                    count,
-                    total_digits,
-                    str_rep
-                ));
-            }
-        }
-
-        if let Some(fraction_digits) = self.fraction_digits {
-            if let Some(dot_idx) = str_rep.find('.') {
-                let frac_start = dot_idx.saturating_add(1);
-                let frac_part = str_rep
-                    .get(frac_start..)
-                    .unwrap_or("")
-                    .trim_end_matches('0');
-                let frac_count = frac_part.chars().filter(|c| c.is_ascii_digit()).count();
-                if frac_count > fraction_digits {
-                    errors.push(alloc::format!(
-                        "failed facet checks due to: facet fractionDigits ({}) - number of fraction digits has been limited to {}, exceeded by value '{}', is not valid",
-                        fraction_digits,
-                        fraction_digits,
-                        str_rep
-                    ));
-                }
-            }
-        }
-
-        let num_opt = match val {
-            DfdlValue::Int(n) => Some(*n as f64),
-            DfdlValue::Long(n) => Some(*n as f64),
-            DfdlValue::Short(n) => Some(*n as f64),
-            DfdlValue::Byte(n) => Some(*n as f64),
-            DfdlValue::UnsignedLong(n) => Some(*n as f64),
-            DfdlValue::UnsignedInt(n) => Some(*n as f64),
-            DfdlValue::UnsignedShort(n) => Some(*n as f64),
-            DfdlValue::UnsignedByte(n) => Some(*n as f64),
-            DfdlValue::Float(f) => Some(*f as f64),
-            DfdlValue::Double(d) => Some(*d),
-            DfdlValue::Decimal(s) => s.trim().parse::<f64>().ok(),
-            _ => None,
-        };
-
-        if let Some(num) = num_opt {
-            let is_float = matches!(val, DfdlValue::Float(_) | DfdlValue::Double(_));
-            let fmt_num = if is_float {
-                if num.is_nan() {
-                    alloc::string::String::from("NaN")
-                } else if num.is_infinite() {
-                    if num.is_sign_negative() {
-                        alloc::string::String::from("-INF")
-                    } else {
-                        alloc::string::String::from("INF")
-                    }
-                } else {
-                    let s = alloc::format!("{}", num);
-                    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-                        alloc::format!("{}.0", s)
-                    } else {
-                        s
-                    }
-                }
-            } else {
-                alloc::format!("{}", num)
-            };
-            let fmt_bound = |raw: &str| -> String {
-                let t = raw.trim();
-                if is_float && !t.contains('.') && !t.contains('e') && !t.contains('E') && t.parse::<f64>().is_ok() {
-                    alloc::format!("{}.0", t)
-                } else {
-                    alloc::string::String::from(t)
-                }
-            };
-            let parse_bound = |s: &str| -> Option<f64> {
-                let trimmed = s.trim();
-                let clean = trimmed.strip_prefix('+').unwrap_or(trimmed);
-                clean.parse::<f64>().ok()
-            };
-
-            if let Some(ref min_inc) = self.min_inclusive {
-                if let Some(bound) = parse_bound(min_inc) {
-                    if !matches!(
-                        num.partial_cmp(&bound),
-                        Some(core::cmp::Ordering::Greater | core::cmp::Ordering::Equal)
-                    ) {
-                        let b_disp = fmt_bound(min_inc);
-                        errors.push(alloc::format!(
-                            "failed facet checks due to: facet minInclusive ({}) - Value '{}' is not facet-valid with respect to minInclusive '{}'",
-                            b_disp, fmt_num, b_disp
-                        ));
-                    }
-                }
-            }
-            if let Some(ref max_inc) = self.max_inclusive {
-                if let Some(bound) = parse_bound(max_inc) {
-                    if !matches!(
-                        num.partial_cmp(&bound),
-                        Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
-                    ) {
-                        let b_disp = fmt_bound(max_inc);
-                        errors.push(alloc::format!(
-                            "failed facet checks due to: facet maxInclusive ({}) - Value '{}' is not facet-valid with respect to maxInclusive '{}'",
-                            b_disp, fmt_num, b_disp
-                        ));
-                    }
-                }
-            }
-            if let Some(ref min_exc) = self.min_exclusive {
-                if let Some(bound) = parse_bound(min_exc) {
-                    if !matches!(num.partial_cmp(&bound), Some(core::cmp::Ordering::Greater)) {
-                        let b_disp = fmt_bound(min_exc);
-                        errors.push(alloc::format!(
-                            "failed facet checks due to: facet minExclusive ({}) - Value '{}' is not facet-valid with respect to minExclusive '{}'",
-                            b_disp, fmt_num, b_disp
-                        ));
-                    }
-                }
-            }
-            if let Some(ref max_exc) = self.max_exclusive {
-                if let Some(bound) = parse_bound(max_exc) {
-                    if !matches!(num.partial_cmp(&bound), Some(core::cmp::Ordering::Less)) {
-                        let b_disp = fmt_bound(max_exc);
-                        errors.push(alloc::format!(
-                            "failed facet checks due to: facet maxExclusive ({}) - Value '{}' is not facet-valid with respect to maxExclusive '{}'",
-                            b_disp, fmt_num, b_disp
-                        ));
-                    }
-                }
-            }
-        } else if matches!(
-            val,
-            DfdlValue::String(_) | DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_)
+        if crate::kernel::shared::coercion::dfdl_values_logically_equal(
+            val, fixed, st, false,
         ) {
-            let val_str = str_rep.trim();
-            let is_cal = matches!(
-                val,
-                DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_)
+            return;
+        }
+        let qname = self.format_element_qname(name);
+        let msg = match byte_pos {
+            Some(bp) => alloc::format!(
+                "Validation Error: element '{}' value '{}' does not match fixed value '{}' (at byte {})",
+                qname, val, fixed, bp
+            ),
+            None => alloc::format!(
+                "Validation Error: element '{}' value '{}' does not match fixed value '{}'",
+                qname, val, fixed
+            ),
+        };
+        let _ = crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg));
+    }
+
+    /// Resolves a DFDL property value by name for `dfdl:property($propertyName)` (§23.5.3.2).
+    ///
+    /// Returns raw `{ ... }` expression text when the property is dynamic so the evaluator can
+    /// interpret it in scope, or `SchemaDefinition` when `prop_name` is unknown or undefined.
+    /// Looks up the runtime lexical string (or expression source) of a DFDL property
+    /// by normative name for `dfdl:property('...')` evaluation (§23.5.3).
+    ///
+    /// Returns raw `{ ... }` expression text when the property is dynamic so the evaluator can
+    /// interpret it in scope, or `SchemaDefinition` when `prop_name` is unknown or undefined.
+    pub fn lookup_dfdl_property(&self, prop_name: &str) -> DFDLResult<alloc::borrow::Cow<'_, str>> {
+        use alloc::borrow::Cow;
+        use crate::expr::properties::keys::PropertyKey;
+
+        let sde = || {
+            let msg = alloc::format!(
+                "Schema Definition Error: Property '{}' is not defined on this schema component",
+                prop_name
             );
-            let to_utc_ms = |raw: &str| -> Option<i64> {
-                if !is_cal {
-                    return None;
-                }
-                let normalized = match val {
-                    DfdlValue::Date(_) if !raw.contains('T') => alloc::format!("{}T00:00:00", raw),
-                    DfdlValue::Time(_) if !raw.contains('T') => alloc::format!("1970-01-01T{}", raw),
-                    _ => alloc::string::String::from(raw),
-                };
-                let (wall_ms, tz) =
-                    crate::kernel::parser::calendar::parse_xs_date_time_wall_ms(&normalized).ok()?;
-                let offset_ms = if tz == "Z" || tz.is_empty() {
-                    0i64
-                } else if let Some(rest) = tz.strip_prefix('+') {
-                    let (h, m) = rest.split_once(':')?;
-                    let hh: i64 = h.parse().ok()?;
-                    let mm: i64 = m.parse().ok()?;
-                    hh.checked_mul(3600)?.checked_add(mm.checked_mul(60)?)?.checked_mul(1000)?
-                } else if let Some(rest) = tz.strip_prefix('-') {
-                    let (h, m) = rest.split_once(':')?;
-                    let hh: i64 = h.parse().ok()?;
-                    let mm: i64 = m.parse().ok()?;
-                    hh.checked_mul(3600)?.checked_add(mm.checked_mul(60)?)?.checked_mul(1000)?.checked_neg()?
-                } else {
-                    0i64
-                };
-                // Shift from year 0000-01-01 epoch to Unix epoch 1970-01-01 (719,162 days).
-                wall_ms.checked_sub(offset_ms)?.checked_sub(62_135_596_800_000)
-            };
-            let fmt_cal_bound = |facet_name: &str, bound: &str| -> String {
-                if let Some(ms) = to_utc_ms(bound) {
-                    alloc::format!(
-                        "failed facet checks due to: facet {} ({}) ({}) - Value '{}' is not facet-valid with respect to {} '{}'",
-                        facet_name,
-                        ms,
-                        bound,
-                        val_str,
-                        facet_name,
-                        bound
-                    )
-                } else {
-                    alloc::format!(
-                        "failed facet checks due to: facet {} ({}) - Value '{}' is not facet-valid with respect to {} '{}'",
-                        facet_name,
-                        bound,
-                        val_str,
-                        facet_name,
-                        bound
-                    )
-                }
-            };
-            let val_ms = to_utc_ms(val_str);
-            let cmp_cal_or_str = |bound: &str| -> core::cmp::Ordering {
-                if let (Some(vm), Some(bm)) = (val_ms, to_utc_ms(bound)) {
-                    vm.cmp(&bm)
-                } else {
-                    val_str.cmp(bound)
-                }
-            };
+            DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+        };
+        let yes_no = |b: bool| Cow::Borrowed(if b { "yes" } else { "no" });
+        let key = (!prop_name.contains(':'))
+            .then(|| PropertyKey::parse(prop_name))
+            .flatten()
+            .ok_or_else(sde)?;
 
-            if let Some(ref min_inc) = self.min_inclusive {
-                if cmp_cal_or_str(min_inc.trim()) == core::cmp::Ordering::Less {
-                    errors.push(fmt_cal_bound("minInclusive", min_inc.trim()));
+        match key {
+            // §11 Common
+            PropertyKey::ByteOrder => Ok(match &self.byte_order_prop {
+                DfdlProp::Constant(bo) => Cow::Borrowed(bo.as_str()),
+                DfdlProp::Expression(e) => Cow::Borrowed(e.raw.as_str()),
+            }),
+            PropertyKey::BitOrder => Ok(Cow::Borrowed(self.bit_order.as_str())),
+            PropertyKey::Encoding => Ok(match &self.encoding_prop {
+                DfdlProp::Constant(enc) => Cow::Borrowed(enc.as_str()),
+                DfdlProp::Expression(e) => Cow::Borrowed(e.raw.as_str()),
+            }),
+            PropertyKey::EncodingErrorPolicy => {
+                if !self.encoding_error_policy_defined {
+                    Err(sde())
+                } else {
+                    Ok(Cow::Borrowed(if self.encoding_error_policy_error {
+                        "error"
+                    } else {
+                        "replace"
+                    }))
                 }
             }
-            if let Some(ref max_inc) = self.max_inclusive {
-                if cmp_cal_or_str(max_inc.trim()) == core::cmp::Ordering::Greater {
-                    errors.push(fmt_cal_bound("maxInclusive", max_inc.trim()));
+            PropertyKey::Utf16Width => Ok(Cow::Borrowed(self.utf16_width().as_str())),
+            PropertyKey::IgnoreCase => Ok(yes_no(self.ignore_case)),
+
+            // §12.1–§12.2 Framing & Delimiters
+            PropertyKey::Alignment => Ok(if self.is_alignment_implicit() || self.alignment == 0 {
+                Cow::Borrowed("implicit")
+            } else {
+                Cow::Owned(alloc::format!("{}", self.alignment))
+            }),
+            PropertyKey::AlignmentUnits => Ok(Cow::Borrowed(self.alignment_units.as_str())),
+            PropertyKey::AlignmentKind => Ok(Cow::Borrowed(self.alignment_kind.as_str())),
+            PropertyKey::LeadingSkip => Ok(Cow::Owned(alloc::format!("{}", self.leading_skip))),
+            PropertyKey::TrailingSkip => Ok(Cow::Owned(alloc::format!("{}", self.trailing_skip))),
+            PropertyKey::FillByte => {
+                if let Some(raw) = self.fill_byte_raw() {
+                    Ok(Cow::Borrowed(raw))
+                } else if !self.fill_byte_defined {
+                    Err(sde())
+                } else if self.fill_byte.is_ascii_graphic() || self.fill_byte == b' ' {
+                    Ok(Cow::Owned(alloc::format!("{}", self.fill_byte as char)))
+                } else {
+                    Ok(Cow::Owned(alloc::format!("%#r{:02X};", self.fill_byte)))
                 }
             }
-            if let Some(ref min_exc) = self.min_exclusive {
-                if cmp_cal_or_str(min_exc.trim()) != core::cmp::Ordering::Greater {
-                    errors.push(fmt_cal_bound("minExclusive", min_exc.trim()));
+            PropertyKey::Initiator => self.initiator_str().map(Cow::Borrowed).ok_or_else(sde),
+            PropertyKey::Terminator => self.terminator_str().map(Cow::Borrowed).ok_or_else(sde),
+            PropertyKey::DocumentFinalTerminatorCanBeMissing => {
+                Ok(yes_no(self.document_final_terminator_can_be_missing))
+            }
+            PropertyKey::EmptyValueDelimiterPolicy => {
+                Ok(Cow::Borrowed(self.empty_value_delimiter_policy.as_str()))
+            }
+            PropertyKey::EmptyElementParsePolicy => {
+                Ok(Cow::Borrowed(self.empty_element_parse_policy.as_str()))
+            }
+            PropertyKey::OutputNewLine => {
+                self.output_new_line_str().map(Cow::Borrowed).ok_or_else(sde)
+            }
+
+            // §12.3 Length
+            PropertyKey::LengthKind => Ok(Cow::Borrowed(self.length_kind.as_str())),
+            PropertyKey::Length => match self.length_prop.as_ref() {
+                Some(DfdlProp::Constant(n)) => Ok(Cow::Owned(alloc::format!("{}", n))),
+                Some(DfdlProp::Expression(e)) => Ok(Cow::Borrowed(e.raw.as_str())),
+                None => self.length.map(|n| Cow::Owned(alloc::format!("{}", n))).ok_or_else(sde),
+            },
+            PropertyKey::LengthUnits => Ok(Cow::Borrowed(self.length_units.as_str())),
+            PropertyKey::LengthPattern => self.length_pattern().map(Cow::Borrowed).ok_or_else(sde),
+            PropertyKey::PrefixLengthType => self
+                .prefix_length_type
+                .as_deref()
+                .map(|d| Cow::Borrowed(d.name.as_str()))
+                .ok_or_else(sde),
+            PropertyKey::PrefixIncludesPrefixLength => {
+                Ok(yes_no(self.prefix_includes_prefix_length))
+            }
+            PropertyKey::HiddenGroupRef => {
+                self.hidden_group_ref().map(Cow::Borrowed).ok_or_else(sde)
+            }
+
+            // §13.1–§13.4 Representation, Text Common & String
+            PropertyKey::Representation => Ok(Cow::Borrowed(self.representation.as_str())),
+            PropertyKey::TextBidi => Ok(Cow::Borrowed("no")),
+            PropertyKey::TextBidiTextOrdering => self
+                .ext
+                .as_deref()
+                .and_then(|e| e.text_bidi.as_deref())
+                .and_then(|b| b.text_ordering.as_deref())
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextBidiOrientation => self
+                .ext
+                .as_deref()
+                .and_then(|e| e.text_bidi.as_deref())
+                .and_then(|b| b.orientation.as_deref())
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextBidiSymmetric => self
+                .ext
+                .as_deref()
+                .and_then(|e| e.text_bidi.as_deref())
+                .and_then(|b| b.symmetric.as_deref())
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextBidiTextShaped => self
+                .ext
+                .as_deref()
+                .and_then(|e| e.text_bidi.as_deref())
+                .and_then(|b| b.text_shaped.as_deref())
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextBidiNumeralShapes => self
+                .ext
+                .as_deref()
+                .and_then(|e| e.text_bidi.as_deref())
+                .and_then(|b| b.numeral_shapes.as_deref())
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextPadKind => Ok(Cow::Borrowed(self.text_pad_kind.as_str())),
+            PropertyKey::TextTrimKind => Ok(Cow::Borrowed(self.text_trim_kind.as_str())),
+            PropertyKey::TextOutputMinLength => {
+                Ok(Cow::Owned(alloc::format!("{}", self.text_output_min_length)))
+            }
+            PropertyKey::TextStringJustification => {
+                Ok(Cow::Borrowed(self.text_string_justification.as_str()))
+            }
+            PropertyKey::TextStringPadCharacter => {
+                Ok(Cow::Borrowed(self.text_pad_char.as_str()))
+            }
+            PropertyKey::TruncateSpecifiedLengthString => {
+                Ok(yes_no(self.truncate_specified_length_string))
+            }
+
+            // §13.2.1 EscapeScheme
+            PropertyKey::EscapeSchemeRef => self
+                .ext
+                .as_deref()
+                .and_then(|e| e.escape_scheme_ref.as_deref())
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::EscapeKind => Ok(Cow::Borrowed(
+                self.escape_scheme.as_deref().ok_or_else(sde)?.escape_kind.as_str(),
+            )),
+            PropertyKey::EscapeCharacter => self
+                .escape_scheme
+                .as_deref()
+                .ok_or_else(sde)?
+                .escape_character
+                .as_deref()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::EscapeEscapeCharacter => self
+                .escape_scheme
+                .as_deref()
+                .ok_or_else(sde)?
+                .escape_escape_character
+                .as_deref()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::EscapeBlockStart => self
+                .escape_scheme
+                .as_deref()
+                .ok_or_else(sde)?
+                .escape_block_start
+                .as_deref()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::EscapeBlockEnd => self
+                .escape_scheme
+                .as_deref()
+                .ok_or_else(sde)?
+                .escape_block_end
+                .as_deref()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::ExtraEscapedCharacters => {
+                let esc = self.escape_scheme.as_deref().ok_or_else(sde)?;
+                if esc.extra_escaped_characters.is_empty() {
+                    Ok(Cow::Borrowed(""))
+                } else {
+                    let mut out = String::new();
+                    for (idx, ch) in esc.extra_escaped_characters.iter().enumerate() {
+                        if idx > 0 {
+                            out.push(' ');
+                        }
+                        out.push(*ch);
+                    }
+                    Ok(Cow::Owned(out))
                 }
             }
-            if let Some(ref max_exc) = self.max_exclusive {
-                if cmp_cal_or_str(max_exc.trim()) != core::cmp::Ordering::Less {
-                    errors.push(fmt_cal_bound("maxExclusive", max_exc.trim()));
-                }
+            PropertyKey::EscapeCharacterPolicy => Ok(Cow::Borrowed(
+                self.escape_scheme
+                    .as_deref()
+                    .ok_or_else(sde)?
+                    .escape_character_policy
+                    .as_str(),
+            )),
+            PropertyKey::GenerateEscapeBlock => Ok(Cow::Borrowed(
+                self.escape_scheme
+                    .as_deref()
+                    .ok_or_else(sde)?
+                    .generate_escape_block
+                    .as_str(),
+            )),
+
+            // §13.5–§13.7 Text & Binary Numbers
+            PropertyKey::DecimalSigned => Ok(yes_no(self.decimal_signed)),
+            PropertyKey::TextNumberRep => Ok(Cow::Borrowed(self.text_number_rep.as_str())),
+            PropertyKey::TextNumberCheckPolicy => {
+                Ok(Cow::Borrowed(self.text_number_check_policy.as_str()))
             }
+            PropertyKey::TextNumberJustification => {
+                Ok(Cow::Borrowed(self.text_number_justification.as_str()))
+            }
+            PropertyKey::TextStandardBase => {
+                Ok(Cow::Owned(alloc::format!("{}", self.text_standard_base)))
+            }
+            PropertyKey::TextNumberPattern => {
+                self.text_number_pattern().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::TextStandardDecimalSeparator => {
+                Ok(Cow::Borrowed(self.text_standard_decimal_separator_str()))
+            }
+            PropertyKey::TextStandardGroupingSeparator => {
+                Ok(Cow::Borrowed(self.text_standard_grouping_separator_str()))
+            }
+            PropertyKey::TextStandardExponentRep => self
+                .text_standard_exponent_rep_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextNumberPadCharacter => self
+                .text_number_pad_character()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextStandardNaNRep => {
+                self.text_standard_nan_rep().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::TextStandardInfinityRep => self
+                .text_standard_infinity_rep()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextStandardZeroRep => {
+                self.text_standard_zero_rep().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::TextNumberRounding => Ok(Cow::Borrowed(
+                if self.text_number_rounding_explicit() {
+                    "explicit"
+                } else {
+                    "pattern"
+                },
+            )),
+            PropertyKey::TextNumberRoundingMode => {
+                Ok(Cow::Borrowed(self.text_number_rounding_mode().as_str()))
+            }
+            PropertyKey::TextNumberRoundingIncrement => self
+                .text_number_rounding_increment()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextZonedSignStyle => {
+                Ok(Cow::Borrowed(self.text_zoned_sign_style().as_str()))
+            }
+            PropertyKey::BinaryNumberRep => Ok(Cow::Borrowed(self.binary_number_rep.as_str())),
+            PropertyKey::BinaryDecimalVirtualPoint => Ok(Cow::Owned(alloc::format!(
+                "{}",
+                self.binary_decimal_virtual_point
+            ))),
+            PropertyKey::BinaryFloatRep => match self.binary_float_rep_prop() {
+                Some(DfdlProp::Expression(e)) => Ok(Cow::Borrowed(e.raw.as_str())),
+                _ => Ok(Cow::Borrowed(self.binary_float_rep().as_str())),
+            },
+            PropertyKey::BinaryNumberCheckPolicy => {
+                Ok(Cow::Borrowed(self.binary_number_check_policy().as_str()))
+            }
+            PropertyKey::BinaryPackedSignCodes => self
+                .binary_packed_sign_codes()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+
+            // §13.9–§13.16 Booleans, Calendars, Nillable
+            PropertyKey::TextBooleanTrueRep => self
+                .text_boolean_true_rep_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextBooleanFalseRep => self
+                .text_boolean_false_rep_str()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::TextBooleanJustification => {
+                Ok(Cow::Borrowed(self.text_boolean_justification().as_str()))
+            }
+            PropertyKey::TextBooleanPadCharacter => self
+                .text_boolean_pad_character()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::BinaryBooleanTrueRep => match self.binary_boolean_true_rep() {
+                BinaryBooleanRep::NotSpecified => Err(sde()),
+                BinaryBooleanRep::Empty => Ok(Cow::Borrowed("")),
+                BinaryBooleanRep::Value(v) => Ok(Cow::Owned(alloc::format!("{}", v))),
+            },
+            PropertyKey::BinaryBooleanFalseRep => match self.binary_boolean_false_rep() {
+                BinaryBooleanRep::NotSpecified => Err(sde()),
+                BinaryBooleanRep::Empty => Ok(Cow::Borrowed("")),
+                BinaryBooleanRep::Value(v) => Ok(Cow::Owned(alloc::format!("{}", v))),
+            },
+            PropertyKey::CalendarPattern => {
+                self.calendar_pattern_str().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::CalendarPatternKind => Ok(Cow::Borrowed(
+                if self.calendar_pattern_kind_explicit() {
+                    "explicit"
+                } else {
+                    "implicit"
+                },
+            )),
+            PropertyKey::CalendarCheckPolicy => {
+                Ok(Cow::Borrowed(self.calendar_check_policy().as_str()))
+            }
+            PropertyKey::CalendarTimeZone => {
+                self.calendar_time_zone_str().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::CalendarObserveDST => Ok(yes_no(self.calendar_observe_dst())),
+            PropertyKey::CalendarFirstDayOfWeek => {
+                Ok(Cow::Borrowed(self.calendar_first_day_of_week().as_str()))
+            }
+            PropertyKey::CalendarDaysInFirstWeek => Ok(Cow::Owned(alloc::format!(
+                "{}",
+                self.calendar_days_in_first_week()
+            ))),
+            PropertyKey::CalendarCenturyStart => Ok(Cow::Owned(alloc::format!(
+                "{}",
+                self.calendar_century_start()
+            ))),
+            PropertyKey::CalendarLanguage => {
+                self.calendar_language_str().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::BinaryCalendarRep => Ok(Cow::Borrowed(self.binary_calendar_rep().as_str())),
+            PropertyKey::BinaryCalendarEpoch => {
+                self.binary_calendar_epoch().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::TextCalendarJustification => {
+                Ok(Cow::Borrowed(self.text_calendar_justification().as_str()))
+            }
+            PropertyKey::TextCalendarPadCharacter => self
+                .text_calendar_pad_character()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::NilKind => Ok(Cow::Borrowed(self.nil_kind.as_str())),
+            PropertyKey::NilValue => self.nil_value_str().map(Cow::Borrowed).ok_or_else(sde),
+            PropertyKey::NilValueDelimiterPolicy => {
+                Ok(Cow::Borrowed(self.nil_value_delimiter_policy.as_str()))
+            }
+            PropertyKey::UseNilForDefault => Ok(yes_no(self.use_nil_for_default())),
+
+            // §14–§17 Groups, Arrays, Calculations
+            PropertyKey::SequenceKind => Ok(Cow::Borrowed(self.sequence_kind.as_str())),
+            PropertyKey::Separator => self.separator_str().map(Cow::Borrowed).ok_or_else(sde),
+            PropertyKey::SeparatorPosition => Ok(Cow::Borrowed(self.separator_position.as_str())),
+            PropertyKey::SeparatorSuppressionPolicy => {
+                Ok(Cow::Borrowed(self.separator_suppression_policy.as_str()))
+            }
+            PropertyKey::InitiatedContent => Ok(yes_no(self.initiated_content)),
+            PropertyKey::Floating => Ok(Cow::Borrowed("no")),
+            PropertyKey::ChoiceLengthKind => Ok(Cow::Borrowed(self.choice_length_kind.as_str())),
+            PropertyKey::ChoiceLength => self
+                .choice_length
+                .map(|n| Cow::Owned(alloc::format!("{}", n)))
+                .ok_or_else(sde),
+            PropertyKey::ChoiceDispatchKey => self
+                .choice_dispatch_key
+                .as_deref()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::ChoiceBranchKey => self
+                .choice_branch_key
+                .as_deref()
+                .map(Cow::Borrowed)
+                .ok_or_else(sde),
+            PropertyKey::OccursCountKind => Ok(Cow::Borrowed(self.occurs_count_kind.as_str())),
+            PropertyKey::OccursCount => match self.occurs_count_prop.as_ref() {
+                Some(DfdlProp::Constant(n)) => Ok(Cow::Owned(alloc::format!("{}", n))),
+                Some(DfdlProp::Expression(e)) => Ok(Cow::Borrowed(e.raw.as_str())),
+                None => Err(sde()),
+            },
+            PropertyKey::OccursStopValue => {
+                self.occurs_stop_value().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::InputValueCalc => {
+                self.input_value_calc_str().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::OutputValueCalc => {
+                self.output_value_calc_str().map(Cow::Borrowed).ok_or_else(sde)
+            }
+            PropertyKey::ParseUnparsePolicy => Ok(Cow::Borrowed(self.parse_unparse_policy.as_str())),
+
+            _ => Err(sde()),
         }
-
-        if !self.union_members.is_empty()
-            && !self.union_members.iter().any(|m| m.validate_value(val))
-        {
-            errors.push(alloc::format!(
-                "Value '{}' is not one of the union members",
-                str_rep
-            ));
-        }
-
-        errors
     }
 
-    /// Checks whether `val` satisfies all defined facets and returns a detailed `DFDLError` if invalid.
-    pub fn validate_value_detailed(&self, val: &DfdlValue) -> DFDLResult<()> {
-        let errs = self.validate_value_all(val);
-        if errs.is_empty() {
-            Ok(())
-        } else {
-            let msg = alloc::format!("Validation Error: {}", errs.join("; "));
-            Err(DFDLError::new(DFDLErrorKind::Validation, &msg))
+    /// Returns the pre-compiled expression AST for `prop_name` when stored in a `DfdlProp`
+    /// as [`DfdlProp::Expression`], avoiding re-parsing already-unescaped `{{` constants.
+    pub(crate) fn lookup_dfdl_property_ast(
+        &self,
+        prop_name: &str,
+    ) -> Option<&crate::expr::ast::ExprAst> {
+        use crate::expr::properties::keys::PropertyKey;
+        let key = (!prop_name.contains(':')).then(|| PropertyKey::parse(prop_name)).flatten()?;
+        match key {
+            PropertyKey::ByteOrder => self.byte_order_prop.expr_ast(),
+            PropertyKey::Encoding => self.encoding_prop.expr_ast(),
+            PropertyKey::OutputNewLine => self.output_new_line_prop().and_then(DfdlProp::expr_ast),
+            PropertyKey::Length => self.length_prop.as_ref().and_then(DfdlProp::expr_ast),
+            PropertyKey::OccursCount => self.occurs_count_prop.as_ref().and_then(DfdlProp::expr_ast),
+            PropertyKey::Initiator => self.initiator_prop.as_ref().and_then(DfdlProp::expr_ast),
+            PropertyKey::Terminator => self.terminator_prop.as_ref().and_then(DfdlProp::expr_ast),
+            PropertyKey::Separator => self.separator_prop.as_ref().and_then(DfdlProp::expr_ast),
+            PropertyKey::TextStandardDecimalSeparator => self
+                .text_standard_decimal_separator_prop()
+                .and_then(DfdlProp::expr_ast),
+            PropertyKey::TextStandardGroupingSeparator => self
+                .text_standard_grouping_separator_prop()
+                .and_then(DfdlProp::expr_ast),
+            PropertyKey::TextStandardExponentRep => self
+                .text_standard_exponent_rep_prop()
+                .and_then(DfdlProp::expr_ast),
+            PropertyKey::TextBooleanTrueRep => {
+                self.text_boolean_true_rep_prop().and_then(DfdlProp::expr_ast)
+            }
+            PropertyKey::TextBooleanFalseRep => {
+                self.text_boolean_false_rep_prop().and_then(DfdlProp::expr_ast)
+            }
+            PropertyKey::CalendarLanguage => {
+                self.calendar_language_prop().and_then(DfdlProp::expr_ast)
+            }
+            PropertyKey::CalendarTimeZone => {
+                self.calendar_time_zone_prop().and_then(DfdlProp::expr_ast)
+            }
+            PropertyKey::CalendarPattern => {
+                self.calendar_pattern_prop().and_then(DfdlProp::expr_ast)
+            }
+            PropertyKey::NilValue => self.nil_value_prop.as_ref().and_then(DfdlProp::expr_ast),
+            PropertyKey::BinaryFloatRep => {
+                self.binary_float_rep_prop().and_then(DfdlProp::expr_ast)
+            }
+            PropertyKey::InputValueCalc => {
+                self.input_value_calc_prop.as_ref().and_then(DfdlProp::expr_ast)
+            }
+            PropertyKey::OutputValueCalc => {
+                self.output_value_calc_prop.as_ref().and_then(DfdlProp::expr_ast)
+            }
+            _ => None,
         }
-    }
-
-    /// Returns `true` if any facets are defined.
-    #[must_use]
-    pub fn has_facets(&self) -> bool {
-        self.min_inclusive.is_some()
-            || self.max_inclusive.is_some()
-            || self.min_exclusive.is_some()
-            || self.max_exclusive.is_some()
-            || self.pattern.is_some()
-            || !self.enumeration.is_empty()
-            || self.min_length.is_some()
-            || self.max_length.is_some()
-            || self.length.is_some()
-            || self.total_digits.is_some()
-            || self.fraction_digits.is_some()
-            || !self.union_members.is_empty()
     }
 }
 
@@ -1648,7 +1918,7 @@ impl Default for ResolvedProperties {
             fill_byte_defined: true,
             initiator_prop: None,
             terminator_prop: None,
-            document_final_terminator_can_be_missing: true,
+            document_final_terminator_can_be_missing: false,
             empty_value_delimiter_policy: EmptyValueDelimiterPolicy::default(),
             empty_element_parse_policy: EmptyElementParsePolicy::default(),
             // §12.3 Length Properties

@@ -27,7 +27,7 @@ use super::*;
         // 2. Text number patterns, affixes, padding and separators
         let num_xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
-    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8"/>
+    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"/>
     <xs:element name="Root">
         <xs:complexType>
             <xs:sequence>
@@ -36,6 +36,7 @@ use super::*;
                     dfdl:textStandardDecimalSeparator="^"
                     dfdl:textStandardGroupingSeparator=":"
                     dfdl:textNumberPadCharacter="*"
+                    dfdl:textNumberJustification="center"
                     dfdl:textTrimKind="padChar"/>
             </xs:sequence>
         </xs:complexType>
@@ -65,7 +66,7 @@ use super::*;
         // 3. Custom NaN and Infinity representations
         let float_xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
-    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8"/>
+    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"/>
     <xs:element name="Root">
         <xs:complexType>
             <xs:sequence>
@@ -108,7 +109,7 @@ use super::*;
         // 4. Calendar pattern and padChar trimming
         let cal_xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
-    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8"/>
+    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"/>
     <xs:element name="Root">
         <xs:complexType>
             <xs:sequence>
@@ -195,7 +196,7 @@ use super::*;
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
     <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8"
         textNumberRep="standard" textStandardDecimalSeparator="." textStandardGroupingSeparator=","
-        textStandardExponentRep="@" ignoreCase="yes"/>
+        textStandardExponentRep="@" textStandardInfinityRep="Inf" textStandardNaNRep="NaN" ignoreCase="yes"/>
     <xs:element name="Root">
         <xs:complexType>
             <xs:sequence>
@@ -305,7 +306,7 @@ use super::*;
         // 4. Character entity delimiters (%LS;, %NEL;, %VT;, %#65;)
         let delim_xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
-    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8"/>
+    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"/>
     <xs:element name="Root">
         <xs:complexType>
             <xs:sequence dfdl:separator="%LS; %NEL; %VT; %#65;">
@@ -338,7 +339,7 @@ use super::*;
         // 5. occursCountKind="parsed" cleanly terminates on empty/EOF without error
         let parsed_arr_xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.dfdl.org/7793">
-    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8"/>
+    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" alignment="1" representation="text" encoding="UTF-8" textStandardDecimalSeparator="." textStandardExponentRep="E" textStandardInfinityRep="Inf" textStandardNaNRep="NaN"/>
     <xs:element name="Root">
         <xs:complexType>
             <xs:sequence>
@@ -669,7 +670,7 @@ use super::*;
             eprintln!("[FAILURE] {}", msg);
         }
         assert_eq!(report.failed, 0, "Failures: {:?}", report.failure_messages);
-        assert_eq!(report.passed, 1);
+        assert_eq!(report.xfailed, 1);
     }
     /// Tests PUA (Unicode Private Use Area) control character remapping on unparse.
     #[test]

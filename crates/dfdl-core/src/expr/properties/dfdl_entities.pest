@@ -1,0 +1,24 @@
+// DFDL 1.0 Character/Byte Entities & Delimiter Alternative Grammar (§6.3.1, §12.3, §23.4).
+
+// Standard DFDL entity-bearing string literal (properties, fn:decodeDFDLEntities, TDML text).
+entity_string = { SOI ~ entity_item* ~ EOI }
+entity_item = _{ escaped_percent | entity_ref | dangling_percent | plain_text }
+
+// Whitespace-separated delimiter alternative list (§12.3).
+delim_list = { SOI ~ ws* ~ (delim_alt ~ (ws+ ~ delim_alt)*)? ~ ws* ~ EOI }
+delim_entity_string = { SOI ~ (escaped_percent | escaped_comma | entity_ref | dangling_percent | plain_text)* ~ EOI }
+delim_alt = { delim_item+ }
+delim_item = _{ escaped_percent | escaped_comma | entity_ref | dangling_percent | delim_plain }
+
+escaped_percent = @{ "%%" }
+escaped_comma = @{ "%," }
+entity_ref = ${ "%" ~ entity_body ~ ";" }
+entity_body = _{ raw_byte_body | hex_body | dec_body | ident_body }
+raw_byte_body = @{ "#r" ~ ASCII_HEX_DIGIT{2} ~ &";" }
+hex_body = @{ ("#x" | "#X") ~ ASCII_HEX_DIGIT+ ~ &";" }
+dec_body = @{ ("#d" | "#") ~ ASCII_DIGIT+ ~ &";" }
+ident_body = @{ (!(";" | "%") ~ ANY)* }
+dangling_percent = @{ "%" }
+plain_text = @{ (!"%" ~ ANY)+ }
+delim_plain = @{ (!("%" | " " | "\t" | "\r" | "\n") ~ ANY)+ }
+ws = _{ " " | "\t" | "\r" | "\n" }

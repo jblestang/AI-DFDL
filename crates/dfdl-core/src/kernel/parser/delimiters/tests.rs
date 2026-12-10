@@ -14,10 +14,10 @@ use crate::schema::ir::{ResolvedProperties, TermKind};
 /// Only the first `{{` is an escape, so `{{ {{ [` keeps the second `{{` as a two-char delimiter.
 #[test]
 fn test_unescape_leading_brace_only() {
-    assert_eq!(unescape_leading_brace("{{ {{ ["), "{ {{ [");
-    assert_eq!(unescape_leading_brace("a{{b"), "a{{b");
-    assert_eq!(unescape_leading_brace("{{"), "{");
-    assert_eq!(unescape_leading_brace("plain"), "plain");
+    assert_eq!(crate::expr::PropertySyntax::parse("{{ {{ ["), crate::expr::PropertySyntax::Literal("{ {{ ["));
+    assert_eq!(crate::expr::PropertySyntax::parse("a{{b"), crate::expr::PropertySyntax::Literal("a{{b"));
+    assert_eq!(crate::expr::PropertySyntax::parse("{{"), crate::expr::PropertySyntax::Literal("{"));
+    assert_eq!(crate::expr::PropertySyntax::parse("plain"), crate::expr::PropertySyntax::Literal("plain"));
 }
 
 #[test]
@@ -54,9 +54,9 @@ fn test_split_delimiter_alternatives_comprehensive() {
     let alts3 = split_delimiter_alternatives("foo %SP; bar %#x2C; baz");
     assert_eq!(alts3, alloc::vec!["foo", "%SP;", "bar", "%#x2C;", "baz"]);
 
-    // Escaped whitespace and escaped backslashes
-    let alts4 = split_delimiter_alternatives(r"escaped\ space normal\\item");
-    assert_eq!(alts4, alloc::vec![r"escaped\ space", r"normal\\item"]);
+    // Whitespace delimiters split alternatives while preserving literal backslashes and %%
+    let alts4 = split_delimiter_alternatives("a%%b\tnormal\\\\item\n%SP;");
+    assert_eq!(alts4, alloc::vec!["a%%b", r"normal\\item", "%SP;"]);
 
     // Empty input returns an empty alternatives vector
     let alts5 = split_delimiter_alternatives("");
@@ -103,7 +103,7 @@ fn test_parse_single_delim_tokens_all_entities() {
         cr_tokens,
         alloc::vec![
             DelimToken::CharRef(0x20),
-            DelimToken::CharRef(0x0D),
+            DelimToken::RawByte(0x0D),
             DelimToken::CharRef(65),
             DelimToken::CharRef(66),
         ]
@@ -213,12 +213,14 @@ fn test_is_dfdl_whitespace_all() {
     assert!(is_dfdl_whitespace('\r'));
     assert!(is_dfdl_whitespace('\u{0085}')); // NEL
     assert!(is_dfdl_whitespace('\u{00A0}')); // Non-breaking space
+    assert!(is_dfdl_whitespace('\u{180E}')); // Mongolian vowel separator (Table 2)
+    assert!(is_dfdl_whitespace('\u{2000}')); // En quad (Table 2)
 
     // Non-whitespace characters must return false
     assert!(!is_dfdl_whitespace('a'));
     assert!(!is_dfdl_whitespace('0'));
     assert!(!is_dfdl_whitespace('\0'));
-    assert!(!is_dfdl_whitespace('\u{2000}'));
+    assert!(!is_dfdl_whitespace('\u{FEFF}'));
 }
 
 /// Verifies property evaluation logic for literal strings, escaped braces, and dynamic XPath expressions.
@@ -359,7 +361,8 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     assert!(test_delim(b" ", &[DelimToken::WSP]).is_ok());
     assert!(test_delim(b"\t", &[DelimToken::WSP]).is_ok());
     assert!(test_delim(b"\n", &[DelimToken::WSP]).is_ok());
-    assert!(test_delim(&[0x85], &[DelimToken::WSP]).is_ok());
+    assert!(test_iso_delim(&[0x85], &[DelimToken::WSP]).is_ok());
+    assert!(test_delim(&[0xC2, 0x85], &[DelimToken::WSP]).is_ok());
     assert!(test_delim(b"\r\n", &[DelimToken::WSP]).is_ok());
     assert!(test_delim(b"\rX", &[DelimToken::WSP]).is_ok());
     assert!(test_delim(b"X", &[DelimToken::WSP]).is_err());
@@ -395,7 +398,8 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     assert!(test_delim(&[0xC2, 0x85], &[DelimToken::NEL]).is_ok());
     assert!(test_delim(&[0xC2, 0x00], &[DelimToken::NEL]).is_err());
     assert!(test_delim(&[0xC2], &[DelimToken::NEL]).is_err());
-    assert!(test_delim(&[0x85], &[DelimToken::NEL]).is_ok());
+    assert!(test_iso_delim(&[0x85], &[DelimToken::NEL]).is_ok());
+    assert!(test_delim(&[0x85], &[DelimToken::NEL]).is_err());
 
     // HT with end of data (lines 634-639)
     assert!(test_delim(&[], &[DelimToken::HT]).is_err());
@@ -420,16 +424,16 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     ));
     assert!(eng_long.is_in_scope_terminator_longer(16));
 
-    // peek_only_separators_to_end (lines 907-925)
+    // peek_one_or_more_separators_to_group_end
     let src_seps = SliceByteSource::new(b",,,");
     let mut r_seps = BitReader::new(src_seps, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     let mut eng_seps = ParserEngine::new(&schema, &mut r_seps);
-    assert!(!eng_seps.peek_only_separators_to_end(""));
-    assert!(eng_seps.peek_only_separators_to_end(","));
+    assert!(!eng_seps.peek_one_or_more_separators_to_group_end(""));
+    assert!(eng_seps.peek_one_or_more_separators_to_group_end(","));
     let src_bad = SliceByteSource::new(b",,X");
     let mut r_bad = BitReader::new(src_bad, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     let mut eng_bad = ParserEngine::new(&schema, &mut r_bad);
-    assert!(!eng_bad.peek_only_separators_to_end(","));
+    assert!(!eng_bad.peek_one_or_more_separators_to_group_end(","));
 
     // peek_any_in_scope_delimiter (lines 887-905)
     assert!(eng_long.peek_any_in_scope_delimiter());
@@ -556,7 +560,7 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     let src_empty = SliceByteSource::new(empty_bytes);
     let mut r_empty = BitReader::new(src_empty, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     let mut eng_empty = ParserEngine::new(&schema, &mut r_empty);
-    assert!(eng_empty.match_single_delim_tokens_with_case(&[DelimToken::CharRef(0xD800)], false).is_ok());
+    assert!(eng_empty.match_single_delim_tokens_with_case(&[DelimToken::CharRef(0xD800)], false).is_err());
 
     // Test delimiter expression parser error branches for invalid entities and formatting
     assert!(parse_single_delim_tokens("%#invalid;").is_err());
@@ -566,8 +570,8 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
     assert!(parse_single_delim_tokens("%#").is_err());
     assert!(parse_single_delim_tokens("%").is_err());
 
-    // Test unescape_leading_brace helper with double braces and single brace
-    assert_eq!(unescape_leading_brace("{{escaped"), "{escaped");
-    assert_eq!(unescape_leading_brace("{unescaped"), "{unescaped");
-    assert_eq!(unescape_leading_brace("literal"), "literal");
+    // Test PropertySyntax classification with double braces, single brace, and plain literal
+    assert_eq!(crate::expr::PropertySyntax::parse("{{escaped"), crate::expr::PropertySyntax::Literal("{escaped"));
+    assert_eq!(crate::expr::PropertySyntax::parse("{unescaped"), crate::expr::PropertySyntax::UnterminatedExpression("{unescaped"));
+    assert_eq!(crate::expr::PropertySyntax::parse("literal"), crate::expr::PropertySyntax::Literal("literal"));
 }

@@ -46,6 +46,11 @@ impl Encoding for AsciiEncoding {
     }
 
     #[inline]
+    fn has_malformed_input(&self, bytes: &[u8]) -> bool {
+        bytes.iter().any(|&b| b >= 0x80)
+    }
+
+    #[inline]
     fn find_unmappable_char(&self, text: &str) -> Option<char> {
         text.chars().find(|c| !c.is_ascii())
     }

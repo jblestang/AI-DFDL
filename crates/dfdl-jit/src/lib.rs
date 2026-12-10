@@ -77,9 +77,7 @@ mod tests {
     use dfdl_schema::SchemaCompiler;
     use std::time::Instant;
 
-    #[test]
-    fn test_telemetry_256bit_jit_decode() {
-        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+    const TELEMETRY_256BIT_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
     <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
@@ -103,27 +101,49 @@ mod tests {
     </xs:element>
 </xs:schema>"#;
 
+    const TELEMETRY_256BIT_PAYLOAD: [u8; 32] = [
+        0xEB, 0x90,             // sync = 0xEB90 (60304)
+        0x42,                   // msgId = 0x42 (66)
+        0x00, 0x01, 0xE2, 0x40, // sequence = 123456
+        0x00, 0x00, 0x01, 0x8C, 0x12, 0x34, 0x56, 0x78, // timestamp = 0x18C12345678
+        0x02, 0xB6, 0x7A, 0x10, // latitude = 45513232
+        0xFD, 0x49, 0x85, 0xF0, // longitude = -45513232
+        0x0B, 0xB8,             // altitude = 3000
+        0x01, 0xF4,             // velocity = 500
+        0x00, 0xB4,             // heading = 180
+        0x01,                   // status = 1
+        0x12, 0x34,             // checksum = 0x1234 (4660)
+    ];
+
+    const SUB_BYTE_BITFIELDS_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" alignmentUnits="bits"
+                 representation="binary" lengthUnits="bits" encoding="UTF-8" lengthKind="explicit"/>
+    <xs:element name="BitfieldPacket">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="wordFormat" type="xs:unsignedByte" dfdl:length="2"/>
+                <xs:element name="label" type="xs:unsignedByte" dfdl:length="5"/>
+                <xs:element name="sublabel" type="xs:unsignedByte" dfdl:length="3"/>
+                <xs:element name="indicator" type="xs:unsignedByte" dfdl:length="1"/>
+                <xs:element name="code" type="xs:unsignedShort" dfdl:length="13"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+
+    const SUB_BYTE_BITFIELDS_PAYLOAD: [u8; 3] = [0x99, 0xD0, 0x01];
+
+    #[test]
+    fn test_telemetry_256bit_jit_decode() {
         let compiler = SchemaCompiler::new();
-        let schema = compiler.compile_str(xsd).expect("schema compile failed");
+        let schema = compiler.compile_str(TELEMETRY_256BIT_XSD).expect("schema compile failed");
 
         let decoder = JitCompiler::compile(&schema, None).expect("JIT compile failed");
         assert_eq!(decoder.min_wire_bytes(), 32);
 
-        // 32-byte binary telemetry payload
-        let payload: [u8; 32] = [
-            0xEB, 0x90,             // sync = 0xEB90 (60304)
-            0x42,                   // msgId = 0x42 (66)
-            0x00, 0x01, 0xE2, 0x40, // sequence = 123456
-            0x00, 0x00, 0x01, 0x8C, 0x12, 0x34, 0x56, 0x78, // timestamp = 0x18C12345678
-            0x02, 0xB6, 0x7A, 0x10, // latitude = 45513232
-            0xFD, 0x49, 0x85, 0xF0, // longitude = -45513232
-            0x0B, 0xB8,             // altitude = 3000
-            0x01, 0xF4,             // velocity = 500
-            0x00, 0xB4,             // heading = 180
-            0x01,                   // status = 1
-            0x12, 0x34,             // checksum = 0x1234 (4660)
-        ];
-
+        let payload = TELEMETRY_256BIT_PAYLOAD;
         let mut out_buf = vec![0u8; decoder.record_size()];
         let consumed = decoder.decode(&payload, &mut out_buf).expect("decode failed");
         assert_eq!(consumed, 32);
@@ -161,8 +181,17 @@ mod tests {
 
         let checksum: u16 = decoder.get_value(&out_buf, "checksum").expect("checksum missing");
         assert_eq!(checksum, 0x1234);
+    }
 
-        // Benchmark JIT decode latency
+    #[test]
+    #[ignore = "microbenchmark; run with --ignored --release"]
+    fn bench_telemetry_256bit_jit_decode() {
+        let compiler = SchemaCompiler::new();
+        let schema = compiler.compile_str(TELEMETRY_256BIT_XSD).expect("schema compile failed");
+        let decoder = JitCompiler::compile(&schema, None).expect("JIT compile failed");
+        let payload = TELEMETRY_256BIT_PAYLOAD;
+        let mut out_buf = vec![0u8; decoder.record_size()];
+
         let iters = 100_000;
         let t0 = Instant::now();
         for _ in 0..iters {
@@ -181,42 +210,13 @@ mod tests {
 
     #[test]
     fn test_sub_byte_bitfields_jit_decode() {
-        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-    <dfdl:format byteOrder="bigEndian" alignment="1" alignmentUnits="bits"
-                 representation="binary" lengthUnits="bits" encoding="UTF-8" lengthKind="explicit"/>
-    <xs:element name="BitfieldPacket">
-        <xs:complexType>
-            <xs:sequence>
-                <xs:element name="wordFormat" type="xs:unsignedByte" dfdl:length="2"/>
-                <xs:element name="label" type="xs:unsignedByte" dfdl:length="5"/>
-                <xs:element name="sublabel" type="xs:unsignedByte" dfdl:length="3"/>
-                <xs:element name="indicator" type="xs:unsignedByte" dfdl:length="1"/>
-                <xs:element name="code" type="xs:unsignedShort" dfdl:length="13"/>
-            </xs:sequence>
-        </xs:complexType>
-    </xs:element>
-</xs:schema>"#;
-
         let compiler = SchemaCompiler::new();
-        let schema = compiler.compile_str(xsd).expect("schema compile failed");
+        let schema = compiler.compile_str(SUB_BYTE_BITFIELDS_XSD).expect("schema compile failed");
 
         let decoder = JitCompiler::compile(&schema, None).expect("JIT compile failed");
         assert_eq!(decoder.min_wire_bytes(), 3); // 2 + 5 + 3 + 1 + 13 = 24 bits = 3 bytes
 
-        // Wire: 24 bits:
-        // wordFormat = 2 (0b10, 2 bits)
-        // label = 12 (0b01100, 5 bits)
-        // sublabel = 7 (0b111, 3 bits)
-        // indicator = 0 (0b0, 1 bit)
-        // code = 4097 (0b1_0000_0000_0001, 13 bits)
-        // Bitstream:
-        // Byte 0: 10_01100_1 -> 0x99
-        // Byte 1: 11_0_10000 -> 0xD0
-        // Byte 2: 00000001   -> 0x01
-        let payload: [u8; 3] = [0x99, 0xD0, 0x01];
-
+        let payload = SUB_BYTE_BITFIELDS_PAYLOAD;
         let mut out_buf = vec![0u8; decoder.record_size()];
         let consumed = decoder.decode(&payload, &mut out_buf).expect("decode failed");
         assert_eq!(consumed, 3);
@@ -235,8 +235,17 @@ mod tests {
 
         let code: u16 = decoder.get_value(&out_buf, "code").expect("code");
         assert_eq!(code, 4097);
+    }
 
-        // Benchmark sub-byte JIT decode latency
+    #[test]
+    #[ignore = "microbenchmark; run with --ignored --release"]
+    fn bench_sub_byte_bitfields_jit_decode() {
+        let compiler = SchemaCompiler::new();
+        let schema = compiler.compile_str(SUB_BYTE_BITFIELDS_XSD).expect("schema compile failed");
+        let decoder = JitCompiler::compile(&schema, None).expect("JIT compile failed");
+        let payload = SUB_BYTE_BITFIELDS_PAYLOAD;
+        let mut out_buf = vec![0u8; decoder.record_size()];
+
         let iters = 100_000;
         let t0 = Instant::now();
         for _ in 0..iters {
@@ -308,50 +317,13 @@ mod tests {
 
     #[test]
     fn test_telemetry_256bit_jit_encode_roundtrip() {
-        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
-                 lengthUnits="bytes" encoding="UTF-8" lengthKind="explicit"/>
-    <xs:element name="TelemetryPacket">
-        <xs:complexType>
-            <xs:sequence>
-                <xs:element name="sync" type="xs:unsignedShort" dfdl:length="2"/>
-                <xs:element name="msgId" type="xs:unsignedByte" dfdl:length="1"/>
-                <xs:element name="sequence" type="xs:unsignedInt" dfdl:length="4"/>
-                <xs:element name="timestamp" type="xs:unsignedLong" dfdl:length="8"/>
-                <xs:element name="latitude" type="xs:int" dfdl:length="4"/>
-                <xs:element name="longitude" type="xs:int" dfdl:length="4"/>
-                <xs:element name="altitude" type="xs:short" dfdl:length="2"/>
-                <xs:element name="velocity" type="xs:short" dfdl:length="2"/>
-                <xs:element name="heading" type="xs:unsignedShort" dfdl:length="2"/>
-                <xs:element name="status" type="xs:unsignedByte" dfdl:length="1"/>
-                <xs:element name="checksum" type="xs:unsignedShort" dfdl:length="2"/>
-            </xs:sequence>
-        </xs:complexType>
-    </xs:element>
-</xs:schema>"#;
-
         let compiler = SchemaCompiler::new();
-        let schema = compiler.compile_str(xsd).expect("schema compile failed");
+        let schema = compiler.compile_str(TELEMETRY_256BIT_XSD).expect("schema compile failed");
 
         let decoder = JitCompiler::compile(&schema, None).expect("decoder compile failed");
         let encoder = JitCompiler::compile_encoder(&schema, None).expect("encoder compile failed");
 
-        let payload: [u8; 32] = [
-            0xEB, 0x90,             // sync
-            0x42,                   // msgId
-            0x00, 0x01, 0xE2, 0x40, // sequence = 123456
-            0x00, 0x00, 0x01, 0x8C, 0x12, 0x34, 0x56, 0x78, // timestamp
-            0x02, 0xB6, 0x7A, 0x10, // latitude
-            0xFD, 0x49, 0x85, 0xF0, // longitude
-            0x0B, 0xB8,             // altitude
-            0x01, 0xF4,             // velocity
-            0x00, 0xB4,             // heading
-            0x01,                   // status
-            0x12, 0x34,             // checksum
-        ];
-
+        let payload = TELEMETRY_256BIT_PAYLOAD;
         let mut record_buf = vec![0u8; decoder.record_size()];
         decoder.decode(&payload, &mut record_buf).expect("decode failed");
 
@@ -359,8 +331,20 @@ mod tests {
         let written = encoder.encode(&record_buf, &mut wire_out).expect("encode failed");
         assert_eq!(written, 32);
         assert_eq!(wire_out.as_slice(), payload.as_slice(), "Bit-exact roundtrip failed!");
+    }
 
-        // Benchmark JIT encode latency
+    #[test]
+    #[ignore = "microbenchmark; run with --ignored --release"]
+    fn bench_telemetry_256bit_jit_encode() {
+        let compiler = SchemaCompiler::new();
+        let schema = compiler.compile_str(TELEMETRY_256BIT_XSD).expect("schema compile failed");
+        let decoder = JitCompiler::compile(&schema, None).expect("decoder compile failed");
+        let encoder = JitCompiler::compile_encoder(&schema, None).expect("encoder compile failed");
+        let payload = TELEMETRY_256BIT_PAYLOAD;
+        let mut record_buf = vec![0u8; decoder.record_size()];
+        decoder.decode(&payload, &mut record_buf).expect("decode failed");
+        let mut wire_out = vec![0u8; encoder.min_wire_bytes()];
+
         let iters = 100_000;
         let t0 = Instant::now();
         for _ in 0..iters {
@@ -379,32 +363,13 @@ mod tests {
 
     #[test]
     fn test_sub_byte_bitfields_jit_encode_roundtrip() {
-        let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
-<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-    <dfdl:format byteOrder="bigEndian" alignment="1" alignmentUnits="bits"
-                 representation="binary" lengthUnits="bits" encoding="UTF-8" lengthKind="explicit"/>
-    <xs:element name="BitfieldPacket">
-        <xs:complexType>
-            <xs:sequence>
-                <xs:element name="wordFormat" type="xs:unsignedByte" dfdl:length="2"/>
-                <xs:element name="label" type="xs:unsignedByte" dfdl:length="5"/>
-                <xs:element name="sublabel" type="xs:unsignedByte" dfdl:length="3"/>
-                <xs:element name="indicator" type="xs:unsignedByte" dfdl:length="1"/>
-                <xs:element name="code" type="xs:unsignedShort" dfdl:length="13"/>
-            </xs:sequence>
-        </xs:complexType>
-    </xs:element>
-</xs:schema>"#;
-
         let compiler = SchemaCompiler::new();
-        let schema = compiler.compile_str(xsd).expect("schema compile failed");
+        let schema = compiler.compile_str(SUB_BYTE_BITFIELDS_XSD).expect("schema compile failed");
 
         let decoder = JitCompiler::compile(&schema, None).expect("decoder compile failed");
         let encoder = JitCompiler::compile_encoder(&schema, None).expect("encoder compile failed");
 
-        let payload: [u8; 3] = [0x99, 0xD0, 0x01];
-
+        let payload = SUB_BYTE_BITFIELDS_PAYLOAD;
         let mut record_buf = vec![0u8; decoder.record_size()];
         decoder.decode(&payload, &mut record_buf).expect("decode failed");
 
@@ -412,8 +377,20 @@ mod tests {
         let written = encoder.encode(&record_buf, &mut wire_out).expect("encode failed");
         assert_eq!(written, 3);
         assert_eq!(wire_out.as_slice(), payload.as_slice(), "Sub-byte bit-exact roundtrip failed!");
+    }
 
-        // Benchmark sub-byte JIT encode latency
+    #[test]
+    #[ignore = "microbenchmark; run with --ignored --release"]
+    fn bench_sub_byte_bitfields_jit_encode() {
+        let compiler = SchemaCompiler::new();
+        let schema = compiler.compile_str(SUB_BYTE_BITFIELDS_XSD).expect("schema compile failed");
+        let decoder = JitCompiler::compile(&schema, None).expect("decoder compile failed");
+        let encoder = JitCompiler::compile_encoder(&schema, None).expect("encoder compile failed");
+        let payload = SUB_BYTE_BITFIELDS_PAYLOAD;
+        let mut record_buf = vec![0u8; decoder.record_size()];
+        decoder.decode(&payload, &mut record_buf).expect("decode failed");
+        let mut wire_out = vec![0u8; encoder.min_wire_bytes()];
+
         let iters = 100_000;
         let t0 = Instant::now();
         for _ in 0..iters {
@@ -904,5 +881,339 @@ mod tests {
         let mut out = vec![0u8; 13];
         assert_eq!(enc.encode(&enc_buf, &mut out).expect("encode"), 13);
         assert_eq!(&out[..], &wire[..]);
+    }
+
+    #[test]
+    fn test_p0_jit_boolean_subbyte_oob_signed_and_fail_closed_guards() {
+        let compiler = SchemaCompiler::new();
+
+        // P0-11 (Boolean 32-bit implicit length + safe dst_size=1 store/load) + P0-13 (signed 5-bit negative integer)
+        // + P0-11 (exact 3-byte record with 17-bit bitfield crossing byte 0..3 -> no OOB read/write past byte 2).
+        let xsd_bool = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                 alignment="1" alignmentUnits="bits" representation="binary"
+                 lengthUnits="bits" encoding="US-ASCII" lengthKind="explicit"
+                 leadingSkip="0" trailingSkip="0" binaryBooleanTrueRep="1" binaryBooleanFalseRep="0"/>
+    <xs:element name="Rec">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="flag" type="xs:boolean" dfdl:lengthKind="implicit"/>
+                <xs:element name="guard" type="xs:unsignedByte" dfdl:length="8"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_bool = compiler.compile_str(xsd_bool).expect("bool schema");
+        let dec_bool = JitCompiler::compile(&schema_bool, None).expect("dec bool");
+        let enc_bool = JitCompiler::compile_encoder(&schema_bool, None).expect("enc bool");
+        assert_eq!(dec_bool.min_wire_bytes(), 5);
+        let mut dst = vec![0xAAu8; dec_bool.record_size()];
+        let wire_true = [0x12, 0x34, 0x56, 0x78, 0x55];
+        assert_eq!(dec_bool.decode(&wire_true, &mut dst).expect("decode"), 5);
+        assert_eq!(dec_bool.get_value::<u8>(&dst, "flag"), Some(1));
+        assert_eq!(dec_bool.get_value::<u8>(&dst, "guard"), Some(0x55));
+
+        let mut out_wire = vec![0u8; 5];
+        assert_eq!(enc_bool.encode(&dst, &mut out_wire).expect("encode"), 5);
+        assert_eq!(out_wire, [0, 0, 0, 1, 0x55]);
+
+        // Signed 5-bit (-1) + 17-bit sub-byte bitfield + 2-bit tail = 24 bits = exact 3 bytes
+        let xsd_bits = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                 alignment="1" alignmentUnits="bits" representation="binary"
+                 lengthUnits="bits" encoding="US-ASCII" lengthKind="explicit"
+                 leadingSkip="0" trailingSkip="0"/>
+    <xs:element name="BitsRec">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="s5" type="xs:byte" dfdl:length="5"/>
+                <xs:element name="mid17" type="xs:unsignedInt" dfdl:length="17"/>
+                <xs:element name="tail2" type="xs:unsignedByte" dfdl:length="2"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_bits = compiler.compile_str(xsd_bits).expect("bits schema");
+        for opt in [JitOptimizationLevel::Standard, JitOptimizationLevel::Aggressive] {
+            let dec_bits = JitCompiler::compile_with_options(&schema_bits, None, opt).expect("dec bits");
+            let enc_bits = JitCompiler::compile_encoder_with_options(&schema_bits, None, opt).expect("enc bits");
+            assert_eq!(dec_bits.min_wire_bytes(), 3);
+            // Wire bits: 11111 (s5=-1) | 1_0101_0101_0101_0101 (0x15555) | 10 (2)
+            // Byte 0: 11111_101 = 0xFD, Byte 1: 01010101 = 0x55, Byte 2: 010101_10 = 0x56
+            let wire_bits = [0xFDu8, 0x55, 0x56];
+            let mut dst_bits = vec![0u8; dec_bits.record_size()];
+            assert_eq!(dec_bits.decode(&wire_bits, &mut dst_bits).expect("decode bits"), 3);
+            assert_eq!(dec_bits.get_value::<i8>(&dst_bits, "s5"), Some(-1));
+            assert_eq!(dec_bits.get_value::<u32>(&dst_bits, "mid17"), Some(0x15555));
+            assert_eq!(dec_bits.get_value::<u8>(&dst_bits, "tail2"), Some(2));
+
+            let mut out_bits = vec![0u8; 3];
+            assert_eq!(enc_bits.encode(&dst_bits, &mut out_bits).expect("encode bits"), 3);
+            assert_eq!(out_bits, wire_bits);
+        }
+
+        // P0-12: Choice with missing choiceBranchKey/initiator must be rejected with UnsupportedSchema.
+        let xsd_bad_choice = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="US-ASCII" lengthKind="explicit"/>
+    <xs:element name="BadChoice">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:choice>
+                    <xs:element name="a" type="xs:unsignedByte" dfdl:length="1"/>
+                    <xs:element name="b" type="xs:unsignedShort" dfdl:length="2"/>
+                </xs:choice>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_bad_choice = compiler.compile_str(xsd_bad_choice).expect("bad choice compile");
+        assert!(matches!(
+            JitCompiler::compile(&schema_bad_choice, None),
+            Err(JitError::UnsupportedSchema(_))
+        ));
+
+        // P0-12: Choice with sibling field must be rejected with UnsupportedSchema.
+        let xsd_sibling_choice = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="US-ASCII" lengthKind="explicit"/>
+    <xs:element name="SiblingChoice">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="hdr" type="xs:unsignedByte" dfdl:length="1"/>
+                <xs:choice>
+                    <xs:element name="a" type="xs:unsignedByte" dfdl:length="1" dfdl:choiceBranchKey="1"/>
+                </xs:choice>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_sibling_choice = compiler.compile_str(xsd_sibling_choice).expect("sibling compile");
+        assert!(matches!(
+            JitCompiler::compile(&schema_sibling_choice, None),
+            Err(JitError::UnsupportedSchema(_))
+        ));
+
+        // P0-14: Dynamic dfdl:length="{ ../len }" must be rejected with UnsupportedSchema.
+        let xsd_dyn_len = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="US-ASCII" lengthKind="explicit"/>
+    <xs:element name="DynLen">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="len" type="xs:unsignedByte" dfdl:length="1"/>
+                <xs:element name="payload" type="xs:hexBinary" dfdl:length="{ ../len }"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_dyn_len = compiler.compile_str(xsd_dyn_len).expect("dyn len compile");
+        assert!(matches!(
+            JitCompiler::compile(&schema_dyn_len, None),
+            Err(JitError::UnsupportedSchema(_))
+        ));
+
+        // P0-12: Arbitrary non-lookAhead(0, 8) choiceDispatchKey must be rejected with UnsupportedSchema.
+        let xsd_bad_dispatch = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="US-ASCII" lengthKind="explicit"/>
+    <xs:element name="BadDispatch">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="tag" type="xs:unsignedByte" dfdl:length="1"/>
+                <xs:choice dfdl:choiceDispatchKey="{ xs:string(./tag) }">
+                    <xs:element name="a" type="xs:unsignedByte" dfdl:length="1" dfdl:choiceBranchKey="1"/>
+                </xs:choice>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_bad_dispatch = compiler.compile_str(xsd_bad_dispatch).expect("bad dispatch compile");
+        assert!(matches!(
+            JitCompiler::compile(&schema_bad_dispatch, None),
+            Err(JitError::UnsupportedSchema(_))
+        ));
+
+        let xsd_bad_lookahead = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+    <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary"
+                 lengthUnits="bytes" encoding="US-ASCII" lengthKind="explicit"/>
+    <xs:element name="BadLookAheadDispatch">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 16)) }">
+                    <xs:element name="a" type="xs:unsignedByte" dfdl:length="1" dfdl:choiceBranchKey="1"/>
+                </xs:choice>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_bad_lookahead = compiler
+            .compile_str(xsd_bad_lookahead)
+            .expect("bad lookahead compile");
+        assert!(matches!(
+            JitCompiler::compile(&schema_bad_lookahead, None),
+            Err(JitError::UnsupportedSchema(ref msg)) if msg.contains("choiceDispatchKey")
+        ));
+    }
+
+    #[test]
+    fn test_p1_jit_framing_fill_byte_group_alignment_and_fail_closed() {
+        let compiler = SchemaCompiler::new();
+
+        // P1-18: leadingSkip BEFORE alignment + group alignment + fillByte pre-initialization.
+        // b1 (1 byte, offset 0..1), then group with alignment=2 adds 1 fill byte (0xAA at byte 1)
+        // then elem b2 with leadingSkip=1 & alignment=4 adds skip byte at offset 2, pads to byte 4
+        // (bytes 2..4 filled with 0xAA), then b2 at byte 4..5. Total 5 bytes.
+        let xsd_frame = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+    <dfdl:format byteOrder="bigEndian" alignment="1" dfdlx:alignmentKind="automatic"
+                 alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                 representation="binary" lengthUnits="bytes"
+                 encoding="US-ASCII" lengthKind="explicit" fillByte="%#rAA;"/>
+    <xs:element name="FrameTest">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="b1" type="xs:unsignedByte" dfdl:length="1"/>
+                <xs:sequence dfdl:alignment="2">
+                    <xs:element name="b2" type="xs:unsignedByte" dfdl:leadingSkip="1" dfdl:alignment="4" dfdl:length="1"/>
+                </xs:sequence>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_frame = compiler.compile_str(xsd_frame).expect("frame schema");
+        let layout = JitRecordLayout::from_schema(&schema_frame, None).expect("frame layout");
+        assert_eq!(layout.fields.get(1).map(|f| f.wire_bit_offset), Some(32));
+        let dec = JitCompiler::compile(&schema_frame, None).expect("dec frame");
+        let enc = JitCompiler::compile_encoder(&schema_frame, None).expect("enc frame");
+        assert_eq!(dec.min_wire_bytes(), 5);
+
+        let mut dst = vec![0u8; dec.record_size()];
+        let wire = [0x11u8, 0xFF, 0xFF, 0xFF, 0x22];
+        assert_eq!(dec.decode(&wire, &mut dst).expect("decode"), 5);
+        assert_eq!(dec.get_value::<u8>(&dst, "b1"), Some(0x11));
+        assert_eq!(dec.get_value::<u8>(&dst, "b2"), Some(0x22));
+
+        let mut out = vec![0x00u8; 5];
+        assert_eq!(enc.encode(&dst, &mut out).expect("encode"), 5);
+        assert_eq!(out, [0x11, 0xAA, 0xAA, 0xAA, 0x22]);
+
+        // P1-18: alignmentKind="manual" with unaligned offset must be rejected fail-closed.
+        let xsd_manual = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+    <dfdl:format byteOrder="bigEndian" alignment="1" dfdlx:alignmentKind="manual"
+                 alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                 representation="binary" lengthUnits="bytes"
+                 encoding="US-ASCII" lengthKind="explicit"/>
+    <xs:element name="ManualAlign">
+        <xs:complexType>
+            <xs:sequence>
+                <xs:element name="a" type="xs:unsignedByte" dfdl:length="1"/>
+                <xs:element name="b" type="xs:unsignedShort" dfdl:alignment="2" dfdl:length="2"/>
+            </xs:sequence>
+        </xs:complexType>
+    </xs:element>
+</xs:schema>"#;
+        let schema_manual = compiler.compile_str(xsd_manual).expect("manual schema");
+        assert!(matches!(
+            JitCompiler::compile(&schema_manual, None),
+            Err(JitError::UnsupportedSchema(_))
+        ));
+
+        // P1-19: All unsafe DFDL properties/types must fail closed with UnsupportedSchema.
+        let unsupported_schemas = [
+            // ibm390Hex float
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" binaryFloatRep="ibm390Hex" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="f" type="xs:float" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // ISO-8859-1 raw bytes
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" encoding="ISO-8859-1" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="s" type="xs:string" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // UTF-8 with lengthUnits="characters"
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" encoding="UTF-8" lengthKind="explicit" lengthUnits="characters"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="s" type="xs:string" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // textTrimKind != none
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" encoding="US-ASCII" lengthKind="explicit" lengthUnits="bytes" textTrimKind="padChar" textStringPadCharacter="%SP;"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="s" type="xs:string" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // textPadKind != none
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" encoding="US-ASCII" lengthKind="explicit" lengthUnits="bytes" textPadKind="padChar" textStringPadCharacter="%SP;" textStringJustification="left"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="s" type="xs:string" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // encodingErrorPolicy="error"
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" encoding="US-ASCII" lengthKind="explicit" lengthUnits="bytes" encodingErrorPolicy="error"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="s" type="xs:string" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // truncateSpecifiedLengthString="yes"
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="text" encoding="US-ASCII" lengthKind="explicit" lengthUnits="bytes" truncateSpecifiedLengthString="yes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="s" type="xs:string" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // calendar type
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="d" type="xs:date" dfdl:length="4" dfdl:binaryCalendarRep="bcd" dfdl:calendarPatternKind="explicit" dfdl:calendarPattern="yyyyMMdd"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // dfdlx:repType
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:simpleType name="repByte" dfdl:length="1"><xs:restriction base="xs:unsignedByte"/></xs:simpleType>
+                <xs:simpleType name="enumType" dfdlx:repType="repByte"><xs:restriction base="xs:string"><xs:enumeration value="A" dfdlx:repValues="1"/></xs:restriction></xs:simpleType>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="e" type="enumType"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // sequenceKind="unordered"
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence dfdl:sequenceKind="unordered"><xs:element name="a" type="xs:unsignedByte" dfdl:length="1"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // parseUnparsePolicy="parseOnly"
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes" dfdlx:parseUnparsePolicy="parseOnly"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="a" type="xs:unsignedByte" dfdl:length="1"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // hiddenGroupRef
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:group name="hg"><xs:sequence><xs:element name="h" type="xs:unsignedByte" dfdl:length="1" dfdl:outputValueCalc="{ 1 }"/></xs:sequence></xs:group>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:sequence dfdl:hiddenGroupRef="hg"/><xs:element name="a" type="xs:unsignedByte" dfdl:length="1"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        ];
+        for (idx, xsd) in unsupported_schemas.iter().enumerate() {
+            let compiled = compiler.compile_str(xsd).expect("compile unsupported");
+            assert!(
+                matches!(
+                    JitCompiler::compile(&compiled, None),
+                    Err(JitError::UnsupportedSchema(_))
+                ),
+                "expected UnsupportedSchema for case {idx}"
+            );
+        }
     }
 }

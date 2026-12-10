@@ -549,7 +549,13 @@ use super::*;
             </tdml:tunables>
           </tdml:defineConfig>
           <tdml:defineSchema name="s_cfg">
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" targetNamespace="http://example.com" elementFormDefault="unqualified">
+              <xs:annotation>
+                <xs:appinfo source="http://www.ogf.org/dfdl/">
+                  <dfdl:defineVariable name="v1" type="xs:string" external="true"/>
+                  <dfdl:defineVariable name="v2" type="xs:string" external="true"/>
+                </xs:appinfo>
+              </xs:annotation>
               <xs:element name="elem" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="4"/>
             </xs:schema>
           </tdml:defineSchema>
