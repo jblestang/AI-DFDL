@@ -262,6 +262,7 @@ impl ValidatorPlan {
             root_term_id: root_id,
             status: CapabilityStatus::Unsupported,
             supported_term_count: 0,
+            guards: alloc::vec::Vec::new(),
             reasons: alloc::vec![diag],
         })?;
 
@@ -338,6 +339,7 @@ fn single_reason_report(
         root_term_id: term_id,
         status: CapabilityStatus::Unsupported,
         supported_term_count: 0,
+        guards: alloc::vec::Vec::new(),
         reasons: alloc::vec![CapabilityDiagnostic {
             term_id,
             term_name: alloc::string::String::from(name),

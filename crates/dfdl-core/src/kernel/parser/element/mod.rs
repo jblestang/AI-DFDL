@@ -988,17 +988,13 @@ impl<'a> ParserEngine<'a> {
         state.count = state.count.saturating_add(1);
         state.slots_processed = state.slots_processed.saturating_add(1);
         state.sep_ctx.total_element_count = state.sep_ctx.total_element_count.saturating_add(1);
-        if (state.occ.is_stop_value && new_reader_cp == cp.reader_cp && !has_next_sep)
+        Ok(!((state.occ.is_stop_value && new_reader_cp == cp.reader_cp && !has_next_sep)
             || (!state.occ.is_stop_value
                 && (state.elem.max_occurs.is_none()
                     || state.occ.occurs_count_kind == OccursCountKind::Parsed
                     || state.occ.occurs_count_kind == OccursCountKind::Implicit)
                 && state.count >= state.min_occurs
-                && (self.reader.is_eof() || (new_reader_cp == cp.reader_cp && !has_next_sep)))
-        {
-            return Ok(false);
-        }
-        Ok(true)
+                && (self.reader.is_eof() || (new_reader_cp == cp.reader_cp && !has_next_sep)))))
     }
     fn handle_separated_attempt_err(
         &mut self,

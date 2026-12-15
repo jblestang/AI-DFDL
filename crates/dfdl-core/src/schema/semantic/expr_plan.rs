@@ -439,7 +439,51 @@ fn build_static_dfs_info(
         }
     }
 
+    propagate_context_overflow(terms, &mut info);
     Ok(info)
+}
+
+/// Propagates `context_overflow` from any overflowed ancestor term down to all reachable
+/// descendants whose 17th+ parent context was truncated prior to recursion.
+fn propagate_context_overflow(terms: &[CompiledTerm], info: &mut StaticDfsInfo) {
+    let mut worklist = Vec::new();
+    for term in terms {
+        if info.context_overflow.get(term.id.0 as usize).copied().unwrap_or(false) {
+            worklist.push(term.id);
+        }
+    }
+    while let Some(nid) = worklist.pop() {
+        let Some(term) = find_term(terms, nid) else {
+            continue;
+        };
+        let mut enqueue_child = |cid: NodeId| {
+            let cslot = cid.0 as usize;
+            if let Some(ov) = info.context_overflow.get_mut(cslot) {
+                if !*ov {
+                    *ov = true;
+                    worklist.push(cid);
+                }
+            }
+        };
+        match &term.kind {
+            TermKind::Element(el) => {
+                if let CompiledType::Complex(cid) = el.type_ir {
+                    enqueue_child(cid);
+                }
+            }
+            TermKind::Sequence(seq) => {
+                for &mid in &seq.members {
+                    enqueue_child(mid);
+                }
+            }
+            TermKind::Choice(ch) => {
+                for &bid in &ch.branches {
+                    enqueue_child(bid);
+                }
+            }
+            TermKind::GroupRef(tid) => enqueue_child(*tid),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

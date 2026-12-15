@@ -2234,3 +2234,150 @@ fn test_gate5c_differential_unparse_backward_forward_and_predicate_value_length(
     let bytes_b = writer_b.into_sink().into_vec();
     assert_eq!(bytes_b, vec![0, 0, 0, 99, 0, 0, 0, 99]);
 }
+
+#[test]
+fn test_gate5b_ancestor_context_overflow_propagates_to_descendants() {
+    use crate::limits::MAX_COMPILE_NODE_CONTEXTS;
+    use crate::types::UnqualifiedPathStepPolicy;
+
+    let clean_bin = ResolvedProperties {
+        representation: Representation::Binary,
+        alignment: 1,
+        alignment_units: AlignmentUnits::Bits,
+        alignment_kind: AlignmentKind::Manual,
+        length_kind: LengthKind::Implicit,
+        ..Default::default()
+    };
+
+    let mut terms = Vec::new();
+    let mut next_id = 0u32;
+
+    // Nested element inside the shared group: `probe` references `../../sib` (under each parent)
+    // wait: if `sib` is sibling of `innerSeq` inside `parent`, path is `../sib`.
+    let probe_id = NodeId(next_id);
+    next_id += 1;
+    terms.push(simple_elem_term(
+        probe_id.0,
+        "probe",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            output_value_calc_prop: Some(DfdlProp::parse_str("{ ../sib }").unwrap()),
+            ..clean_bin.clone()
+        },
+    ));
+
+    let shared_seq_id = NodeId(next_id);
+    next_id += 1;
+    terms.push(CompiledTerm {
+        id: shared_seq_id,
+        name: QName::local("sharedSeq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![probe_id],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    });
+
+    let sib_id = NodeId(next_id);
+    next_id += 1;
+    terms.push(simple_elem_term(
+        sib_id.0,
+        "sib",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        clean_bin.clone(),
+    ));
+
+    let total_parents = MAX_COMPILE_NODE_CONTEXTS + 2;
+    let mut parent_ids = Vec::with_capacity(total_parents);
+    for idx in 0..total_parents {
+        let gref_id = NodeId(next_id);
+        next_id += 1;
+        terms.push(CompiledTerm {
+            id: gref_id,
+            name: QName::local("gref"),
+            kind: TermKind::GroupRef(shared_seq_id),
+            properties: alloc::sync::Arc::new(clean_bin.clone()),
+        });
+        let p_seq_id = NodeId(next_id);
+        next_id += 1;
+        // First 17 parents put `sib` BEFORE `gref` (Backward), 18th puts `sib` AFTER `gref` (Forward)
+        // when `shared_seq_id` overflows MAX_COMPILE_NODE_CONTEXTS!
+        let members = if idx + 1 < total_parents {
+            vec![sib_id, gref_id]
+        } else {
+            vec![gref_id, sib_id]
+        };
+        terms.push(CompiledTerm {
+            id: p_seq_id,
+            name: QName::local("pSeq"),
+            kind: TermKind::Sequence(CompiledSequence { members }),
+            properties: alloc::sync::Arc::new(clean_bin.clone()),
+        });
+        let p_id = NodeId(next_id);
+        next_id += 1;
+        terms.push(CompiledTerm {
+            id: p_id,
+            name: QName::local("parent"),
+            kind: TermKind::Element(CompiledElement {
+                name: QName::local("parent"),
+                type_ir: CompiledType::Complex(p_seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(clean_bin.clone()),
+        });
+        parent_ids.push(p_id);
+    }
+
+    let root_seq_id = NodeId(next_id);
+    next_id += 1;
+    terms.push(CompiledTerm {
+        id: root_seq_id,
+        name: QName::local("rootSeq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: parent_ids,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    });
+    let root_id = NodeId(next_id);
+    terms.push(CompiledTerm {
+        id: root_id,
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(root_seq_id),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin),
+    });
+
+    let sem = SemanticSchema::try_lower_with_context(
+        root_id,
+        &terms,
+        &crate::expr::variables::VariableMap::new(),
+        UnqualifiedPathStepPolicy::NoNamespace,
+    )
+    .unwrap();
+
+    let ep = sem.expr_plan(probe_id).unwrap();
+    assert!(
+        ep.is_multi_context,
+        "descendant of overflowed GroupRef must inherit context_overflow / is_multi_context"
+    );
+    let ovc_deps = ep.ovc_deps.as_ref().unwrap();
+    assert!(ovc_deps.has_unknown_path_dep);
+    assert!(ovc_deps.has_forward_path_dep);
+    assert_eq!(ovc_deps.path_refs[0].direction, DependencyDirection::Unknown);
+    assert_eq!(sem.term_suspension_requirement(probe_id), Requirement::Unknown);
+    assert!(sem.term_can_suspend_refined(probe_id));
+}

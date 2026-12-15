@@ -373,3 +373,80 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
         .iter()
         .any(|r| matches!(r.reason, UnsupportedReason::UnsupportedLengthKind(LengthKind::Delimited))));
 }
+
+#[test]
+fn test_parser_engine_and_portable_validator_shared_choice_dispatch_parity() {
+    let mut b = SchemaBuilder::new();
+    let msg_type_id = add_elem(
+        &mut b,
+        "msgType",
+        DfdlSimpleType::UnsignedByte,
+        1,
+        Some(1),
+        base_bin_props(),
+    );
+    let mut br1_props = base_bin_props();
+    br1_props.choice_branch_key = Some(String::from("1"));
+    let br1 = add_elem(&mut b, "alpha", DfdlSimpleType::UnsignedShort, 1, Some(1), br1_props);
+
+    let mut br2_props = base_bin_props();
+    br2_props.choice_branch_key = Some(String::from("2"));
+    let br2 = add_elem(&mut b, "beta", DfdlSimpleType::UnsignedInt, 1, Some(1), br2_props);
+
+    let ch_id = b
+        .add_term_with_props(
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                branches: vec![br1, br2],
+            }),
+            ResolvedProperties {
+                // Directly exercises `InfosetBuilderView` inside `ParserEngine::parse_choice_term`.
+                choice_dispatch_key: Some(String::from("{ xs:string(./msgType) }")),
+                choice_dispatch_key_ast: crate::expr::parse_expr("xs:string(./msgType)")
+                    .ok()
+                    .map(alloc::boxed::Box::new),
+                ..base_bin_props()
+            },
+        )
+        .unwrap();
+    let seq_id = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![msg_type_id, ch_id],
+            }),
+            base_bin_props(),
+        )
+        .unwrap();
+    let root_id = b
+        .add_term_with_props(
+            QName::local("pkt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("pkt"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            base_bin_props(),
+        )
+        .unwrap();
+    b.set_root(root_id);
+    let schema = b.build().unwrap();
+
+    let plan = ValidatorPlan::compile(&schema).expect("plan");
+    let mut validator = PortableValidator::new(plan, ValidatorConfig::default());
+
+    for (payload, expected_ok) in [
+        (&[1u8, 0x12, 0x34][..], true),
+        (&[2u8, 0, 0, 0, 99][..], true),
+        (&[9u8, 0][..], false),
+        (&[1u8, 0x12][..], false),
+    ] {
+        let val_out = validator.validate(payload);
+        let (parser_ok, _, _) = parse_with_reference(&schema, payload);
+        assert_eq!(val_out.is_valid, expected_ok, "payload {:?}", payload);
+        assert_eq!(parser_ok, expected_ok, "parser mismatch on payload {:?}", payload);
+    }
+}

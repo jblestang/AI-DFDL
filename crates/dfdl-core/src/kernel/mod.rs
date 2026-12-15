@@ -12,7 +12,10 @@ pub mod unparser;
 pub mod validator;
 
 pub use parser::{ParserEngine, ValidationMode};
-pub use state::{CompactScalar, IndexedValueStore, InfosetBuilderView, OccurrenceId, SemanticValueView, ValueSlotId};
+pub use state::{
+    read_dispatch_int_key, CompactScalar, IndexedValueStore, InfosetBuilderView,
+    SemanticCheckpoint, SemanticValueView, SlotBinding, SlotError, SlotValue, ValueSlotId,
+};
 pub use unparser::UnparserEngine;
 pub use validator::{
     PortableValidator, ProcessingFailure, ProcessingFailureKind, ValidationOutcome, ValidatorConfig,

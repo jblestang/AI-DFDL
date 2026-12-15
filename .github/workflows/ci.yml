@@ -48,8 +48,8 @@ jobs:
       - name: Run workspace unit and integration tests (excluding full TDML corpus)
         run: cargo test --workspace --verbose -- --skip test_apache_daffodil_official_tdml_suite
 
-  tdml:
-    name: OGF & Apache Daffodil TDML Conformance
+  ogf:
+    name: Independent OGF DFDL 1.0 Conformance
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -63,6 +63,19 @@ jobs:
 
       - name: Run independent OGF DFDL 1.0 conformance suite
         run: cargo test -p dfdl-tests ogf_dfdl10_conformance -- --nocapture
+
+  tdml:
+    name: Apache Daffodil TDML Conformance
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Run full Apache Daffodil TDML conformance suite
         run: cargo test --release -p dfdl-tests tests::tdml_core::test_apache_daffodil_official_tdml_suite -- --exact --nocapture

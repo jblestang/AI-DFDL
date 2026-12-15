@@ -139,30 +139,61 @@ impl<'a> ParserEngine<'a> {
             } else {
                 crate::types::InfosetPath::root()
             };
-            let val = self.with_expr_context(
-                builder,
-                &current_path,
-                Some(&term.properties),
-                None,
-                |ctx| crate::expr::eval_expr(ast, ctx),
-            )?;
-            if !self.allow_expression_result_coercion {
-                element::validate_expression_result_coercion(
-                    &val,
-                    &crate::infoset::DfdlSimpleType::String,
+
+            let shared_dispatch_key = if let Some(path) =
+                extract_simple_scalar_dispatch_path(ast, self.allow_expression_result_coercion)
+            {
+                let binding = [crate::kernel::state::SlotBinding {
+                    path,
+                    current_path: &current_path,
+                    namespaces: &term.properties.in_scope_namespaces,
+                    policy: self.schema.unqualified_path_step_policy(),
+                }];
+                let view = crate::kernel::state::InfosetBuilderView::with_bindings(
+                    builder,
+                    &binding,
+                    self.current_occurs_index,
+                    self.reader.position().0,
+                );
+                crate::kernel::state::read_dispatch_int_key(
+                    &view,
+                    crate::kernel::state::ValueSlotId(0),
+                )
+                .ok()
+                .flatten()
+                .map(|n| alloc::format!("{n}"))
+            } else {
+                None
+            };
+
+            let key_str = if let Some(fast_key) = shared_dispatch_key {
+                fast_key
+            } else {
+                let val = self.with_expr_context(
+                    builder,
+                    &current_path,
+                    Some(&term.properties),
+                    None,
+                    |ctx| crate::expr::eval_expr(ast, ctx),
                 )?;
-            }
-            let key_str = match val {
-                DfdlValue::String(s) => s,
-                DfdlValue::Int(n) => alloc::format!("{}", n),
-                DfdlValue::Long(n) => alloc::format!("{}", n),
-                DfdlValue::Short(n) => alloc::format!("{}", n),
-                DfdlValue::Byte(n) => alloc::format!("{}", n),
-                DfdlValue::UnsignedInt(n) => alloc::format!("{}", n),
-                DfdlValue::UnsignedLong(n) => alloc::format!("{}", n),
-                DfdlValue::UnsignedShort(n) => alloc::format!("{}", n),
-                DfdlValue::UnsignedByte(n) => alloc::format!("{}", n),
-                _ => alloc::format!("{}", val),
+                if !self.allow_expression_result_coercion {
+                    element::validate_expression_result_coercion(
+                        &val,
+                        &crate::infoset::DfdlSimpleType::String,
+                    )?;
+                }
+                match val {
+                    DfdlValue::String(s) => s,
+                    DfdlValue::Int(n) => alloc::format!("{}", n),
+                    DfdlValue::Long(n) => alloc::format!("{}", n),
+                    DfdlValue::Short(n) => alloc::format!("{}", n),
+                    DfdlValue::Byte(n) => alloc::format!("{}", n),
+                    DfdlValue::UnsignedInt(n) => alloc::format!("{}", n),
+                    DfdlValue::UnsignedLong(n) => alloc::format!("{}", n),
+                    DfdlValue::UnsignedShort(n) => alloc::format!("{}", n),
+                    DfdlValue::UnsignedByte(n) => alloc::format!("{}", n),
+                    _ => alloc::format!("{}", val),
+                }
             };
             if key_str.is_empty() {
                 return Err(DFDLError::new_static(
@@ -432,5 +463,34 @@ impl<'a> ParserEngine<'a> {
     }
 
     choice_res
+    }
+}
+
+/// Extracts a predicate-free path when `choiceDispatchKey` is directly `{ path }` (with coercion)
+/// or `{ xs:string(path) }` so integer keys can read through [`crate::kernel::state::SemanticValueView`].
+fn extract_simple_scalar_dispatch_path(
+    ast: &crate::expr::ExprAst,
+    allow_coercion: bool,
+) -> Option<&crate::types::InfosetPath> {
+    let is_plain_path = |p: &crate::types::InfosetPath| {
+        p.steps()
+            .iter()
+            .all(|s| s.predicate_expr.is_none() && s.index_predicate.is_none())
+    };
+    match ast {
+        crate::expr::ExprAst::Path(p) if allow_coercion && is_plain_path(p) => Some(p),
+        crate::expr::ExprAst::FnCall { name, args }
+            if name.local_name == "string"
+                && (name.prefix.as_deref() == Some("xs")
+                    || name.namespace.as_deref() == Some("http://www.w3.org/2001/XMLSchema")
+                    || name.prefix.is_none()) =>
+        {
+            if let [crate::expr::ExprAst::Path(p)] = args.as_slice() {
+                is_plain_path(p).then_some(p)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }

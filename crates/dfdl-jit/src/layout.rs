@@ -6,11 +6,10 @@ use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::schema::ir::{
     AlignmentKind, BinaryBooleanRep, BinaryFloatRep, CompiledSchema, CompiledType, DfdlProp,
-    NodeId, OccursCountKind, ParseUnparsePolicy, ResolvedProperties, SequenceKind, TermKind,
+    NodeId, OccursCountKind, SequenceKind, TermKind,
 };
 use dfdl_core::schema::semantic::{
     ContentBoundary, DelimiterKind, EffectFlags, FramingPlan, PhysicalCodecPlan, Presence,
-    TermAnalysis,
 };
 
 use crate::error::{JitError, JitResult};
@@ -191,19 +190,9 @@ impl JitRecordLayout {
             }
         };
 
-        let root_analysis = schema.term_analysis(root_id).ok_or_else(|| {
-            JitError::UnsupportedSchema("root element missing semantic analysis".to_string())
-        })?;
         let root_framing = schema.framing_plan(root_id).ok_or_else(|| {
             JitError::UnsupportedSchema("root element missing framing plan".to_string())
         })?;
-        Self::check_common_unsupported_props(
-            &root_elem.name.local_name,
-            &root_term.properties,
-            root_analysis,
-            root_framing,
-            false,
-        )?;
 
         let mut fields = Vec::new();
         let mut arrays = Vec::new();
@@ -638,100 +627,6 @@ impl JitRecordLayout {
         }
     }
 
-    fn check_common_unsupported_props(
-        label: &str,
-        props: &ResolvedProperties,
-        analysis: &TermAnalysis,
-        framing: &FramingPlan,
-        allow_framing: bool,
-    ) -> JitResult<()> {
-        if !props.byte_order_prop.is_constant() {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses dynamic byteOrder expression (requires interpreter)"
-            )));
-        }
-        if !props.encoding_prop.is_constant() {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses dynamic encoding expression (requires interpreter)"
-            )));
-        }
-        if props.length_expr_str().is_some() {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses dynamic length expression (requires interpreter)"
-            )));
-        }
-        if analysis.local_effects.contains(EffectFlags::HAS_LAYER) {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses dfdlx:layer transform (requires interpreter)"
-            )));
-        }
-        if analysis
-            .local_effects
-            .contains(EffectFlags::HAS_ASSERTS_OR_DISCRIMINATORS)
-        {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' defines dfdl:assert or dfdl:discriminator statements (requires interpreter)"
-            )));
-        }
-        if framing.has_escape_scheme {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses dfdl:escapeSchemeRef (requires interpreter)"
-            )));
-        }
-        if analysis.local_effects.intersects(
-            EffectFlags::NONE
-                .union(EffectFlags::HAS_SET_VARIABLE)
-                .union(EffectFlags::HAS_NEW_VARIABLE_INSTANCE),
-        ) {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' mutates DFDL variables (requires interpreter)"
-            )));
-        }
-        if framing.trailing_skip_bits > 0 {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses trailingSkip (requires interpreter)"
-            )));
-        }
-        if !framing.terminator.is_none() {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses terminator framing (requires interpreter)"
-            )));
-        }
-        if props.is_hidden {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses hiddenGroupRef (requires interpreter)"
-            )));
-        }
-        if props.parse_unparse_policy != ParseUnparsePolicy::Both {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses parseUnparsePolicy != both (requires interpreter)"
-            )));
-        }
-        if analysis.local_effects.contains(EffectFlags::HAS_REP_TYPE) {
-            return Err(JitError::UnsupportedSchema(format!(
-                "term '{label}' uses dfdlx:repType (requires interpreter)"
-            )));
-        }
-        if !allow_framing {
-            if !framing.separator.is_none() {
-                return Err(JitError::UnsupportedSchema(format!(
-                    "term '{label}' uses separator framing (requires interpreter)"
-                )));
-            }
-            if !framing.initiator.is_none() {
-                return Err(JitError::UnsupportedSchema(format!(
-                    "term '{label}' uses initiator framing (requires interpreter)"
-                )));
-            }
-            if framing.leading_skip_bits > 0 {
-                return Err(JitError::UnsupportedSchema(format!(
-                    "term '{label}' uses leadingSkip (requires interpreter)"
-                )));
-            }
-        }
-        Ok(())
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn flatten_term(
         schema: &CompiledSchema,
@@ -761,7 +656,6 @@ impl JitRecordLayout {
 
         match &term.kind {
             TermKind::Sequence(seq) => {
-                Self::check_common_unsupported_props("sequence", &term.properties, analysis, framing, false)?;
                 if term.properties.sequence_kind != SequenceKind::Ordered {
                     return Err(JitError::UnsupportedSchema(
                         "sequenceKind='unordered' requires interpreter".to_string(),
@@ -795,7 +689,6 @@ impl JitRecordLayout {
                 Ok(())
             }
             TermKind::Element(elem) => {
-                Self::check_common_unsupported_props(&elem.name.local_name, &term.properties, analysis, framing, true)?;
                 let occ = schema.occurrence_plan(node_id);
                 let fixed_array_count: Option<usize> = if let Some(occ_plan) = occ {
                     if elem.is_nillable {
@@ -1259,7 +1152,6 @@ impl JitRecordLayout {
                 }
             }
             TermKind::Choice(_) => {
-                Self::check_common_unsupported_props("choice", &term.properties, analysis, framing, false)?;
                 Self::apply_framing_alignment(
                     wire_bit_cursor,
                     framing,
@@ -1286,6 +1178,19 @@ impl JitRecordLayout {
                 let mut seen_tags: Vec<u64> = Vec::new();
                 let mut last_err: Option<JitError> = None;
                 for branch_plan in &choice_plan.branches {
+                    let cap_br = schema.check_choice_branch_capability(
+                        branch_plan.branch_id,
+                        dfdl_core::schema::semantic::BackendProfile::NativeJitDecoder,
+                    );
+                    if !cap_br.is_supported() {
+                        let reason = cap_br.first_reason().map_or_else(
+                            || "choice branch is not JIT-eligible".to_string(),
+                            |d| format!("{d}"),
+                        );
+                        last_err = Some(JitError::UnsupportedSchema(reason));
+                        discriminant_counter = discriminant_counter.saturating_add(1);
+                        continue;
+                    }
                     if branch_plan.has_key_ranges {
                         return Err(JitError::UnsupportedSchema(
                             "choiceBranchKeyRanges requires interpreter".to_string(),
@@ -1378,7 +1283,6 @@ impl JitRecordLayout {
                         );
                     }
                 }
-                Self::check_common_unsupported_props("groupRef", &term.properties, analysis, framing, false)?;
                 Self::apply_framing_alignment(
                     wire_bit_cursor,
                     framing,

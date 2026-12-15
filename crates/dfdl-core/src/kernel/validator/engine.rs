@@ -8,7 +8,9 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::io::traits::{BitOrder, ByteOrder};
-use crate::kernel::state::{CompactScalar, IndexedValueStore, SemanticValueView};
+use crate::kernel::state::{
+    read_dispatch_int_key, CompactScalar, IndexedValueStore, SlotError,
+};
 use crate::schema::ir::{BinaryBooleanRep, NodeId};
 use crate::schema::semantic::{ValidationCheckKind, ValidationIssue, ValidationSeverity};
 
@@ -301,13 +303,14 @@ fn exec_ops(
                 branches,
             } => {
                 let tag_val: i128 = match tag_source {
-                    ChoiceTagSource::Slot(slot) => {
-                        rt.values.read_slot(*slot).as_i128().ok_or(ProcessingFailure {
+                    ChoiceTagSource::Slot(slot) => read_dispatch_int_key(&rt.values, *slot)
+                        .ok()
+                        .flatten()
+                        .ok_or(ProcessingFailure {
                             term_id: *choice_term_id,
                             bit_offset: *consumed_bits,
                             kind: ProcessingFailureKind::NoMatchingChoiceBranch,
-                        })?
-                    }
+                        })?,
                     ChoiceTagSource::LookAheadByte(rel_bit) => {
                         let abs_bit = base_bit_offset.saturating_add(*rel_bit);
                         let Some(abs_end) = abs_bit.checked_add(8) else {
@@ -366,12 +369,18 @@ fn exec_ops(
                     &mut branch_consumed,
                 ) {
                     Ok(()) => {
-                        rt.values.commit(val_cp);
+                        if rt.values.commit(val_cp).is_err() {
+                            return Err(ProcessingFailure {
+                                term_id: *choice_term_id,
+                                bit_offset: *consumed_bits,
+                                kind: ProcessingFailureKind::NoMatchingChoiceBranch,
+                            });
+                        }
                         *consumed_bits =
                             branch_consumed.max(base_bit_offset.saturating_add(branch.end_bit_offset));
                     }
                     Err(err) => {
-                        rt.values.rollback(val_cp);
+                        let _ = rt.values.rollback(val_cp);
                         rt.issues.truncate(issues_cp);
                         rt.issues_dropped = dropped_cp;
                         rt.error_issue_count = err_cnt_cp;
@@ -416,12 +425,12 @@ fn exec_scalar(
                 let shift = 64usize.saturating_sub(sc.bit_length);
                 let signed_i64 = ((raw.wrapping_shl(shift as u32)) as i64) >> shift;
                 if let Some(slot) = sc.retain_slot {
-                    rt.values.write(slot, CompactScalar::Signed(signed_i64));
+                    write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Signed(signed_i64))?;
                 }
                 i128::from(signed_i64)
             } else {
                 if let Some(slot) = sc.retain_slot {
-                    rt.values.write(slot, CompactScalar::Unsigned(raw));
+                    write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Unsigned(raw))?;
                 }
                 i128::from(raw)
             };
@@ -477,13 +486,13 @@ fn exec_scalar(
             let fval = if matches!(sc.wire_kind, WireKind::Float32) {
                 let f = f32::from_bits(raw as u32);
                 if let Some(slot) = sc.retain_slot {
-                    rt.values.write(slot, CompactScalar::Float32(f));
+                    write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Float32(f))?;
                 }
                 f64::from(f)
             } else {
                 let f = f64::from_bits(raw);
                 if let Some(slot) = sc.retain_slot {
-                    rt.values.write(slot, CompactScalar::Float64(f));
+                    write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Float64(f))?;
                 }
                 f
             };
@@ -537,7 +546,7 @@ fn exec_scalar(
                 },
             )?;
             if let Some(slot) = sc.retain_slot {
-                rt.values.write(slot, CompactScalar::Bool(bval));
+                write_retained_slot(rt, sc.term_id, abs_start, slot, CompactScalar::Bool(bval))?;
             }
             if let Some(ScalarConst::Bool(exp)) = sc.fixed {
                 if bval != exp {
@@ -563,13 +572,16 @@ fn exec_scalar(
                     kind: ProcessingFailureKind::Truncated,
                 })?;
             if let Some(slot) = sc.retain_slot {
-                rt.values.write(
+                write_retained_slot(
+                    rt,
+                    sc.term_id,
+                    abs_start,
                     slot,
                     CompactScalar::ByteRange {
                         start: byte_start,
                         len: byte_len,
                     },
-                );
+                )?;
             }
             if let Some(ScalarConst::Bytes(ref exp)) = sc.fixed {
                 if slice != exp.as_slice() {
@@ -616,13 +628,16 @@ fn exec_scalar(
                 });
             }
             if let Some(slot) = sc.retain_slot {
-                rt.values.write(
+                write_retained_slot(
+                    rt,
+                    sc.term_id,
+                    abs_start,
                     slot,
                     CompactScalar::ByteRange {
                         start: byte_start,
                         len: byte_len,
                     },
-                );
+                )?;
             }
             if let Some(ScalarConst::Text(ref exp)) = sc.fixed {
                 if slice != exp.as_slice() {
@@ -652,6 +667,25 @@ fn exec_scalar(
         }
     }
     Ok(abs_end)
+}
+
+#[inline]
+fn write_retained_slot(
+    rt: &mut ValidatorRuntime,
+    term_id: NodeId,
+    bit_offset: usize,
+    slot: crate::kernel::state::ValueSlotId,
+    val: CompactScalar,
+) -> Result<(), ProcessingFailure> {
+    rt.values.write(slot, val).map_err(|err| ProcessingFailure {
+        term_id,
+        bit_offset,
+        kind: match err {
+            SlotError::InvalidSlot(_) | SlotError::JournalExhausted | SlotError::InvalidCheckpoint => {
+                ProcessingFailureKind::NoMatchingChoiceBranch
+            }
+        },
+    })
 }
 
 #[inline]

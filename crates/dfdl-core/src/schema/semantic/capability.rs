@@ -99,6 +99,20 @@ pub struct CapabilityDiagnostic {
     pub reason: UnsupportedReason,
 }
 
+/// Explicit runtime guard obligation required when [`CapabilityStatus::SupportedWithGuards`]
+/// is returned for a schema or subtree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CapabilityGuard {
+    /// Choice contains one or more unsupported branches skipped on the target backend
+    /// (`dfdl-jit` partial choice filtering; incompatible tags fall back to interpreter).
+    PartialChoiceBranchFiltering {
+        /// Owning choice term identifier.
+        choice_term_id: NodeId,
+        /// Number of choice branches declined for specialized execution.
+        skipped_branches: usize,
+    },
+}
+
 /// Structured backend eligibility report produced by [`analyze_capability`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityReport {
@@ -110,6 +124,8 @@ pub struct CapabilityReport {
     pub status: CapabilityStatus,
     /// Number of terms in the subtree that satisfied the profile checks.
     pub supported_term_count: usize,
+    /// Explicit typed runtime guards required to execute this subtree safely.
+    pub guards: Vec<CapabilityGuard>,
     /// Ordered diagnostics describing unsupported constructs (empty when `Supported`).
     pub reasons: Vec<CapabilityDiagnostic>,
 }
@@ -144,6 +160,10 @@ impl core::fmt::Display for CapabilityDiagnostic {
 }
 
 /// Evaluates whether the schema subtree rooted at `root_id` satisfies `profile` contracts.
+///
+/// For [`BackendProfile::FullInterpreter`], `Supported` indicates verified structural
+/// and lowered SIR completeness across terms reachable from `root_id` (not a claim of
+/// exhaustive DFDL 1.0 runtime coverage).
 #[must_use]
 pub fn analyze_capability(
     schema: &CompiledSchema,
@@ -155,6 +175,7 @@ pub fn analyze_capability(
         root_term_id: root_id,
         status: CapabilityStatus::Supported,
         supported_term_count: 0,
+        guards: Vec::new(),
         reasons: Vec::new(),
     };
 
@@ -177,7 +198,7 @@ pub fn analyze_capability(
                 reason: UnsupportedReason::MissingSemanticPlan(root_id),
             });
         } else {
-            report.supported_term_count = schema.terms().len();
+            report.supported_term_count = count_reachable_terms(schema, root_id);
         }
         return report;
     }
@@ -206,24 +227,25 @@ pub fn analyze_capability(
 
     let mut visiting = Vec::new();
     let mut reasons = Vec::new();
+    let mut guards = Vec::new();
     let mut supported_term_count = 0usize;
-    let guarded = {
+    {
         let mut ctx = WalkState {
             schema,
             profile,
             reasons: &mut reasons,
+            guards: &mut guards,
             supported_term_count: &mut supported_term_count,
-            guarded: false,
         };
         walk_subtree(root_id, 0, true, false, &mut visiting, &mut ctx);
-        ctx.guarded
-    };
+    }
 
     report.reasons = reasons;
+    report.guards = guards;
     report.supported_term_count = supported_term_count;
     report.status = if !report.reasons.is_empty() {
         CapabilityStatus::Unsupported
-    } else if guarded {
+    } else if !report.guards.is_empty() {
         CapabilityStatus::SupportedWithGuards
     } else {
         CapabilityStatus::Supported
@@ -231,12 +253,76 @@ pub fn analyze_capability(
     report
 }
 
+/// Evaluates whether a single direct choice branch `branch_id` satisfies `profile` contracts
+/// (used by `dfdl-jit` partial choice filtering without duplicating common property checks).
+#[must_use]
+pub fn analyze_choice_branch_capability(
+    schema: &CompiledSchema,
+    branch_id: NodeId,
+    profile: BackendProfile,
+) -> CapabilityReport {
+    let mut visiting = Vec::new();
+    let mut reasons = Vec::new();
+    let mut guards = Vec::new();
+    let mut supported_term_count = 0usize;
+    {
+        let mut ctx = WalkState {
+            schema,
+            profile,
+            reasons: &mut reasons,
+            guards: &mut guards,
+            supported_term_count: &mut supported_term_count,
+        };
+        walk_subtree(branch_id, 0, false, true, &mut visiting, &mut ctx);
+    }
+    let status = if !reasons.is_empty() {
+        CapabilityStatus::Unsupported
+    } else if !guards.is_empty() {
+        CapabilityStatus::SupportedWithGuards
+    } else {
+        CapabilityStatus::Supported
+    };
+    CapabilityReport {
+        profile,
+        root_term_id: branch_id,
+        status,
+        supported_term_count,
+        guards,
+        reasons,
+    }
+}
+
+fn count_reachable_terms(schema: &CompiledSchema, root_id: NodeId) -> usize {
+    let mut seen = Vec::new();
+    let mut worklist = alloc::vec![root_id];
+    while let Some(nid) = worklist.pop() {
+        if seen.contains(&nid) {
+            continue;
+        }
+        let Some(term) = schema.get_term(nid) else {
+            continue;
+        };
+        seen.push(nid);
+        match &term.kind {
+            TermKind::Element(el) => {
+                if let CompiledType::Complex(cid) = el.type_ir {
+                    worklist.push(cid);
+                }
+            }
+            TermKind::Sequence(seq) => worklist.extend_from_slice(&seq.members),
+            TermKind::Choice(ch) => worklist.extend_from_slice(&ch.branches),
+            TermKind::GroupRef(tid) => worklist.push(*tid),
+        }
+    }
+    seen.len()
+}
+
 struct WalkState<'a> {
     schema: &'a CompiledSchema,
     profile: BackendProfile,
     reasons: &'a mut Vec<CapabilityDiagnostic>,
+    guards: &'a mut Vec<CapabilityGuard>,
     supported_term_count: &'a mut usize,
-    guarded: bool,
 }
 
 impl WalkState<'_> {
@@ -818,30 +904,40 @@ fn walk_subtree(
                     // JIT accepts a choice if at least one branch satisfies layout rules
                     // (matching JitRecordLayout's per-branch filtering behavior).
                     let mut any_branch_ok = false;
+                    let mut skipped_branches = 0usize;
                     let mut first_branch_reasons = Vec::new();
                     for b in &choice_plan.branches {
                         if b.has_key_ranges || b.single_byte_tag.is_none() {
+                            skipped_branches = skipped_branches.saturating_add(1);
                             continue;
                         }
                         let mut trial_reasons = Vec::new();
+                        let mut trial_guards = Vec::new();
                         let mut trial_count = 0usize;
                         let mut trial_state = WalkState {
                             schema: state.schema,
                             profile: state.profile,
                             reasons: &mut trial_reasons,
+                            guards: &mut trial_guards,
                             supported_term_count: &mut trial_count,
-                            guarded: false,
                         };
                         if walk_subtree(b.branch_id, next_depth, false, true, visiting, &mut trial_state) {
                             any_branch_ok = true;
                             *state.supported_term_count =
                                 state.supported_term_count.saturating_add(trial_count);
+                            state.guards.extend(trial_guards);
                         } else {
-                            state.guarded = true;
+                            skipped_branches = skipped_branches.saturating_add(1);
                             if first_branch_reasons.is_empty() {
                                 first_branch_reasons = trial_reasons;
                             }
                         }
+                    }
+                    if any_branch_ok && skipped_branches > 0 {
+                        state.guards.push(CapabilityGuard::PartialChoiceBranchFiltering {
+                            choice_term_id: node_id,
+                            skipped_branches,
+                        });
                     }
                     if !any_branch_ok {
                         if first_branch_reasons.is_empty() {
@@ -1030,5 +1126,138 @@ mod tests {
             .reasons
             .iter()
             .any(|r| r.reason == UnsupportedReason::UnorderedSequenceUnsupported));
+    }
+
+    #[test]
+    fn test_capability_full_interpreter_subtree_count_and_choice_guards() {
+        use crate::schema::ir::{CompiledChoice, LengthKind, Representation};
+
+        let bin_props = ResolvedProperties {
+            representation: Representation::Binary,
+            alignment: 1,
+            alignment_units: AlignmentUnits::Bits,
+            alignment_kind: AlignmentKind::Manual,
+            length_kind: LengthKind::Implicit,
+            ..Default::default()
+        };
+
+        // Build a schema with a detached unused complex subtree (3 extra terms)
+        // plus a reachable choice with one JIT-eligible branch (key "1") and
+        // one assert-bearing branch (key "2").
+        let mut b = SchemaBuilder::new();
+        let _detached_leaf = b
+            .add_term_with_props(
+                QName::local("detachedLeaf"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("detachedLeaf"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_props.clone(),
+            )
+            .unwrap();
+        let _detached_seq = b
+            .add_term_with_props(
+                QName::local("detachedSeq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![_detached_leaf],
+                }),
+                bin_props.clone(),
+            )
+            .unwrap();
+
+        let good_branch = b
+            .add_term_with_props(
+                QName::local("goodBranch"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("goodBranch"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    choice_branch_key: Some(String::from("1")),
+                    ..bin_props.clone()
+                },
+            )
+            .unwrap();
+
+        let mut assert_props = ResolvedProperties {
+            choice_branch_key: Some(String::from("2")),
+            ..bin_props.clone()
+        };
+        assert_props.asserts.push(CompiledAssert {
+            test_kind: TestKind::Expression,
+            test_expr: String::from("{ . gt 0 }"),
+            test_ast: crate::expr::parse_expr(". gt 0").ok(),
+            compiled_regex: None,
+            message: None,
+            failure_type: FailureType::ProcessingError,
+        });
+        let bad_branch = b
+            .add_term_with_props(
+                QName::local("badBranch"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("badBranch"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                assert_props,
+            )
+            .unwrap();
+
+        let ch_id = b
+            .add_term_with_props(
+                QName::local("pktChoice"),
+                TermKind::Choice(CompiledChoice {
+                    branches: alloc::vec![good_branch, bad_branch],
+                }),
+                bin_props.clone(),
+            )
+            .unwrap();
+        let root_id = b
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(ch_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_props,
+            )
+            .unwrap();
+        b.set_root(root_id);
+        let schema = b.build().unwrap();
+
+        // 1. FullInterpreter subtree check must count only the 4 reachable terms (root, choice, 2 branches),
+        // ignoring the 2 detached terms in `schema.terms()`.
+        let full_rep = schema.check_subtree_capability(root_id, BackendProfile::FullInterpreter);
+        assert_eq!(full_rep.status, CapabilityStatus::Supported);
+        assert_eq!(full_rep.supported_term_count, 4);
+        assert!(full_rep.guards.is_empty());
+
+        // 2. NativeJitDecoder supports the choice with an explicit PartialChoiceBranchFiltering guard
+        // because 1 branch is JIT-eligible while 1 branch carries an assert.
+        let jit_rep = schema.check_subtree_capability(root_id, BackendProfile::NativeJitDecoder);
+        assert_eq!(jit_rep.status, CapabilityStatus::SupportedWithGuards);
+        assert!(jit_rep.is_supported());
+        assert_eq!(
+            jit_rep.guards,
+            alloc::vec![CapabilityGuard::PartialChoiceBranchFiltering {
+                choice_term_id: ch_id,
+                skipped_branches: 1,
+            }]
+        );
     }
 }

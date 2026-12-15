@@ -30,8 +30,8 @@ mod tests;
 
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
 pub use capability::{
-    analyze_capability, BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus,
-    UnsupportedReason,
+    analyze_capability, analyze_choice_branch_capability, BackendProfile, CapabilityDiagnostic,
+    CapabilityGuard, CapabilityReport, CapabilityStatus, UnsupportedReason,
 };
 pub use choice::{
     ChoiceBranchPlan, ChoiceKeyRange, ChoiceParseDispatch, ChoicePlan, ChoiceUnparseMatch,

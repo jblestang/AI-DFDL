@@ -467,6 +467,17 @@ impl CompiledSchema {
         crate::schema::semantic::analyze_capability(self, root_id, profile)
     }
 
+    /// Evaluates backend capability compatibility for a single `xs:choice` branch `branch_id`.
+    #[inline]
+    #[must_use]
+    pub fn check_choice_branch_capability(
+        &self,
+        branch_id: NodeId,
+        profile: crate::schema::semantic::BackendProfile,
+    ) -> crate::schema::semantic::CapabilityReport {
+        crate::schema::semantic::analyze_choice_branch_capability(self, branch_id, profile)
+    }
+
     /// Resolves a term by `NodeId` from the schema graph arena.
     #[inline]
     #[must_use]
