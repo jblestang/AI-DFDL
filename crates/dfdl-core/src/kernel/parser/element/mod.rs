@@ -374,6 +374,36 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         crate::types::InfosetPath::root()
                     };
+                    if !this.is_general_expr_eval_forced() {
+                        if let crate::expr::ast::ExprAst::Path(path) = ast {
+                            if path
+                                .steps()
+                                .iter()
+                                .all(|s| s.predicate_expr.is_none() && s.index_predicate.is_none())
+                            {
+                                let binding = [crate::kernel::state::SlotBinding {
+                                    path,
+                                    current_path: &current_path,
+                                    namespaces: &term.properties.in_scope_namespaces,
+                                    policy: this.schema.unqualified_path_step_policy(),
+                                }];
+                                let view = crate::kernel::state::InfosetBuilderView::with_bindings(
+                                    builder,
+                                    &binding,
+                                    this.current_occurs_index,
+                                    this.reader.position().0,
+                                );
+                                if let Ok(Some(count)) =
+                                    crate::kernel::state::read_non_negative_usize(
+                                        &view,
+                                        crate::kernel::state::ValueSlotId(0),
+                                    )
+                                {
+                                    return Ok(count);
+                                }
+                            }
+                        }
+                    }
                     let val = this.with_expr_context(
                         builder,
                         &current_path,

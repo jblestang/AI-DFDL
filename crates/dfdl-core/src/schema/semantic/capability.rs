@@ -293,16 +293,21 @@ pub fn analyze_choice_branch_capability(
 }
 
 fn count_reachable_terms(schema: &CompiledSchema, root_id: NodeId) -> usize {
-    let mut seen = Vec::new();
+    let mut seen = alloc::vec![false; schema.terms().len()];
+    let mut count = 0usize;
     let mut worklist = alloc::vec![root_id];
     while let Some(nid) = worklist.pop() {
-        if seen.contains(&nid) {
+        let idx = nid.0 as usize;
+        if seen.get(idx).copied().unwrap_or(true) {
             continue;
         }
         let Some(term) = schema.get_term(nid) else {
             continue;
         };
-        seen.push(nid);
+        if let Some(flag) = seen.get_mut(idx) {
+            *flag = true;
+        }
+        count = count.saturating_add(1);
         match &term.kind {
             TermKind::Element(el) => {
                 if let CompiledType::Complex(cid) = el.type_ir {
@@ -314,7 +319,7 @@ fn count_reachable_terms(schema: &CompiledSchema, root_id: NodeId) -> usize {
             TermKind::GroupRef(tid) => worklist.push(*tid),
         }
     }
-    seen.len()
+    count
 }
 
 struct WalkState<'a> {
@@ -1259,5 +1264,103 @@ mod tests {
                 skipped_branches: 1,
             }]
         );
+    }
+
+    #[test]
+    fn test_count_reachable_terms_shared_dag_and_detached() {
+        use crate::schema::ir::{LengthKind, Representation};
+
+        let bin_props = ResolvedProperties {
+            representation: Representation::Binary,
+            alignment: 1,
+            alignment_units: AlignmentUnits::Bits,
+            alignment_kind: AlignmentKind::Manual,
+            length_kind: LengthKind::Implicit,
+            ..Default::default()
+        };
+
+        let mut b = SchemaBuilder::new();
+        let _detached = b
+            .add_term_with_props(
+                QName::local("detached"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("detached"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_props.clone(),
+            )
+            .unwrap();
+        let leaf = b
+            .add_term_with_props(
+                QName::local("leaf"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("leaf"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_props.clone(),
+            )
+            .unwrap();
+        let shared_seq = b
+            .add_term_with_props(
+                QName::local("sharedSeq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![leaf],
+                }),
+                bin_props.clone(),
+            )
+            .unwrap();
+        let gref_a = b
+            .add_term_with_props(
+                QName::local("grefA"),
+                TermKind::GroupRef(shared_seq),
+                bin_props.clone(),
+            )
+            .unwrap();
+        let gref_b = b
+            .add_term_with_props(
+                QName::local("grefB"),
+                TermKind::GroupRef(shared_seq),
+                bin_props.clone(),
+            )
+            .unwrap();
+        let outer_seq = b
+            .add_term_with_props(
+                QName::local("outerSeq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![gref_a, gref_b],
+                }),
+                bin_props.clone(),
+            )
+            .unwrap();
+        let root_id = b
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(outer_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_props,
+            )
+            .unwrap();
+        b.set_root(root_id);
+        let schema = b.build().unwrap();
+
+        // Reachable DAG nodes: root, outerSeq, grefA, grefB, sharedSeq, leaf = 6 unique nodes
+        // (sharedSeq and leaf visited once despite 2 incoming GroupRefs; detached excluded).
+        let rep = schema.check_subtree_capability(root_id, BackendProfile::FullInterpreter);
+        assert_eq!(rep.status, CapabilityStatus::Supported);
+        assert_eq!(rep.supported_term_count, 6);
     }
 }

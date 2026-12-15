@@ -1792,3 +1792,434 @@ use super::*;
         assert_eq!(err_const.kind, DFDLErrorKind::SchemaDefinition);
     }
 
+    #[test]
+    fn test_differential_fast_path_vs_general_eval_choice_dispatch_and_occurs_count() {
+        use crate::schema::ir::{
+            CompiledChoice, DfdlProp, LengthKind, LengthUnits, OccursCountKind, Representation,
+        };
+        use crate::types::UnqualifiedPathStepPolicy;
+
+        fn assert_diff_parity(schema: &crate::schema::ir::CompiledSchema, data: &[u8]) -> Result<crate::infoset::InfosetDocument, DFDLError> {
+            let mut r_fast = BitReader::new(
+                SliceByteSource::new(data),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut eng_fast = ParserEngine::new(schema, &mut r_fast);
+            eng_fast.set_force_general_expr_eval(false);
+            let res_fast = eng_fast.parse_document();
+
+            let mut r_gen = BitReader::new(
+                SliceByteSource::new(data),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut eng_gen = ParserEngine::new(schema, &mut r_gen);
+            eng_gen.set_force_general_expr_eval(true);
+            let res_gen = eng_gen.parse_document();
+
+            match (&res_fast, &res_gen) {
+                (Ok(df), Ok(dg)) => assert_eq!(df, dg, "differential infoset mismatch"),
+                (Err(ef), Err(eg)) => {
+                    assert_eq!(ef.kind, eg.kind, "differential error kind mismatch: fast={ef:?} vs gen={eg:?}");
+                    assert_eq!(ef.code, eg.code, "differential error code mismatch: fast={ef:?} vs gen={eg:?}");
+                }
+                _ => panic!("differential Ok/Err mismatch: fast={res_fast:?} vs gen={res_gen:?}"),
+            }
+            res_fast
+        }
+
+        let bin_byte = ResolvedProperties {
+            representation: Representation::Binary,
+            byte_order: ByteOrder::BigEndian,
+            length_kind: LengthKind::Explicit,
+            length: Some(1),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+
+        // Case 1: occursCount="{ ../cnt }" + repeated choiceDispatchKey="{ xsd:string(../tag) }"
+        // with xsd prefix namespace alias & array occurrences.
+        let xsd_ns = vec![
+            (String::from("xsd"), String::from(crate::expr::eval::functions::XSD_NS)),
+        ];
+        let mut b1 = crate::schema::builder::SchemaBuilder::new();
+        let cnt_id = b1
+            .add_term_with_props(
+                QName::local("cnt"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("cnt"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Byte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_byte.clone(),
+            )
+            .unwrap();
+        let tag_id = b1
+            .add_term_with_props(
+                QName::local("tag"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("tag"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_byte.clone(),
+            )
+            .unwrap();
+        let br_a = b1
+            .add_term_with_props(
+                QName::local("optA"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("optA"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    choice_branch_key: Some(String::from("1")),
+                    ..bin_byte.clone()
+                },
+            )
+            .unwrap();
+        let br_b = b1
+            .add_term_with_props(
+                QName::local("optB"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("optB"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    choice_branch_key: Some(String::from("2")),
+                    ..bin_byte.clone()
+                },
+            )
+            .unwrap();
+        let ch_id = b1
+            .add_term_with_props(
+                QName::local("ch"),
+                TermKind::Choice(CompiledChoice {
+                    branches: vec![br_a, br_b],
+                }),
+                ResolvedProperties {
+                    choice_dispatch_key: Some(String::from("{ xsd:string(../tag) }")),
+                    choice_dispatch_key_ast: Some(Box::new(crate::expr::parse_expr("xsd:string(../tag)").unwrap())),
+                    in_scope_namespaces: xsd_ns.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let item_id = b1
+            .add_term_with_props(
+                QName::local("item"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("item"),
+                    type_ir: CompiledType::Complex(ch_id),
+                    min_occurs: 0,
+                    max_occurs: None,
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    occurs_count_kind: OccursCountKind::Expression,
+                    occurs_count_prop: Some(DfdlProp::expression(
+                        "{ ../cnt }",
+                        crate::expr::parse_expr("../cnt").unwrap(),
+                    )),
+                    in_scope_namespaces: xsd_ns,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq1 = b1
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![cnt_id, tag_id, item_id],
+                }),
+            )
+            .unwrap();
+        let root1 = b1
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq1),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b1.set_root(root1);
+        let sch1 = b1.build().unwrap();
+
+        // Repeated occurrence (cnt = 2, tag = 2, items = [77, 88])
+        assert_diff_parity(&sch1, &[2, 2, 77, 88]).unwrap();
+        // Negative occursCount (cnt = -1 = 0xFF) -> identical Parse error on both routes
+        let neg_err = assert_diff_parity(&sch1, &[0xFF, 1, 10]).unwrap_err();
+        assert_eq!(neg_err.kind, DFDLErrorKind::Parse);
+
+        // Case 2: Named axis errors, past-root navigation, rebound `xs:` prefix, and strict coercion.
+        let build_choice_schema = |dispatch_expr: &str,
+                                   ns: Vec<(String, String)>,
+                                   disallow_coercion: bool,
+                                   tag_type: DfdlSimpleType| {
+            let mut b = crate::schema::builder::SchemaBuilder::new();
+            b.unqualified_path_step_policy = UnqualifiedPathStepPolicy::NoNamespace;
+            b.set_disallow_expression_result_coercion(disallow_coercion);
+            let mut tag_props = bin_byte.clone();
+            tag_props.boolean_mut().binary_boolean_true_rep = crate::schema::ir::BinaryBooleanRep::Value(1);
+            tag_props.boolean_mut().binary_boolean_false_rep = crate::schema::ir::BinaryBooleanRep::Value(0);
+            let t = b
+                .add_term_with_props(
+                    QName::local("tag"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("tag"),
+                        type_ir: CompiledType::Simple(tag_type),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    tag_props,
+                )
+                .unwrap();
+            let a = b
+                .add_term_with_props(
+                    QName::local("a"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("a"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        choice_branch_key: Some(String::from("1")),
+                        ..bin_byte.clone()
+                    },
+                )
+                .unwrap();
+            let b_true = b
+                .add_term_with_props(
+                    QName::local("b_true"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("b_true"),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    ResolvedProperties {
+                        choice_branch_key: Some(String::from("true")),
+                        ..bin_byte.clone()
+                    },
+                )
+                .unwrap();
+            let ch = b
+                .add_term_with_props(
+                    QName::local("ch"),
+                    TermKind::Choice(CompiledChoice {
+                        branches: vec![a, b_true],
+                    }),
+                    ResolvedProperties {
+                        choice_dispatch_key: Some(alloc::format!("{{ {dispatch_expr} }}")),
+                        choice_dispatch_key_ast: Some(Box::new(crate::expr::parse_expr(dispatch_expr).unwrap())),
+                        in_scope_namespaces: ns,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let pkt = b
+                .add_term(
+                    QName::local("pkt"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("pkt"),
+                        type_ir: CompiledType::Complex(ch),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            let seq = b
+                .add_term(
+                    QName::local("seq"),
+                    TermKind::Sequence(CompiledSequence {
+                        members: vec![t, pkt],
+                    }),
+                )
+                .unwrap();
+            let root = b
+                .add_term(
+                    QName::local("root"),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local("root"),
+                        type_ir: CompiledType::Complex(seq),
+                        min_occurs: 1,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                )
+                .unwrap();
+            b.set_root(root);
+            b.build().unwrap()
+        };
+
+        // 2a. Valid parent::root/tag vs invalid parent::wrongRoot/tag
+        let sch_ok_axis = build_choice_schema("parent::root/tag", vec![], false, DfdlSimpleType::UnsignedByte);
+        assert_diff_parity(&sch_ok_axis, &[1, 9]).unwrap();
+
+        let sch_bad_axis = build_choice_schema("parent::wrongRoot/tag", vec![], false, DfdlSimpleType::UnsignedByte);
+        let e_axis = assert_diff_parity(&sch_bad_axis, &[1, 9]).unwrap_err();
+        assert_eq!(e_axis.kind, DFDLErrorKind::SchemaDefinition);
+
+        // 2b. Past-root navigation ../../tag
+        let sch_past_root = build_choice_schema("../../tag", vec![], false, DfdlSimpleType::UnsignedByte);
+        let e_past = assert_diff_parity(&sch_past_root, &[1, 9]).unwrap_err();
+        assert_eq!(e_past.code, Some(crate::error::DFDLErrorCode::PastRootNavigation));
+
+        // 2c. Boolean tag must format as "true" (never coerced to integer "1")
+        let sch_bool = build_choice_schema("../tag", vec![], false, DfdlSimpleType::Boolean);
+        let doc_bool = assert_diff_parity(&sch_bool, &[1, 55]).unwrap();
+        let root_children = &doc_bool.root.unwrap().children;
+        assert!(matches!(
+            &root_children[1],
+            InfosetNode::Element(pkt_el)
+                if matches!(pkt_el.children.first(), Some(InfosetNode::Element(el)) if el.name.local_name == "b_true")
+        ));
+
+        // 2d. Strict coercion rejects bare integer { ../tag } while allowing { xs:string(../tag) }
+        let sch_strict_bare = build_choice_schema("../tag", vec![], true, DfdlSimpleType::UnsignedByte);
+        let e_strict = assert_diff_parity(&sch_strict_bare, &[1, 9]).unwrap_err();
+        assert_eq!(e_strict.kind, DFDLErrorKind::SchemaDefinition);
+
+        let sch_strict_cast = build_choice_schema("xs:string(../tag)", vec![], true, DfdlSimpleType::UnsignedByte);
+        assert_diff_parity(&sch_strict_cast, &[1, 9]).unwrap();
+
+        // 2e. Rebound xs: prefix fails consistently instead of falsely matching XMLSchema namespace
+        let rebound_ns = vec![(String::from("xs"), String::from("urn:not-xsd"))];
+        let sch_rebound = build_choice_schema("xs:string(../tag)", rebound_ns, false, DfdlSimpleType::UnsignedByte);
+        let e_rebound = assert_diff_parity(&sch_rebound, &[1, 9]).unwrap_err();
+        assert_eq!(e_rebound.kind, DFDLErrorKind::SchemaDefinition);
+
+        // 2f. Named self::pkt/../tag succeeds while self::wrong/../tag and missing ../noSuchTag fail identically.
+        let sch_self_ok = build_choice_schema("self::pkt/../tag", vec![], false, DfdlSimpleType::UnsignedByte);
+        assert_diff_parity(&sch_self_ok, &[1, 9]).unwrap();
+
+        let sch_self_bad = build_choice_schema("self::wrong/../tag", vec![], false, DfdlSimpleType::UnsignedByte);
+        let e_self_bad = assert_diff_parity(&sch_self_bad, &[1, 9]).unwrap_err();
+        assert_eq!(e_self_bad.kind, DFDLErrorKind::SchemaDefinition);
+
+        let sch_missing = build_choice_schema("../noSuchTag", vec![], false, DfdlSimpleType::UnsignedByte);
+        let e_missing = assert_diff_parity(&sch_missing, &[1, 9]).unwrap_err();
+        assert_eq!(e_missing.kind, DFDLErrorKind::ExpressionError);
+        assert_eq!(e_missing.code, Some(crate::error::DFDLErrorCode::MissingNode));
+
+        // 2g. Prefixed namespace (`nsAlias:tag`) and Clark `{urn:test}tag` resolve namespaced element under NoNamespace policy.
+        let clark_path = crate::types::InfosetPath::from_parts(
+            vec![String::from(".."), String::from("{urn:test}tag")],
+            false,
+        );
+        let mut b_ns = crate::schema::builder::SchemaBuilder::new();
+        b_ns.unqualified_path_step_policy = UnqualifiedPathStepPolicy::NoNamespace;
+        let t_ns = b_ns
+            .add_term_with_props(
+                QName::with_namespace("urn:test", "tag", Some("t")),
+                TermKind::Element(CompiledElement {
+                    name: QName::with_namespace("urn:test", "tag", Some("t")),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_byte.clone(),
+            )
+            .unwrap();
+        let a_ns = b_ns
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    choice_branch_key: Some(String::from("1")),
+                    ..bin_byte.clone()
+                },
+            )
+            .unwrap();
+        let ch_ns = b_ns
+            .add_term_with_props(
+                QName::local("ch"),
+                TermKind::Choice(CompiledChoice {
+                    branches: vec![a_ns],
+                }),
+                ResolvedProperties {
+                    choice_dispatch_key: Some(String::from("{ ../{urn:test}tag }")),
+                    choice_dispatch_key_ast: Some(Box::new(crate::expr::ExprAst::Path(clark_path))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let pkt_ns = b_ns
+            .add_term(
+                QName::local("pkt"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("pkt"),
+                    type_ir: CompiledType::Complex(ch_ns),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        let seq_ns = b_ns
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![t_ns, pkt_ns],
+                }),
+            )
+            .unwrap();
+        let root_ns = b_ns
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq_ns),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        b_ns.set_root(root_ns);
+        let sch_clark = b_ns.build().unwrap();
+        assert_diff_parity(&sch_clark, &[1, 42]).unwrap();
+    }
+

@@ -143,6 +143,9 @@ pub struct ParserEngine<'a> {
     pub(crate) function_registry: Option<&'a crate::expr::FunctionRegistry>,
     /// Optional context-scoped layer registry for DFDL layer resolution.
     pub(crate) layer_registry: Option<&'a crate::kernel::layer::LayerRegistry>,
+    /// Test-only switch forcing all expressions onto general `eval_expr` for differential checks.
+    #[cfg(test)]
+    pub(crate) force_general_expr_eval: bool,
 }
 
 impl<'a> ParserEngine<'a> {
@@ -180,6 +183,28 @@ impl<'a> ParserEngine<'a> {
             suppress_own_terminator: false,
             function_registry: None,
             layer_registry: None,
+            #[cfg(test)]
+            force_general_expr_eval: false,
+        }
+    }
+
+    /// Forces all expressions through general `eval_expr` instead of semantic fast paths (test-only).
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn set_force_general_expr_eval(&mut self, force: bool) {
+        self.force_general_expr_eval = force;
+    }
+
+    /// Returns `true` when tests force general expression evaluation over shared semantic views.
+    #[inline]
+    pub(crate) const fn is_general_expr_eval_forced(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.force_general_expr_eval
+        }
+        #[cfg(not(test))]
+        {
+            false
         }
     }
 
@@ -1278,6 +1303,8 @@ impl<'a> ParserEngine<'a> {
             suppress_own_terminator: false,
             function_registry: self.function_registry,
             layer_registry: self.layer_registry,
+            #[cfg(test)]
+            force_general_expr_eval: self.force_general_expr_eval,
         };
         let res = f(&mut sub_engine);
         if sub_engine.active_variable_map.is_some() {

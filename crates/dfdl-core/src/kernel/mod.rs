@@ -13,8 +13,9 @@ pub mod validator;
 
 pub use parser::{ParserEngine, ValidationMode};
 pub use state::{
-    read_dispatch_int_key, CompactScalar, IndexedValueStore, InfosetBuilderView,
-    SemanticCheckpoint, SemanticValueView, SlotBinding, SlotError, SlotValue, ValueSlotId,
+    read_dispatch_int_key, read_non_negative_usize, CompactScalar, IndexedValueStore,
+    InfosetBuilderView, ScopeId, SemanticCheckpoint, SemanticValueView, SlotBinding, SlotError,
+    SlotValue, ValueSlotId,
 };
 pub use unparser::UnparserEngine;
 pub use validator::{

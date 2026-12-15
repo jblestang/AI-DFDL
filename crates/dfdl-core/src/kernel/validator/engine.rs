@@ -681,9 +681,11 @@ fn write_retained_slot(
         term_id,
         bit_offset,
         kind: match err {
-            SlotError::InvalidSlot(_) | SlotError::JournalExhausted | SlotError::InvalidCheckpoint => {
-                ProcessingFailureKind::NoMatchingChoiceBranch
-            }
+            SlotError::InvalidSlot(_)
+            | SlotError::JournalExhausted
+            | SlotError::InvalidCheckpoint
+            | SlotError::InvalidScope
+            | SlotError::LookupError => ProcessingFailureKind::NoMatchingChoiceBranch,
         },
     })
 }

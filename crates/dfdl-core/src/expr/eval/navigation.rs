@@ -930,12 +930,13 @@ fn steps_match_node(
     }
 }
 
-/// Returns `true` when normalized expression path `norm` refers to the exact same element
-/// instance as `curr` under active namespace bindings and `occurs_index` (§18.4).
-pub(crate) fn paths_refer_to_same_node(
+/// Checks whether normalized expression path `norm` refers to the exact same element
+/// instance as `curr` under explicit namespace bindings and `occurs_index` (§18.4).
+pub(crate) fn paths_refer_to_same_node_with_ns(
     norm: &InfosetPath,
     curr: &InfosetPath,
-    ctx: &ExprContext,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    occurs_index: usize,
 ) -> bool {
     let n_steps = norm.steps();
     let c_steps = curr.steps();
@@ -947,9 +948,17 @@ pub(crate) fn paths_refer_to_same_node(
         .iter()
         .zip(c_steps.iter())
         .enumerate()
-        .all(|(i, (a, b))| {
-            steps_match_node(a, b, ctx.in_scope_namespaces, i == last_idx, ctx.occurs_index)
-        })
+        .all(|(i, (a, b))| steps_match_node(a, b, in_scope_namespaces, i == last_idx, occurs_index))
+}
+
+/// Returns `true` when normalized expression path `norm` refers to the exact same element
+/// instance as `curr` under active namespace bindings and `occurs_index` (§18.4).
+pub(crate) fn paths_refer_to_same_node(
+    norm: &InfosetPath,
+    curr: &InfosetPath,
+    ctx: &ExprContext,
+) -> bool {
+    paths_refer_to_same_node_with_ns(norm, curr, ctx.in_scope_namespaces, ctx.occurs_index)
 }
 
 /// Returns `true` when `norm` names a strict ancestor of `curr`.
@@ -1082,20 +1091,20 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
     Some(raw_val)
 }
 
-fn axis_step_ns_mismatch(
+fn axis_step_ns_mismatch_with_ns(
     expected_step: &crate::types::PathStep,
     curr_step: &crate::types::PathStep,
-    ctx: &ExprContext,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
 ) -> bool {
     match (
         &expected_step.target,
-        resolve_step_ns(curr_step, ctx.in_scope_namespaces),
+        resolve_step_ns(curr_step, in_scope_namespaces),
     ) {
         (crate::types::StepTarget::Clark { uri, .. }, Some(cu)) => uri.as_str() != cu,
         (crate::types::StepTarget::Clark { .. }, None) => true,
         (crate::types::StepTarget::Prefixed { prefix, .. }, curr_ns) => {
-            let exp_ns = ctx
-                .in_scope_namespaces
+            let exp_ns = in_scope_namespaces
                 .iter()
                 .rev()
                 .find(|(p, _)| p == prefix)
@@ -1103,13 +1112,12 @@ fn axis_step_ns_mismatch(
             exp_ns.is_some() && exp_ns != curr_ns
         }
         (crate::types::StepTarget::Unprefixed(_), Some(cu)) => {
-            let def_ns = ctx
-                .in_scope_namespaces
+            let def_ns = in_scope_namespaces
                 .iter()
                 .rev()
                 .find(|(p, _)| p.is_empty())
                 .map(|(_, u)| u.as_str());
-            match ctx.unqualified_path_step_policy {
+            match unqualified_path_step_policy {
                 crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace => {
                     def_ns.is_some_and(|du| du != cu)
                 }
@@ -1118,16 +1126,110 @@ fn axis_step_ns_mismatch(
             }
         }
         (crate::types::StepTarget::Unprefixed(_), None) => {
-            ctx.unqualified_path_step_policy
+            unqualified_path_step_policy
                 == crate::types::UnqualifiedPathStepPolicy::DefaultNamespace
-                && ctx
-                    .in_scope_namespaces
+                && in_scope_namespaces
                     .iter()
                     .rev()
                     .any(|(p, u)| p.is_empty() && !u.is_empty())
         }
         _ => false,
     }
+}
+
+/// Validates and applies a `self::` or `parent::` axis step against `norm`.
+fn normalize_axis_step(
+    path: &InfosetPath,
+    step: &crate::types::PathStep,
+    norm: &mut InfosetPath,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
+) -> DFDLResult<()> {
+    if step.index_predicate.is_some() || step.predicate_expr.is_some() {
+        let msg = alloc::format!(
+            "Schema Definition Error: Indexing is only allowed on arrays. Invalid index expression '{}'",
+            step.to_segment_string()
+        );
+        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+    }
+    if step.is_parent() {
+        if norm.steps().len() <= 1 {
+            let msg = alloc::format!(
+                "Schema Definition Error: Relative path step '..' navigates past root element in path '{}'",
+                path
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_code(crate::error::DFDLErrorCode::PastRootNavigation));
+        }
+        norm.pop();
+    }
+    let clean_expected = step.local_name();
+    if clean_expected != "." && clean_expected != ".." && !clean_expected.is_empty() {
+        let curr_step = norm.last_step();
+        let clean_curr_head = curr_step.map(|s| s.local_name()).unwrap_or("");
+        let ns_mismatch = curr_step.is_some_and(|cs| {
+            (!step.is_self() || !clean_curr_head.is_empty())
+                && axis_step_ns_mismatch_with_ns(
+                    step,
+                    cs,
+                    in_scope_namespaces,
+                    unqualified_path_step_policy,
+                )
+        });
+        let name_mismatch = if step.is_self() {
+            !clean_curr_head.is_empty() && clean_curr_head != clean_expected
+        } else {
+            clean_curr_head != clean_expected
+        };
+        if name_mismatch || ns_mismatch {
+            let axis_kind = if step.is_self() { "self" } else { "parent" };
+            let noun = if step.is_self() { "current" } else { "parent" };
+            let msg = alloc::format!(
+                "Schema Definition Error: {}::{} does not match {} element '{}'",
+                axis_kind,
+                step.raw_target(),
+                noun,
+                clean_curr_head
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        }
+    }
+    Ok(())
+}
+
+/// Normalizes a predicate-free [`InfosetPath`] against `current_path` with identical axis
+/// validation and past-root checks as [`normalize_infoset_path`].
+pub(crate) fn normalize_plain_infoset_path(
+    path: &InfosetPath,
+    current_path: &InfosetPath,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+    unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
+) -> DFDLResult<InfosetPath> {
+    let mut norm = if path.is_absolute() {
+        InfosetPath::root()
+    } else {
+        current_path.clone()
+    };
+    for step in path.steps() {
+        if step.is_self() || step.is_parent() {
+            normalize_axis_step(
+                path,
+                step,
+                &mut norm,
+                in_scope_namespaces,
+                unqualified_path_step_policy,
+            )?;
+        } else {
+            if step.index_predicate.is_some() || step.predicate_expr.is_some() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Predicated path step requires full expression evaluation",
+                ));
+            }
+            norm.try_push_step(step.clone())?;
+        }
+    }
+    Ok(norm)
 }
 
 pub(crate) fn normalize_infoset_path(
@@ -1142,64 +1244,15 @@ pub(crate) fn normalize_infoset_path(
     };
 
     for step in path.steps() {
-        if step.is_self() {
-            if step.index_predicate.is_some() || step.predicate_expr.is_some() {
-                let msg = alloc::format!(
-                    "Schema Definition Error: Indexing is only allowed on arrays. Invalid index expression '{}'",
-                    step.to_segment_string()
-                );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
-            let clean_expected = step.local_name();
-            if clean_expected != "." && clean_expected != ".." && !clean_expected.is_empty() {
-                let curr_step = norm.last_step();
-                let clean_curr_head = curr_step.map(|s| s.local_name()).unwrap_or("");
-                let ns_mismatch = curr_step.is_some_and(|cs| {
-                    !clean_curr_head.is_empty() && axis_step_ns_mismatch(step, cs, ctx)
-                });
-                if !clean_curr_head.is_empty()
-                    && (clean_curr_head != clean_expected || ns_mismatch)
-                {
-                    let msg = alloc::format!(
-                        "Schema Definition Error: self::{} does not match current element '{}'",
-                        step.raw_target(),
-                        clean_curr_head
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-            }
+        if step.is_self() || step.is_parent() {
+            normalize_axis_step(
+                path,
+                step,
+                &mut norm,
+                ctx.in_scope_namespaces,
+                ctx.unqualified_path_step_policy,
+            )?;
             continue;
-        } else if step.is_parent() {
-            if step.index_predicate.is_some() || step.predicate_expr.is_some() {
-                let msg = alloc::format!(
-                    "Schema Definition Error: Indexing is only allowed on arrays. Invalid index expression '{}'",
-                    step.to_segment_string()
-                );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
-            if norm.steps().len() <= 1 {
-                let msg = alloc::format!(
-                    "Schema Definition Error: Relative path step '..' navigates past root element in path '{}'",
-                    path
-                );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
-                    .with_code(crate::error::DFDLErrorCode::PastRootNavigation));
-            }
-            norm.pop();
-            let clean_expected = step.local_name();
-            if clean_expected != "." && clean_expected != ".." && !clean_expected.is_empty() {
-                let curr_step = norm.last_step();
-                let clean_curr_head = curr_step.map(|s| s.local_name()).unwrap_or("");
-                let ns_mismatch = curr_step.is_some_and(|cs| axis_step_ns_mismatch(step, cs, ctx));
-                if clean_curr_head != clean_expected || ns_mismatch {
-                    let msg = alloc::format!(
-                        "Schema Definition Error: parent::{} does not match parent element '{}'",
-                        step.raw_target(),
-                        clean_curr_head
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-            }
         } else {
             let clean_head = step.local_name();
             let pred_opt = step.predicate_expr.as_deref();
