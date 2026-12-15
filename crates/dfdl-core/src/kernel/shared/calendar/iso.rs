@@ -1,9 +1,9 @@
 //! Unified ISO-8601 `xs:dateTime`/`xs:date`/`xs:time`, timezone offset, and BCP-47
 //! language tag parsers.
 //!
-//! Compile-time property validators (`calendarLanguage`, `binaryCalendarEpoch`,
-//! `calendarTimeZone`) use Pest (`calendar_props.pest`), while hot-path runtime
-//! calendar/XPath helpers share zero-allocation Rust parsers in this module.
+//! Compile-time epoch validator (`binaryCalendarEpoch`) uses Pest (`calendar_props.pest`),
+//! while runtime `calendarLanguage`, `calendarTimeZone`, and calendar/XPath helpers share
+//! zero-allocation Rust parsers in this module.
 //!
 //! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
@@ -35,7 +35,19 @@ use pest_grammar::{CalendarPropsPestParser, Rule};
 /// (`([A-Za-z]{1,8}([\-_][A-Za-z0-9]{1,8})*)`).
 pub(crate) fn validate_calendar_language_syntax(lang: &str) -> DFDLResult<()> {
     let trimmed = lang.trim();
-    if CalendarPropsPestParser::parse(Rule::bcp47_lang, trimmed).is_err() {
+    let mut parts = trimmed.split(['-', '_']);
+    let valid = match parts.next() {
+        Some(first)
+            if (1..=8).contains(&first.len())
+                && first.bytes().all(|b| b.is_ascii_alphabetic()) =>
+        {
+            parts.all(|seg| {
+                (1..=8).contains(&seg.len()) && seg.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+        }
+        _ => false,
+    };
+    if !valid {
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             &alloc::format!(
@@ -47,7 +59,40 @@ pub(crate) fn validate_calendar_language_syntax(lang: &str) -> DFDLResult<()> {
     Ok(())
 }
 
-/// Extracts signed `(hh, mm)` minutes from a Pest timezone offset inner stream (`tz_sign ~ (hh(:mm)? | hhmm)`).
+/// Parses the syntactic form `hh:mm | hhmm | h[h]` without range-checking `(hh, mm)`.
+fn parse_tz_hm_spec_parts(rest: &str) -> Option<(i32, i32)> {
+    if let Some((h_str, m_str)) = rest.split_once(':') {
+        if !(1..=2).contains(&h_str.len())
+            || !h_str.bytes().all(|b| b.is_ascii_digit())
+            || m_str.len() != 2
+            || !m_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        Some((h_str.parse::<i32>().ok()?, m_str.parse::<i32>().ok()?))
+    } else if rest.len() == 4 && rest.bytes().all(|b| b.is_ascii_digit()) {
+        let h = rest.get(..2)?.parse::<i32>().ok()?;
+        let m = rest.get(2..4)?.parse::<i32>().ok()?;
+        Some((h, m))
+    } else if (1..=2).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit()) {
+        Some((rest.parse::<i32>().ok()?, 0))
+    } else {
+        None
+    }
+}
+
+/// Parses `hh:mm | hhmm | h[h]` and enforces valid DFDL timezone hour/minute bounds.
+#[inline]
+fn parse_tz_hm_spec(rest: &str) -> Option<(i32, i32)> {
+    let (h, m) = parse_tz_hm_spec_parts(rest)?;
+    if is_valid_tz_hm_range(h, m) {
+        Some((h, m))
+    } else {
+        None
+    }
+}
+
+/// Extracts signed `(hh, mm)` minutes from a Pest `xs_tz` inner stream (`tz_sign ~ two_digits ~ ":" ~ two_digits`).
 fn parse_pest_signed_hm<'a>(
     mut inner: impl Iterator<Item = pest::iterators::Pair<'a, Rule>>,
 ) -> Option<i32> {
@@ -56,24 +101,15 @@ fn parse_pest_signed_hm<'a>(
         "-" => -1i32,
         _ => return None,
     };
-    let first = inner.next()?;
-    let (hh, mm) = match first.as_rule() {
-        Rule::four_digits => {
-            let s = first.as_str();
-            (
-                s.get(..2)?.parse::<i32>().ok()?,
-                s.get(2..4)?.parse::<i32>().ok()?,
-            )
-        }
-        Rule::tz_hour_1_2 | Rule::two_digits => {
-            let hh = first.as_str().parse::<i32>().ok()?;
-            let mm = match inner.next() {
-                Some(mp) => mp.as_str().parse::<i32>().ok()?,
-                None => 0,
-            };
-            (hh, mm)
-        }
-        _ => return None,
+    let hh_pair = inner.next()?;
+    if hh_pair.as_rule() != Rule::two_digits {
+        return None;
+    }
+    let hh = hh_pair.as_str().parse::<i32>().ok()?;
+    let mm = match inner.next() {
+        Some(mp) if mp.as_rule() == Rule::two_digits => mp.as_str().parse::<i32>().ok()?,
+        Some(_) => return None,
+        None => 0,
     };
     if !is_valid_tz_hm_range(hh, mm) {
         return None;
@@ -81,52 +117,79 @@ fn parse_pest_signed_hm<'a>(
     Some(sign.saturating_mul(hh.saturating_mul(60).saturating_add(mm)))
 }
 
-/// Validates `dfdl:calendarTimeZone` syntax at schema compile time (§13.11).
+/// Validates `dfdl:calendarTimeZone` syntax without heap allocations (§13.11).
 pub(crate) fn validate_calendar_time_zone(tz: &str) -> DFDLResult<()> {
     let trimmed = tz.trim();
     if trimmed.is_empty() {
         return Ok(());
     }
-    let valid = if let Ok(mut pairs) = CalendarPropsPestParser::parse(Rule::tz_property, trimmed) {
-        if let Some(root) = pairs.next() {
-            match root.into_inner().next() {
-                Some(pair) => match pair.as_rule() {
-                    Rule::etc_gmt_offset => {
-                        let mut inner = pair.into_inner();
-                        let _sign = inner.next();
-                        inner
-                            .next()
-                            .and_then(|hp| hp.as_str().parse::<i32>().ok())
-                            .is_some_and(|h| (0..=14).contains(&h))
-                    }
-                    Rule::prefixed_offset => {
-                        let inner = pair.into_inner();
-                        if inner.peek().is_none() {
-                            true
-                        } else {
-                            parse_pest_signed_hm(inner).is_some()
-                        }
-                    }
-                    Rule::bare_offset => parse_pest_signed_hm(pair.into_inner()).is_some(),
-                    Rule::utc_z => true,
-                    Rule::iana_name => lookup_tz_standard_offset_minutes(pair.as_str()).is_some(),
-                    _ => false,
-                },
-                None => false,
-            }
-        } else {
-            false
-        }
-    } else {
-        false
+    let err = || {
+        DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
+        )
     };
-    if valid {
+
+    // Ordered alternatives matching DFDL timezone property grammar:
+    // 1. `Etc/GMT±h[h]` (only 0..=14 allowed; exact syntactic match must not fall back to IANA).
+    if let Some(after) = trimmed.strip_prefix("Etc/GMT") {
+        if let Some(h_str) = after.strip_prefix('+').or_else(|| after.strip_prefix('-')) {
+            if (1..=2).contains(&h_str.len()) && h_str.bytes().all(|b| b.is_ascii_digit()) {
+                return if h_str.parse::<i32>().is_ok_and(|h| (0..=14).contains(&h)) {
+                    Ok(())
+                } else {
+                    Err(err())
+                };
+            }
+        }
+    }
+
+    // 2. `(UTC|utc|GMT|gmt)(±(hh:mm|hhmm|h[h]))?`
+    if let Some(after) = trimmed
+        .strip_prefix("UTC")
+        .or_else(|| trimmed.strip_prefix("utc"))
+        .or_else(|| trimmed.strip_prefix("GMT"))
+        .or_else(|| trimmed.strip_prefix("gmt"))
+    {
+        if after.is_empty() {
+            return Ok(());
+        }
+        if let Some(rest) = after.strip_prefix('+').or_else(|| after.strip_prefix('-')) {
+            if let Some((h, m)) = parse_tz_hm_spec_parts(rest) {
+                return if is_valid_tz_hm_range(h, m) {
+                    Ok(())
+                } else {
+                    Err(err())
+                };
+            }
+        }
+    }
+
+    // 3. Bare `±(hh:mm|hhmm|h[h])`
+    if let Some(rest) = trimmed.strip_prefix('+').or_else(|| trimmed.strip_prefix('-')) {
+        if let Some((h, m)) = parse_tz_hm_spec_parts(rest) {
+            return if is_valid_tz_hm_range(h, m) {
+                Ok(())
+            } else {
+                Err(err())
+            };
+        }
+    }
+
+    // 4. `Z`
+    if trimmed == "Z" {
         return Ok(());
     }
-    Err(DFDLError::new(
-        DFDLErrorKind::SchemaDefinition,
-        &alloc::format!("Schema Definition Error: Invalid calendarTimeZone '{}'", tz),
-    ))
+
+    // 5. Built-in IANA / Olson zone name
+    let is_iana_chars = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+' | b' '));
+    if is_iana_chars && lookup_tz_standard_offset_minutes(trimmed).is_some() {
+        return Ok(());
+    }
+
+    Err(err())
 }
 
 /// Validates ISO-8601 `xs:dateTime` syntax and calendar bounds for `dfdl:binaryCalendarEpoch` (§13.13).
@@ -257,36 +320,8 @@ pub(crate) fn parse_tz_offset_minutes(s: &str) -> Option<i32> {
         let stripped = clean.strip_prefix('-')?;
         (-1, stripped)
     };
-    if let Some((h_str, m_str)) = rest.split_once(':') {
-        if !(1..=2).contains(&h_str.len())
-            || !h_str.bytes().all(|b| b.is_ascii_digit())
-            || m_str.len() != 2
-            || !m_str.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
-        }
-        let h: i32 = h_str.parse().ok()?;
-        let m: i32 = m_str.parse().ok()?;
-        if !is_valid_tz_hm_range(h, m) {
-            return None;
-        }
-        Some(sign.saturating_mul(h.saturating_mul(60).saturating_add(m)))
-    } else if rest.len() == 4 && rest.bytes().all(|b| b.is_ascii_digit()) {
-        let h: i32 = rest.get(..2)?.parse().ok()?;
-        let m: i32 = rest.get(2..4)?.parse().ok()?;
-        if !is_valid_tz_hm_range(h, m) {
-            return None;
-        }
-        Some(sign.saturating_mul(h.saturating_mul(60).saturating_add(m)))
-    } else if (1..=2).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit()) {
-        let h: i32 = rest.parse().ok()?;
-        if !is_valid_tz_hm_range(h, 0) {
-            return None;
-        }
-        Some(sign.saturating_mul(h.saturating_mul(60)))
-    } else {
-        None
-    }
+    let (h, m) = parse_tz_hm_spec(rest)?;
+    Some(sign.saturating_mul(h.saturating_mul(60).saturating_add(m)))
 }
 
 #[cfg(test)]
@@ -297,16 +332,38 @@ mod tests {
     #[test]
     fn validates_bcp47_and_timezones() {
         assert!(validate_calendar_language_syntax("en").is_ok());
+        assert!(validate_calendar_language_syntax("en-US").is_ok());
+        assert!(validate_calendar_language_syntax("en_US").is_ok());
         assert!(validate_calendar_language_syntax("zh-Hans-CN").is_ok());
         assert!(validate_calendar_language_syntax("de_DE").is_ok());
+        assert!(validate_calendar_language_syntax("abcdefgh").is_ok());
+        assert!(validate_calendar_language_syntax("a-12345678").is_ok());
         assert!(validate_calendar_language_syntax("").is_err());
+        assert!(validate_calendar_language_syntax("   ").is_err());
+        assert!(validate_calendar_language_syntax("1en").is_err());
         assert!(validate_calendar_language_syntax("toolongprimary").is_err());
+        assert!(validate_calendar_language_syntax("en-").is_err());
+        assert!(validate_calendar_language_syntax("-en").is_err());
+        assert!(validate_calendar_language_syntax("en--US").is_err());
+        assert!(validate_calendar_language_syntax("en-123456789").is_err());
+        assert!(validate_calendar_language_syntax("en@US").is_err());
 
         assert!(validate_calendar_time_zone("").is_ok());
         assert!(validate_calendar_time_zone("UTC").is_ok());
+        assert!(validate_calendar_time_zone("utc").is_ok());
         assert!(validate_calendar_time_zone("GMT").is_ok());
+        assert!(validate_calendar_time_zone("gmt").is_ok());
+        assert!(validate_calendar_time_zone("Z").is_ok());
         assert!(validate_calendar_time_zone("UTC+05:30").is_ok());
+        assert!(validate_calendar_time_zone("GMT-4").is_ok());
+        assert!(validate_calendar_time_zone("UTC+0530").is_ok());
+        assert!(validate_calendar_time_zone("+14:00").is_ok());
+        assert!(validate_calendar_time_zone("-14:00").is_ok());
+        assert!(validate_calendar_time_zone("+00:00").is_ok());
+        assert!(validate_calendar_time_zone("Etc/GMT+0").is_ok());
         assert!(validate_calendar_time_zone("Etc/GMT+5").is_ok());
+        assert!(validate_calendar_time_zone("Etc/GMT+14").is_ok());
+        assert!(validate_calendar_time_zone("Etc/GMT-14").is_ok());
         assert!(validate_calendar_time_zone("GMT+05:30").is_ok());
         assert!(validate_calendar_time_zone("America/New_York").is_ok());
         assert!(validate_calendar_time_zone("Australia/Lord_Howe").is_ok());
@@ -314,9 +371,17 @@ mod tests {
         assert!(validate_calendar_time_zone("UTCZ").is_err());
         assert!(validate_calendar_time_zone("GMTZ").is_err());
         assert!(validate_calendar_time_zone("Etc/GMT+005").is_err());
+        assert!(validate_calendar_time_zone("Etc/GMT+15").is_err());
+        assert!(validate_calendar_time_zone("Etc/GMT-15").is_err());
+        assert!(validate_calendar_time_zone("UTC+14:01").is_err());
+        assert!(validate_calendar_time_zone("UTC+15:00").is_err());
+        assert!(validate_calendar_time_zone("+05:60").is_err());
+        assert!(validate_calendar_time_zone("+123").is_err());
+        assert!(validate_calendar_time_zone("ZZ").is_err());
         assert!(validate_calendar_time_zone("GMT99").is_err());
         assert!(validate_calendar_time_zone("GMT+99:99").is_err());
         assert!(validate_calendar_time_zone("Invalid/Zone").is_err());
+        assert!(validate_calendar_time_zone("UTC+5:3").is_err());
         assert!(validate_calendar_time_zone("+14:30").is_err());
     }
 

@@ -145,7 +145,7 @@ impl<'a> UnparserEngine<'a> {
         }
         self.path_stack.push((
             term.name.local_name.as_str(),
-            elem.name.namespace.clone(),
+            crate::kernel::unparser::stack_ns_for(term, elem),
             occurs_index,
         ));
         let res = (|| -> DFDLResult<()> {

@@ -1172,7 +1172,14 @@ impl<'a> UnparserEngine<'a> {
                     DfdlValue::Time(_) => crate::infoset::DfdlSimpleType::Time,
                     _ => crate::infoset::DfdlSimpleType::DateTime,
                 };
-                crate::expr::properties::validate_binary_calendar_pattern(p, cal_st, rep_name)?;
+                // Reuse the compile-time CompiledCalendarPattern when present to avoid
+                // re-parsing the pattern through Pest on every binary calendar field.
+                if let Some(compiled) = props.compiled_calendar_pattern().filter(|c| c.raw == p) {
+                    compiled.validate_binary_tokens(cal_st, rep_name)?;
+                    compiled.validate_for_type(cal_st)?;
+                } else {
+                    crate::expr::properties::validate_binary_calendar_pattern(p, cal_st, rep_name)?;
+                }
             }
         }
         let implicit_pat = match val {

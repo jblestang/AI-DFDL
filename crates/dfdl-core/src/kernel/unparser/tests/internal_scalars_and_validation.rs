@@ -1604,4 +1604,93 @@ fn test_wave_pu18_domain1_unparser() {
     }
 }
 
+#[test]
+fn test_unparse_binary_bcd_time_precompiled_and_fallback_patterns() {
+    use crate::error::DFDLErrorKind;
+    use crate::infoset::{
+        DfdlSimpleType, DfdlValue, ElementState, InfosetDocument, InfosetElement,
+    };
+    use crate::io::bitstream::BitWriter;
+    use crate::io::sink::VecByteSink;
+    use crate::io::traits::{BitOrder, ByteOrder};
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{
+        BinaryCalendarRep, CompiledCalendarPattern, CompiledElement, CompiledType, DfdlProp,
+        LengthKind, LengthUnits, Representation, ResolvedProperties, TermKind,
+    };
+    use crate::types::QName;
+
+    let make_bcd_time_schema = |pat: &str, precompiled: Option<CompiledCalendarPattern>| {
+        let mut b = SchemaBuilder::new();
+        let mut props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(3),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        let cal = props.calendar_mut();
+        cal.calendar_pattern_kind_explicit = true;
+        cal.calendar_pattern_prop = Some(DfdlProp::Constant(String::from(pat)));
+        cal.compiled_calendar_pattern = precompiled;
+        cal.binary_calendar_rep = BinaryCalendarRep::Bcd;
+        let elem = CompiledElement {
+            name: QName::local("t"),
+            type_ir: CompiledType::Simple(DfdlSimpleType::Time),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        };
+        let root = b
+            .add_term_with_props(QName::local("t"), TermKind::Element(elem), props)
+            .unwrap();
+        b.set_root(root);
+        b.build().unwrap()
+    };
+
+    let unparse_bytes = |sch: &crate::schema::ir::CompiledSchema, doc: &InfosetDocument| {
+        let mut writer = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut unparser = UnparserEngine::new(sch, &mut writer);
+        unparser.unparse_document(doc)?;
+        writer.flush()?;
+        Ok::<_, crate::error::DFDLError>(writer.into_sink().into_vec())
+    };
+
+    // 1. Precompiled valid BCD xs:time pattern ("hhmmss")
+    let compiled_ok = CompiledCalendarPattern::compile("hhmmss", None).unwrap();
+    let sch_pre = make_bcd_time_schema("hhmmss", Some(compiled_ok));
+    let doc_ok = InfosetDocument::with_root(InfosetElement::simple(
+        QName::local("t"),
+        ElementState::Value(DfdlValue::Time(String::from("01:02:03"))),
+    ));
+    assert_eq!(unparse_bytes(&sch_pre, &doc_ok).unwrap(), alloc::vec![0x01, 0x02, 0x03]);
+
+    // 2. Fallback (no precompiled pattern) valid BCD xs:time pattern ("hhmmss")
+    let sch_fb = make_bcd_time_schema("hhmmss", None);
+    assert_eq!(unparse_bytes(&sch_fb, &doc_ok).unwrap(), alloc::vec![0x01, 0x02, 0x03]);
+
+    // 3. Precompiled pattern invalid for xs:time ("yyyyHH" contains date symbol 'y') -> SchemaDefinition error
+    let compiled_bad_type = CompiledCalendarPattern::compile("yyyyHH", None).unwrap();
+    let sch_bad_pre = make_bcd_time_schema("yyyyHH", Some(compiled_bad_type));
+    let err_pre = unparse_bytes(&sch_bad_pre, &doc_ok).unwrap_err();
+    assert_eq!(err_pre.kind, DFDLErrorKind::SchemaDefinition);
+
+    // 4. Precompiled pattern with non-digit literal token ("hh-mm-ss") -> SchemaDefinition error
+    let compiled_lit = CompiledCalendarPattern::compile("hh-mm-ss", None).unwrap();
+    let sch_lit_pre = make_bcd_time_schema("hh-mm-ss", Some(compiled_lit));
+    let err_lit = unparse_bytes(&sch_lit_pre, &doc_ok).unwrap_err();
+    assert_eq!(err_lit.kind, DFDLErrorKind::SchemaDefinition);
+
+    // 5. Fallback invalid pattern -> SchemaDefinition error
+    let sch_bad_fb = make_bcd_time_schema("yyyy-MM-dd", None);
+    let err_fb = unparse_bytes(&sch_bad_fb, &doc_ok).unwrap_err();
+    assert_eq!(err_fb.kind, DFDLErrorKind::SchemaDefinition);
+}
+
+
 

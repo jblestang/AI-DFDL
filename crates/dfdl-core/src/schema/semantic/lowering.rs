@@ -21,7 +21,7 @@ use super::sequence::{OccurrencePlan, SequencePlan};
 use crate::expr::variables::VariableMap;
 use crate::schema::ir::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledTerm, CompiledType, DfdlProp,
-    LengthKind, NodeId, OccursCountKind, ResolvedProperties, SequenceKind, TermKind,
+    NodeId, OccursCountKind, ResolvedProperties, SequenceKind, TermKind,
 };
 
 /// Effect flags that disqualify O(1) constant length short-circuiting because evaluating the term
@@ -169,7 +169,6 @@ impl SemanticSchema {
         let mut computed: Vec<bool> = vec![false; slot_len];
         let mut visiting: Vec<bool> = vec![false; slot_len];
 
-        let mut needs_unparsed_start_bits = false;
         for term in terms {
             lower_term_recursive(
                 terms,
@@ -182,18 +181,14 @@ impl SemanticSchema {
                 &mut computed,
                 &mut analyses,
             );
-            if term.properties.length_kind == LengthKind::Prefixed
-                || term.properties.input_value_calc_prop.is_some()
-            {
-                needs_unparsed_start_bits = true;
-            }
-        }
-        if analyses.iter().any(|a| a.can_suspend) {
-            needs_unparsed_start_bits = true;
         }
 
-        let (expr_plans, suspensions) =
+        let (expr_plans, suspensions, has_any_unparsed_expr) =
             lower_expr_and_suspension_plans(root_element_id, terms, variable_map, slot_len);
+        // Only record per-element `unparsed_start_bits` when an expression invokes
+        // `dfdl:contentLength`/`dfdl:valueLength` (or contains an unparsed dynamic expression).
+        let needs_unparsed_start_bits =
+            has_any_unparsed_expr || suspensions.iter().any(|sp| sp.uses_length_fn);
 
         let mut occurrences: Vec<Option<OccurrencePlan>> = vec![None; slot_len];
         let mut sequences: Vec<Option<SequencePlan>> = vec![None; slot_len];

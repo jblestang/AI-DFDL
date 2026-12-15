@@ -286,7 +286,7 @@ fn test_semantic_lowering_bounds_presence_and_constant_fast_path_guards() {
         .subtree_effects
         .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC));
     assert_eq!(seq_ovc_an.constant_content_and_value_bits(), None);
-    assert!(sem.needs_unparsed_start_bits());
+    assert!(!sem.needs_unparsed_start_bits());
 }
 
 #[test]
@@ -1101,5 +1101,154 @@ fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
     assert!(
         sem.term_content_depends_on_bit_offset(NodeId(9)),
         "root containing 8-bit text descendant is offset-sensitive"
+    );
+    // Gate 4 test schema uses `dfdl:contentLength(../box, 'bytes')` on NodeId(3), so start bits are required.
+    assert!(sem.needs_unparsed_start_bits());
+}
+
+#[test]
+fn test_needs_unparsed_start_bits_narrowed_to_length_fns() {
+    let clean_bin = ResolvedProperties {
+        representation: Representation::Binary,
+        alignment: 1,
+        alignment_units: crate::schema::ir::AlignmentUnits::Bits,
+        alignment_kind: AlignmentKind::Automatic,
+        length_kind: LengthKind::Implicit,
+        ..Default::default()
+    };
+
+    // 1. Schema with OVC `{ fn:count(../item) }` (like fakeTDL) does NOT need unparsed_start_bits.
+    let item = simple_elem_term(0, "item", DfdlSimpleType::Int, 0, None, false, clean_bin.clone());
+    let count_ovc = simple_elem_term(
+        1,
+        "count",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            output_value_calc_prop: DfdlProp::parse_str("{ fn:count(../item) }").ok(),
+            ..clean_bin.clone()
+        },
+    );
+    let root_no_len = CompiledTerm {
+        id: NodeId(2),
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(3)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let seq_no_len = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(1), NodeId(0)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let vmap = crate::expr::variables::VariableMap::new();
+    let sem_no_len = SemanticSchema::lower_with_context(
+        NodeId(2),
+        &[item.clone(), count_ovc, root_no_len, seq_no_len],
+        &vmap,
+    );
+    assert!(
+        !sem_no_len.needs_unparsed_start_bits(),
+        "OVC without contentLength/valueLength must not enable start-bit tracking"
+    );
+
+    // 2. Schema using `dfdl:valueLength(../item, 'bits')` MUST enable start-bit tracking.
+    let vlen_ovc = simple_elem_term(
+        1,
+        "vlen",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            output_value_calc_prop: DfdlProp::parse_str("{ dfdl:valueLength(../item, 'bits') }")
+                .ok(),
+            ..clean_bin.clone()
+        },
+    );
+    let root_vlen = CompiledTerm {
+        id: NodeId(2),
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(3)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let seq_vlen = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(1), NodeId(0)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let sem_vlen = SemanticSchema::lower_with_context(
+        NodeId(2),
+        &[item.clone(), vlen_ovc, root_vlen, seq_vlen],
+        &vmap,
+    );
+    assert!(
+        sem_vlen.needs_unparsed_start_bits(),
+        "dfdl:valueLength must enable start-bit tracking"
+    );
+
+    // 3. Unparseable dynamic OVC expression conservatively enables start-bit tracking.
+    let bad_ovc = simple_elem_term(
+        1,
+        "bad",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            output_value_calc_prop: Some(DfdlProp::Constant(String::from("{ 1 + }"))),
+            ..clean_bin.clone()
+        },
+    );
+    let root_bad = CompiledTerm {
+        id: NodeId(2),
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(3)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let seq_bad = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(1), NodeId(0)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin),
+    };
+    let sem_bad = SemanticSchema::lower_with_context(
+        NodeId(2),
+        &[item, bad_ovc, root_bad, seq_bad],
+        &vmap,
+    );
+    assert!(
+        sem_bad.needs_unparsed_start_bits(),
+        "unparsed dynamic expression must conservatively enable start-bit tracking"
     );
 }

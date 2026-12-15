@@ -81,6 +81,9 @@ pub(crate) struct DynamicUnparseOverrides {
     pub(crate) fill_byte: Option<u8>,
 }
 
+/// Lightweight path frame stored on [`UnparserEngine::path_stack`].
+pub(crate) type UnparsePathFrame<'a> = (&'a str, Option<alloc::borrow::Cow<'a, str>>, Option<usize>);
+
 /// DFDL Runtime Streaming Unparser Engine.
 pub struct UnparserEngine<'a> {
     pub(crate) schema: &'a CompiledSchema,
@@ -89,7 +92,7 @@ pub struct UnparserEngine<'a> {
     pub(crate) doc: Option<&'a InfosetDocument>,
     pub(crate) base_path: crate::types::InfosetPath,
     pub(crate) current_path: crate::types::InfosetPath,
-    pub(crate) path_stack: Vec<(&'a str, Option<crate::types::Namespace>, Option<usize>)>,
+    pub(crate) path_stack: Vec<UnparsePathFrame<'a>>,
     pub(crate) current_occurs_index: usize,
     pub(crate) in_array_context: bool,
     pub(crate) suppress_stop_value_side_effects: bool,
@@ -125,19 +128,37 @@ pub struct UnparserEngine<'a> {
     pub(crate) layer_registry: Option<&'a crate::kernel::layer::LayerRegistry>,
 }
 
+/// Borrows the schema term's namespace URI when it matches the infoset element's namespace,
+/// avoiding per-element heap allocations on the unparser `path_stack`.
+#[inline]
+pub(crate) fn stack_ns_for<'a>(
+    term: &'a crate::schema::ir::CompiledTerm,
+    elem: &InfosetElement,
+) -> Option<alloc::borrow::Cow<'a, str>> {
+    let elem_ns = elem.name.namespace.as_ref()?;
+    if let Some(ref term_ns) = term.name.namespace {
+        if term_ns == elem_ns {
+            return Some(alloc::borrow::Cow::Borrowed(term_ns.as_str()));
+        }
+    }
+    Some(alloc::borrow::Cow::Owned(alloc::string::String::from(
+        elem_ns.as_str(),
+    )))
+}
+
 /// Builds a namespace-aware [`crate::types::PathStep`] from an unparser `path_stack` frame.
 #[inline]
 pub(crate) fn path_step_from_stack(
     seg: &str,
-    ns: &Option<crate::types::Namespace>,
+    ns: &Option<alloc::borrow::Cow<'_, str>>,
     idx: Option<usize>,
 ) -> crate::types::PathStep {
     crate::types::PathStep {
         axis: crate::types::PathAxis::Child,
         target: if let Some(ref ns_val) = ns {
             crate::types::StepTarget::Clark {
-                raw: alloc::format!("{{{}}}{}", ns_val.as_str(), seg),
-                uri: alloc::string::String::from(ns_val.as_str()),
+                raw: alloc::format!("{{{}}}{}", ns_val.as_ref(), seg),
+                uri: alloc::string::String::from(ns_val.as_ref()),
                 local: alloc::string::ToString::to_string(seg),
             }
         } else {
@@ -1510,8 +1531,11 @@ impl<'a> UnparserEngine<'a> {
             self.execute_new_variable_instances(term)?;
         }
 
-        self.path_stack
-            .push((term.name.local_name.as_str(), elem.name.namespace.clone(), occurs_index));
+        self.path_stack.push((
+            term.name.local_name.as_str(),
+            stack_ns_for(term, elem),
+            occurs_index,
+        ));
         let start_path_key = if self.schema.needs_unparsed_start_bits() {
             let mut start_path = self.base_path.clone();
             for (seg, ns, idx) in &self.path_stack {

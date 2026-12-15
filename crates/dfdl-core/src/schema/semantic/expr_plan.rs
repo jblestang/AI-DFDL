@@ -1472,9 +1472,9 @@ pub(crate) fn lower_expr_and_suspension_plans(
     terms: &[CompiledTerm],
     variable_map: &VariableMap,
     slot_len: usize,
-) -> (Vec<TermExprPlan>, Vec<SuspensionPlan>) {
+) -> (Vec<TermExprPlan>, Vec<SuspensionPlan>, bool) {
     if slot_len == 0 {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), false);
     }
 
     let dfs = build_static_dfs_info(root_element_id, terms, slot_len);
@@ -1541,6 +1541,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
     // Pass 3: analyze OVC, setVariable, and dynamic property ASTs per term.
     let mut local_susp_candidates = vec![false; slot_len];
     let mut unparsed_dyn_flags = vec![false; slot_len];
+    let mut has_any_unparsed_expr = false;
     let mut dyn_deps_per_term: Vec<Vec<ExprDependencies>> = vec![Vec::new(); slot_len];
     let mut suspensions = vec![SuspensionPlan::default(); slot_len];
     for term in terms {
@@ -1582,11 +1583,12 @@ pub(crate) fn lower_expr_and_suspension_plans(
                 ep.ovc_deps = Some(deps);
             } else if let Some(u) = unparsed_dyn_flags.get_mut(slot) {
                 *u = true;
+                has_any_unparsed_expr = true;
                 sp.has_unknown_dep = true;
             }
         }
 
-        for (_, ast_opt, _) in &term.properties.set_variables_compiled {
+        for (_, ast_opt, raw) in &term.properties.set_variables_compiled {
             let deps = if let Some(ast) = ast_opt {
                 analyze_expr_ast(
                     ast,
@@ -1598,6 +1600,13 @@ pub(crate) fn lower_expr_and_suspension_plans(
                     &ovc_sets,
                 )
             } else {
+                if crate::expr::PropertySyntax::parse_expression_body(raw)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    has_any_unparsed_expr = true;
+                }
                 ExprDependencies::default()
             };
             extend_unique(&mut sp.reads_vars, &deps.var_reads);
@@ -1621,6 +1630,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
             if let Some(u) = unparsed_dyn_flags.get_mut(slot) {
                 *u = true;
             }
+            has_any_unparsed_expr = true;
             sp.has_unknown_dep = true;
         }
         for ast in &dyn_asts {
@@ -1768,5 +1778,5 @@ pub(crate) fn lower_expr_and_suspension_plans(
         }
     }
 
-    (expr_plans, suspensions)
+    (expr_plans, suspensions, has_any_unparsed_expr)
 }

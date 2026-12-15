@@ -1066,7 +1066,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 let name = self
                     .path_stack
                     .last()
-                    .map(|&(seg, _, _)| seg)
+                    .map(|(seg, _, _)| *seg)
                     .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
                     .unwrap_or("element");
                 let msg = alloc::format!("Unparse Error: failed check {name} ({raw_val}) facet maxInclusive ({max})");
@@ -1078,7 +1078,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 let name = self
                     .path_stack
                     .last()
-                    .map(|&(seg, _, _)| seg)
+                    .map(|(seg, _, _)| *seg)
                     .or_else(|| self.current_path.last_step().map(|s| s.raw_target()))
                     .unwrap_or("element");
                 let msg = alloc::format!("Unparse Error: failed check {name} ({raw_val}) facet minInclusive ({min})");
