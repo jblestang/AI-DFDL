@@ -159,6 +159,18 @@ impl JitRecordLayout {
     /// # Errors
     /// Returns [`JitError::UnsupportedSchema`] if `root_id` or its descendants are not JIT-eligible.
     pub fn from_subtree(schema: &CompiledSchema, root_id: NodeId) -> JitResult<Self> {
+        let cap_report = schema.check_subtree_capability(
+            root_id,
+            dfdl_core::schema::semantic::BackendProfile::NativeJitDecoder,
+        );
+        if !cap_report.is_supported() {
+            let reason = cap_report.first_reason().map_or_else(
+                || "subtree is not JIT-eligible".to_string(),
+                |d| format!("{d}"),
+            );
+            return Err(JitError::UnsupportedSchema(reason));
+        }
+
         let root_term = schema.get_term(root_id).ok_or_else(|| {
             JitError::UnsupportedSchema("root term not found in schema".to_string())
         })?;

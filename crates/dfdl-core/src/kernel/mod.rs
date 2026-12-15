@@ -7,10 +7,17 @@
 pub mod layer;
 pub mod parser;
 pub(crate) mod shared;
+pub mod state;
 pub mod unparser;
+pub mod validator;
 
 pub use parser::{ParserEngine, ValidationMode};
+pub use state::{CompactScalar, IndexedValueStore, InfosetBuilderView, OccurrenceId, SemanticValueView, ValueSlotId};
 pub use unparser::UnparserEngine;
+pub use validator::{
+    PortableValidator, ProcessingFailure, ProcessingFailureKind, ValidationOutcome, ValidatorConfig,
+    ValidatorPlan,
+};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

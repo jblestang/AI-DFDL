@@ -188,7 +188,7 @@ impl<'a> UnparserEngine<'a> {
                 };
                 self.write_prefix_length(val_len, props)?;
                 if self.schema.needs_unparsed_start_bits() {
-                    let pfx_key = self.current_infoset_path_key();
+                    let pfx_key = self.try_current_infoset_path_key()?;
                     if !pfx_key.is_empty() && pfx_key != "/" {
                         self.unparsed_start_bits.insert(pfx_key, self.writer.position().0);
                     }
@@ -329,7 +329,7 @@ impl<'a> UnparserEngine<'a> {
                     self.align_for_delimiter(props)?;
                 }
                 if self.schema.needs_unparsed_start_bits() {
-                    let pfx_key = self.current_infoset_path_key();
+                    let pfx_key = self.try_current_infoset_path_key()?;
                     if !pfx_key.is_empty() && pfx_key != "/" {
                         self.unparsed_start_bits.insert(pfx_key, self.writer.position().0);
                     }

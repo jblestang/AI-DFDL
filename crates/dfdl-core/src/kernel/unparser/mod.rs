@@ -152,15 +152,15 @@ pub(crate) fn stack_ns_for<'a>(
 #[inline]
 pub(crate) fn path_step_from_stack(
     seg: &str,
-    ns: &Option<alloc::borrow::Cow<'_, str>>,
+    ns: Option<&str>,
     idx: Option<usize>,
 ) -> crate::types::PathStep {
     crate::types::PathStep {
         axis: crate::types::PathAxis::Child,
-        target: if let Some(ref ns_val) = ns {
+        target: if let Some(ns_val) = ns {
             crate::types::StepTarget::Clark {
-                raw: alloc::format!("{{{}}}{}", ns_val.as_ref(), seg),
-                uri: alloc::string::String::from(ns_val.as_ref()),
+                raw: alloc::format!("{{{}}}{}", ns_val, seg),
+                uri: alloc::string::String::from(ns_val),
                 local: alloc::string::ToString::to_string(seg),
             }
         } else {
@@ -254,13 +254,18 @@ impl<'a> UnparserEngine<'a> {
         }
     }
 
-    /// Formats the active infoset path key matching `unparsed_start_bits` entries.
-    pub(crate) fn current_infoset_path_key(&self) -> String {
+    /// Rebuilds the active structured [`crate::types::InfosetPath`] from `base_path` and `path_stack`.
+    pub(crate) fn try_current_infoset_path(&self) -> DFDLResult<crate::types::InfosetPath> {
         let mut p = self.base_path.clone();
         for (seg, ns, idx) in &self.path_stack {
-            let _ = p.try_push_step(path_step_from_stack(seg, ns, *idx));
+            p.try_push_step(path_step_from_stack(seg, ns.as_deref(), *idx))?;
         }
-        alloc::format!("{}", p)
+        Ok(p)
+    }
+
+    /// Formats the active infoset path key matching `unparsed_start_bits` entries.
+    pub(crate) fn try_current_infoset_path_key(&self) -> DFDLResult<String> {
+        Ok(alloc::format!("{}", self.try_current_infoset_path()?))
     }
 
     /// Returns a slice of runtime warnings emitted during unparsing.
@@ -370,7 +375,7 @@ impl<'a> UnparserEngine<'a> {
         reads_byte_order: bool,
     ) -> DFDLResult<()> {
         let dyn_encoding_opt = if let Some(ast) = props.encoding_prop.expr_ast() {
-            let mut ctx = self.make_expr_context();
+            let mut ctx = self.try_make_expr_context()?;
             let val = crate::expr::eval_expr(ast, &mut ctx)?;
             Some(value_into_string(val))
         } else {
@@ -386,7 +391,7 @@ impl<'a> UnparserEngine<'a> {
                 || props.prefixed_inherits_byte_order());
         if should_eval_bo {
             if let Some(ast) = props.byte_order_prop.expr_ast() {
-                let mut ctx = self.make_expr_context();
+                let mut ctx = self.try_make_expr_context()?;
                 let val = crate::expr::eval_expr(ast, &mut ctx)?;
                 let bo = crate::expr::properties::parse_byte_order(&alloc::format!("{}", val))?;
                 if props.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
@@ -856,7 +861,7 @@ impl<'a> UnparserEngine<'a> {
                     };
                     if let ElementState::Value(ref def_val) = dummy_elem.state {
                         if term.properties.output_value_calc_prop.is_none() {
-                            self.record_synth_hidden_value(&el.name, occ, is_array, def_val);
+                            self.record_synth_hidden_value(&el.name, occ, is_array, def_val)?;
                         }
                     }
                     self.unparse_indexed_element_occ(term_id, &dummy_elem, occ, is_array)?;
@@ -1567,11 +1572,7 @@ impl<'a> UnparserEngine<'a> {
             occurs_index,
         ));
         let start_path_key = if self.schema.needs_unparsed_start_bits() {
-            let mut start_path = self.base_path.clone();
-            for (seg, ns, idx) in &self.path_stack {
-                let _ = start_path.try_push_step(path_step_from_stack(seg, ns, *idx));
-            }
-            let key = alloc::format!("{}", start_path);
+            let key = self.try_current_infoset_path_key()?;
             self.unparsed_start_bits
                 .insert(key.clone(), self.writer.position().0);
             key
@@ -1930,7 +1931,7 @@ impl<'a> UnparserEngine<'a> {
             return Ok(None);
         };
         let mut is_measurement_placeholder = false;
-        let mut ctx = self.make_expr_context();
+        let mut ctx = self.try_make_expr_context()?;
         let eval_res = match ovc_prop {
             crate::schema::ir::DfdlProp::Constant(c) => {
                 let inner = match crate::expr::PropertySyntax::parse(c) {
@@ -2027,11 +2028,8 @@ impl<'a> UnparserEngine<'a> {
         is_measurement_placeholder: bool,
     ) -> DFDLResult<()> {
         if !is_measurement_placeholder {
-            let mut path = self.base_path.clone();
-            for (seg, ns, idx) in &self.path_stack {
-                let _ = path.try_push_step(path_step_from_stack(seg, ns, *idx));
-            }
-            self.ovc_values.insert(alloc::format!("{}", path), val.clone());
+            let key = self.try_current_infoset_path_key()?;
+            self.ovc_values.insert(key, val.clone());
             if !self.suppress_stop_value_side_effects {
                 self.execute_set_variables_after_ovc(term)?;
             }

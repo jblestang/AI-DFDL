@@ -8,6 +8,7 @@
 //! [`OccurrencePlan`]) once during schema lowering so all backends share a single source of truth.
 
 pub mod analysis;
+pub mod capability;
 pub mod choice;
 pub mod codec;
 pub mod expr_plan;
@@ -28,6 +29,10 @@ pub mod validation;
 mod tests;
 
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
+pub use capability::{
+    analyze_capability, BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus,
+    UnsupportedReason,
+};
 pub use choice::{
     ChoiceBranchPlan, ChoiceKeyRange, ChoiceParseDispatch, ChoicePlan, ChoiceUnparseMatch,
 };

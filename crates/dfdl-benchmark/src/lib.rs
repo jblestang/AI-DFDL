@@ -384,47 +384,20 @@ pub struct BenchmarkResult {
     pub mb_per_sec: f64,
 }
 
-/// Benchmarks a single closure operation across warmup and measured iterations.
-///
-/// Records fine-grained nanosecond latencies, calculates statistical percentiles,
-/// and computes ops/sec and bandwidth (MB/sec).
-pub fn benchmark_op<F, R>(
+fn finalize_benchmark_stats(
     name: &str,
     bytes_per_op: usize,
-    warmup_iters: usize,
     bench_iters: usize,
-    mut op: F,
-) -> BenchmarkResult
-where
-    F: FnMut() -> R,
-{
-    // Warmup phase
-    for _ in 0..warmup_iters {
-        let res = op();
-        std::hint::black_box(res);
-    }
-
-    // Measurement phase
-    let mut durations = Vec::with_capacity(bench_iters);
-    let start_all = Instant::now();
-
-    for _ in 0..bench_iters {
-        let t0 = Instant::now();
-        let res = op();
-        let elapsed = t0.elapsed();
-        std::hint::black_box(res);
-        durations.push(elapsed);
-    }
-
-    let total_duration = start_all.elapsed();
-
+    total_duration: Duration,
+    mut durations: Vec<Duration>,
+) -> BenchmarkResult {
     durations.sort_unstable();
 
     let min = *durations.first().unwrap_or(&Duration::ZERO);
     let max = *durations.last().unwrap_or(&Duration::ZERO);
 
     let sum_nanos: u128 = durations.iter().map(|d| d.as_nanos()).sum();
-    let mean_nanos = (sum_nanos as f64) / (bench_iters as f64);
+    let mean_nanos = (sum_nanos as f64) / (bench_iters.max(1) as f64);
     let mean = Duration::from_nanos(mean_nanos as u64);
 
     let median_idx = bench_iters / 2;
@@ -442,7 +415,6 @@ where
         .copied()
         .unwrap_or(Duration::ZERO);
 
-    // Standard deviation
     let variance_nanos: f64 = durations
         .iter()
         .map(|d| {
@@ -450,10 +422,10 @@ where
             diff * diff
         })
         .sum::<f64>()
-        / (bench_iters as f64);
+        / (bench_iters.max(1) as f64);
     let stddev = Duration::from_nanos(variance_nanos.sqrt() as u64);
 
-    let total_secs = total_duration.as_secs_f64();
+    let total_secs = total_duration.as_secs_f64().max(1e-12);
     let ops_per_sec = (bench_iters as f64) / total_secs;
     let total_bytes = (bytes_per_op as f64) * (bench_iters as f64);
     let mb_per_sec = (total_bytes / (1024.0 * 1024.0)) / total_secs;
@@ -472,6 +444,75 @@ where
         ops_per_sec,
         mb_per_sec,
     }
+}
+
+/// Benchmarks an infallible closure operation across warmup and measured iterations,
+/// black-boxing its non-discarded return value.
+pub fn benchmark_op<F, R>(
+    name: &str,
+    bytes_per_op: usize,
+    warmup_iters: usize,
+    bench_iters: usize,
+    mut op: F,
+) -> BenchmarkResult
+where
+    F: FnMut() -> R,
+{
+    for _ in 0..warmup_iters {
+        std::hint::black_box(op());
+    }
+
+    let mut durations = Vec::with_capacity(bench_iters);
+    let start_all = Instant::now();
+
+    for _ in 0..bench_iters {
+        let t0 = Instant::now();
+        let res = op();
+        let elapsed = t0.elapsed();
+        std::hint::black_box(res);
+        durations.push(elapsed);
+    }
+
+    finalize_benchmark_stats(name, bytes_per_op, bench_iters, start_all.elapsed(), durations)
+}
+
+/// Benchmarks a fallible operation across warmup and measured iterations,
+/// asserting every iteration returns `Ok` and black-boxing the unwrapped value.
+pub fn benchmark_fallible_op<F, T, E>(
+    name: &str,
+    bytes_per_op: usize,
+    warmup_iters: usize,
+    bench_iters: usize,
+    mut op: F,
+) -> Result<BenchmarkResult, String>
+where
+    F: FnMut() -> Result<T, E>,
+    E: core::fmt::Display,
+{
+    for iter in 0..warmup_iters {
+        let val = op().map_err(|e| format!("{name} warmup iter {iter} failed: {e}"))?;
+        std::hint::black_box(val);
+    }
+
+    let mut durations = Vec::with_capacity(bench_iters);
+    let start_all = Instant::now();
+
+    for iter in 0..bench_iters {
+        let t0 = Instant::now();
+        let res = op();
+        let elapsed = t0.elapsed();
+        let val = res.map_err(|e| format!("{name} iter {iter} failed: {e}"))?;
+        std::hint::black_box(val);
+        durations.push(elapsed);
+    }
+
+    Ok(finalize_benchmark_stats(
+        name,
+        bytes_per_op,
+        bench_iters,
+        start_all.elapsed(),
+        durations,
+    ))
 }
 
 /// Formats a duration cleanly into nanoseconds, microseconds, or milliseconds.
@@ -687,6 +728,17 @@ mod tests {
         let (doc, bytes) = roundtrip_faketdl(&schema, data::TEST_MSG_01_DAT).expect("roundtrip");
         assert!(doc.root.is_some());
         assert_eq!(bytes.as_slice(), data::TEST_MSG_01_DAT);
+    }
+
+    #[test]
+    fn test_benchmark_fallible_op_ok_and_err() {
+        let ok = benchmark_fallible_op::<_, u64, &str>("ok_op", 8, 2, 5, || Ok(42u64))
+            .expect("ok benchmark should pass");
+        assert_eq!(ok.iterations, 5);
+
+        let err = benchmark_fallible_op::<_, u64, &str>("failing_op", 8, 2, 5, || Err("boom"));
+        assert!(err.is_err());
+        assert!(err.unwrap_err().contains("boom"));
     }
 
     #[test]

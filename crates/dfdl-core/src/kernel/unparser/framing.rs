@@ -197,14 +197,14 @@ impl<'a> UnparserEngine<'a> {
         let (eval_str, was_expr): (Cow<'d, str>, bool) = match matching_prop {
             Some(crate::schema::ir::DfdlProp::Constant(c)) => (Cow::Borrowed(c.as_str()), false),
             Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                let mut ctx = self.make_expr_context();
+                let mut ctx = self.try_make_expr_context()?;
                 let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
                 (Cow::Owned(value_into_string(val)), true)
             }
             None => match crate::expr::PropertySyntax::parse(raw_delim) {
                 crate::expr::PropertySyntax::Expression(body) => {
                     let ast = crate::expr::parse_expr(body)?;
-                    let mut ctx = self.make_expr_context();
+                    let mut ctx = self.try_make_expr_context()?;
                     let val = crate::expr::eval_expr(&ast, &mut ctx)?;
                     (Cow::Owned(value_into_string(val)), true)
                 }
@@ -286,7 +286,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         let eval_str: Cow<'_, str> = match props.output_new_line_prop() {
             Some(crate::schema::ir::DfdlProp::Constant(c)) => Cow::Borrowed(c.as_str()),
             Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                let mut ctx = self.make_expr_context();
+                let mut ctx = self.try_make_expr_context()?;
                 let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
                 Cow::Owned(value_into_string(val))
             }
@@ -488,7 +488,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         let (eval_str, was_expr) = match matching_prop {
             Some(crate::schema::ir::DfdlProp::Constant(c)) => (c.clone(), false),
             Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                let mut ctx = self.make_expr_context();
+                let mut ctx = self.try_make_expr_context()?;
                 let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
                 (value_into_string(val), true)
             }
@@ -507,7 +507,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                             )
                         }
                     })?;
-                    let mut ctx = self.make_expr_context();
+                    let mut ctx = self.try_make_expr_context()?;
                     let val = crate::expr::eval_expr(&ast, &mut ctx)?;
                     (value_into_string(val), true)
                 }

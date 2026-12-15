@@ -139,7 +139,7 @@ impl<'a> UnparserEngine<'a> {
         props: &ResolvedProperties,
     ) -> DFDLResult<crate::schema::ir::BinaryFloatRep> {
         if let Some(crate::schema::ir::DfdlProp::Expression(expr)) = props.binary_float_rep_prop() {
-            let mut ctx = self.make_expr_context();
+            let mut ctx = self.try_make_expr_context()?;
             ctx.in_scope_namespaces = &props.in_scope_namespaces;
             let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
             let s = alloc::format!("{}", val);

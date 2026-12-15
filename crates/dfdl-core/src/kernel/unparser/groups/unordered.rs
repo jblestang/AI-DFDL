@@ -563,7 +563,7 @@ out_segs,);
                                                 occ,
                                                 is_arr,
                                                 def_val,
-                                            );
+                                            )?;
                                         }
                                     }
                                     let elem =

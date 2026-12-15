@@ -313,12 +313,8 @@ pub(crate) fn write_bit_chunk(
 }
 
 impl<'a> UnparserEngine<'a> {
-    pub(crate) fn make_expr_context(&mut self) -> crate::expr::ExprContext<'_> {
-        let mut path = self.base_path.clone();
-        for (seg, ns, idx) in &self.path_stack {
-            let _ = path.try_push_step(super::path_step_from_stack(seg, ns, *idx));
-        }
-        self.current_path = path;
+    pub(crate) fn try_make_expr_context(&mut self) -> DFDLResult<crate::expr::ExprContext<'_>> {
+        self.current_path = self.try_current_infoset_path()?;
 
         let vmap = self
             .active_variable_map
@@ -344,7 +340,7 @@ impl<'a> UnparserEngine<'a> {
         if let Some(cp) = self.current_props {
             ctx = ctx.with_current_props(cp);
         }
-        ctx
+        Ok(ctx)
     }
 
     /// Runs `dfdl:setVariable` bindings for `term` normally (non-OVC elements).
@@ -384,7 +380,7 @@ impl<'a> UnparserEngine<'a> {
                     continue;
                 }
                 let evaluated = if let Some(ref ast) = ast_opt {
-                    let mut ctx = self.make_expr_context();
+                    let mut ctx = self.try_make_expr_context()?;
                     crate::expr::eval_expr(ast, &mut ctx)?
                 } else {
                     DfdlValue::String(raw_str.clone())
@@ -446,7 +442,7 @@ impl<'a> UnparserEngine<'a> {
                 continue;
             }
             let eval_res = if let Some(ref ast) = ast_opt {
-                let mut ctx = self.make_expr_context();
+                let mut ctx = self.try_make_expr_context()?;
                 crate::expr::eval_expr(ast, &mut ctx).map(Some)
             } else {
                 // Without defaultValue, initialize in Undefined state (§7.8); downstream
@@ -536,7 +532,7 @@ impl<'a> UnparserEngine<'a> {
         match prop {
             crate::schema::ir::DfdlProp::Constant(c) => Ok(alloc::borrow::Cow::Borrowed(c.as_str())),
             crate::schema::ir::DfdlProp::Expression(expr) => {
-                let mut ctx = self.make_expr_context();
+                let mut ctx = self.try_make_expr_context()?;
                 ctx.in_scope_namespaces = ns;
                 let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
                 Ok(alloc::borrow::Cow::Owned(alloc::format!("{}", val)))
@@ -564,7 +560,7 @@ impl<'a> UnparserEngine<'a> {
                         )
                     }
                 })?;
-                let mut ctx = self.make_expr_context();
+                let mut ctx = self.try_make_expr_context()?;
                 let val = crate::expr::eval_expr(&ast, &mut ctx)?;
                 Ok(alloc::borrow::Cow::Owned(alloc::format!("{}", val)))
             }

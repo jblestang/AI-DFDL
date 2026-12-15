@@ -245,7 +245,7 @@ impl<'a> UnparserEngine<'a> {
         self.current_occurs_index = ctx.seq_occurs_index;
         self.in_array_context = ctx.seq_in_array_context;
         let eval_res = {
-            let mut expr_ctx = self.make_expr_context();
+            let mut expr_ctx = self.try_make_expr_context()?;
             crate::expr::eval_expr(ast, &mut expr_ctx)
         };
         self.current_occurs_index = prev_idx;
@@ -917,12 +917,8 @@ impl<'a> UnparserEngine<'a> {
         }
     }
 
-    pub(super) fn current_ovc_base_path(&self) -> crate::types::InfosetPath {
-        let mut base_path = self.base_path.clone();
-        for (seg, ns, idx) in &self.path_stack {
-            let _ = base_path.try_push_step(crate::kernel::unparser::path_step_from_stack(seg, ns, *idx));
-        }
-        base_path
+    pub(super) fn current_ovc_base_path(&self) -> DFDLResult<crate::types::InfosetPath> {
+        self.try_current_infoset_path()
     }
 
     /// Unparses a contiguous slice of infoset occurrences `[next_child_idx..c_end)` for one member,

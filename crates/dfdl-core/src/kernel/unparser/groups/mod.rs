@@ -206,7 +206,7 @@ impl<'a> UnparserEngine<'a> {
                 Some(ref state) => {
                     if let ElementState::Value(ref def_val) = state {
                         if is_hidden {
-                            self.record_synth_hidden_value(elem_name, occ, is_array, def_val);
+                            self.record_synth_hidden_value(elem_name, occ, is_array, def_val)?;
                         }
                     }
                     let elem = InfosetElement::simple(elem_name.clone(), state.clone());
@@ -537,21 +537,16 @@ out_segs,)?;
         occ_idx_0: usize,
         is_array: bool,
         val: &DfdlValue,
-    ) {
-        let mut path = self.base_path.clone();
-        for (seg, ns, idx) in &self.path_stack {
-            let _ = path.try_push_step(super::path_step_from_stack(seg, ns, *idx));
-        }
+    ) -> DFDLResult<()> {
+        let mut path = self.try_current_infoset_path()?;
         let occ_pred = is_array.then_some(occ_idx_0.saturating_add(1));
-        let _ = path.try_push_step(super::path_step_from_stack(
+        path.try_push_step(super::path_step_from_stack(
             &name.local_name,
-            &name
-                .namespace
-                .as_ref()
-                .map(|ns| alloc::borrow::Cow::Borrowed(ns.as_str())),
+            name.namespace.as_deref(),
             occ_pred,
-        ));
+        ))?;
         self.ovc_values.insert(alloc::format!("{}", path), val.clone());
+        Ok(())
     }
 
     /// Emits a synthetic `dfdl:occursStopValue` element with `execute_set_variables` and

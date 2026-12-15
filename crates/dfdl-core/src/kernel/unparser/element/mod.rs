@@ -183,7 +183,7 @@ impl<'a> UnparserEngine<'a> {
             match prop {
                 crate::schema::ir::DfdlProp::Constant(l) => return Ok(Some(*l)),
                 crate::schema::ir::DfdlProp::Expression(expr) => {
-                    let mut ctx = self.make_expr_context().with_evaluating_length_expr(true);
+                    let mut ctx = self.try_make_expr_context()?.with_evaluating_length_expr(true);
                     let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
                     return crate::kernel::shared::coercion::coerce_length_expr_value(&val).map(Some);
                 }

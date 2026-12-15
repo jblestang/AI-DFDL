@@ -20,6 +20,8 @@ pub(crate) struct ParseCheckpoint {
     pub(crate) vmap_cp: crate::expr::variables::VariableCheckpoint,
     /// Validation error count watermark.
     pub(crate) val_err_cp: usize,
+    /// Dropped validation error count watermark.
+    pub(crate) val_err_dropped_cp: usize,
     /// Parser warning count watermark.
     pub(crate) warn_cp: usize,
     /// In-scope delimiter stack depth.
@@ -81,6 +83,7 @@ impl<'a> ParserEngine<'a> {
             builder_cp: builder.checkpoint(),
             vmap_cp: self.checkpoint_variable_map(),
             val_err_cp: self.validation_errors.len(),
+            val_err_dropped_cp: self.validation_errors_dropped,
             warn_cp: self.warnings.len(),
             delims_cp: self.in_scope_delimiters.len(),
             terms_cp: self.in_scope_terminators.len(),
@@ -141,8 +144,7 @@ impl<'a> ParserEngine<'a> {
                 self.reader.rollback(cp.reader_cp)?;
                 builder.rollback(cp.builder_cp);
                 self.rollback_variable_map(cp.vmap_cp);
-                self.validation_errors.truncate(cp.val_err_cp);
-                self.warnings.truncate(cp.warn_cp);
+                self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
             RollbackMode::FullResetBitOrder => {
@@ -150,8 +152,7 @@ impl<'a> ParserEngine<'a> {
                 self.reader.set_bit_order(cp.reader_cp.bit_order);
                 builder.rollback(cp.builder_cp);
                 self.rollback_variable_map(cp.vmap_cp);
-                self.validation_errors.truncate(cp.val_err_cp);
-                self.warnings.truncate(cp.warn_cp);
+                self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
             RollbackMode::ToReaderPosResetBitOrder(pos) => {
@@ -159,28 +160,24 @@ impl<'a> ParserEngine<'a> {
                 self.reader.set_bit_order(cp.reader_cp.bit_order);
                 builder.rollback(cp.builder_cp);
                 self.rollback_variable_map(cp.vmap_cp);
-                self.validation_errors.truncate(cp.val_err_cp);
-                self.warnings.truncate(cp.warn_cp);
+                self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
             RollbackMode::KeepReaderPos => {
                 builder.rollback(cp.builder_cp);
                 self.rollback_variable_map(cp.vmap_cp);
-                self.validation_errors.truncate(cp.val_err_cp);
-                self.warnings.truncate(cp.warn_cp);
+                self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
             RollbackMode::PreserveVariables => {
                 self.reader.rollback(cp.reader_cp)?;
                 builder.rollback(cp.builder_cp);
-                self.validation_errors.truncate(cp.val_err_cp);
-                self.warnings.truncate(cp.warn_cp);
+                self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
             RollbackMode::KeepReaderAndVariables => {
                 builder.rollback(cp.builder_cp);
-                self.validation_errors.truncate(cp.val_err_cp);
-                self.warnings.truncate(cp.warn_cp);
+                self.rollback_diagnostics(cp);
                 self.rollback_scope_stacks(cp);
             }
             RollbackMode::FatalPreserveDiagnostics => {
@@ -190,6 +187,14 @@ impl<'a> ParserEngine<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Truncates validation diagnostics and warnings back to `cp`.
+    #[inline]
+    pub(crate) fn rollback_diagnostics(&mut self, cp: &ParseCheckpoint) {
+        self.validation_errors.truncate(cp.val_err_cp);
+        self.validation_errors_dropped = cp.val_err_dropped_cp;
+        self.warnings.truncate(cp.warn_cp);
     }
 
     /// Truncates delimiter/terminator/enclosing-complex/PoU scope stacks back to `cp`.
@@ -255,6 +260,7 @@ mod tests {
             DFDLErrorKind::Validation,
             "val",
         ));
+        parser.validation_errors_dropped = parser.validation_errors_dropped.saturating_add(3);
         parser.warnings.push("warn".into());
         parser.in_scope_delimiters.push(crate::schema::ir::InScopeDelimiter {
             text: ",".into(),
@@ -395,6 +401,10 @@ mod tests {
                 Some(&DfdlValue::Int(exp_var))
             );
             assert_eq!(parser.validation_errors.len(), exp_val_errs);
+            assert_eq!(
+                parser.validation_errors_dropped,
+                if exp_val_errs == 0 { 0 } else { 3 }
+            );
             assert_eq!(parser.warnings.len(), exp_warns);
             assert!(parser.in_scope_delimiters.is_empty());
             assert!(parser.in_scope_terminators.is_empty());

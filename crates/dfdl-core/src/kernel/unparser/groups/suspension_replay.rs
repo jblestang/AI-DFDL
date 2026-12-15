@@ -168,7 +168,7 @@ impl<'a> UnparserEngine<'a> {
         };
         let suspended = suspensions::SuspendedOvc {
             term_id: member_id,
-            base_path: self.current_ovc_base_path(),
+            base_path: self.current_ovc_base_path()?,
             namespaces: self.current_namespaces.to_vec(),
             occurs_index,
             context_occurs_index: occurs_index.unwrap_or(self.current_occurs_index),
@@ -266,7 +266,7 @@ impl<'a> UnparserEngine<'a> {
             self.writer.byte_order(),
             prep.tail_base_bit,
         );
-        let sub_base = self.current_ovc_base_path();
+        let sub_base = self.current_ovc_base_path()?;
         let local_ns = self.current_namespaces.to_vec();
         let mut tail_segs = Vec::new();
         let tail_res = {
@@ -535,7 +535,7 @@ impl<'a> UnparserEngine<'a> {
             self.writer.byte_order(),
             tail_base_bit,
         );
-        let sub_base = self.current_ovc_base_path();
+        let sub_base = self.current_ovc_base_path()?;
         let local_ns = self.current_namespaces.to_vec();
         let mut tail_segs = Vec::new();
         let tail_res = {

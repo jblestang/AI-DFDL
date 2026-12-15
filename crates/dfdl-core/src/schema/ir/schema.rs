@@ -446,6 +446,27 @@ impl CompiledSchema {
         self.semantic.term_content_depends_on_bit_offset(term_id)
     }
 
+    /// Evaluates backend capability compatibility from lowered Semantic IR for the root element.
+    #[inline]
+    #[must_use]
+    pub fn check_capability(
+        &self,
+        profile: crate::schema::semantic::BackendProfile,
+    ) -> crate::schema::semantic::CapabilityReport {
+        crate::schema::semantic::analyze_capability(self, self.root_element_id, profile)
+    }
+
+    /// Evaluates backend capability compatibility from lowered Semantic IR for subtree `root_id`.
+    #[inline]
+    #[must_use]
+    pub fn check_subtree_capability(
+        &self,
+        root_id: NodeId,
+        profile: crate::schema::semantic::BackendProfile,
+    ) -> crate::schema::semantic::CapabilityReport {
+        crate::schema::semantic::analyze_capability(self, root_id, profile)
+    }
+
     /// Resolves a term by `NodeId` from the schema graph arena.
     #[inline]
     #[must_use]

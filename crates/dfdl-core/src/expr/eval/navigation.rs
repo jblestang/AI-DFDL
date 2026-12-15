@@ -1267,7 +1267,7 @@ pub(crate) fn normalize_infoset_path(
                 new_step.index_predicate = Some(idx);
                 new_step.predicate_expr = None;
                 new_step.predicate_ast = None;
-                let _ = norm.try_push_step(new_step);
+                norm.try_push_step(new_step)?;
             } else if let Some(pred_str) = pred_opt {
                 if ctx.depth >= super::context::MAX_EVAL_DEPTH {
                     return Err(DFDLError::new_static(
@@ -1369,9 +1369,9 @@ pub(crate) fn normalize_infoset_path(
                     new_step.predicate_expr = Some(neg_pred);
                     new_step.predicate_ast = None;
                 }
-                let _ = norm.try_push_step(new_step);
+                norm.try_push_step(new_step)?;
             } else {
-                let _ = norm.try_push_step(step.clone());
+                norm.try_push_step(step.clone())?;
             }
         }
     }

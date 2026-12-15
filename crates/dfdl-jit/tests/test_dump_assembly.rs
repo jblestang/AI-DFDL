@@ -2,8 +2,11 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[cfg(target_os = "macos")]
 use std::fs::File;
+#[cfg(target_os = "macos")]
 use std::io::Write;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use dfdl_benchmark::compile_faketdl_schema;
@@ -51,6 +54,7 @@ const JIT_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     </xs:element>
 </xs:schema>"#;
 
+#[cfg(target_os = "macos")]
 fn disassemble_bytes(bytes: &[u8], name: &str) -> String {
     let mut asm_src = String::new();
     asm_src.push_str(&format!(".text\n.globl _{name}\n.p2align 2\n_{name}:\n"));
@@ -59,22 +63,29 @@ fn disassemble_bytes(bytes: &[u8], name: &str) -> String {
         asm_src.push_str(&format!("    .byte {}\n", hex_strs.join(", ")));
     }
 
-    let src_path = format!("/tmp/jit_{name}.s");
-    let obj_path = format!("/tmp/jit_{name}.o");
+    let tmp_dir = std::env::temp_dir();
+    let src_path = tmp_dir.join(format!("jit_{name}.s"));
+    let obj_path = tmp_dir.join(format!("jit_{name}.o"));
 
     let mut f = File::create(&src_path).expect("create asm file");
     f.write_all(asm_src.as_bytes()).expect("write asm");
 
     let status = Command::new("clang")
-        .args(["-x", "assembler", "-c", &src_path, "-o", &obj_path])
+        .args(["-x", "assembler", "-c"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&obj_path)
         .status()
         .expect("assemble with clang");
     assert!(status.success());
 
     let output = Command::new("otool")
-        .args(["-tv", &obj_path])
+        .arg("-tv")
+        .arg(&obj_path)
         .output()
         .expect("run otool");
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&obj_path);
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 
@@ -94,16 +105,21 @@ fn test_dump_and_compare_assembly() {
 
     let decode_code = decoder.machine_code();
     let encode_code = encoder.machine_code();
+    assert!(!decode_code.is_empty(), "JIT decode machine code must be non-empty");
+    assert!(!encode_code.is_empty(), "JIT encode machine code must be non-empty");
 
     println!("JIT Decode machine code size: {} bytes", decode_code.len());
     println!("JIT Encode machine code size: {} bytes", encode_code.len());
 
-    let disasm_decode = disassemble_bytes(decode_code, "jit_decode_fakeTDL");
-    let disasm_encode = disassemble_bytes(encode_code, "jit_encode_fakeTDL");
+    #[cfg(target_os = "macos")]
+    {
+        let disasm_decode = disassemble_bytes(decode_code, "jit_decode_fakeTDL");
+        let disasm_encode = disassemble_bytes(encode_code, "jit_encode_fakeTDL");
 
-    println!("\n=================== JIT DECODE DISASSEMBLY (AArch64) ===================");
-    println!("{disasm_decode}");
+        println!("\n=================== JIT DECODE DISASSEMBLY (macOS otool) ===================");
+        println!("{disasm_decode}");
 
-    println!("\n=================== JIT ENCODE DISASSEMBLY (AArch64) ===================");
-    println!("{disasm_encode}");
+        println!("\n=================== JIT ENCODE DISASSEMBLY (macOS otool) ===================");
+        println!("{disasm_encode}");
+    }
 }
