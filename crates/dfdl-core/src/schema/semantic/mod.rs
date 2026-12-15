@@ -10,11 +10,12 @@
 pub mod analysis;
 pub mod choice;
 pub mod codec;
+pub mod expr_plan;
 pub mod framing;
 pub mod group_ref;
 pub mod lowering;
 pub mod sequence;
-pub mod expr_plan;
+pub mod validation;
 
 #[cfg(test)]
 #[allow(
@@ -26,19 +27,23 @@ pub mod expr_plan;
 )]
 mod tests;
 
-pub use analysis::{BitLengthBounds, EffectFlags, Presence, TermAnalysis};
+pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
 pub use choice::{
     ChoiceBranchPlan, ChoiceKeyRange, ChoiceParseDispatch, ChoicePlan, ChoiceUnparseMatch,
 };
 pub use codec::PhysicalCodecPlan;
+pub use expr_plan::{
+    CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOrigin,
+    PathDependencyKind, ResolvedPathRef, StaticExprType, SuspensionPlan, TermExprPlan, VarSlot,
+};
 pub use framing::{ContentBoundary, DelimiterKind, FramingPlan};
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::SemanticSchema;
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState,
-    SeparatorObligation, SequenceMemberPlan, SequencePlan,
+    SeparatorContext, SeparatorObligation, SequenceMemberPlan, SequencePlan,
 };
-pub use expr_plan::{
-    DependencyDirection, ExprDependencies, PathDependencyKind, ResolvedPathRef, StaticExprType,
-    SuspensionPlan, TermExprPlan, VarSlot,
+pub use validation::{
+    CompiledValidationPlan, StatementPlan, ValidationCheckKind, ValidationIssue,
+    ValidationSeverity,
 };

@@ -13,6 +13,7 @@ mod enums;
 mod escape;
 mod facets;
 mod number_pattern;
+pub(crate) mod path_match;
 mod path_validation;
 mod properties;
 pub(crate) mod schema;

@@ -5,6 +5,50 @@
 
 use crate::schema::ir::{AlignmentKind, DfdlProp, LengthKind, ResolvedProperties};
 
+/// Conservative three-state analysis lattice distinguishing proven absence from uncertainty.
+///
+/// Only [`Requirement::NotRequired`] authorizes omitting runtime tracking or optimizations;
+/// [`Requirement::Unknown`] must preserve conservative execution or reject specialized lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Requirement {
+    /// Statically proven unnecessary across every reachable schema context.
+    NotRequired,
+    /// Statically proven required by at least one reachable schema construct.
+    Required,
+    /// Analysis encountered unresolved paths, unparsed expressions, multi-context ambiguity,
+    /// or resource bounds and cannot prove absence.
+    #[default]
+    Unknown,
+}
+
+impl Requirement {
+    /// Returns `true` when the runtime must conservatively enable the tracked behavior
+    /// (`Required` or `Unknown`).
+    #[inline]
+    #[must_use]
+    pub const fn is_needed(self) -> bool {
+        !matches!(self, Self::NotRequired)
+    }
+
+    /// Returns `true` only when the requirement is statically proven absent (`NotRequired`).
+    #[inline]
+    #[must_use]
+    pub const fn is_proven_not_required(self) -> bool {
+        matches!(self, Self::NotRequired)
+    }
+
+    /// Monotone join in the lattice `NotRequired < Unknown < Required`.
+    #[inline]
+    #[must_use]
+    pub const fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Required, _) | (_, Self::Required) => Self::Required,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::NotRequired, Self::NotRequired) => Self::NotRequired,
+        }
+    }
+}
+
 /// Static occurrence and calculated-value presence classification for a schema term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presence {

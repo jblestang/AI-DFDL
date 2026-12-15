@@ -206,7 +206,11 @@ use alloc::vec;
     #[test]
     fn test_resolve_delimiter_string_cow_zero_allocation() {
         use alloc::borrow::Cow;
-        let schema = CompiledSchema::default();
+        let schema = CompiledSchema::new_for_test(
+            crate::schema::ir::NodeId(0),
+            alloc::vec::Vec::new(),
+            crate::expr::variables::VariableMap::new(),
+        );
         let sink = VecByteSink::new();
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut engine = UnparserEngine::new(&schema, &mut writer);

@@ -816,7 +816,12 @@ impl CompiledSchema {
                     == Some(crate::expr::FnNamespace::Fn);
                 if is_xpath && name.local_name == "count" && args.len() == 1 {
                     if let Some(arg) = args.first() {
-                        self.record_count_arg_multiplicity(arg, context_stack, seen);
+                        self.record_count_arg_multiplicity(
+                            arg,
+                            context_stack,
+                            in_scope_namespaces,
+                            seen,
+                        );
                     }
                 }
                 for a in args {
@@ -847,6 +852,7 @@ impl CompiledSchema {
         &self,
         arg: &crate::expr::ExprAst,
         context_stack: Option<&[NodeId]>,
+        in_scope_namespaces: &[(String, String)],
         seen: &mut alloc::collections::BTreeMap<(String, String), (bool, bool, bool)>,
     ) {
         match arg {
@@ -855,7 +861,7 @@ impl CompiledSchema {
                     matches,
                     has_predicate: false,
                     ..
-                } = self.resolve_path_target_from(path, context_stack)
+                } = self.resolve_path_target_from(path, context_stack, in_scope_namespaces)
                 {
                     let step_raw = path
                         .last_step()
@@ -881,8 +887,18 @@ impl CompiledSchema {
                 else_expr,
                 ..
             } => {
-                self.record_count_arg_multiplicity(then_expr, context_stack, seen);
-                self.record_count_arg_multiplicity(else_expr, context_stack, seen);
+                self.record_count_arg_multiplicity(
+                    then_expr,
+                    context_stack,
+                    in_scope_namespaces,
+                    seen,
+                );
+                self.record_count_arg_multiplicity(
+                    else_expr,
+                    context_stack,
+                    in_scope_namespaces,
+                    seen,
+                );
             }
             _ => {}
         }
@@ -918,7 +934,12 @@ impl CompiledSchema {
     ) -> DFDLResult<()> {
         match ast {
             crate::expr::ExprAst::Path(ref path) => {
-                self.check_path_for_query_style_from(path, context_stack, warnings)?;
+                self.check_path_for_query_style_from(
+                    path,
+                    context_stack,
+                    in_scope_namespaces,
+                    warnings,
+                )?;
                 for step in path.steps() {
                     if let Some(pred_ast) = step.predicate_ast.as_deref() {
                         self.check_ast_query_paths(
@@ -1086,7 +1107,12 @@ impl CompiledSchema {
 
                 if is_dfdl && (local == "valueLength" || local == "contentLength") {
                     if let Some(arg0) = args.first() {
-                        self.validate_length_fn_target(local, arg0, context_stack)?;
+                        self.validate_length_fn_target(
+                            local,
+                            arg0,
+                            context_stack,
+                            in_scope_namespaces,
+                        )?;
                     }
                     if let Some(crate::expr::ExprAst::Literal(crate::infoset::DfdlValue::String(
                         units,
@@ -1117,7 +1143,7 @@ impl CompiledSchema {
                     if let Some(arg0) = args.first() {
                         if let crate::expr::ExprAst::Path(ref p) = unwrap_trace_ast(arg0) {
                             if let PathTargetResolution::Resolved { matches, .. } =
-                                self.resolve_path_target_from(p, context_stack)
+                                self.resolve_path_target_from(p, context_stack, in_scope_namespaces)
                             {
                                 if matches.iter().any(|t| {
                                     matches!(
@@ -1159,7 +1185,11 @@ impl CompiledSchema {
                         if let Some(arg0) = args.first() {
                             let inner = unwrap_trace_ast(arg0);
                             if let crate::expr::ExprAst::Path(ref p) = inner {
-                                match self.resolve_path_target_from(p, context_stack) {
+                                match self.resolve_path_target_from(
+                                    p,
+                                    context_stack,
+                                    in_scope_namespaces,
+                                ) {
                                     PathTargetResolution::MissingRootStep(step_raw) => {
                                         let msg = alloc::format!(
                                             "Schema Definition Error: No element corresponding to step {} found",
@@ -1276,6 +1306,7 @@ impl CompiledSchema {
         fn_local: &str,
         arg: &crate::expr::ExprAst,
         context_stack: Option<&[NodeId]>,
+        in_scope_namespaces: &[(String, String)],
     ) -> DFDLResult<()> {
         match unwrap_trace_ast(arg) {
             crate::expr::ExprAst::Path(path) => {
@@ -1287,7 +1318,7 @@ impl CompiledSchema {
                     if let PathTargetResolution::Resolved {
                         matches,
                         has_predicate: false,
-                    } = self.resolve_path_target_from(path, context_stack)
+                    } = self.resolve_path_target_from(path, context_stack, in_scope_namespaces)
                     {
                         let has_array = matches.iter().any(|t| {
                             if let TermKind::Element(ref el) = t.kind {
@@ -1313,8 +1344,18 @@ impl CompiledSchema {
                 else_expr,
                 ..
             } => {
-                self.validate_length_fn_target(fn_local, then_expr, context_stack)?;
-                self.validate_length_fn_target(fn_local, else_expr, context_stack)
+                self.validate_length_fn_target(
+                    fn_local,
+                    then_expr,
+                    context_stack,
+                    in_scope_namespaces,
+                )?;
+                self.validate_length_fn_target(
+                    fn_local,
+                    else_expr,
+                    context_stack,
+                    in_scope_namespaces,
+                )
             }
             crate::expr::ExprAst::Literal(val) => {
                 let ty_name = val.simple_type().xsd_name();
@@ -1358,7 +1399,7 @@ impl CompiledSchema {
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                match self.resolve_path_target_from(path, context_stack) {
+                match self.resolve_path_target_from(path, context_stack, in_scope_namespaces) {
                     PathTargetResolution::MissingRootStep(missing) => {
                         let msg = alloc::format!(
                             "Schema Definition Error: No element corresponding to step {} found",
@@ -1443,7 +1484,7 @@ impl CompiledSchema {
                 ) = (unwrap_trace_ast(then_expr), unwrap_trace_ast(else_expr))
                 {
                     let is_strict_array = |p: &crate::types::InfosetPath| -> Option<bool> {
-                        match self.resolve_path_target_from(p, context_stack) {
+                        match self.resolve_path_target_from(p, context_stack, in_scope_namespaces) {
                             PathTargetResolution::Resolved {
                                 matches,
                                 has_predicate: false,
@@ -1496,6 +1537,7 @@ impl CompiledSchema {
         &'a self,
         path: &crate::types::InfosetPath,
         context_stack: Option<&[NodeId]>,
+        in_scope_namespaces: &[(String, String)],
     ) -> PathTargetResolution<'a> {
         let steps = path.steps();
         if steps.is_empty() {
@@ -1581,9 +1623,22 @@ impl CompiledSchema {
                 continue;
             }
 
-            let target_name = step.local_name();
-            let mut matches: Vec<&CompiledTerm> = Vec::new();
-            self.find_direct_child_element_terms(curr_term.id, target_name, &mut matches);
+            let mut match_ids: Vec<NodeId> = Vec::new();
+            let mut visited: Vec<NodeId> = Vec::new();
+            super::path_match::collect_direct_child_element_ids(
+                self.terms(),
+                curr_term.id,
+                step,
+                in_scope_namespaces,
+                self.unqualified_path_step_policy(),
+                true,
+                &mut visited,
+                &mut match_ids,
+            );
+            let matches: Vec<&CompiledTerm> = match_ids
+                .iter()
+                .filter_map(|&id| self.get_term(id))
+                .collect();
             if matches.is_empty() {
                 return PathTargetResolution::Unresolved;
             }
@@ -1612,13 +1667,14 @@ impl CompiledSchema {
     #[cfg(test)]
     pub(super) fn check_path_for_query_style(&self, path: &crate::types::InfosetPath) -> DFDLResult<()> {
         let mut warnings = Vec::new();
-        self.check_path_for_query_style_from(path, None, &mut warnings)
+        self.check_path_for_query_style_from(path, None, &[], &mut warnings)
     }
 
     fn check_path_for_query_style_from(
         &self,
         path: &crate::types::InfosetPath,
         context_stack: Option<&[NodeId]>,
+        in_scope_namespaces: &[(String, String)],
         warnings: &mut Vec<String>,
     ) -> DFDLResult<()> {
         let steps = path.steps();
@@ -1731,8 +1787,22 @@ impl CompiledSchema {
             }
 
             let target_name = step.local_name();
-            let mut matches: Vec<&CompiledTerm> = Vec::new();
-            self.find_direct_child_element_terms(curr_term.id, target_name, &mut matches);
+            let mut match_ids: Vec<NodeId> = Vec::new();
+            let mut visited: Vec<NodeId> = Vec::new();
+            super::path_match::collect_direct_child_element_ids(
+                self.terms(),
+                curr_term.id,
+                step,
+                in_scope_namespaces,
+                self.unqualified_path_step_policy(),
+                true,
+                &mut visited,
+                &mut match_ids,
+            );
+            let matches: Vec<&CompiledTerm> = match_ids
+                .iter()
+                .filter_map(|&id| self.get_term(id))
+                .collect();
             if matches.is_empty() {
                 break;
             }

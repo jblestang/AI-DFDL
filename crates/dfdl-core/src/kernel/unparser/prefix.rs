@@ -125,6 +125,7 @@ impl<'a> UnparserEngine<'a> {
             current_props: self.current_props,
             validation_mode: self.validation_mode,
             validation_errors: Vec::new(),
+            validation_errors_dropped: 0,
             dynamic_overrides: self.dynamic_overrides.clone(),
             measuring_length: self.measuring_length,
             sequence_depth: self.sequence_depth,
@@ -249,6 +250,7 @@ impl<'a> UnparserEngine<'a> {
             let sub_ovc = core::mem::take(&mut sub_unparser.ovc_values).into_map();
             let sub_start_bits = core::mem::take(&mut sub_unparser.unparsed_start_bits);
             let mut sub_val_errors = core::mem::take(&mut sub_unparser.validation_errors);
+            let sub_val_dropped = sub_unparser.validation_errors_dropped;
             let mut sub_warnings = core::mem::take(&mut sub_unparser.warnings);
             let sub_cache = core::mem::take(&mut *sub_unparser.content_length_cache.borrow_mut());
             drop(sub_unparser);
@@ -317,6 +319,8 @@ impl<'a> UnparserEngine<'a> {
                     self.unparsed_start_bits.insert(k, v);
                 }
                 self.validation_errors.append(&mut sub_val_errors);
+                self.validation_errors_dropped =
+                    self.validation_errors_dropped.saturating_add(sub_val_dropped);
                 self.warnings.append(&mut sub_warnings);
                 *self.content_length_cache.borrow_mut() = sub_cache;
 

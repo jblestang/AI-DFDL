@@ -15,7 +15,7 @@ use crate::schema::ir::{
 };
 use crate::schema::semantic::{
     separator_obligation, DefaultSynthesisKind, DelimiterKind, OccurrencePlan,
-    OccurrenceReprState, SequenceMemberPlan,
+    OccurrenceReprState, SeparatorContext, SequenceMemberPlan,
 };
 
 use super::{
@@ -447,11 +447,16 @@ impl<'a> UnparserEngine<'a> {
                     && (!m_term.properties.is_hidden
                         || m_term.properties.output_value_calc_prop.is_none());
                 if is_optional_empty_elem {
+                    let sep_ctx = SeparatorContext {
+                        is_required: false,
+                        is_trailing: !member.has_subsequent_output,
+                        is_non_nil_complex_empty: false,
+                    };
                     let suppress = separator_obligation(
                         OccurrenceReprState::Absent,
+                        sep_ctx,
                         sep_policy,
                         sep_pos,
-                        false,
                     )
                     .is_suppress()
                         && (!matches!(
@@ -605,8 +610,17 @@ impl<'a> UnparserEngine<'a> {
         let suppress_empty_member = sep_opt.is_some()
             && bits_written == 0
             && can_suppress_empty_member
-            && separator_obligation(OccurrenceReprState::Absent, sep_policy, sep_pos, false)
-                .is_suppress()
+            && separator_obligation(
+                OccurrenceReprState::Absent,
+                SeparatorContext {
+                    is_required: false,
+                    is_trailing: !member.has_subsequent_output,
+                    is_non_nil_complex_empty: false,
+                },
+                sep_policy,
+                sep_pos,
+            )
+            .is_suppress()
             && (!matches!(
                 sep_policy,
                 SeparatorSuppressionPolicy::TrailingEmpty
@@ -1010,20 +1024,21 @@ impl<'a> UnparserEngine<'a> {
                         InfosetNode::Element(ref c) => self.is_empty_infoset_element(c, member_id),
                     })
                 });
+                let is_trailing_slot = !has_following_output_or_stop && rest_empty;
                 let suppress_sep = if sep_opt.is_some() && !is_required {
                     if self.is_empty_infoset_element(child_elem, member_id) {
-                        let pre_state = if matches!(
-                            sep_policy,
-                            SeparatorSuppressionPolicy::TrailingEmpty
-                                | SeparatorSuppressionPolicy::TrailingEmptyStrict
-                        ) && !has_following_output_or_stop
-                            && rest_empty
-                        {
-                            OccurrenceReprState::Absent
-                        } else {
-                            OccurrenceReprState::EmptyOptional
+                        let pre_ctx = SeparatorContext {
+                            is_required: false,
+                            is_trailing: is_trailing_slot,
+                            is_non_nil_complex_empty: false,
                         };
-                        separator_obligation(pre_state, sep_policy, sep_pos, false).is_suppress()
+                        separator_obligation(
+                            OccurrenceReprState::RepresentedEmpty,
+                            pre_ctx,
+                            sep_policy,
+                            sep_pos,
+                        )
+                        .is_suppress()
                     } else {
                         false
                     }
@@ -1103,47 +1118,40 @@ impl<'a> UnparserEngine<'a> {
 
                 let bits_written = self.writer.position().0.saturating_sub(start_pos);
                 let repr_state = if bits_written > 0 {
-                    OccurrenceReprState::NonEmpty
-                } else if is_required {
-                    OccurrenceReprState::EmptyRequired
-                } else if matches!(
-                    sep_policy,
-                    SeparatorSuppressionPolicy::TrailingEmpty
-                        | SeparatorSuppressionPolicy::TrailingEmptyStrict
-                ) && rest_empty
-                    && !has_following_output_or_stop
-                {
-                    OccurrenceReprState::Absent
+                    OccurrenceReprState::RepresentedNonEmpty
                 } else {
-                    OccurrenceReprState::EmptyOptional
+                    OccurrenceReprState::RepresentedEmpty
                 };
                 if let Some(sep) = sep_opt {
+                    let post_ctx = SeparatorContext {
+                        is_required,
+                        is_trailing: is_trailing_slot,
+                        is_non_nil_complex_empty: bits_written == 0
+                            && self.is_non_nil_complex_element(child_elem, member_id),
+                    };
                     if matches!(sep_pos, SeparatorPosition::Prefix | SeparatorPosition::Infix)
-                        && separator_obligation(repr_state, sep_policy, sep_pos, false)
+                        && separator_obligation(repr_state, post_ctx, sep_policy, sep_pos)
                             .is_suppress()
                     {
                         self.writer.rollback(pre_sep_cp)?;
                         continue;
                     }
-                    if sep_pos == SeparatorPosition::Postfix {
-                        let non_nil_complex_empty = bits_written == 0
-                            && self.is_non_nil_complex_element(child_elem, member_id);
-                        if !separator_obligation(
+                    if sep_pos == SeparatorPosition::Postfix
+                        && !separator_obligation(
                             repr_state,
+                            post_ctx,
                             sep_policy,
                             SeparatorPosition::Postfix,
-                            non_nil_complex_empty,
                         )
                         .is_suppress()
-                            && self.write_member_child_postfix_sep(
-                                &child_ctx,
-                                sep,
-                                total_element_count,
-                                out_segments,
-                            )?
-                        {
-                            return Ok(());
-                        }
+                        && self.write_member_child_postfix_sep(
+                            &child_ctx,
+                            sep,
+                            total_element_count,
+                            out_segments,
+                        )?
+                    {
+                        return Ok(());
                     }
                 }
                 *total_element_count = total_element_count.saturating_add(1);
@@ -1640,9 +1648,13 @@ impl<'a> UnparserEngine<'a> {
         let seq_policy = seq_term.properties.separator_suppression_policy;
         let emit_omitted = !separator_obligation(
             OccurrenceReprState::Absent,
+            SeparatorContext {
+                is_required: false,
+                is_trailing: !has_subsequent_output,
+                is_non_nil_complex_empty: false,
+            },
             seq_policy,
             sep_pos,
-            false,
         )
         .is_suppress()
             || (matches!(

@@ -168,7 +168,7 @@ impl<'a> ParserEngine<'a> {
             mapped.map(|v| (v, content_start_bit))
         } else {
             self.parse_simple_value_with_plan(
-                Some(term.id),
+                term.id,
                 *st,
                 Some(elem_local_name),
                 &term.properties,
@@ -340,23 +340,41 @@ impl<'a> ParserEngine<'a> {
         match parsed_opt {
             SimpleParsed::Value(value, content_start_bit) => {
                 if self.validation_mode != ValidationMode::Off {
-                    let byte_pos = self.reader.position().0 / 8;
-                    if term.properties.facets.has_facets() || term.properties.string_as_xml {
-                        term.properties.push_facet_validation_errors(
-                            &value,
-                            &elem.name,
-                            Some(byte_pos),
-                            &mut self.validation_errors,
-                        );
-                    }
-                    if let crate::schema::ir::CompiledType::Simple(st) = &elem.type_ir {
-                        term.properties.push_fixed_value_validation_error(
-                            &value,
-                            *st,
-                            &elem.name,
-                            Some(byte_pos),
-                            &mut self.validation_errors,
-                        );
+                    let vplan = self.schema.validation_plan(term.id);
+                    let check_facets = vplan.map_or_else(
+                        || term.properties.facets.has_facets() || term.properties.string_as_xml,
+                        |vp| vp.has_facet_constraints || vp.string_as_xml,
+                    );
+                    let check_fixed = vplan.map_or_else(
+                        || term.properties.fixed_value().is_some(),
+                        |vp| vp.has_fixed_constraint,
+                    );
+                    if check_facets || check_fixed {
+                        let byte_pos = self.reader.position().0 / 8;
+                        if check_facets {
+                            let dropped = term.properties.push_facet_validation_errors(
+                                &value,
+                                &elem.name,
+                                Some(byte_pos),
+                                &mut self.validation_errors,
+                            );
+                            self.validation_errors_dropped =
+                                self.validation_errors_dropped.saturating_add(dropped);
+                        }
+                        if check_fixed {
+                            if let crate::schema::ir::CompiledType::Simple(st) = &elem.type_ir {
+                                if !term.properties.push_fixed_value_validation_error(
+                                    &value,
+                                    *st,
+                                    &elem.name,
+                                    Some(byte_pos),
+                                    &mut self.validation_errors,
+                                ) {
+                                    self.validation_errors_dropped =
+                                        self.validation_errors_dropped.saturating_add(1);
+                                }
+                            }
+                        }
                     }
                 }
                 let elem_end_bit = self.reader.position().0;

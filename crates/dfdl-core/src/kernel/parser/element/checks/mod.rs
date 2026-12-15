@@ -27,39 +27,43 @@ impl<'a> ParserEngine<'a> {
         props: &ResolvedProperties,
         builder: &InfosetBuilder,
     ) -> DFDLResult<(DfdlValue, usize)> {
-        self.parse_simple_value_with_plan(None, simple_type, elem_name, props, builder)
+        let plan =
+            crate::schema::semantic::PhysicalCodecPlan::from_wire_simple_type(simple_type, props);
+        self.parse_simple_value_with_resolved_plan(
+            &plan,
+            None,
+            simple_type,
+            elem_name,
+            props,
+            builder,
+        )
     }
 
-    /// Parses a simple scalar value using the precomputed [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan)
-    /// when `term_id` is supplied, eliminating duplicate representation classification.
+    /// Parses a simple scalar value using the authoritative precomputed
+    /// [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan) for `term_id`.
     pub(crate) fn parse_simple_value_with_plan(
         &mut self,
-        term_id: Option<crate::schema::ir::NodeId>,
+        term_id: crate::schema::ir::NodeId,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
         props: &ResolvedProperties,
         builder: &InfosetBuilder,
     ) -> DFDLResult<(DfdlValue, usize)> {
-        let owned_plan;
-        let plan: &crate::schema::semantic::PhysicalCodecPlan =
-            match term_id.and_then(|id| self.schema.codec_plan(id)) {
-                Some(p) => match p {
-                    crate::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
-                        wire_plan.as_ref()
-                    }
-                    other => other,
-                },
-                None => {
-                    owned_plan = crate::schema::semantic::PhysicalCodecPlan::from_wire_simple_type(
-                        simple_type,
-                        props,
-                    );
-                    &owned_plan
-                }
-            };
+        let Some(codec) = self.schema.codec_plan(term_id) else {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Semantic IR invariant violation: missing PhysicalCodecPlan for simple element",
+            ));
+        };
+        let plan = match codec {
+            crate::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
+                wire_plan.as_ref()
+            }
+            other => other,
+        };
         self.parse_simple_value_with_resolved_plan(
             plan,
-            term_id,
+            Some(term_id),
             simple_type,
             elem_name,
             props,

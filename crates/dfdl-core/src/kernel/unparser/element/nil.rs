@@ -13,9 +13,23 @@ use super::UnparserEngine;
 use crate::kernel::unparser::{element, framing, write_fill_padding};
 
 impl<'a> UnparserEngine<'a> {
-    /// Serializes nil representation content according to `dfdl:nilKind` (DFDL §13.15).
+    /// Test-only helper writing a nil representation payload without a `NodeId`.
+    #[cfg(test)]
     pub(crate) fn unparse_nil_payload(
         &mut self,
+        el_opt: Option<&crate::schema::ir::CompiledElement>,
+        nil_val: &str,
+        props: &crate::schema::ir::ResolvedProperties,
+    ) -> DFDLResult<()> {
+        self.unparse_nil_payload_for_term(None, el_opt, nil_val, props)
+    }
+
+    /// Serializes nil representation content according to `dfdl:nilKind` using the
+    /// precomputed [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan) when
+    /// `term_id` is supplied (DFDL §13.15).
+    pub(crate) fn unparse_nil_payload_for_term(
+        &mut self,
+        term_id: Option<crate::schema::ir::NodeId>,
         el_opt: Option<&crate::schema::ir::CompiledElement>,
         nil_val: &str,
         props: &crate::schema::ir::ResolvedProperties,
@@ -151,7 +165,31 @@ impl<'a> UnparserEngine<'a> {
                                 ),
                             ));
                         };
-                        self.unparse_simple_payload_with_trunc(
+                        let codec_plan = term_id
+                            .and_then(|id| self.schema.codec_plan(id))
+                            .map(|p| match p {
+                                crate::schema::semantic::PhysicalCodecPlan::RepType {
+                                    wire_plan,
+                                    ..
+                                } => wire_plan.as_ref(),
+                                other => other,
+                            });
+                        #[cfg(test)]
+                        let owned_test_plan = if codec_plan.is_none() {
+                            Some(
+                                crate::schema::semantic::PhysicalCodecPlan::from_wire_simple_type(
+                                    st, props,
+                                ),
+                            )
+                        } else {
+                            None
+                        };
+                        #[cfg(test)]
+                        let eff_plan = codec_plan.or(owned_test_plan.as_ref());
+                        #[cfg(not(test))]
+                        let eff_plan = codec_plan;
+                        self.unparse_simple_payload_with_plan(
+                            eff_plan,
                             &typed_val,
                             props,
                             Some(st),

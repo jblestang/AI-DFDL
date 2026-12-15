@@ -201,7 +201,7 @@ impl<'a> ParserEngine<'a> {
             self.suppress_own_terminator = true;
         }
         let parse_attempt = self.parse_simple_value_with_plan(
-            Some(term.id),
+            term.id,
             st,
             Some(&elem.name.local_name),
             &term.properties,

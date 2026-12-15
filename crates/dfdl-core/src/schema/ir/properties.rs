@@ -1350,21 +1350,26 @@ impl ResolvedProperties {
     }
 
     /// Evaluates facets (or `stringAsXml`) against `val` and pushes formatted validation errors into `out`.
+    /// Returns the number of validation diagnostics dropped if `out` could not grow.
     pub fn push_facet_validation_errors(
         &self,
         val: &DfdlValue,
         name: &QName,
         byte_pos: Option<usize>,
         out: &mut Vec<DFDLError>,
-    ) {
+    ) -> usize {
+        let mut dropped = 0usize;
         let qname = self.format_element_qname(name);
         if self.string_as_xml {
             let msg = alloc::format!(
                 "Validation Error: Element '{}' is a simple type and cannot contain XML element children (stringAsXml)",
                 qname
             );
-            let _ = crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg));
-            return;
+            if crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_err()
+            {
+                dropped = dropped.saturating_add(1);
+            }
+            return dropped;
         }
         let val_disp = alloc::format!("{}", val);
         for detail in self.facets.validate_value_all(val) {
@@ -1378,12 +1383,16 @@ impl ResolvedProperties {
                     qname, detail, val_disp, qname
                 ),
             };
-            let _ = crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg));
+            if crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_err()
+            {
+                dropped = dropped.saturating_add(1);
+            }
         }
+        dropped
     }
 
     /// Validates `val` against `xs:element/@fixed` when present and pushes a
-    /// `Validation` error into `out` on mismatch.
+    /// `Validation` error into `out` on mismatch. Returns `false` if the diagnostic could not be appended.
     pub fn push_fixed_value_validation_error(
         &self,
         val: &DfdlValue,
@@ -1391,14 +1400,14 @@ impl ResolvedProperties {
         name: &QName,
         byte_pos: Option<usize>,
         out: &mut Vec<DFDLError>,
-    ) {
+    ) -> bool {
         let Some(fixed) = self.fixed_value() else {
-            return;
+            return true;
         };
         if crate::kernel::shared::coercion::dfdl_values_logically_equal(
             val, fixed, st, false,
         ) {
-            return;
+            return true;
         }
         let qname = self.format_element_qname(name);
         let msg = match byte_pos {
@@ -1411,7 +1420,7 @@ impl ResolvedProperties {
                 qname, val, fixed
             ),
         };
-        let _ = crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg));
+        crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_ok()
     }
 
     /// Resolves a DFDL property value by name for `dfdl:property($propertyName)` (§18.5.3).

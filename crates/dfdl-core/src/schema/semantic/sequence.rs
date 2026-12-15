@@ -10,6 +10,8 @@
 extern crate alloc;
 use alloc::vec::Vec;
 
+use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::limits::MAX_COMPILE_GRAPH_DEPTH;
 use crate::schema::ir::{
     CompiledElement, CompiledSequence, CompiledTerm, CompiledType, EmptyElementParsePolicy,
     NodeId, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind,
@@ -21,25 +23,31 @@ use super::analysis::TermAnalysis;
 use super::expr_plan::SuspensionPlan;
 use super::framing::DelimiterKind;
 
-/// Maximum recursive traversal depth when walking nested model groups or group references
-/// during static sequence lowering to guard against malformed cyclic graphs.
-const MAX_GROUP_WALK_DEPTH: usize = 16;
-
-/// Physical representation outcome of a single schema term occurrence slot (DFDL §14.2.3).
+/// Physical representation outcome of a single schema term occurrence (DFDL §14.2.3).
 ///
-/// Captures whether an occurrence slot was absent from the infoset/bitstream, present with
-/// zero-bit physical content while required or optional, or present with non-empty content.
+/// Captures strictly the intrinsic outcome of the occurrence itself without conflating
+/// surrounding sequence context (requiredness, trailing status, or complex emptiness).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OccurrenceReprState {
     /// Occurrence slot is absent (omitted from infoset or beyond populated occurrence count).
     Absent,
-    /// Present occurrence produced zero content bits and belongs to a required slot (`minOccurs`
-    /// or `occursCount` obligation) or non-optional term.
-    EmptyRequired,
-    /// Present occurrence produced zero content bits and belongs to an optional slot.
-    EmptyOptional,
-    /// Present occurrence produced one or more bits (including nil/default/delimiter framing).
-    NonEmpty,
+    /// Occurrence is non-represented (`dfdl:inputValueCalc` or non-represented term).
+    NonRepresented,
+    /// Present occurrence produced zero physical content bits.
+    RepresentedEmpty,
+    /// Present occurrence produced one or more physical bits (including nil/default/delimiter framing).
+    RepresentedNonEmpty,
+}
+
+/// Enclosing sequence context supplied when evaluating [`separator_obligation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SeparatorContext {
+    /// `true` when this occurrence slot is required by `minOccurs` or `occursCount`.
+    pub is_required: bool,
+    /// `true` when no subsequent occurrence or member in the sequence produces physical output.
+    pub is_trailing: bool,
+    /// `true` when a zero-bit occurrence is a non-nil complex element.
+    pub is_non_nil_complex_empty: bool,
 }
 
 /// Static decision indicating whether an occurrence slot requires a sequence separator.
@@ -67,25 +75,20 @@ impl SeparatorObligation {
     }
 }
 
-/// Evaluates DFDL §14.2.3 local separator obligation from an occurrence's representation state,
-/// `dfdl:separatorSuppressionPolicy`, `dfdl:separatorPosition`, and whether an empty occurrence is
-/// a non-nil complex element.
-///
-/// Note on `TrailingEmpty` / `TrailingEmptyStrict`: non-trailing empty slots keep their
-/// separator (`Emit`) while *trailing* zero-bit suppression depends on subsequent member output,
-/// which callers combine with `has_subsequent_output`. Under `Postfix` + `AnyEmpty`, a zero-bit
-/// required non-nil complex element suppresses its trailing separator so empty containers do
-/// not emit dangling postfix separators when preceded by satisfied slots.
+/// Evaluates DFDL §14.2.3 separator obligation from an occurrence's intrinsic physical
+/// outcome ([`OccurrenceReprState`]), surrounding [`SeparatorContext`],
+/// `dfdl:separatorSuppressionPolicy`, and `dfdl:separatorPosition`.
 #[inline]
 #[must_use]
 pub const fn separator_obligation(
     state: OccurrenceReprState,
+    ctx: SeparatorContext,
     policy: SeparatorSuppressionPolicy,
     position: SeparatorPosition,
-    is_non_nil_complex_empty: bool,
 ) -> SeparatorObligation {
     match (state, policy) {
-        (OccurrenceReprState::NonEmpty, _) | (_, SeparatorSuppressionPolicy::Never) => {
+        (OccurrenceReprState::NonRepresented, _) => SeparatorObligation::Suppress,
+        (OccurrenceReprState::RepresentedNonEmpty, _) | (_, SeparatorSuppressionPolicy::Never) => {
             SeparatorObligation::Emit
         }
         (
@@ -94,21 +97,26 @@ pub const fn separator_obligation(
             | SeparatorSuppressionPolicy::TrailingEmpty
             | SeparatorSuppressionPolicy::TrailingEmptyStrict,
         ) => SeparatorObligation::Suppress,
-        (OccurrenceReprState::EmptyOptional, SeparatorSuppressionPolicy::AnyEmpty) => {
-            SeparatorObligation::Suppress
-        }
-        (OccurrenceReprState::EmptyRequired, SeparatorSuppressionPolicy::AnyEmpty) => {
-            if matches!(position, SeparatorPosition::Postfix) && is_non_nil_complex_empty {
+        (OccurrenceReprState::RepresentedEmpty, SeparatorSuppressionPolicy::AnyEmpty) => {
+            if !ctx.is_required
+                || (matches!(position, SeparatorPosition::Postfix) && ctx.is_non_nil_complex_empty)
+            {
                 SeparatorObligation::Suppress
             } else {
                 SeparatorObligation::Emit
             }
         }
         (
-            OccurrenceReprState::EmptyRequired | OccurrenceReprState::EmptyOptional,
+            OccurrenceReprState::RepresentedEmpty,
             SeparatorSuppressionPolicy::TrailingEmpty
             | SeparatorSuppressionPolicy::TrailingEmptyStrict,
-        ) => SeparatorObligation::Emit,
+        ) => {
+            if !ctx.is_required && ctx.is_trailing {
+                SeparatorObligation::Suppress
+            } else {
+                SeparatorObligation::Emit
+            }
+        }
     }
 }
 
@@ -271,14 +279,13 @@ pub struct SequencePlan {
 impl SequencePlan {
     /// Lowers a [`SequencePlan`] from `seq_term` and its [`CompiledSequence`] using precomputed
     /// per-node [`TermAnalysis`] and refined [`SuspensionPlan`] metadata.
-    #[must_use]
-    pub fn lower(
+    pub fn try_lower(
         terms: &[CompiledTerm],
         analyses: &[TermAnalysis],
         suspensions: &[SuspensionPlan],
         seq_term: &CompiledTerm,
         seq: &CompiledSequence,
-    ) -> Self {
+    ) -> DFDLResult<Self> {
         let props = &seq_term.properties;
         let separator = DelimiterKind::from_prop_and_str(
             props.separator_prop.as_ref(),
@@ -288,13 +295,35 @@ impl SequencePlan {
         let member_count = seq.members.len();
         let mut members = Vec::with_capacity(member_count);
 
+        // Precompute suffix presence in a single reverse O(N) pass.
+        let mut has_following_rep = alloc::vec![false; member_count];
+        let mut seen_following_rep = false;
+        for rev_idx in (0..member_count).rev() {
+            if let Some(slot) = has_following_rep.get_mut(rev_idx) {
+                *slot = seen_following_rep;
+            }
+            if let Some(&member_id) = seq.members.get(rev_idx) {
+                let next_has_rep = analyses
+                    .get(member_id.0 as usize)
+                    .is_some_and(|a| a.has_representation);
+                let next_empty_non_hidden = find_term(terms, member_id).is_some_and(|nt| {
+                    matches!(
+                        nt.kind,
+                        TermKind::Sequence(ref s) if s.members.is_empty() && !nt.properties.is_hidden
+                    )
+                });
+                seen_following_rep |= next_has_rep || next_empty_non_hidden;
+            }
+        }
+
+        let mut empty_visited = Vec::new();
         for (idx, &member_id) in seq.members.iter().enumerate() {
             let member_term = find_term(terms, member_id);
             let member_analysis = analyses.get(member_id.0 as usize);
             let has_representation = member_analysis.is_some_and(|a| a.has_representation);
             let can_suspend = suspensions.get(member_id.0 as usize).map_or_else(
                 || member_analysis.is_some_and(|a| a.can_suspend),
-                |s| s.can_suspend_refined,
+                |s| s.suspension_req.is_needed(),
             );
             let is_empty_non_hidden_seq = member_term.is_some_and(|mt| {
                 matches!(
@@ -302,8 +331,13 @@ impl SequencePlan {
                     TermKind::Sequence(ref s) if s.members.is_empty() && !mt.properties.is_hidden
                 )
             });
-            let is_empty_statement_sequence =
-                term_is_empty_statement_sequence_static(terms, member_id, 0);
+            empty_visited.clear();
+            let is_empty_statement_sequence = term_is_empty_statement_sequence_static(
+                terms,
+                member_id,
+                0,
+                &mut empty_visited,
+            )?;
             let is_non_repr_ivc = member_term.is_some_and(|mt| {
                 mt.properties.input_value_calc_prop.is_some()
                     || (!has_representation && !is_empty_statement_sequence)
@@ -311,18 +345,7 @@ impl SequencePlan {
             let group_has_sep_slot = has_representation
                 || (is_empty_non_hidden_seq && sep_policy == SeparatorSuppressionPolicy::Never);
             let rem = seq.members.get(idx.saturating_add(1)..).unwrap_or(&[]);
-            let has_following_rep_in_seq = rem.iter().any(|&next_id| {
-                let next_has_rep = analyses
-                    .get(next_id.0 as usize)
-                    .is_some_and(|a| a.has_representation);
-                let next_empty_non_hidden = find_term(terms, next_id).is_some_and(|nt| {
-                    matches!(
-                        nt.kind,
-                        TermKind::Sequence(ref s) if s.members.is_empty() && !nt.properties.is_hidden
-                    )
-                });
-                next_has_rep || next_empty_non_hidden
-            });
+            let has_following_rep_in_seq = has_following_rep.get(idx).copied().unwrap_or(false);
 
             let drop_trailing_infix_sep = member_term.is_some_and(|mt| match &mt.kind {
                 TermKind::Element(el) => {
@@ -369,7 +392,7 @@ impl SequencePlan {
             });
         }
 
-        Self {
+        Ok(Self {
             kind: props.sequence_kind,
             separator,
             separator_position: props.separator_position,
@@ -377,7 +400,7 @@ impl SequencePlan {
             initiated_content: props.initiated_content,
             is_empty_statement_sequence: seq.members.is_empty(),
             members,
-        }
+        })
     }
 }
 
@@ -392,28 +415,43 @@ fn find_term(terms: &[CompiledTerm], id: NodeId) -> Option<&CompiledTerm> {
     terms.iter().find(|t| t.id == id)
 }
 
-/// Returns `true` when `term_id` resolves directly or through group references (up to
-/// `MAX_GROUP_WALK_DEPTH`) to an empty `xs:sequence`.
+/// Returns `true` when `term_id` resolves directly or through group references (bounded by
+/// [`MAX_COMPILE_GRAPH_DEPTH`]) to an empty `xs:sequence`.
 fn term_is_empty_statement_sequence_static(
     terms: &[CompiledTerm],
     term_id: NodeId,
     depth: usize,
-) -> bool {
-    if depth >= MAX_GROUP_WALK_DEPTH {
-        return false;
+    visited: &mut Vec<NodeId>,
+) -> DFDLResult<bool> {
+    if depth >= MAX_COMPILE_GRAPH_DEPTH {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit Exceeded: group reference chain exceeded MAX_COMPILE_GRAPH_DEPTH during sequence lowering",
+        ));
     }
+    if visited.contains(&term_id) {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: cyclic group reference encountered during sequence lowering",
+        ));
+    }
+    visited.push(term_id);
     let Some(term) = find_term(terms, term_id) else {
-        return false;
+        let _ = visited.pop();
+        return Ok(false);
     };
-    match &term.kind {
-        TermKind::Sequence(seq) => seq.members.is_empty(),
+    let res = match &term.kind {
+        TermKind::Sequence(seq) => Ok(seq.members.is_empty()),
         TermKind::GroupRef(target_id) => term_is_empty_statement_sequence_static(
             terms,
             *target_id,
             depth.saturating_add(1),
+            visited,
         ),
-        _ => false,
-    }
+        _ => Ok(false),
+    };
+    let _ = visited.pop();
+    res
 }
 
 /// Returns `true` when `term_id` can produce a non-hidden element with qualified name `target_name`.

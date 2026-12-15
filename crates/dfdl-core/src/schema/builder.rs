@@ -592,7 +592,7 @@ impl SchemaBuilder {
             }
         }
 
-        let schema = CompiledSchema::from_builder_parts(crate::schema::ir::schema::CompiledSchemaParts {
+        CompiledSchema::try_from_builder_parts(crate::schema::ir::schema::CompiledSchemaParts {
             root_element_id,
             terms: self.terms,
             variable_map: self.variable_map,
@@ -604,10 +604,7 @@ impl SchemaBuilder {
             disallow_expression_result_coercion: self.disallow_expression_result_coercion,
             warnings: self.warnings,
             source_name: self.source_name,
-        });
-
-        validate_schema_ir(&schema)?;
-        Ok(schema)
+        })
     }
 
     /// Builds the [`CompiledSchema`], runs query-style path & expression signature validation,
@@ -731,19 +728,19 @@ fn is_empty_only_delim_token(tok: &str) -> bool {
 }
 
 fn validate_initiated_content_child(
-    schema: &CompiledSchema,
+    view: &HirValidationView<'_>,
     child_id: NodeId,
     parent_kind: &str,
 ) -> DFDLResult<()> {
-    let direct_ivc = schema
+    let direct_ivc = view
         .get_term(child_id)
         .is_some_and(|t| t.properties.input_value_calc_prop.is_some());
     let mut cur_id = child_id;
     let mut resolved_init: Option<&crate::schema::ir::DfdlProp<alloc::string::String>> = None;
     let mut child_name: &str = "member";
     let mut target_term_opt: Option<&CompiledTerm> = None;
-    for _ in 0..16 {
-        let Some(t) = schema.get_term(cur_id) else {
+    for _ in 0..crate::limits::MAX_COMPILE_GRAPH_DEPTH {
+        let Some(t) = view.get_term(cur_id) else {
             break;
         };
         if child_name == "member" {
@@ -822,9 +819,65 @@ fn validate_initiated_content_child(
     Ok(())
 }
 
-/// Validates a [`CompiledSchema`] graph for missing references, invalid property sets, and cycle loops.
+/// Read-only HIR slice view shared by pre-lowering [`validate_hir_parts`] and public
+/// [`validate_schema_ir`].
+struct HirValidationView<'a> {
+    root_element_id: NodeId,
+    terms: &'a [CompiledTerm],
+    max_skip_length_in_bytes: usize,
+}
+
+impl<'a> HirValidationView<'a> {
+    #[inline]
+    fn get_term(&self, id: NodeId) -> Option<&'a CompiledTerm> {
+        let idx = id.0 as usize;
+        if let Some(term) = self.terms.get(idx) {
+            if term.id == id {
+                return Some(term);
+            }
+        }
+        self.terms.iter().find(|t| t.id == id)
+    }
+
+    #[inline]
+    const fn terms(&self) -> &'a [CompiledTerm] {
+        self.terms
+    }
+}
+
+/// Validates unlowered [`CompiledSchemaParts`] structural invariants (term bounds, root, missing
+/// references, cycles, depth limits, and local property consistency) BEFORE SIR lowering.
+pub(crate) fn validate_hir_parts(
+    parts: &crate::schema::ir::schema::CompiledSchemaParts,
+) -> DFDLResult<()> {
+    let view = HirValidationView {
+        root_element_id: parts.root_element_id,
+        terms: &parts.terms,
+        max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
+    };
+    validate_hir_view(&view)
+}
+
+/// Validates a [`CompiledSchema`] graph for missing references, invalid property sets, cycle loops,
+/// and Semantic IR completeness invariants.
 pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
-    let Some(root_term) = schema.get_term(schema.root_element_id()) else {
+    let view = HirValidationView {
+        root_element_id: schema.root_element_id(),
+        terms: schema.terms(),
+        max_skip_length_in_bytes: schema.max_skip_length_in_bytes(),
+    };
+    validate_hir_view(&view)?;
+    schema.verify_sir_invariants()
+}
+
+fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
+    if view.terms().len() > crate::limits::MAX_COMPILE_SCHEMA_TERMS {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit Exceeded: schema term count exceeds MAX_COMPILE_SCHEMA_TERMS",
+        ));
+    }
+    let Some(root_term) = view.get_term(view.root_element_id) else {
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             "Schema root_element_id refers to missing term in IR graph",
@@ -837,14 +890,42 @@ pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
         ));
     }
 
-    for term in schema.terms() {
-        validate_term_skip_bounds(schema, term)?;
-        match term.kind {
-            TermKind::Element(ref elem) => validate_element_term(schema, term, elem)?,
-            TermKind::Sequence(ref seq) => validate_sequence_term(schema, term, seq)?,
-            TermKind::Choice(ref choice) => validate_choice_term(schema, term, choice)?,
+    // Validate reference existence and detect cycles/depth bounds BEFORE descending into
+    // recursive property checks or SIR lowering.
+    for term in view.terms() {
+        match &term.kind {
+            TermKind::Element(elem) => {
+                if let crate::schema::ir::CompiledType::Complex(complex_id) = elem.type_ir {
+                    if view.get_term(complex_id).is_none() {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::SchemaDefinition,
+                            "ComplexType target NodeId reference does not exist in schema graph",
+                        ));
+                    }
+                }
+            }
+            TermKind::Sequence(seq) => {
+                for &member_id in &seq.members {
+                    if view.get_term(member_id).is_none() {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            "Sequence member NodeId reference does not exist in schema graph",
+                        ));
+                    }
+                }
+            }
+            TermKind::Choice(choice) => {
+                for &branch_id in &choice.branches {
+                    if view.get_term(branch_id).is_none() {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            "Choice branch NodeId reference does not exist in schema graph",
+                        ));
+                    }
+                }
+            }
             TermKind::GroupRef(target_id) => {
-                if schema.get_term(target_id).is_none() {
+                if view.get_term(*target_id).is_none() {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
                         "GroupRef target NodeId reference does not exist in schema graph",
@@ -856,20 +937,27 @@ pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
 
     let mut visited = Vec::new();
     let mut completed = alloc::collections::BTreeSet::new();
-    detect_reference_cycles(schema, schema.root_element_id(), &mut visited, &mut completed)?;
+    detect_reference_cycles(view, view.root_element_id, 0, &mut visited, &mut completed)?;
+
+    for term in view.terms() {
+        validate_term_skip_bounds(view, term)?;
+        match term.kind {
+            TermKind::Element(ref elem) => validate_element_term(view, term, elem)?,
+            TermKind::Sequence(ref seq) => validate_sequence_term(view, term, seq)?,
+            TermKind::Choice(ref choice) => validate_choice_term(view, term, choice)?,
+            TermKind::GroupRef(_) => {}
+        }
+    }
 
     Ok(())
 }
 
-fn validate_term_skip_bounds(schema: &CompiledSchema, term: &CompiledTerm) -> DFDLResult<()> {
-    let framing = schema
-        .framing_plan(term.id)
-        .copied()
-        .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+fn validate_term_skip_bounds(view: &HirValidationView<'_>, term: &CompiledTerm) -> DFDLResult<()> {
+    let framing = crate::schema::semantic::FramingPlan::from_term(term);
     let lead_bytes = framing.leading_skip_bits.div_ceil(8);
     let trail_bytes = framing.trailing_skip_bits.div_ceil(8);
-    if lead_bytes > schema.max_skip_length_in_bytes()
-        || trail_bytes > schema.max_skip_length_in_bytes()
+    if lead_bytes > view.max_skip_length_in_bytes
+        || trail_bytes > view.max_skip_length_in_bytes
     {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
@@ -880,17 +968,22 @@ fn validate_term_skip_bounds(schema: &CompiledSchema, term: &CompiledTerm) -> DF
 }
 
 fn validate_element_term(
-    schema: &CompiledSchema,
+    view: &HirValidationView<'_>,
     term: &CompiledTerm,
     elem: &CompiledElement,
 ) -> DFDLResult<()> {
-    let codec_opt = schema.codec_plan(term.id);
-    let framing = schema
-        .framing_plan(term.id)
-        .copied()
-        .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+    let codec_opt = match elem.type_ir {
+        crate::schema::ir::CompiledType::Simple(st) => {
+            Some(crate::schema::semantic::PhysicalCodecPlan::from_simple_type(
+                st,
+                &term.properties,
+            ))
+        }
+        crate::schema::ir::CompiledType::Complex(_) => None,
+    };
+    let framing = crate::schema::semantic::FramingPlan::from_term(term);
     if matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_)) {
-        let is_eff_text = codec_opt.is_some_and(|c| {
+        let is_eff_text = codec_opt.as_ref().is_some_and(|c| {
             c.effective_representation() == crate::schema::ir::Representation::Text
         });
         if is_eff_text
@@ -958,7 +1051,7 @@ fn validate_element_term(
     }
 
     validate_element_occurs_count(term, elem)?;
-    validate_element_pattern_and_type(schema, term, elem)?;
+    validate_element_pattern_and_type(view, term, elem)?;
     validate_element_delimiters_and_nil(term, elem)
 }
 
@@ -1068,7 +1161,7 @@ fn validate_occurs_stop_value(
 }
 
 fn validate_element_pattern_and_type(
-    schema: &CompiledSchema,
+    view: &HirValidationView<'_>,
     term: &CompiledTerm,
     elem: &CompiledElement,
 ) -> DFDLResult<()> {
@@ -1097,18 +1190,18 @@ fn validate_element_pattern_and_type(
                 }
             }
             crate::schema::ir::CompiledType::Complex(complex_id) => {
-                if schema.get_term(complex_id).is_none() {
+                if view.get_term(complex_id).is_none() {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::SchemaDefinition,
                         "ComplexType target NodeId reference does not exist in schema graph",
                     ));
                 }
                 let mut visited_descendants = Vec::new();
-                check_pattern_complex_descendants(schema, complex_id, &mut visited_descendants)?;
+                check_pattern_complex_descendants(view, complex_id, &mut visited_descendants)?;
             }
         }
     } else if let crate::schema::ir::CompiledType::Complex(complex_id) = elem.type_ir {
-        if schema.get_term(complex_id).is_none() {
+        if view.get_term(complex_id).is_none() {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "ComplexType target NodeId reference does not exist in schema graph",
@@ -1116,7 +1209,7 @@ fn validate_element_pattern_and_type(
         }
         if term.properties.length_kind == LengthKind::Pattern {
             let mut visited_descendants = Vec::new();
-            check_pattern_complex_descendants(schema, complex_id, &mut visited_descendants)?;
+            check_pattern_complex_descendants(view, complex_id, &mut visited_descendants)?;
         }
     }
     Ok(())
@@ -1234,27 +1327,74 @@ fn validate_element_delimiters_and_nil(
     Ok(())
 }
 
+/// Cycle-safe HIR check determining whether `term_id` has physical bitstream representation (§9.2).
+fn term_has_representation_hir(
+    view: &HirValidationView<'_>,
+    term_id: NodeId,
+    visited: &mut Vec<NodeId>,
+) -> bool {
+    if visited.contains(&term_id) {
+        return false;
+    }
+    let Some(term) = view.get_term(term_id) else {
+        return false;
+    };
+    if term.properties.input_value_calc_prop.is_some() {
+        return false;
+    }
+    let framing = crate::schema::semantic::FramingPlan::from_term(term);
+    if framing.implies_representation() {
+        return true;
+    }
+    visited.push(term_id);
+    let has_rep = match &term.kind {
+        TermKind::Element(elem) => match elem.type_ir {
+            crate::schema::ir::CompiledType::Simple(_) => true,
+            crate::schema::ir::CompiledType::Complex(cid) => {
+                matches!(
+                    framing.content_boundary,
+                    crate::schema::semantic::ContentBoundary::ExplicitExpr(_)
+                        | crate::schema::semantic::ContentBoundary::ExplicitUnspecified
+                        | crate::schema::semantic::ContentBoundary::FixedBits(_)
+                        | crate::schema::semantic::ContentBoundary::FixedChars(_)
+                        | crate::schema::semantic::ContentBoundary::Prefixed
+                        | crate::schema::semantic::ContentBoundary::Pattern
+                ) || term_has_representation_hir(view, cid, visited)
+            }
+        },
+        TermKind::Sequence(seq) => seq
+            .members
+            .iter()
+            .any(|&m| term_has_representation_hir(view, m, visited)),
+        TermKind::Choice(ch) => ch
+            .branches
+            .iter()
+            .any(|&b| term_has_representation_hir(view, b, visited)),
+        TermKind::GroupRef(gid) => term_has_representation_hir(view, *gid, visited),
+    };
+    let _ = visited.pop();
+    has_rep
+}
+
 fn validate_sequence_term(
-    schema: &CompiledSchema,
+    view: &HirValidationView<'_>,
     term: &CompiledTerm,
     seq: &crate::schema::ir::CompiledSequence,
 ) -> DFDLResult<()> {
+    let mut visited = Vec::new();
     for member_id in &seq.members {
-        if schema.get_term(*member_id).is_none() {
-            return Err(DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
-                "Sequence member NodeId reference does not exist in schema graph",
-            ));
-        }
-        if term.properties.initiated_content && schema.term_has_representation(*member_id) {
-            validate_initiated_content_child(schema, *member_id, "Sequence")?;
+        if term.properties.initiated_content {
+            visited.clear();
+            if term_has_representation_hir(view, *member_id, &mut visited) {
+                validate_initiated_content_child(view, *member_id, "Sequence")?;
+            }
         }
     }
     Ok(())
 }
 
 fn validate_choice_term(
-    schema: &CompiledSchema,
+    view: &HirValidationView<'_>,
     term: &CompiledTerm,
     choice: &crate::schema::ir::CompiledChoice,
 ) -> DFDLResult<()> {
@@ -1299,7 +1439,7 @@ fn validate_choice_term(
     let mut seen_keys = alloc::collections::BTreeSet::new();
     let mut seen_ranges = Vec::new();
     for branch_id in &choice.branches {
-        let Some(branch_term) = schema.get_term(*branch_id) else {
+        let Some(branch_term) = view.get_term(*branch_id) else {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
                 "Choice branch NodeId reference does not exist in schema graph",
@@ -1315,7 +1455,7 @@ fn validate_choice_term(
             ));
         }
         if term.properties.initiated_content {
-            validate_initiated_content_child(schema, *branch_id, "Choice")?;
+            validate_initiated_content_child(view, *branch_id, "Choice")?;
         }
         let bk = branch_term.properties.choice_branch_key.as_deref();
         let br = branch_term.properties.choice_branch_key_ranges.as_deref();
@@ -1427,8 +1567,9 @@ fn validate_choice_branch_ranges(
 }
 
 fn detect_reference_cycles(
-    schema: &CompiledSchema,
+    view: &HirValidationView<'_>,
     current_id: NodeId,
+    depth: usize,
     visited: &mut Vec<NodeId>,
     completed: &mut alloc::collections::BTreeSet<NodeId>,
 ) -> DFDLResult<()> {
@@ -1441,7 +1582,13 @@ fn detect_reference_cycles(
             "Recursive cycle detected in schema graph references",
         ));
     }
-    if visited.len() > schema.terms().len() {
+    if depth > crate::limits::MAX_COMPILE_GRAPH_DEPTH {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH",
+        ));
+    }
+    if visited.len() > view.terms().len() {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema graph traversal depth exceeded term count",
@@ -1449,25 +1596,26 @@ fn detect_reference_cycles(
     }
 
     try_push(visited, current_id)?;
+    let next_depth = depth.saturating_add(1);
 
-    if let Some(term) = schema.get_term(current_id) {
+    if let Some(term) = view.get_term(current_id) {
         match term.kind {
             TermKind::Sequence(ref seq) => {
                 for &child_id in &seq.members {
-                    detect_reference_cycles(schema, child_id, visited, completed)?;
+                    detect_reference_cycles(view, child_id, next_depth, visited, completed)?;
                 }
             }
             TermKind::Choice(ref choice) => {
                 for &branch_id in &choice.branches {
-                    detect_reference_cycles(schema, branch_id, visited, completed)?;
+                    detect_reference_cycles(view, branch_id, next_depth, visited, completed)?;
                 }
             }
             TermKind::GroupRef(target_id) => {
-                detect_reference_cycles(schema, target_id, visited, completed)?;
+                detect_reference_cycles(view, target_id, next_depth, visited, completed)?;
             }
             TermKind::Element(ref elem) => {
                 if let crate::schema::ir::CompiledType::Complex(complex_id) = elem.type_ir {
-                    detect_reference_cycles(schema, complex_id, visited, completed)?;
+                    detect_reference_cycles(view, complex_id, next_depth, visited, completed)?;
                 }
             }
         }
@@ -1479,7 +1627,7 @@ fn detect_reference_cycles(
 }
 
 fn check_pattern_complex_descendants(
-    schema: &CompiledSchema,
+    view: &HirValidationView<'_>,
     current_id: NodeId,
     visited: &mut Vec<NodeId>,
 ) -> DFDLResult<()> {
@@ -1487,7 +1635,7 @@ fn check_pattern_complex_descendants(
         return Ok(());
     }
     try_push(visited, current_id)?;
-    if let Some(term) = schema.get_term(current_id) {
+    if let Some(term) = view.get_term(current_id) {
         match term.kind {
             TermKind::Element(ref elem) => {
                 if term.properties.input_value_calc_prop.is_none() {
@@ -1515,23 +1663,23 @@ fn check_pattern_complex_descendants(
                             }
                         }
                         crate::schema::ir::CompiledType::Complex(child_complex_id) => {
-                            check_pattern_complex_descendants(schema, child_complex_id, visited)?;
+                            check_pattern_complex_descendants(view, child_complex_id, visited)?;
                         }
                     }
                 }
             }
             TermKind::Sequence(ref seq) => {
                 for &child_id in &seq.members {
-                    check_pattern_complex_descendants(schema, child_id, visited)?;
+                    check_pattern_complex_descendants(view, child_id, visited)?;
                 }
             }
             TermKind::Choice(ref choice) => {
                 for &branch_id in &choice.branches {
-                    check_pattern_complex_descendants(schema, branch_id, visited)?;
+                    check_pattern_complex_descendants(view, branch_id, visited)?;
                 }
             }
             TermKind::GroupRef(target_id) => {
-                check_pattern_complex_descendants(schema, target_id, visited)?;
+                check_pattern_complex_descendants(view, target_id, visited)?;
             }
         }
     }

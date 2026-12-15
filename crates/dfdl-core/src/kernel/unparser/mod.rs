@@ -108,6 +108,8 @@ pub struct UnparserEngine<'a> {
     pub(crate) current_props: Option<&'a crate::schema::ir::ResolvedProperties>,
     pub(crate) validation_mode: crate::kernel::ValidationMode,
     pub(crate) validation_errors: Vec<DFDLError>,
+    /// Number of validation diagnostics dropped due to buffer allocation failure.
+    pub(crate) validation_errors_dropped: usize,
     /// Sparse runtime overrides for dynamically computed properties on the active term.
     pub(crate) dynamic_overrides: DynamicUnparseOverrides,
     /// True while measuring bit length via a scratch unparser; allows fixed-width OVC fields
@@ -207,6 +209,7 @@ impl<'a> UnparserEngine<'a> {
             current_props: None,
             validation_mode: crate::kernel::ValidationMode::Off,
             validation_errors: Vec::new(),
+            validation_errors_dropped: 0,
             dynamic_overrides: DynamicUnparseOverrides::default(),
             measuring_length: false,
             sequence_depth: 0,
@@ -540,6 +543,13 @@ impl<'a> UnparserEngine<'a> {
     #[inline]
     pub fn validation_errors(&self) -> &[DFDLError] {
         &self.validation_errors
+    }
+
+    /// Returns the number of validation diagnostics dropped due to buffer allocation failure.
+    #[inline]
+    #[must_use]
+    pub const fn validation_errors_dropped(&self) -> usize {
+        self.validation_errors_dropped
     }
 
     /// Sets an external variable value on the unparser's active variable map (§7.7).
@@ -1356,20 +1366,40 @@ impl<'a> UnparserEngine<'a> {
         {
             return;
         }
-        let rep_ok = !require_no_rep_type
-            || (props.rep_type().is_none() && props.rep_simple_type().is_none());
-        if rep_ok && (props.facets.has_facets() || props.string_as_xml) {
-            props.push_facet_validation_errors(val, elem_name, None, &mut self.validation_errors);
+        let vplan = self.schema.validation_plan(term.id);
+        let has_rep = vplan.map_or_else(
+            || props.rep_type().is_some() || props.rep_simple_type().is_some(),
+            |vp| vp.has_rep_type_mapping,
+        );
+        let check_facets = vplan.map_or_else(
+            || props.facets.has_facets() || props.string_as_xml,
+            |vp| vp.has_facet_constraints || vp.string_as_xml,
+        );
+        let check_fixed = vplan.map_or_else(
+            || props.fixed_value().is_some(),
+            |vp| vp.has_fixed_constraint,
+        );
+        let rep_ok = !require_no_rep_type || !has_rep;
+        if rep_ok && check_facets {
+            let dropped =
+                props.push_facet_validation_errors(val, elem_name, None, &mut self.validation_errors);
+            self.validation_errors_dropped =
+                self.validation_errors_dropped.saturating_add(dropped);
         }
-        if let TermKind::Element(ref el) = term.kind {
-            if let crate::schema::ir::CompiledType::Simple(st) = el.type_ir {
-                props.push_fixed_value_validation_error(
-                    val,
-                    st,
-                    elem_name,
-                    None,
-                    &mut self.validation_errors,
-                );
+        if check_fixed {
+            if let TermKind::Element(ref el) = term.kind {
+                if let crate::schema::ir::CompiledType::Simple(st) = el.type_ir {
+                    if !props.push_fixed_value_validation_error(
+                        val,
+                        st,
+                        elem_name,
+                        None,
+                        &mut self.validation_errors,
+                    ) {
+                        self.validation_errors_dropped =
+                            self.validation_errors_dropped.saturating_add(1);
+                    }
+                }
             }
         }
     }
@@ -2014,7 +2044,7 @@ impl<'a> UnparserEngine<'a> {
             },
             _ => None,
         };
-        self.unparse_simple_value_for_term(Some(term.id), &val, props, st_opt)
+        self.unparse_simple_value_for_term(term.id, &val, props, st_opt)
     }
 
     fn unparse_nilled_element_content(
@@ -2050,10 +2080,10 @@ impl<'a> UnparserEngine<'a> {
                 );
                 let is_eff_text = eff_rep == crate::schema::ir::Representation::Text;
                 self.unparse_with_prefix_length(props, is_eff_text, |sub| {
-                    sub.unparse_nil_payload(el_opt, nil_val, props)
+                    sub.unparse_nil_payload_for_term(Some(term.id), el_opt, nil_val, props)
                 })
             } else {
-                self.unparse_nil_payload(el_opt, nil_val, props)
+                self.unparse_nil_payload_for_term(Some(term.id), el_opt, nil_val, props)
             }
         } else {
             Err(DFDLError::new_static(
@@ -2124,9 +2154,9 @@ impl<'a> UnparserEngine<'a> {
         };
 
         if let Some(crate::schema::semantic::PhysicalCodecPlan::RepType {
+            logical_type,
             rep_simple_type,
             wire_plan,
-            ..
         }) = self.schema.codec_plan(term.id)
         {
             self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, false);
@@ -2155,23 +2185,19 @@ impl<'a> UnparserEngine<'a> {
                     return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
                 }
             };
-            let rep_st = rep_simple_type.unwrap_or(crate::infoset::DfdlSimpleType::UnsignedInt);
+            let rep_st = rep_simple_type.unwrap_or(*logical_type);
             let rep_val = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
                 &DfdlValue::String(String::from(rep_str)),
                 &rep_st,
                 props,
             )
             .unwrap_or_else(|_| DfdlValue::String(String::from(rep_str)));
-            return if rep_simple_type.is_some() {
-                self.unparse_simple_value_with_resolved_plan(
-                    Some(wire_plan.as_ref()),
-                    &rep_val,
-                    props,
-                    Some(rep_st),
-                )
-            } else {
-                self.unparse_simple_value_for_type(&rep_val, props, Some(rep_st))
-            };
+            return self.unparse_simple_value_with_resolved_plan(
+                Some(wire_plan.as_ref()),
+                &rep_val,
+                props,
+                Some(rep_st),
+            );
         }
 
         self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, true);
@@ -2182,7 +2208,7 @@ impl<'a> UnparserEngine<'a> {
             },
             _ => None,
         };
-        self.unparse_simple_value_for_term(Some(term.id), val_ref, props, st_opt).map_err(|e| {
+        self.unparse_simple_value_for_term(term.id, val_ref, props, st_opt).map_err(|e| {
             if !e.has_schema_context() {
                 let qname = props.format_element_qname(&elem.name);
                 let loc_ctx = self.schema.source_name().map_or_else(
@@ -2266,7 +2292,7 @@ impl<'a> UnparserEngine<'a> {
             crate::schema::ir::CompiledType::Simple(st) => Some(st),
             _ => None,
         };
-        self.unparse_simple_value_for_term(Some(term.id), val, props, st_opt)
+        self.unparse_simple_value_for_term(term.id, val, props, st_opt)
     }
 
     /// Serializes a complex element's model-group content, handling `lengthKind="prefixed"` and

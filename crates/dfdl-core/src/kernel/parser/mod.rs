@@ -118,6 +118,8 @@ pub struct ParserEngine<'a> {
     pub(crate) allow_expression_result_coercion: bool,
     pub(crate) enclosing_complex_elements: Vec<(String, usize, LengthUnits, crate::encoding::EncodingKind)>,
     pub(crate) validation_errors: Vec<DFDLError>,
+    /// Number of validation diagnostics dropped due to allocation failure.
+    pub(crate) validation_errors_dropped: usize,
     /// Cache for direct variable length lookups: (Arc pointer, resolved length).
     pub(crate) cached_var_length: Option<(usize, usize)>,
     /// Reusable regex VM scratch buffers shared across assertions, discriminators, and `lengthKind="pattern"`.
@@ -166,6 +168,7 @@ impl<'a> ParserEngine<'a> {
             allow_expression_result_coercion: !schema.disallow_expression_result_coercion(),
             enclosing_complex_elements: Vec::new(),
             validation_errors: Vec::new(),
+            validation_errors_dropped: 0,
             cached_var_length: None,
             regex_scratch: crate::pattern::RegexScratch::new(),
             dynamic_overrides: DynamicPropOverrides::default(),
@@ -413,6 +416,13 @@ impl<'a> ParserEngine<'a> {
     #[inline]
     pub fn validation_errors(&self) -> &[DFDLError] {
         &self.validation_errors
+    }
+
+    /// Returns the number of validation diagnostics dropped due to buffer allocation failure.
+    #[inline]
+    #[must_use]
+    pub const fn validation_errors_dropped(&self) -> usize {
+        self.validation_errors_dropped
     }
 
     /// Returns the current bit position of the input bitstream reader.
@@ -1256,6 +1266,7 @@ impl<'a> ParserEngine<'a> {
             allow_expression_result_coercion: self.allow_expression_result_coercion,
             enclosing_complex_elements: self.enclosing_complex_elements.clone(),
             validation_errors: self.validation_errors.clone(),
+            validation_errors_dropped: self.validation_errors_dropped,
             cached_var_length: self.cached_var_length,
             regex_scratch: crate::pattern::RegexScratch::new(),
             dynamic_overrides: self.dynamic_overrides.clone(),
@@ -1275,6 +1286,7 @@ impl<'a> ParserEngine<'a> {
         self.cached_var_length = None;
         self.pou_stack = sub_engine.pou_stack;
         self.validation_errors = sub_engine.validation_errors;
+        self.validation_errors_dropped = sub_engine.validation_errors_dropped;
         self.warnings.extend(sub_engine.warnings);
         res
     }

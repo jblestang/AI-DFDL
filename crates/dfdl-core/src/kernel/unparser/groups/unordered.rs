@@ -284,27 +284,19 @@ out_segs,);
                 min_occurs >= 1
             };
             let has_subseq = self.unordered_has_subsequent_output(eval_ctx, counts);
-            let repr_state = if is_required {
-                crate::schema::semantic::OccurrenceReprState::EmptyRequired
-            } else if !has_subseq
-                && matches!(
-                    term.properties.separator_suppression_policy,
-                    crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                        | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
-                )
-            {
-                crate::schema::semantic::OccurrenceReprState::Absent
-            } else {
-                crate::schema::semantic::OccurrenceReprState::EmptyOptional
+            let sep_ctx = crate::schema::semantic::SeparatorContext {
+                is_required,
+                is_trailing: !has_subseq,
+                is_non_nil_complex_empty: false,
             };
             let suppress_empty = sep_opt.is_some()
                 && !is_required
                 && self.is_empty_infoset_element(child_elem, member_id)
                 && crate::schema::semantic::separator_obligation(
-                    repr_state,
+                    crate::schema::semantic::OccurrenceReprState::RepresentedEmpty,
+                    sep_ctx,
                     term.properties.separator_suppression_policy,
                     eval_ctx.sep_pos,
-                    false,
                 )
                 .is_suppress();
             let can_suspend = self.schema.term_can_suspend_refined(member_id);

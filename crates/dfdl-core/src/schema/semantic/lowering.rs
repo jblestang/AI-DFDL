@@ -10,19 +10,26 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::analysis::{
-    has_dynamic_expression_props, BitLengthBounds, EffectFlags, Presence, TermAnalysis,
+    has_dynamic_expression_props, BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis,
 };
 use super::choice::ChoicePlan;
 use super::codec::PhysicalCodecPlan;
-use super::expr_plan::{lower_expr_and_suspension_plans, SuspensionPlan, TermExprPlan};
+use super::expr_plan::{
+    lower_expr_and_suspension_plans, CompiledExprEntry, ExprId, LoweredExprPlans, SuspensionPlan,
+    TermExprPlan,
+};
 use super::framing::{ContentBoundary, FramingPlan};
 use super::group_ref::{resolve_group_ref, ResolvedGroupRef};
 use super::sequence::{OccurrencePlan, SequencePlan};
+use super::validation::{CompiledValidationPlan, StatementPlan};
+use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::variables::VariableMap;
+use crate::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_COMPILE_SCHEMA_TERMS};
 use crate::schema::ir::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledTerm, CompiledType, DfdlProp,
     NodeId, OccursCountKind, ResolvedProperties, SequenceKind, TermKind,
 };
+use crate::types::UnqualifiedPathStepPolicy;
 
 /// Effect flags that disqualify O(1) constant length short-circuiting because evaluating the term
 /// may read variables, suspend on OVC, trigger assertions, or invoke dynamic/layer transforms.
@@ -37,7 +44,7 @@ const DISALLOWED_CONST_LEN_EFFECTS: EffectFlags = EffectFlags::NONE
     .union(EffectFlags::HAS_REP_TYPE);
 
 /// Precomputed semantic analyses, framing plans, choice dispatch tables, normalized group refs,
-/// and physical codec plans aligned by `NodeId` slot.
+/// validation/statement summaries, expression plans, and physical codec plans aligned by `NodeId` slot.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SemanticSchema {
     analyses: Vec<TermAnalysis>,
@@ -47,36 +54,66 @@ pub struct SemanticSchema {
     group_refs: Vec<Option<ResolvedGroupRef>>,
     occurrences: Vec<Option<OccurrencePlan>>,
     sequences: Vec<Option<SequencePlan>>,
+    validations: Vec<Option<CompiledValidationPlan>>,
+    statements: Vec<Option<StatementPlan>>,
     expr_plans: Vec<TermExprPlan>,
     suspensions: Vec<SuspensionPlan>,
-    needs_unparsed_start_bits: bool,
+    expr_inventory: Vec<CompiledExprEntry>,
+    unparsed_start_bits_req: Requirement,
 }
 
 impl SemanticSchema {
-    /// Lowers a slice of compiled IR terms into a validated, read-only [`SemanticSchema`]
-    /// using an empty variable map and default root element `NodeId(0)`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Test-only helper lowering a slice of compiled IR terms with an empty variable map
+    /// and default root element `NodeId(0)`.
+    #[cfg(test)]
     #[must_use]
+    #[allow(clippy::unwrap_used)]
     pub(crate) fn lower(terms: &[CompiledTerm]) -> Self {
         Self::lower_with_context(NodeId(0), terms, &VariableMap::new())
     }
 
-    /// Lowers compiled IR terms with full root and [`VariableMap`] context into [`SemanticSchema`].
+    /// Test-only helper lowering compiled IR terms with root and [`VariableMap`] context.
+    #[cfg(test)]
     #[must_use]
+    #[allow(clippy::unwrap_used)]
     pub(crate) fn lower_with_context(
         root_element_id: NodeId,
         terms: &[CompiledTerm],
         variable_map: &VariableMap,
     ) -> Self {
+        Self::try_lower_with_context(
+            root_element_id,
+            terms,
+            variable_map,
+            UnqualifiedPathStepPolicy::NoNamespace,
+        )
+        .unwrap()
+    }
+
+    /// Fallible, bounded Semantic-IR lowering pass converting compiled IR terms into [`SemanticSchema`].
+    pub(crate) fn try_lower_with_context(
+        root_element_id: NodeId,
+        terms: &[CompiledTerm],
+        variable_map: &VariableMap,
+        unqualified_path_step_policy: UnqualifiedPathStepPolicy,
+    ) -> DFDLResult<Self> {
         let max_id = terms.iter().map(|t| t.id.0 as usize).max().unwrap_or(0);
         let slot_len = if terms.is_empty() {
             0
         } else {
             max_id.saturating_add(1)
         };
+        if terms.len() > MAX_COMPILE_SCHEMA_TERMS || slot_len > MAX_COMPILE_SCHEMA_TERMS {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Implementation Limit Exceeded: compiled schema term count exceeded MAX_COMPILE_SCHEMA_TERMS",
+            ));
+        }
 
         let mut codecs: Vec<Option<PhysicalCodecPlan>> = vec![None; slot_len];
         let mut framings: Vec<Option<FramingPlan>> = vec![None; slot_len];
+        let mut validations: Vec<Option<CompiledValidationPlan>> = vec![None; slot_len];
+        let mut statements: Vec<Option<StatementPlan>> = vec![None; slot_len];
         let mut local_effects: Vec<EffectFlags> = vec![EffectFlags::NONE; slot_len];
 
         for term in terms {
@@ -87,7 +124,13 @@ impl SemanticSchema {
             if let Some(framing_slot) = framings.get_mut(slot) {
                 *framing_slot = Some(FramingPlan::from_term(term));
             }
+            if let Some(stmt_slot) = statements.get_mut(slot) {
+                *stmt_slot = Some(StatementPlan::from_term(term));
+            }
             if let TermKind::Element(ref elem) = term.kind {
+                if let Some(val_slot) = validations.get_mut(slot) {
+                    *val_slot = Some(CompiledValidationPlan::from_term(term));
+                }
                 if let CompiledType::Simple(st) = elem.type_ir {
                     if let Some(codec_slot) = codecs.get_mut(slot) {
                         *codec_slot = Some(PhysicalCodecPlan::from_simple_type(st, &term.properties));
@@ -123,19 +166,21 @@ impl SemanticSchema {
                 let _ = compute_can_be_empty(
                     terms,
                     term.id,
+                    0,
                     &mut visited,
                     &mut can_be_empty_done,
                     &mut can_be_empty,
-                );
+                )?;
             }
             if !skippable_done.get(slot).copied().unwrap_or(false) {
                 let _ = compute_skippable_for_choice_match(
                     terms,
                     term.id,
+                    0,
                     &mut visited,
                     &mut skippable_done,
                     &mut skippable,
-                );
+                )?;
             }
         }
 
@@ -173,6 +218,7 @@ impl SemanticSchema {
             lower_term_recursive(
                 terms,
                 term.id,
+                0,
                 &codecs,
                 &framings,
                 &local_effects,
@@ -180,15 +226,21 @@ impl SemanticSchema {
                 &mut visiting,
                 &mut computed,
                 &mut analyses,
-            );
+            )?;
         }
 
-        let (expr_plans, suspensions, has_any_unparsed_expr) =
-            lower_expr_and_suspension_plans(root_element_id, terms, variable_map, slot_len);
-        // Only record per-element `unparsed_start_bits` when an expression invokes
-        // `dfdl:contentLength`/`dfdl:valueLength` (or contains an unparsed dynamic expression).
-        let needs_unparsed_start_bits =
-            has_any_unparsed_expr || suspensions.iter().any(|sp| sp.uses_length_fn);
+        let LoweredExprPlans {
+            expr_plans,
+            suspensions,
+            expr_inventory,
+            unparsed_start_bits_req,
+        } = lower_expr_and_suspension_plans(
+            root_element_id,
+            terms,
+            variable_map,
+            unqualified_path_step_policy,
+            slot_len,
+        )?;
 
         let mut occurrences: Vec<Option<OccurrencePlan>> = vec![None; slot_len];
         let mut sequences: Vec<Option<SequencePlan>> = vec![None; slot_len];
@@ -203,20 +255,20 @@ impl SemanticSchema {
                 }
                 TermKind::Sequence(seq) => {
                     if let Some(seq_slot) = sequences.get_mut(slot) {
-                        *seq_slot = Some(SequencePlan::lower(
+                        *seq_slot = Some(SequencePlan::try_lower(
                             terms,
                             &analyses,
                             &suspensions,
                             term,
                             seq,
-                        ));
+                        )?);
                     }
                 }
                 TermKind::Choice(_) | TermKind::GroupRef(_) => {}
             }
         }
 
-        Self {
+        Ok(Self {
             analyses,
             codecs,
             framings,
@@ -224,10 +276,66 @@ impl SemanticSchema {
             group_refs,
             occurrences,
             sequences,
+            validations,
+            statements,
             expr_plans,
             suspensions,
-            needs_unparsed_start_bits,
+            expr_inventory,
+            unparsed_start_bits_req,
+        })
+    }
+
+    /// Verifies post-lowering Semantic IR structural completeness invariants across all `terms`.
+    pub(crate) fn verify_invariants(&self, terms: &[CompiledTerm]) -> DFDLResult<()> {
+        let missing = |msg: &'static str| DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg));
+        for term in terms {
+            if self.term_analysis(term.id).is_none() {
+                return missing("Internal SIR invariant error: missing TermAnalysis slot");
+            }
+            if self.framing_plan(term.id).is_none() {
+                return missing("Internal SIR invariant error: missing FramingPlan slot");
+            }
+            if self.expr_plan(term.id).is_none() {
+                return missing("Internal SIR invariant error: missing TermExprPlan slot");
+            }
+            if self.suspension_plan(term.id).is_none() {
+                return missing("Internal SIR invariant error: missing SuspensionPlan slot");
+            }
+            if self.statement_plan(term.id).is_none() {
+                return missing("Internal SIR invariant error: missing StatementPlan slot");
+            }
+            match &term.kind {
+                TermKind::Element(elem) => {
+                    if self.occurrence_plan(term.id).is_none() {
+                        return missing("Internal SIR invariant error: missing OccurrencePlan slot");
+                    }
+                    if self.validation_plan(term.id).is_none() {
+                        return missing("Internal SIR invariant error: missing CompiledValidationPlan slot");
+                    }
+                    if matches!(elem.type_ir, CompiledType::Simple(_))
+                        && self.codec_plan(term.id).is_none()
+                    {
+                        return missing("Internal SIR invariant error: missing PhysicalCodecPlan for simple element");
+                    }
+                }
+                TermKind::Sequence(_) => {
+                    if self.sequence_plan(term.id).is_none() {
+                        return missing("Internal SIR invariant error: missing SequencePlan slot");
+                    }
+                }
+                TermKind::Choice(_) => {
+                    if self.choice_plan(term.id).is_none() {
+                        return missing("Internal SIR invariant error: missing ChoicePlan slot");
+                    }
+                }
+                TermKind::GroupRef(_) => {
+                    if self.group_ref_plan(term.id).is_none() {
+                        return missing("Internal SIR invariant error: missing ResolvedGroupRef slot");
+                    }
+                }
+            }
         }
+        Ok(())
     }
 
     /// Returns the precomputed [`TermAnalysis`] for `id`, if present.
@@ -279,6 +387,20 @@ impl SemanticSchema {
         self.sequences.get(id.0 as usize).and_then(Option::as_ref)
     }
 
+    /// Returns the precomputed [`CompiledValidationPlan`] for `id`, if `id` is an `Element`.
+    #[inline]
+    #[must_use]
+    pub fn validation_plan(&self, id: NodeId) -> Option<&CompiledValidationPlan> {
+        self.validations.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Returns the precomputed [`StatementPlan`] for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn statement_plan(&self, id: NodeId) -> Option<&StatementPlan> {
+        self.statements.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
     /// Returns the precomputed [`TermExprPlan`] for `id`, if present.
     #[inline]
     #[must_use]
@@ -293,32 +415,64 @@ impl SemanticSchema {
         self.suspensions.get(id.0 as usize)
     }
 
-    /// Returns the refined suspension reachability for `id` from [`SuspensionPlan`],
-    /// falling back to [`TermAnalysis::can_suspend`] if no suspension plan slot exists.
+    /// Returns the complete unified [`ExprId`] expression inventory for this schema.
+    #[inline]
+    #[must_use]
+    pub fn expr_inventory(&self) -> &[CompiledExprEntry] {
+        &self.expr_inventory
+    }
+
+    /// Looks up a [`CompiledExprEntry`] by [`ExprId`].
+    #[inline]
+    #[must_use]
+    pub fn expr_entry(&self, id: ExprId) -> Option<&CompiledExprEntry> {
+        self.expr_inventory.get(id.0 as usize)
+    }
+
+    /// Returns the conservative 3-state suspension [`Requirement`] for `id`.
+    #[inline]
+    #[must_use]
+    pub fn term_suspension_requirement(&self, id: NodeId) -> Requirement {
+        self.suspension_plan(id)
+            .map_or(Requirement::Unknown, |p| p.suspension_req)
+    }
+
+    /// Returns the authoritative suspension reachability for `id` (true for `Required` or `Unknown`).
     #[inline]
     #[must_use]
     pub fn term_can_suspend_refined(&self, id: NodeId) -> bool {
-        self.suspension_plan(id).map_or_else(
-            || self.term_analysis(id).is_some_and(|a| a.can_suspend),
-            |p| p.can_suspend_refined,
-        )
+        self.term_suspension_requirement(id).is_needed()
     }
 
     /// Returns `true` when `id` or any descendant depends on the start bit offset for
-    /// `dfdl:contentLength` / `dfdl:valueLength` measurement.
+    /// `dfdl:contentLength` / `dfdl:valueLength` measurement (including `Unknown` uncertainty).
     #[inline]
     #[must_use]
     pub fn term_content_depends_on_bit_offset(&self, id: NodeId) -> bool {
         self.suspension_plan(id)
-            .is_some_and(|p| p.content_depends_on_bit_offset)
+            .is_none_or(|p| p.bit_offset_req.is_needed())
     }
 
-    /// Returns `true` when the schema contains suspensions, prefixed lengths, or calculated values
-    /// that require tracking unparsed start bit offsets.
+    /// Returns the 3-state [`Requirement`] governing whether unparsed start bit offsets must be tracked.
+    #[inline]
+    #[must_use]
+    pub const fn unparsed_start_bits_requirement(&self) -> Requirement {
+        self.unparsed_start_bits_req
+    }
+
+    /// Returns `true` when unparsed start bit tracking is required or conservatively `Unknown`.
     #[inline]
     #[must_use]
     pub const fn needs_unparsed_start_bits(&self) -> bool {
-        self.needs_unparsed_start_bits
+        self.unparsed_start_bits_req.is_needed()
+    }
+
+    /// Test-only helper stripping a codec slot to verify `verify_invariants` failure detection.
+    #[cfg(test)]
+    pub(crate) fn clear_codec_plan_for_test(&mut self, id: NodeId) {
+        if let Some(slot) = self.codecs.get_mut(id.0 as usize) {
+            *slot = None;
+        }
     }
 
     #[cfg(test)]
@@ -396,22 +550,30 @@ fn has_local_suspension_props(props: &ResolvedProperties) -> bool {
 fn compute_can_be_empty(
     terms: &[CompiledTerm],
     term_id: NodeId,
+    depth: usize,
     visited: &mut Vec<NodeId>,
     done: &mut [bool],
     out: &mut [bool],
-) -> (bool, bool) {
+) -> DFDLResult<(bool, bool)> {
+    if depth > MAX_COMPILE_GRAPH_DEPTH {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH during empty-footprint lowering",
+        ));
+    }
     let slot = term_id.0 as usize;
     if done.get(slot).copied().unwrap_or(false) {
-        return (out.get(slot).copied().unwrap_or(false), false);
+        return Ok((out.get(slot).copied().unwrap_or(false), false));
     }
     if visited.contains(&term_id) {
-        return (false, true);
+        return Ok((false, true));
     }
     let Some(term) = find_term(terms, term_id) else {
-        return (false, false);
+        return Ok((false, false));
     };
     visited.push(term_id);
     let mut hit_cycle = false;
+    let next_depth = depth.saturating_add(1);
     let empty_ok = match &term.kind {
         TermKind::Element(el) => {
             if el.min_occurs == 0 {
@@ -432,8 +594,14 @@ fn compute_can_be_empty(
                 } else {
                     match el.type_ir {
                         CompiledType::Complex(complex_id) => {
-                            let (res, cyc) =
-                                compute_can_be_empty(terms, complex_id, visited, done, out);
+                            let (res, cyc) = compute_can_be_empty(
+                                terms,
+                                complex_id,
+                                next_depth,
+                                visited,
+                                done,
+                                out,
+                            )?;
                             hit_cycle |= cyc;
                             res
                         }
@@ -445,7 +613,8 @@ fn compute_can_be_empty(
         TermKind::Sequence(seq) => {
             let mut all = true;
             for &m_id in &seq.members {
-                let (res, cyc) = compute_can_be_empty(terms, m_id, visited, done, out);
+                let (res, cyc) =
+                    compute_can_be_empty(terms, m_id, next_depth, visited, done, out)?;
                 hit_cycle |= cyc;
                 if !res {
                     all = false;
@@ -457,7 +626,8 @@ fn compute_can_be_empty(
         TermKind::Choice(ch) => {
             let mut any = false;
             for &b_id in &ch.branches {
-                let (res, cyc) = compute_can_be_empty(terms, b_id, visited, done, out);
+                let (res, cyc) =
+                    compute_can_be_empty(terms, b_id, next_depth, visited, done, out)?;
                 hit_cycle |= cyc;
                 if res {
                     any = true;
@@ -467,7 +637,8 @@ fn compute_can_be_empty(
             any
         }
         TermKind::GroupRef(target_id) => {
-            let (res, cyc) = compute_can_be_empty(terms, *target_id, visited, done, out);
+            let (res, cyc) =
+                compute_can_be_empty(terms, *target_id, next_depth, visited, done, out)?;
             hit_cycle |= cyc;
             res
         }
@@ -481,26 +652,33 @@ fn compute_can_be_empty(
             *o = empty_ok;
         }
     }
-    (empty_ok, hit_cycle)
+    Ok((empty_ok, hit_cycle))
 }
 
 /// Checks whether a term has zero visible infoset footprint when matching choice branch starts.
 fn compute_skippable_for_choice_match(
     terms: &[CompiledTerm],
     term_id: NodeId,
+    depth: usize,
     visited: &mut Vec<NodeId>,
     done: &mut [bool],
     out: &mut [bool],
-) -> (bool, bool) {
+) -> DFDLResult<(bool, bool)> {
+    if depth > MAX_COMPILE_GRAPH_DEPTH {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH during choice-match lowering",
+        ));
+    }
     let slot = term_id.0 as usize;
     if done.get(slot).copied().unwrap_or(false) {
-        return (out.get(slot).copied().unwrap_or(false), false);
+        return Ok((out.get(slot).copied().unwrap_or(false), false));
     }
     if visited.contains(&term_id) {
-        return (false, true);
+        return Ok((false, true));
     }
     let Some(term) = find_term(terms, term_id) else {
-        return (false, false);
+        return Ok((false, false));
     };
     if term.properties.is_hidden {
         if let Some(d) = done.get_mut(slot) {
@@ -509,17 +687,24 @@ fn compute_skippable_for_choice_match(
         if let Some(o) = out.get_mut(slot) {
             *o = true;
         }
-        return (true, false);
+        return Ok((true, false));
     }
     visited.push(term_id);
     let mut hit_cycle = false;
+    let next_depth = depth.saturating_add(1);
     let skip = match &term.kind {
         TermKind::Element(_) => false,
         TermKind::Sequence(seq) => {
             let mut all = true;
             for &m_id in &seq.members {
-                let (res, cyc) =
-                    compute_skippable_for_choice_match(terms, m_id, visited, done, out);
+                let (res, cyc) = compute_skippable_for_choice_match(
+                    terms,
+                    m_id,
+                    next_depth,
+                    visited,
+                    done,
+                    out,
+                )?;
                 hit_cycle |= cyc;
                 if !res {
                     all = false;
@@ -531,8 +716,14 @@ fn compute_skippable_for_choice_match(
         TermKind::Choice(ch) => {
             let mut any = false;
             for &b_id in &ch.branches {
-                let (res, cyc) =
-                    compute_skippable_for_choice_match(terms, b_id, visited, done, out);
+                let (res, cyc) = compute_skippable_for_choice_match(
+                    terms,
+                    b_id,
+                    next_depth,
+                    visited,
+                    done,
+                    out,
+                )?;
                 hit_cycle |= cyc;
                 if res {
                     any = true;
@@ -542,8 +733,14 @@ fn compute_skippable_for_choice_match(
             any
         }
         TermKind::GroupRef(g_id) => {
-            let (res, cyc) =
-                compute_skippable_for_choice_match(terms, *g_id, visited, done, out);
+            let (res, cyc) = compute_skippable_for_choice_match(
+                terms,
+                *g_id,
+                next_depth,
+                visited,
+                done,
+                out,
+            )?;
             hit_cycle |= cyc;
             res
         }
@@ -557,7 +754,7 @@ fn compute_skippable_for_choice_match(
             *o = skip;
         }
     }
-    (skip, hit_cycle)
+    Ok((skip, hit_cycle))
 }
 
 /// Checks if every `BinaryBoolean` rep value fits in `bits` and does not collide (avoiding hidden SDEs).
@@ -590,11 +787,12 @@ fn boolean_reps_valid_for_bits(
     !matches!((t, f), (Some(tv), Some(fv)) if tv == fv)
 }
 
-/// Cycle-safe memoized lowering for `term_id` and its descendants.
+/// Cycle-safe, depth-bounded memoized lowering for `term_id` and its descendants.
 #[allow(clippy::too_many_arguments)]
 fn lower_term_recursive(
     terms: &[CompiledTerm],
     term_id: NodeId,
+    depth: usize,
     codecs: &[Option<PhysicalCodecPlan>],
     framings: &[Option<FramingPlan>],
     local_effects: &[EffectFlags],
@@ -602,16 +800,22 @@ fn lower_term_recursive(
     visiting: &mut [bool],
     computed: &mut [bool],
     analyses: &mut [TermAnalysis],
-) -> TermAnalysis {
+) -> DFDLResult<TermAnalysis> {
+    if depth > MAX_COMPILE_GRAPH_DEPTH {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ImplementationLimit,
+            "Implementation Limit Exceeded: schema graph depth exceeded MAX_COMPILE_GRAPH_DEPTH during term lowering",
+        ));
+    }
     let slot = term_id.0 as usize;
     if computed.get(slot).copied().unwrap_or(false) {
         if let Some(a) = analyses.get(slot) {
-            return a.clone();
+            return Ok(a.clone());
         }
     }
     if visiting.get(slot).copied().unwrap_or(false) {
         // Recursive schema cycle (only possible in malformed/manually mutated graphs): fail closed.
-        return TermAnalysis::new(
+        return Ok(TermAnalysis::new(
             false,
             false,
             Presence::VariableOrNillable,
@@ -620,10 +824,10 @@ fn lower_term_recursive(
             EffectFlags::NONE,
             false,
             None,
-        );
+        ));
     }
     let Some(term) = find_term(terms, term_id) else {
-        return TermAnalysis::new(
+        return Ok(TermAnalysis::new(
             false,
             false,
             Presence::VariableOrNillable,
@@ -632,7 +836,7 @@ fn lower_term_recursive(
             EffectFlags::NONE,
             false,
             None,
-        );
+        ));
     };
 
     if let Some(v) = visiting.get_mut(slot) {
@@ -664,6 +868,7 @@ fn lower_term_recursive(
     let mut subtree_eff = local_eff;
     let mut child_has_rep = false;
     let mut child_suspends = false;
+    let next_depth = depth.saturating_add(1);
 
     let (bit_length, constant_bits) = match &term.kind {
         TermKind::Element(elem) => match elem.type_ir {
@@ -676,6 +881,7 @@ fn lower_term_recursive(
                 let child = lower_term_recursive(
                     terms,
                     child_id,
+                    next_depth,
                     codecs,
                     framings,
                     local_effects,
@@ -683,7 +889,7 @@ fn lower_term_recursive(
                     visiting,
                     computed,
                     analyses,
-                );
+                )?;
                 subtree_eff = subtree_eff.union(child.subtree_effects);
                 child_suspends = child.can_suspend;
                 child_has_rep = matches!(
@@ -726,6 +932,7 @@ fn lower_term_recursive(
                 let member = lower_term_recursive(
                     terms,
                     member_id,
+                    next_depth,
                     codecs,
                     framings,
                     local_effects,
@@ -733,7 +940,7 @@ fn lower_term_recursive(
                     visiting,
                     computed,
                     analyses,
-                );
+                )?;
                 subtree_eff = subtree_eff.union(member.subtree_effects);
                 child_has_rep |= member.has_representation;
                 child_suspends |= member.can_suspend;
@@ -805,6 +1012,7 @@ fn lower_term_recursive(
                 let br = lower_term_recursive(
                     terms,
                     branch_id,
+                    next_depth,
                     codecs,
                     framings,
                     local_effects,
@@ -812,7 +1020,7 @@ fn lower_term_recursive(
                     visiting,
                     computed,
                     analyses,
-                );
+                )?;
                 subtree_eff = subtree_eff.union(br.subtree_effects);
                 child_has_rep |= br.has_representation;
                 child_suspends |= br.can_suspend;
@@ -855,6 +1063,7 @@ fn lower_term_recursive(
             let target = lower_term_recursive(
                 terms,
                 *target_id,
+                next_depth,
                 codecs,
                 framings,
                 local_effects,
@@ -862,7 +1071,7 @@ fn lower_term_recursive(
                 visiting,
                 computed,
                 analyses,
-            );
+            )?;
             subtree_eff = subtree_eff.union(target.subtree_effects);
             child_has_rep = target.has_representation;
             child_suspends = target.can_suspend;
@@ -936,7 +1145,7 @@ fn lower_term_recursive(
     if let Some(dst) = analyses.get_mut(slot) {
         *dst = analysis.clone();
     }
-    analysis
+    Ok(analysis)
 }
 
 /// Checks if every sequence member is `RequiredSingle` with no delimiters or dynamic expressions.

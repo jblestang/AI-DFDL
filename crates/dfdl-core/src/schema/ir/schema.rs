@@ -82,7 +82,7 @@ pub struct CompiledTerm {
 /// All fields are encapsulated behind read-only accessors and constructed through
 /// [`SchemaBuilder`](crate::schema::builder::SchemaBuilder) so HIR structure and precomputed
 /// [`SemanticSchema`](crate::schema::semantic::SemanticSchema) analyses remain consistent by construction.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledSchema {
     /// Root entry element `NodeId`.
     root_element_id: NodeId,
@@ -129,15 +129,20 @@ pub(crate) struct CompiledSchemaParts {
 }
 
 impl CompiledSchema {
-    /// Constructs a [`CompiledSchema`] from validated builder parts and lowers its [`SemanticSchema`](crate::schema::semantic::SemanticSchema).
-    #[must_use]
-    pub(crate) fn from_builder_parts(parts: CompiledSchemaParts) -> Self {
-        let semantic = crate::schema::semantic::SemanticSchema::lower_with_context(
+    /// Validates HIR parts first, lowers [`SemanticSchema`](crate::schema::semantic::SemanticSchema)
+    /// under bounded compilation limits, verifies SIR invariants, and constructs [`CompiledSchema`].
+    pub(crate) fn try_from_builder_parts(
+        parts: CompiledSchemaParts,
+    ) -> crate::error::DFDLResult<Self> {
+        crate::schema::builder::validate_hir_parts(&parts)?;
+        let semantic = crate::schema::semantic::SemanticSchema::try_lower_with_context(
             parts.root_element_id,
             &parts.terms,
             &parts.variable_map,
-        );
-        Self {
+            parts.unqualified_path_step_policy,
+        )?;
+        semantic.verify_invariants(&parts.terms)?;
+        Ok(Self {
             root_element_id: parts.root_element_id,
             terms: parts.terms,
             variable_map: parts.variable_map,
@@ -150,11 +155,11 @@ impl CompiledSchema {
             semantic,
             warnings: parts.warnings,
             source_name: parts.source_name,
-        }
+        })
     }
 
     /// Test-only constructor allowing unit tests inside `dfdl-core` to build synthetic schemas
-    /// (including negative cases such as dangling root IDs) while still lowering [`SemanticSchema`](crate::schema::semantic::SemanticSchema).
+    /// (including negative cases such as dangling root IDs) without failing construction.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn new_for_test(
@@ -162,7 +167,14 @@ impl CompiledSchema {
         terms: Vec<CompiledTerm>,
         variable_map: crate::expr::variables::VariableMap,
     ) -> Self {
-        Self::from_builder_parts(CompiledSchemaParts {
+        let semantic = crate::schema::semantic::SemanticSchema::try_lower_with_context(
+            root_element_id,
+            &terms,
+            &variable_map,
+            Default::default(),
+        )
+        .unwrap_or_default();
+        Self {
             root_element_id,
             terms,
             variable_map,
@@ -172,9 +184,10 @@ impl CompiledSchema {
             max_hex_binary_length_in_bytes: None,
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             disallow_expression_result_coercion: false,
+            semantic,
             warnings: Vec::new(),
             source_name: None,
-        })
+        }
     }
 
     /// Returns the root entry element [`NodeId`].
@@ -311,12 +324,61 @@ impl CompiledSchema {
         self.semantic.sequence_plan(id)
     }
 
-    /// Returns `true` when the schema contains suspensions, prefixed lengths, or calculated values
-    /// requiring unparsed bit position tracking.
+    /// Returns the precomputed [`CompiledValidationPlan`](crate::schema::semantic::CompiledValidationPlan)
+    /// for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn validation_plan(
+        &self,
+        id: NodeId,
+    ) -> Option<&crate::schema::semantic::CompiledValidationPlan> {
+        self.semantic.validation_plan(id)
+    }
+
+    /// Returns the precomputed [`StatementPlan`](crate::schema::semantic::StatementPlan)
+    /// for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn statement_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::StatementPlan> {
+        self.semantic.statement_plan(id)
+    }
+
+    /// Returns the unified [`ExprId`](crate::schema::semantic::ExprId) expression inventory for this schema.
+    #[inline]
+    #[must_use]
+    pub fn expr_inventory(&self) -> &[crate::schema::semantic::CompiledExprEntry] {
+        self.semantic.expr_inventory()
+    }
+
+    /// Looks up a compiled expression entry by [`ExprId`](crate::schema::semantic::ExprId).
+    #[inline]
+    #[must_use]
+    pub fn expr_entry(
+        &self,
+        id: crate::schema::semantic::ExprId,
+    ) -> Option<&crate::schema::semantic::CompiledExprEntry> {
+        self.semantic.expr_entry(id)
+    }
+
+    /// Returns the 3-state [`Requirement`](crate::schema::semantic::Requirement) for unparsed
+    /// start-bit tracking.
+    #[inline]
+    #[must_use]
+    pub const fn unparsed_start_bits_requirement(&self) -> crate::schema::semantic::Requirement {
+        self.semantic.unparsed_start_bits_requirement()
+    }
+
+    /// Returns `true` when the schema requires (or conservatively `Unknown`) tracking unparsed bit positions.
     #[inline]
     #[must_use]
     pub const fn needs_unparsed_start_bits(&self) -> bool {
         self.semantic.needs_unparsed_start_bits()
+    }
+
+    /// Verifies Semantic IR completeness invariants against this schema's HIR graph.
+    #[inline]
+    pub(crate) fn verify_sir_invariants(&self) -> crate::error::DFDLResult<()> {
+        self.semantic.verify_invariants(&self.terms)
     }
 
     /// Consumes this schema and returns it with diagnostic warnings filtered by `keep`.
@@ -339,13 +401,21 @@ impl CompiledSchema {
         self.warnings.push(msg);
     }
 
+    /// Returns the conservative 3-state suspension [`Requirement`](crate::schema::semantic::Requirement) for `term_id`.
+    #[inline]
+    #[must_use]
+    pub fn term_suspension_requirement(
+        &self,
+        term_id: NodeId,
+    ) -> crate::schema::semantic::Requirement {
+        self.semantic.term_suspension_requirement(term_id)
+    }
+
     /// Returns whether `term_id` (or any nested descendant) may suspend during unparsing (§9.7, §17, §18.6).
     #[inline]
     #[must_use]
     pub fn term_can_suspend(&self, term_id: NodeId) -> bool {
-        self.semantic
-            .term_analysis(term_id)
-            .is_some_and(|a| a.can_suspend)
+        self.semantic.term_can_suspend_refined(term_id)
     }
 
     /// Returns the precomputed [`TermExprPlan`](crate::schema::semantic::TermExprPlan) for `id`, if present.
@@ -362,11 +432,11 @@ impl CompiledSchema {
         self.semantic.suspension_plan(id)
     }
 
-    /// Returns refined dependency-aware suspension reachability for `term_id`.
+    /// Returns refined dependency-aware suspension reachability for `term_id` (alias of [`Self::term_can_suspend`]).
     #[inline]
     #[must_use]
     pub fn term_can_suspend_refined(&self, term_id: NodeId) -> bool {
-        self.semantic.term_can_suspend_refined(term_id)
+        self.term_can_suspend(term_id)
     }
 
     /// Returns whether `term_id` or its descendants depend on start bit offset for length measurement.
@@ -619,118 +689,24 @@ impl CompiledSchema {
             }
 
             let curr_term = *stack.last()?;
-            let target_name = step.local_name();
-            let mut matches: Vec<&CompiledTerm> = Vec::new();
-            self.find_direct_child_element_terms(curr_term.id, target_name, &mut matches);
-            let found = matches.first().copied()?;
+            let mut match_ids: Vec<NodeId> = Vec::new();
+            let mut visited: Vec<NodeId> = Vec::new();
+            super::path_match::collect_direct_child_element_ids(
+                self.terms(),
+                curr_term.id,
+                step,
+                &[],
+                self.unqualified_path_step_policy(),
+                true,
+                &mut visited,
+                &mut match_ids,
+            );
+            let found_id = match_ids.first().copied()?;
+            let found = self.get_term(found_id)?;
             stack.push(found);
             idx = idx.saturating_add(1);
         }
 
         stack.last().copied()
-    }
-
-    /// Finds direct child element terms of `parent_id` whose local name matches `child_name`,
-    /// recursing only through sequence, choice, and group-ref model groups (not into child complex elements).
-    pub(super) fn find_direct_child_element_terms<'a>(
-        &'a self,
-        parent_id: NodeId,
-        child_name: &str,
-        results: &mut Vec<&'a CompiledTerm>,
-    ) {
-        let mut visited = Vec::new();
-        self.find_direct_child_element_terms_impl(parent_id, child_name, true, &mut visited, results);
-    }
-
-    fn find_direct_child_element_terms_impl<'a>(
-        &'a self,
-        node_id: NodeId,
-        child_name: &str,
-        descend_into_element: bool,
-        visited: &mut Vec<NodeId>,
-        results: &mut Vec<&'a CompiledTerm>,
-    ) {
-        if visited.contains(&node_id) {
-            return;
-        }
-        visited.push(node_id);
-
-        let Some(node) = self.get_term(node_id) else {
-            return;
-        };
-        match &node.kind {
-            TermKind::Element(el) => {
-                if descend_into_element {
-                    if let CompiledType::Complex(seq_id) = el.type_ir {
-                        self.find_direct_child_element_terms_impl(
-                            seq_id,
-                            child_name,
-                            false,
-                            visited,
-                            results,
-                        );
-                    }
-                }
-            }
-            TermKind::Sequence(seq) => {
-                for &member_id in &seq.members {
-                    if let Some(term) = self.get_term(member_id) {
-                        if matches!(term.kind, TermKind::Element(_)) {
-                            let local = term
-                                .name
-                                .local_name
-                                .split(':')
-                                .next_back()
-                                .unwrap_or(&term.name.local_name);
-                            if local == child_name {
-                                results.push(term);
-                            }
-                        } else {
-                            self.find_direct_child_element_terms_impl(
-                                member_id,
-                                child_name,
-                                false,
-                                visited,
-                                results,
-                            );
-                        }
-                    }
-                }
-            }
-            TermKind::Choice(ch) => {
-                for &branch_id in &ch.branches {
-                    if let Some(term) = self.get_term(branch_id) {
-                        if matches!(term.kind, TermKind::Element(_)) {
-                            let local = term
-                                .name
-                                .local_name
-                                .split(':')
-                                .next_back()
-                                .unwrap_or(&term.name.local_name);
-                            if local == child_name {
-                                results.push(term);
-                            }
-                        } else {
-                            self.find_direct_child_element_terms_impl(
-                                branch_id,
-                                child_name,
-                                false,
-                                visited,
-                                results,
-                            );
-                        }
-                    }
-                }
-            }
-            TermKind::GroupRef(target_id) => {
-                self.find_direct_child_element_terms_impl(
-                    *target_id,
-                    child_name,
-                    false,
-                    visited,
-                    results,
-                );
-            }
-        }
     }
 }

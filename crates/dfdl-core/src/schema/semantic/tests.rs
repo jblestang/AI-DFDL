@@ -4,13 +4,16 @@
 extern crate alloc;
 use alloc::vec;
 
-use super::analysis::{BitLengthBounds, EffectFlags, Presence};
+use super::analysis::{BitLengthBounds, EffectFlags, Presence, Requirement};
 use super::choice::{ChoiceParseDispatch, ChoiceUnparseMatch};
 use super::codec::PhysicalCodecPlan;
-use super::expr_plan::{DependencyDirection, PathDependencyKind, StaticExprType};
+use super::expr_plan::{DependencyDirection, ExprOrigin, PathDependencyKind, StaticExprType};
 use super::framing::{ContentBoundary, DelimiterKind, FramingPlan};
 use super::lowering::SemanticSchema;
-use super::sequence::{separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState, SeparatorObligation};
+use super::sequence::{
+    separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState,
+    SeparatorContext, SeparatorObligation,
+};
 use crate::encoding::EncodingKind;
 use crate::infoset::{DfdlSimpleType, DfdlValue};
 use crate::io::traits::ByteOrder;
@@ -701,59 +704,137 @@ fn test_gate2_group_ref_normalization_and_extended_codecs() {
 
 #[test]
 fn test_separator_obligation_matrix() {
-    use OccurrenceReprState::{Absent, EmptyOptional, EmptyRequired, NonEmpty};
+    use OccurrenceReprState::{Absent, NonRepresented, RepresentedEmpty, RepresentedNonEmpty};
     use SeparatorObligation::{Emit, Suppress};
     use SeparatorPosition::{Infix, Postfix, Prefix};
     use SeparatorSuppressionPolicy::{AnyEmpty, Never, TrailingEmpty, TrailingEmptyStrict};
 
-    for &state in &[Absent, EmptyRequired, EmptyOptional, NonEmpty] {
+    for &state in &[Absent, NonRepresented, RepresentedEmpty, RepresentedNonEmpty] {
         for &pos in &[Prefix, Infix, Postfix] {
-            for &is_complex_empty in &[false, true] {
-                assert_eq!(
-                    separator_obligation(state, Never, pos, is_complex_empty),
-                    Emit
-                );
-                assert_eq!(
-                    separator_obligation(NonEmpty, AnyEmpty, pos, is_complex_empty),
-                    Emit
-                );
-                assert_eq!(
-                    separator_obligation(NonEmpty, TrailingEmpty, pos, is_complex_empty),
-                    Emit
-                );
-                assert_eq!(
-                    separator_obligation(NonEmpty, TrailingEmptyStrict, pos, is_complex_empty),
-                    Emit
-                );
+            for &is_required in &[false, true] {
+                for &is_trailing in &[false, true] {
+                    for &is_non_nil_complex_empty in &[false, true] {
+                        let ctx = SeparatorContext {
+                            is_required,
+                            is_trailing,
+                            is_non_nil_complex_empty,
+                        };
+                        let expected_never = if state == NonRepresented { Suppress } else { Emit };
+                        assert_eq!(separator_obligation(state, ctx, Never, pos), expected_never);
+                        assert_eq!(
+                            separator_obligation(RepresentedNonEmpty, ctx, AnyEmpty, pos),
+                            Emit
+                        );
+                        assert_eq!(
+                            separator_obligation(RepresentedNonEmpty, ctx, TrailingEmpty, pos),
+                            Emit
+                        );
+                        assert_eq!(
+                            separator_obligation(RepresentedNonEmpty, ctx, TrailingEmptyStrict, pos),
+                            Emit
+                        );
+                        assert_eq!(separator_obligation(NonRepresented, ctx, AnyEmpty, pos), Suppress);
+                        assert_eq!(
+                            separator_obligation(NonRepresented, ctx, TrailingEmpty, pos),
+                            Suppress
+                        );
+                        assert_eq!(
+                            separator_obligation(NonRepresented, ctx, TrailingEmptyStrict, pos),
+                            Suppress
+                        );
+                    }
+                }
             }
         }
     }
 
     for &policy in &[AnyEmpty, TrailingEmpty, TrailingEmptyStrict] {
         for &pos in &[Prefix, Infix, Postfix] {
-            assert_eq!(separator_obligation(Absent, policy, pos, false), Suppress);
-            assert_eq!(separator_obligation(Absent, policy, pos, true), Suppress);
+            assert_eq!(
+                separator_obligation(Absent, SeparatorContext::default(), policy, pos),
+                Suppress
+            );
+            assert_eq!(
+                separator_obligation(
+                    Absent,
+                    SeparatorContext {
+                        is_required: true,
+                        is_trailing: false,
+                        is_non_nil_complex_empty: true,
+                    },
+                    policy,
+                    pos
+                ),
+                Suppress
+            );
         }
     }
 
+    let opt_non_trailing = SeparatorContext {
+        is_required: false,
+        is_trailing: false,
+        is_non_nil_complex_empty: false,
+    };
+    let opt_trailing = SeparatorContext {
+        is_required: false,
+        is_trailing: true,
+        is_non_nil_complex_empty: false,
+    };
     for &pos in &[Prefix, Infix, Postfix] {
-        assert_eq!(separator_obligation(EmptyOptional, AnyEmpty, pos, false), Suppress);
-        assert_eq!(separator_obligation(EmptyOptional, AnyEmpty, pos, true), Suppress);
-        assert_eq!(separator_obligation(EmptyOptional, TrailingEmpty, pos, false), Emit);
         assert_eq!(
-            separator_obligation(EmptyOptional, TrailingEmptyStrict, pos, false),
+            separator_obligation(RepresentedEmpty, opt_non_trailing, AnyEmpty, pos),
+            Suppress
+        );
+        assert_eq!(
+            separator_obligation(RepresentedEmpty, opt_trailing, AnyEmpty, pos),
+            Suppress
+        );
+        assert_eq!(
+            separator_obligation(RepresentedEmpty, opt_non_trailing, TrailingEmpty, pos),
             Emit
+        );
+        assert_eq!(
+            separator_obligation(RepresentedEmpty, opt_non_trailing, TrailingEmptyStrict, pos),
+            Emit
+        );
+        assert_eq!(
+            separator_obligation(RepresentedEmpty, opt_trailing, TrailingEmpty, pos),
+            Suppress
+        );
+        assert_eq!(
+            separator_obligation(RepresentedEmpty, opt_trailing, TrailingEmptyStrict, pos),
+            Suppress
         );
     }
 
-    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Prefix, false), Emit);
-    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Prefix, true), Emit);
-    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Infix, false), Emit);
-    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Infix, true), Emit);
-    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Postfix, false), Emit);
+    let req_plain = SeparatorContext {
+        is_required: true,
+        is_trailing: true,
+        is_non_nil_complex_empty: false,
+    };
+    let req_complex_empty = SeparatorContext {
+        is_required: true,
+        is_trailing: true,
+        is_non_nil_complex_empty: true,
+    };
+    assert_eq!(separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Prefix), Emit);
     assert_eq!(
-        separator_obligation(EmptyRequired, AnyEmpty, Postfix, true),
+        separator_obligation(RepresentedEmpty, req_complex_empty, AnyEmpty, Prefix),
+        Emit
+    );
+    assert_eq!(separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Infix), Emit);
+    assert_eq!(
+        separator_obligation(RepresentedEmpty, req_complex_empty, AnyEmpty, Infix),
+        Emit
+    );
+    assert_eq!(separator_obligation(RepresentedEmpty, req_plain, AnyEmpty, Postfix), Emit);
+    assert_eq!(
+        separator_obligation(RepresentedEmpty, req_complex_empty, AnyEmpty, Postfix),
         Suppress
+    );
+    assert_eq!(
+        separator_obligation(RepresentedEmpty, req_plain, TrailingEmpty, Postfix),
+        Emit
     );
 }
 
@@ -1251,4 +1332,905 @@ fn test_needs_unparsed_start_bits_narrowed_to_length_fns() {
         sem_bad.needs_unparsed_start_bits(),
         "unparsed dynamic expression must conservatively enable start-bit tracking"
     );
+    assert_eq!(
+        sem_bad.unparsed_start_bits_requirement(),
+        Requirement::Unknown
+    );
+    assert_eq!(
+        sem_no_len.unparsed_start_bits_requirement(),
+        Requirement::NotRequired
+    );
+    assert_eq!(
+        sem_vlen.unparsed_start_bits_requirement(),
+        Requirement::Required
+    );
+}
+
+#[test]
+fn test_gate5a_compilation_order_bounds_and_invariant_verification() {
+    use crate::error::DFDLErrorKind;
+    use crate::schema::builder::SchemaBuilder;
+
+    // 1. Cyclic/dangling HIR graph fails cleanly in SchemaBuilder::build() before SIR lowering.
+    let mut cyc_builder = SchemaBuilder::new();
+    let seq_id = cyc_builder
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![NodeId(0)],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root_id = cyc_builder
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    cyc_builder.set_root(root_id);
+    let err = cyc_builder.build().unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+
+    // 2. Chain exceeding MAX_COMPILE_GRAPH_DEPTH returns ImplementationLimit cleanly (never silently false).
+    let mut deep_builder = SchemaBuilder::new();
+    let leaf = deep_builder
+        .add_term_with_props(
+            QName::local("leaf"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("leaf"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let mut prev = leaf;
+    for i in 0..=crate::limits::MAX_COMPILE_GRAPH_DEPTH {
+        let _ = i;
+        prev = deep_builder
+            .add_term_with_props(
+                QName::local("g"),
+                TermKind::GroupRef(prev),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+    }
+    let deep_root = deep_builder
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(prev),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    deep_builder.set_root(deep_root);
+    let deep_err = deep_builder.build().unwrap_err();
+    assert_eq!(deep_err.kind, DFDLErrorKind::ImplementationLimit);
+
+    // 3. SemanticSchema::verify_invariants catches missing SIR plan slots.
+    let mut ok_builder = SchemaBuilder::new();
+    let ok_root = ok_builder
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    ok_builder.set_root(ok_root);
+    let compiled = ok_builder.build().unwrap();
+    assert!(compiled.verify_sir_invariants().is_ok());
+    let mut broken_sem = compiled.semantic().clone();
+    broken_sem.clear_codec_plan_for_test(ok_root);
+    let inv_err = broken_sem.verify_invariants(compiled.terms()).unwrap_err();
+    assert_eq!(inv_err.kind, DFDLErrorKind::InternalInvariant);
+}
+
+#[test]
+fn test_gate5b_multi_context_group_ref_and_namespace_resolution() {
+    use crate::types::UnqualifiedPathStepPolicy;
+
+    let clean_bin = ResolvedProperties {
+        representation: Representation::Binary,
+        alignment: 1,
+        alignment_units: AlignmentUnits::Bits,
+        alignment_kind: AlignmentKind::Manual,
+        length_kind: LengthKind::Implicit,
+        ..Default::default()
+    };
+
+    // Reused group referenced under both parent `first` (where `anchor` precedes `probe`)
+    // and parent `second` (where `probe` precedes `anchor`), creating conflicting order!
+    let ns_bindings = vec![
+        (alloc::string::String::from("a"), alloc::string::String::from("urn:ns-a")),
+        (alloc::string::String::from("b"), alloc::string::String::from("urn:ns-b")),
+    ];
+    let probe = simple_elem_term(
+        0,
+        "probe",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            in_scope_namespaces: ns_bindings.clone(),
+            output_value_calc_prop: Some(DfdlProp::parse_str("{ ../b:dup }").unwrap()),
+            ..clean_bin.clone()
+        },
+    );
+    let dup_a = CompiledTerm {
+        id: NodeId(1),
+        name: QName::with_namespace("urn:ns-a", "dup", Some("a")),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::with_namespace("urn:ns-a", "dup", Some("a")),
+            type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let dup_b = CompiledTerm {
+        id: NodeId(2),
+        name: QName::with_namespace("urn:ns-b", "dup", Some("b")),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::with_namespace("urn:ns-b", "dup", Some("b")),
+            type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let shared_seq = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("sharedSeq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(0)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let gref_1 = CompiledTerm {
+        id: NodeId(4),
+        name: QName::local("gref1"),
+        kind: TermKind::GroupRef(NodeId(3)),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let gref_2 = CompiledTerm {
+        id: NodeId(5),
+        name: QName::local("gref2"),
+        kind: TermKind::GroupRef(NodeId(3)),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    // Parent 1: `dup_a` and `dup_b` BEFORE `gref_1`
+    let p1_seq = CompiledTerm {
+        id: NodeId(6),
+        name: QName::local("p1Seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(1), NodeId(2), NodeId(4)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let p1 = CompiledTerm {
+        id: NodeId(7),
+        name: QName::local("p1"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("p1"),
+            type_ir: CompiledType::Complex(NodeId(6)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    // Parent 2: `gref_2` BEFORE `dup_b` (so `../b:dup` is Forward in p2, Backward in p1!)
+    let p2_seq = CompiledTerm {
+        id: NodeId(8),
+        name: QName::local("p2Seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(5), NodeId(2)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let p2 = CompiledTerm {
+        id: NodeId(9),
+        name: QName::local("p2"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("p2"),
+            type_ir: CompiledType::Complex(NodeId(8)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let root_seq = CompiledTerm {
+        id: NodeId(10),
+        name: QName::local("rootSeq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(7), NodeId(9)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let root = CompiledTerm {
+        id: NodeId(11),
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(10)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin),
+    };
+
+    let terms = vec![
+        probe, dup_a, dup_b, shared_seq, gref_1, gref_2, p1_seq, p1, p2_seq, p2, root_seq, root,
+    ];
+    let sem = SemanticSchema::try_lower_with_context(
+        NodeId(11),
+        &terms,
+        &crate::expr::variables::VariableMap::new(),
+        UnqualifiedPathStepPolicy::NoNamespace,
+    )
+    .unwrap();
+
+    let probe_ep = sem.expr_plan(NodeId(0)).unwrap();
+    assert!(probe_ep.is_multi_context, "reused group member must be marked multi-context");
+    let ovc_deps = probe_ep.ovc_deps.as_ref().unwrap();
+    assert_eq!(ovc_deps.path_refs.len(), 1);
+    assert_eq!(
+        ovc_deps.path_refs[0].target_nodes,
+        vec![NodeId(2)],
+        "b:dup must resolve strictly to urn:ns-b node (not urn:ns-a)"
+    );
+    assert_eq!(
+        ovc_deps.path_refs[0].direction,
+        DependencyDirection::Unknown,
+        "conflicting backward/forward contexts must degrade to Unknown"
+    );
+    assert_eq!(sem.term_suspension_requirement(NodeId(0)), Requirement::Unknown);
+    assert!(sem.term_can_suspend_refined(NodeId(0)));
+}
+
+#[test]
+fn test_gate5b_predicate_length_fn_and_complete_expr_inventory() {
+    use crate::schema::ir::{CompiledAssert, FailureType, TestKind};
+    use crate::types::UnqualifiedPathStepPolicy;
+
+    let clean_bin = ResolvedProperties {
+        representation: Representation::Binary,
+        alignment: 1,
+        alignment_units: AlignmentUnits::Bits,
+        alignment_kind: AlignmentKind::Manual,
+        length_kind: LengthKind::Implicit,
+        ..Default::default()
+    };
+
+    let item = simple_elem_term(0, "item", DfdlSimpleType::Int, 0, None, false, clean_bin.clone());
+    // Expression calls `dfdl:valueLength(., 'bytes')` INSIDE a path predicate!
+    let pred_holder = simple_elem_term(
+        1,
+        "predHolder",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            output_value_calc_prop: Some(
+                DfdlProp::parse_str("{ ../item[dfdl:valueLength(., 'bytes') gt 1] }").unwrap(),
+            ),
+            asserts: vec![CompiledAssert {
+                test_kind: TestKind::Expression,
+                test_expr: alloc::string::String::from("{ . ge 0 }"),
+                test_ast: crate::expr::parse_expr(". ge 0").ok(),
+                compiled_regex: None,
+                message: Some(alloc::string::String::from("{ fn:concat('bad:', .) }")),
+                failure_type: FailureType::ProcessingError,
+            }],
+            discriminator_test_kind: TestKind::Expression,
+            discriminator: Some(alloc::string::String::from("{ fn:true() }")),
+            discriminator_ast: crate::expr::parse_expr("fn:true()").ok().map(alloc::boxed::Box::new),
+            ..clean_bin.clone()
+        },
+    );
+    let ivc_only = simple_elem_term(
+        2,
+        "ivcOnly",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            input_value_calc_prop: Some(DfdlProp::parse_str("{ ../item[1] }").unwrap()),
+            ..clean_bin.clone()
+        },
+    );
+    let seq = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(0), NodeId(1), NodeId(2)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let root = CompiledTerm {
+        id: NodeId(4),
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(3)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+
+    let sem = SemanticSchema::try_lower_with_context(
+        NodeId(4),
+        &[item.clone(), pred_holder, ivc_only, seq, root],
+        &crate::expr::variables::VariableMap::new(),
+        UnqualifiedPathStepPolicy::NoNamespace,
+    )
+    .unwrap();
+
+    // Predicate length function must be discovered -> Requirement::Required!
+    let ep1 = sem.expr_plan(NodeId(1)).unwrap();
+    assert!(ep1.ovc_deps.as_ref().unwrap().uses_length_fn);
+    assert_eq!(sem.unparsed_start_bits_requirement(), Requirement::Required);
+    assert!(sem.needs_unparsed_start_bits());
+
+    // Complete ExprId inventory captures OVC, Assert, AssertMessage, Discriminator, and IVC.
+    let origins: alloc::vec::Vec<ExprOrigin> = sem
+        .expr_inventory()
+        .iter()
+        .map(|e| e.origin)
+        .collect();
+    assert!(origins.contains(&ExprOrigin::OutputValueCalc));
+    assert!(origins.contains(&ExprOrigin::Assert(0)));
+    assert!(origins.contains(&ExprOrigin::AssertMessage(0)));
+    assert!(origins.contains(&ExprOrigin::Discriminator));
+    assert!(origins.contains(&ExprOrigin::InputValueCalc));
+
+    // Parse-only IVC must NOT trigger unparse suspension.
+    assert_eq!(sem.term_suspension_requirement(NodeId(2)), Requirement::NotRequired);
+    assert!(!sem.term_can_suspend_refined(NodeId(2)));
+
+    // `dfdl:property('byteOrder')` forces Requirement::Unknown on start-bit tracking.
+    let dyn_prop_elem = simple_elem_term(
+        1,
+        "dynProp",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            output_value_calc_prop: Some(
+                DfdlProp::parse_str("{ dfdl:property('byteOrder') }").unwrap(),
+            ),
+            ..clean_bin.clone()
+        },
+    );
+    let seq2 = CompiledTerm {
+        id: NodeId(2),
+        name: QName::local("seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(0), NodeId(1)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let root2 = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(2)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin),
+    };
+    let sem_prop = SemanticSchema::try_lower_with_context(
+        NodeId(3),
+        &[item, dyn_prop_elem, seq2, root2],
+        &crate::expr::variables::VariableMap::new(),
+        UnqualifiedPathStepPolicy::NoNamespace,
+    )
+    .unwrap();
+    assert_eq!(sem_prop.unparsed_start_bits_requirement(), Requirement::Unknown);
+    assert!(sem_prop.needs_unparsed_start_bits());
+}
+
+#[test]
+fn test_gate5c_validation_plan_statement_plan_and_unified_suspension_api() {
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{CompiledAssert, FailureType, TestKind};
+
+    let mut builder = SchemaBuilder::new();
+    let mut rep_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Implicit,
+        alignment_kind: AlignmentKind::Manual,
+        ..Default::default()
+    };
+    rep_props.ext_mut().rep_type = Some(alloc::string::String::from("tns:u8"));
+    rep_props.ext_mut().rep_simple_type = Some(DfdlSimpleType::UnsignedByte);
+    rep_props
+        .facets
+        .rep_values
+        .push((alloc::string::String::from("ON"), alloc::string::String::from("1")));
+    rep_props
+        .facets
+        .enumeration
+        .push(alloc::string::String::from("ON"));
+    rep_props.asserts.push(CompiledAssert {
+        test_kind: TestKind::Pattern,
+        test_expr: alloc::string::String::from("[0-9]+"),
+        test_ast: None,
+        compiled_regex: None,
+        message: None,
+        failure_type: FailureType::ProcessingError,
+    });
+    rep_props.discriminator_test_kind = TestKind::Expression;
+    rep_props.discriminator = Some(alloc::string::String::from("{ fn:true() }"));
+
+    let child_id = builder
+        .add_term_with_props(
+            QName::local("flag"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("flag"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            rep_props,
+        )
+        .unwrap();
+
+    let dyn_float_id = builder
+        .add_term_with_props(
+            QName::local("flt"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("flt"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Float),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                output_value_calc_prop: Some(DfdlProp::parse_str("{ 1.0 }").unwrap()),
+                ext: Some(alloc::boxed::Box::new(crate::schema::ir::ColdExtProperties {
+                    binary_float_rep_prop: Some(
+                        DfdlProp::parse_with("{ 'ieee' }", |_| Ok(BinaryFloatRep::Ieee)).unwrap(),
+                    ),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let seq_id = builder
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![child_id, dyn_float_id],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root_id = builder
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    builder.set_root(root_id);
+    let schema = builder.build().unwrap();
+
+    let vp = schema.validation_plan(child_id).unwrap();
+    assert!(vp.has_rep_type_mapping);
+    assert!(vp.has_enumeration);
+    assert!(vp.has_facet_constraints);
+    assert!(!vp.has_fixed_constraint);
+    assert!(vp.has_any_logical_check());
+
+    let sp = schema.statement_plan(child_id).unwrap();
+    assert!(sp.has_pattern_asserts);
+    assert!(sp.has_pattern_statements());
+    assert!(sp.has_expr_discriminator);
+    assert!(sp.affects_pou_commitment());
+
+    // Authoritative suspension API unification: term_can_suspend == term_can_suspend_refined.
+    assert_eq!(
+        schema.term_can_suspend(child_id),
+        schema.term_can_suspend_refined(child_id)
+    );
+    assert!(!schema.term_can_suspend(child_id));
+    // Constant expression `{ 'ieee' }` on binaryFloatRep does not reference forward nodes,
+    // and both APIs agree identically.
+    assert_eq!(
+        schema.term_can_suspend(dyn_float_id),
+        schema.term_can_suspend_refined(dyn_float_id)
+    );
+}
+
+#[test]
+fn test_gate5b_unqualified_path_step_policies_and_clark_notation() {
+    use crate::types::UnqualifiedPathStepPolicy;
+
+    let mut clean_bin = ResolvedProperties {
+        representation: Representation::Binary,
+        alignment: 1,
+        alignment_units: AlignmentUnits::Bits,
+        alignment_kind: AlignmentKind::Manual,
+        length_kind: LengthKind::Implicit,
+        ..Default::default()
+    };
+    clean_bin.in_scope_namespaces.push((
+        alloc::string::String::from(""),
+        alloc::string::String::from("urn:default"),
+    ));
+    clean_bin.in_scope_namespaces.push((
+        alloc::string::String::from("alt"),
+        alloc::string::String::from("urn:alt"),
+    ));
+
+    let mk_ns_elem = |id: u32, ns: Option<&str>, local: &str, ovc: Option<&str>| {
+        let qn = match ns {
+            Some(uri) => QName::with_namespace(uri, local, None),
+            None => QName::local(local),
+        };
+        let mut props = clean_bin.clone();
+        if let Some(expr) = ovc {
+            props.output_value_calc_prop = Some(DfdlProp::parse_str(expr).unwrap());
+        }
+        CompiledTerm {
+            id: NodeId(id),
+            name: qn.clone(),
+            kind: TermKind::Element(CompiledElement {
+                name: qn,
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(props),
+        }
+    };
+
+    // Siblings under root:
+    // 0: local `tag` (no namespace)
+    // 1: `{urn:default}tag` (default namespace)
+    // 2: `{urn:alt}tag` (alt namespace)
+    // 3: unq_probe `{ ../tag }`
+    // 4: prefixed_probe `{ ../alt:tag }`
+    let local_tag = mk_ns_elem(0, None, "tag", None);
+    let default_tag = mk_ns_elem(1, Some("urn:default"), "tag", None);
+    let alt_tag = mk_ns_elem(2, Some("urn:alt"), "tag", None);
+    let unq_probe = mk_ns_elem(3, None, "unqProbe", Some("{ ../tag }"));
+    let prefixed_probe = mk_ns_elem(4, None, "prefixedProbe", Some("{ ../alt:tag }"));
+
+    let clark_step = crate::types::PathStep::new(
+        crate::types::PathAxis::Child,
+        crate::types::StepTarget::parse("{urn:alt}tag"),
+        None,
+        None,
+    );
+    assert!(!crate::schema::ir::path_match::step_matches_element_term(
+        &clark_step,
+        &local_tag,
+        &clean_bin.in_scope_namespaces,
+        UnqualifiedPathStepPolicy::DefaultNamespace,
+    ));
+    assert!(!crate::schema::ir::path_match::step_matches_element_term(
+        &clark_step,
+        &default_tag,
+        &clean_bin.in_scope_namespaces,
+        UnqualifiedPathStepPolicy::DefaultNamespace,
+    ));
+    assert!(crate::schema::ir::path_match::step_matches_element_term(
+        &clark_step,
+        &alt_tag,
+        &clean_bin.in_scope_namespaces,
+        UnqualifiedPathStepPolicy::NoNamespace,
+    ));
+
+    let seq = CompiledTerm {
+        id: NodeId(5),
+        name: QName::local("seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3), NodeId(4)],
+        }),
+        properties: alloc::sync::Arc::new(clean_bin.clone()),
+    };
+    let root = CompiledTerm {
+        id: NodeId(6),
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(5)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(clean_bin),
+    };
+    let terms = vec![local_tag, default_tag, alt_tag, unq_probe, prefixed_probe, seq, root];
+    let vmap = crate::expr::variables::VariableMap::new();
+
+    // 1. NoNamespace: unqualified `tag` resolves only to NodeId(0); prefixed `alt:tag` -> NodeId(2).
+    let sem_no_ns = SemanticSchema::try_lower_with_context(
+        NodeId(6),
+        &terms,
+        &vmap,
+        UnqualifiedPathStepPolicy::NoNamespace,
+    )
+    .unwrap();
+    assert_eq!(
+        sem_no_ns.expr_plan(NodeId(3)).unwrap().ovc_deps.as_ref().unwrap().path_refs[0].target_nodes,
+        vec![NodeId(0)]
+    );
+    assert_eq!(
+        sem_no_ns.expr_plan(NodeId(4)).unwrap().ovc_deps.as_ref().unwrap().path_refs[0].target_nodes,
+        vec![NodeId(2)]
+    );
+
+    // 2. DefaultNamespace: unqualified `tag` resolves only to `{urn:default}tag` NodeId(1).
+    let sem_def_ns = SemanticSchema::try_lower_with_context(
+        NodeId(6),
+        &terms,
+        &vmap,
+        UnqualifiedPathStepPolicy::DefaultNamespace,
+    )
+    .unwrap();
+    assert_eq!(
+        sem_def_ns.expr_plan(NodeId(3)).unwrap().ovc_deps.as_ref().unwrap().path_refs[0].target_nodes,
+        vec![NodeId(1)]
+    );
+
+    // 3. PreferDefaultNamespace: accepts both local `tag` NodeId(0) and `{urn:default}tag` NodeId(1)
+    // (sound conservative static over-approximation; excludes `{urn:alt}tag` NodeId(2)).
+    let sem_pref = SemanticSchema::try_lower_with_context(
+        NodeId(6),
+        &terms,
+        &vmap,
+        UnqualifiedPathStepPolicy::PreferDefaultNamespace,
+    )
+    .unwrap();
+    assert_eq!(
+        sem_pref.expr_plan(NodeId(3)).unwrap().ovc_deps.as_ref().unwrap().path_refs[0].target_nodes,
+        vec![NodeId(0), NodeId(1)]
+    );
+}
+
+#[test]
+fn test_gate5c_differential_unparse_backward_forward_and_predicate_value_length() {
+    use crate::infoset::state::ElementState;
+    use crate::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
+    use crate::io::{BitOrder, BitReader, BitWriter, ByteOrder, SliceByteSource, VecByteSink};
+    use crate::kernel::parser::ParserEngine;
+    use crate::kernel::unparser::UnparserEngine;
+    use crate::schema::builder::SchemaBuilder;
+
+    let clean_bin = ResolvedProperties {
+        representation: Representation::Binary,
+        alignment: 1,
+        alignment_units: AlignmentUnits::Bits,
+        alignment_kind: AlignmentKind::Manual,
+        length_kind: LengthKind::Implicit,
+        byte_order: ByteOrder::BigEndian,
+        ..Default::default()
+    };
+
+    // Case A: Pure backward OVC without any length function -> NotRequired for unparsed_start_bits.
+    let mut b_back = SchemaBuilder::new();
+    let payload_id = b_back
+        .add_term_with_props(
+            QName::local("payload"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("payload"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            clean_bin.clone(),
+        )
+        .unwrap();
+    let mirror_id = b_back
+        .add_term_with_props(
+            QName::local("mirror"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("mirror"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                output_value_calc_prop: Some(DfdlProp::parse_str("{ ../payload + 1 }").unwrap()),
+                ..clean_bin.clone()
+            },
+        )
+        .unwrap();
+    let seq_back = b_back
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![payload_id, mirror_id],
+            }),
+            clean_bin.clone(),
+        )
+        .unwrap();
+    let root_back = b_back
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_back),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            clean_bin.clone(),
+        )
+        .unwrap();
+    b_back.set_root(root_back);
+    let schema_back = b_back.build().unwrap();
+    assert!(!schema_back.needs_unparsed_start_bits());
+
+    let mut root_el = InfosetElement::complex(QName::local("root"));
+    root_el.children.push(InfosetNode::Element(InfosetElement::simple(
+        QName::local("payload"),
+        ElementState::Value(DfdlValue::Int(41)),
+    )));
+    let doc_back = InfosetDocument::with_root(root_el);
+
+    let mut writer_a = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    UnparserEngine::new(&schema_back, &mut writer_a).unparse_document(&doc_back).unwrap();
+    writer_a.flush().unwrap();
+    let bytes_a = writer_a.into_sink().into_vec();
+    assert_eq!(bytes_a, vec![0, 0, 0, 41, 0, 0, 0, 42]);
+
+    let mut reader_a = BitReader::new(
+        SliceByteSource::new(&bytes_a),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut parser_a = ParserEngine::new(&schema_back, &mut reader_a);
+    let parsed_a = parser_a.parse_document().unwrap();
+    assert_eq!(parsed_a.root.unwrap().children.len(), 2);
+
+    // Case B: Forward OVC using predicate `dfdl:valueLength` -> Required for unparsed_start_bits.
+    let mut b_fwd = SchemaBuilder::new();
+    let hdr_id = b_fwd
+        .add_term_with_props(
+            QName::local("hdr"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("hdr"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                output_value_calc_prop: Some(
+                    DfdlProp::parse_str("{ ../body[dfdl:valueLength(../body[1], 'bytes') idiv 4] }")
+                        .unwrap(),
+                ),
+                ..clean_bin.clone()
+            },
+        )
+        .unwrap();
+    let body_id = b_fwd
+        .add_term_with_props(
+            QName::local("body"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("body"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(2),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                occurs_count_kind: OccursCountKind::Parsed,
+                ..clean_bin.clone()
+            },
+        )
+        .unwrap();
+    let seq_fwd = b_fwd
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![hdr_id, body_id],
+            }),
+            clean_bin.clone(),
+        )
+        .unwrap();
+    let root_fwd = b_fwd
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_fwd),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            clean_bin,
+        )
+        .unwrap();
+    b_fwd.set_root(root_fwd);
+    let schema_fwd = b_fwd.build().unwrap();
+    assert!(
+        schema_fwd.needs_unparsed_start_bits(),
+        "dfdl:valueLength inside forward OVC predicate must require unparsed_start_bits"
+    );
+
+    let mut root_fwd_el = InfosetElement::complex(QName::local("root"));
+    root_fwd_el.children.push(InfosetNode::Element(InfosetElement::simple(
+        QName::local("body"),
+        ElementState::Value(DfdlValue::Int(99)),
+    )));
+    let doc_fwd = InfosetDocument::with_root(root_fwd_el);
+    let mut writer_b = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    UnparserEngine::new(&schema_fwd, &mut writer_b).unparse_document(&doc_fwd).unwrap();
+    writer_b.flush().unwrap();
+    let bytes_b = writer_b.into_sink().into_vec();
+    assert_eq!(bytes_b, vec![0, 0, 0, 99, 0, 0, 0, 99]);
 }

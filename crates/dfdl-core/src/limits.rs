@@ -29,6 +29,18 @@ pub struct ResourceLimits {
 /// Default limit for skip length in bytes (leadingSkip and trailingSkip) per DFDL tunable standards.
 pub const DEFAULT_MAX_SKIP_LENGTH_IN_BYTES: usize = 1024;
 
+/// Maximum number of compiled terms permitted in a single schema arena during lowering.
+pub const MAX_COMPILE_SCHEMA_TERMS: usize = 100_000;
+
+/// Maximum recursive traversal depth permitted across schema graphs during validation and lowering.
+pub const MAX_COMPILE_GRAPH_DEPTH: usize = 256;
+
+/// Maximum fixed-point iterations permitted during static suspension and dataflow propagation.
+pub const MAX_COMPILE_FIXED_POINT_ITERS: usize = 1_024;
+
+/// Maximum distinct parent/group-ref contexts tracked per `NodeId` before degrading to `Unknown`.
+pub const MAX_COMPILE_NODE_CONTEXTS: usize = 16;
+
 impl Default for ResourceLimits {
     /// Returns safe default resource limits suitable for constrained environments.
     #[inline]

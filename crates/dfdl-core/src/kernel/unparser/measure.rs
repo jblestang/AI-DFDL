@@ -564,7 +564,12 @@ fn measure_element_content_core(
                             } else {
                                 &term.properties
                             };
-                            unparser.unparse_nil_payload(Some(el), nil_val, nil_props)?;
+                            unparser.unparse_nil_payload_for_term(
+                                Some(term.id),
+                                Some(el),
+                                nil_val,
+                                nil_props,
+                            )?;
                         } else {
                             return Err(DFDLError::new_static(
                                 DFDLErrorKind::Unparse,
@@ -738,12 +743,24 @@ fn measure_element_content_core(
                         val_props_opt = Some(stripped);
                     }
                     let eff_props = val_props_opt.as_ref().unwrap_or(&term.properties);
+                    let wire_codec_plan = schema.codec_plan(term.id).map(|p| match p {
+                        crate::schema::semantic::PhysicalCodecPlan::RepType {
+                            wire_plan, ..
+                        } => wire_plan.as_ref(),
+                        other => other,
+                    });
                     if let Some(val_ref) = ovc_fallback_val.as_ref().or(match &elem.state {
                         ElementState::Value(v) => Some(v),
                         _ => None,
                     }) {
                         let coerced = st.coerce_value(val_ref).unwrap_or_else(|| val_ref.clone());
-                        unparser.unparse_simple_payload(&coerced, eff_props, Some(st))?;
+                        unparser.unparse_simple_payload_with_plan(
+                            wire_codec_plan,
+                            &coerced,
+                            eff_props,
+                            Some(st),
+                            true,
+                        )?;
                     } else if matches!(elem.state, ElementState::Nil) {
                         if let Some(nil_val) = term.properties.nil_value_str() {
                             let nil_props = if term.properties.nil_kind
@@ -753,7 +770,12 @@ fn measure_element_content_core(
                             } else {
                                 eff_props
                             };
-                            unparser.unparse_nil_payload(Some(el), nil_val, nil_props)?;
+                            unparser.unparse_nil_payload_for_term(
+                                Some(term.id),
+                                Some(el),
+                                nil_val,
+                                nil_props,
+                            )?;
                         } else {
                             return Err(DFDLError::new_static(
                                 DFDLErrorKind::Unparse,
@@ -767,37 +789,57 @@ fn measure_element_content_core(
                             {
                                 let coerced =
                                     st.coerce_value(def_val).unwrap_or_else(|| def_val.clone());
-                                unparser.unparse_simple_payload(&coerced, eff_props, Some(st))?;
+                                unparser.unparse_simple_payload_with_plan(
+                                    wire_codec_plan,
+                                    &coerced,
+                                    eff_props,
+                                    Some(st),
+                                    true,
+                                )?;
                             } else if st == crate::infoset::DfdlSimpleType::String {
-                                unparser.unparse_simple_payload(
+                                unparser.unparse_simple_payload_with_plan(
+                                    wire_codec_plan,
                                     &DfdlValue::String(alloc::string::String::new()),
                                     eff_props,
                                     Some(st),
+                                    true,
                                 )?;
                             } else if st == crate::infoset::DfdlSimpleType::HexBinary {
-                                unparser.unparse_simple_payload(
+                                unparser.unparse_simple_payload_with_plan(
+                                    wire_codec_plan,
                                     &DfdlValue::HexBinary(alloc::vec::Vec::new()),
                                     eff_props,
                                     Some(st),
+                                    true,
                                 )?;
                             }
                         } else if st == crate::infoset::DfdlSimpleType::String {
-                            unparser.unparse_simple_payload(
+                            unparser.unparse_simple_payload_with_plan(
+                                wire_codec_plan,
                                 &DfdlValue::String(alloc::string::String::new()),
                                 eff_props,
                                 Some(st),
+                                true,
                             )?;
                         } else if st == crate::infoset::DfdlSimpleType::HexBinary {
-                            unparser.unparse_simple_payload(
+                            unparser.unparse_simple_payload_with_plan(
+                                wire_codec_plan,
                                 &DfdlValue::HexBinary(alloc::vec::Vec::new()),
                                 eff_props,
                                 Some(st),
+                                true,
                             )?;
                         } else if let Some(def_val) =
                             super::effective_default_value(el, &term.properties)
                         {
                             let coerced = st.coerce_value(def_val).unwrap_or_else(|| def_val.clone());
-                            unparser.unparse_simple_payload(&coerced, eff_props, Some(st))?;
+                            unparser.unparse_simple_payload_with_plan(
+                                wire_codec_plan,
+                                &coerced,
+                                eff_props,
+                                Some(st),
+                                true,
+                            )?;
                         }
                     }
                 }

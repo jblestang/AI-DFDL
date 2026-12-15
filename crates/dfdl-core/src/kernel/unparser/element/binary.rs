@@ -125,13 +125,13 @@ fn check_signed_range(
 }
 
 impl<'a> UnparserEngine<'a> {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn unparse_binary_value(
         &mut self,
         val: &DfdlValue,
         props: &ResolvedProperties,
     ) -> DFDLResult<()> {
-        self.unparse_binary_value_for_type(val, props, None)
+        self.unparse_binary_value_with_plan(None, val, props, None)
     }
 
     fn resolve_binary_float_rep(
@@ -149,14 +149,18 @@ impl<'a> UnparserEngine<'a> {
         }
     }
 
-    /// Validates constraints and dispatches binary representation unparsing for scalar values.
+    /// Test-only helper classifying binary representation from `(val, props, simple_type)` without a SIR plan.
+    #[cfg(test)]
     pub(crate) fn unparse_binary_value_for_type(
         &mut self,
         val: &DfdlValue,
         props: &ResolvedProperties,
         simple_type: Option<crate::infoset::DfdlSimpleType>,
     ) -> DFDLResult<()> {
-        self.unparse_binary_value_with_plan(None, val, props, simple_type)
+        let owned = simple_type.map(|st| {
+            crate::schema::semantic::PhysicalCodecPlan::from_binary_simple_type(st, props)
+        });
+        self.unparse_binary_value_with_plan(owned.as_ref(), val, props, simple_type)
     }
 
     /// Validates constraints and dispatches binary unparsing guided by [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan)
@@ -222,19 +226,7 @@ impl<'a> UnparserEngine<'a> {
             rt_len_prefix,
         )?;
 
-        let owned_plan;
-        let plan_opt: Option<&PhysicalCodecPlan> = match precomputed_plan {
-            Some(p) => Some(p),
-            None => match simple_type {
-                Some(st) => {
-                    owned_plan = PhysicalCodecPlan::from_binary_simple_type(st, props);
-                    Some(&owned_plan)
-                }
-                None => None,
-            },
-        };
-
-        if let Some(plan) = plan_opt {
+        if let Some(plan) = precomputed_plan {
             if matches!(
                 plan,
                 PhysicalCodecPlan::BinaryPacked { .. } | PhysicalCodecPlan::BinaryBcd { .. }

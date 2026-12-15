@@ -25,7 +25,7 @@ pub(crate) use validation::validate_unparse_value;
 pub(crate) use validation::validate_text_number_rounding;
 
 use super::UnparserEngine;
-use crate::error::DFDLResult;
+use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::DfdlValue;
 use crate::schema::ir::{NodeId, Representation, ResolvedProperties};
 use crate::schema::semantic::PhysicalCodecPlan;
@@ -40,30 +40,52 @@ impl<'a> UnparserEngine<'a> {
         self.unparse_simple_value_for_type(val, props, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn unparse_simple_value_for_type(
         &mut self,
         val: &DfdlValue,
         props: &ResolvedProperties,
         simple_type: Option<crate::infoset::DfdlSimpleType>,
     ) -> DFDLResult<()> {
-        self.unparse_simple_value_for_term(None, val, props, simple_type)
+        let owned_plan = simple_type
+            .map(|st| PhysicalCodecPlan::from_wire_simple_type(st, props));
+        let exact_bits = None;
+        self.unparse_simple_value_with_resolved_plan_and_exact(
+            owned_plan.as_ref(),
+            exact_bits,
+            val,
+            props,
+            simple_type,
+        )
     }
 
-    /// Serializes a simple scalar element using precomputed semantic/codec metadata when
-    /// `term_id` is provided.
+    /// Serializes a simple scalar element using its authoritative precomputed SIR
+    /// [`PhysicalCodecPlan`] and constant bit-width metadata.
     pub(crate) fn unparse_simple_value_for_term(
         &mut self,
-        term_id: Option<NodeId>,
+        term_id: NodeId,
         val: &DfdlValue,
         props: &ResolvedProperties,
         simple_type: Option<crate::infoset::DfdlSimpleType>,
     ) -> DFDLResult<()> {
-        let plan_opt = term_id.and_then(|id| self.schema.codec_plan(id)).map(|p| match p {
-            PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
-            other => other,
-        });
-        let exact_bits = term_id
-            .and_then(|id| self.schema.term_analysis(id))
+        let plan_opt = match self.schema.codec_plan(term_id) {
+            Some(p) => Some(match p {
+                PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
+                other => other,
+            }),
+            None => {
+                if simple_type.is_some() {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "Internal Semantic IR invariant violation: missing PhysicalCodecPlan for simple element",
+                    ));
+                }
+                None
+            }
+        };
+        let exact_bits = self
+            .schema
+            .term_analysis(term_id)
             .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits);
         self.unparse_simple_value_with_resolved_plan_and_exact(
             plan_opt,
@@ -112,25 +134,6 @@ impl<'a> UnparserEngine<'a> {
         }
 
         self.unparse_simple_payload_with_plan(plan_opt, val, props, simple_type, true)
-    }
-
-    pub(crate) fn unparse_simple_payload(
-        &mut self,
-        val: &DfdlValue,
-        props: &ResolvedProperties,
-        simple_type: Option<crate::infoset::DfdlSimpleType>,
-    ) -> DFDLResult<()> {
-        self.unparse_simple_payload_with_trunc(val, props, simple_type, true)
-    }
-
-    pub(crate) fn unparse_simple_payload_with_trunc(
-        &mut self,
-        val: &DfdlValue,
-        props: &ResolvedProperties,
-        simple_type: Option<crate::infoset::DfdlSimpleType>,
-        allow_truncate: bool,
-    ) -> DFDLResult<()> {
-        self.unparse_simple_payload_with_plan(None, val, props, simple_type, allow_truncate)
     }
 
     pub(crate) fn unparse_simple_payload_with_plan(
