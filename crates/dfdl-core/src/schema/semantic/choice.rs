@@ -427,12 +427,15 @@ fn find_term(terms: &[CompiledTerm], id: NodeId) -> Option<&CompiledTerm> {
 #[cfg(test)]
 pub(crate) fn branch_matches_qname_for_test(
     terms: &[CompiledTerm],
-    analyses: &[super::analysis::TermAnalysis],
+    semantic_terms: &[Option<super::lowering::SemanticTerm>],
     branch_id: NodeId,
     target: &QName,
 ) -> bool {
-    let slot_len = analyses.len();
-    let can_be_empty: Vec<bool> = analyses.iter().map(|a| a.can_be_empty_on_unparse).collect();
+    let slot_len = semantic_terms.len();
+    let can_be_empty: Vec<bool> = semantic_terms
+        .iter()
+        .map(|st| st.as_ref().is_some_and(|s| s.analysis.can_be_empty_on_unparse))
+        .collect();
     let mut skippable = alloc::vec![false; slot_len];
     let mut visited = Vec::new();
     for term in terms {

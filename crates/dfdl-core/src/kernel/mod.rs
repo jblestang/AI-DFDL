@@ -1373,4 +1373,66 @@ mod tests {
         let mut parser2 = ParserEngine::new(&schema, &mut reader2);
         assert!(parser2.parse_document().is_ok());
     }
+
+    #[test]
+    fn test_engines_fail_fast_with_internal_invariant_on_missing_sir() {
+        let mut builder = SchemaBuilder::new();
+        let elem = CompiledElement {
+            name: QName::local("e1"),
+            type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        };
+        let elem_props = crate::schema::ir::ResolvedProperties {
+            representation: crate::schema::ir::Representation::Binary,
+            length_kind: crate::schema::ir::LengthKind::Explicit,
+            length: Some(8),
+            length_units: crate::schema::ir::LengthUnits::Bits,
+            ..Default::default()
+        };
+        let root_id = builder
+            .add_term_with_props(QName::local("e1"), TermKind::Element(elem), elem_props)
+            .unwrap();
+        builder.set_root(root_id);
+        let mut schema = builder.build().unwrap();
+        schema.semantic_mut().clear_term_for_test(root_id);
+
+        let src = SliceByteSource::new(&[0x42]);
+        let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut parser = ParserEngine::new(&schema, &mut reader);
+        assert_eq!(
+            parser.require_framing_plan(root_id).unwrap_err().kind,
+            crate::error::DFDLErrorKind::InternalInvariant
+        );
+        assert_eq!(
+            parser.require_occurrence_plan(root_id).unwrap_err().kind,
+            crate::error::DFDLErrorKind::InternalInvariant
+        );
+        assert_eq!(
+            parser.require_validation_plan(root_id).unwrap_err().kind,
+            crate::error::DFDLErrorKind::InternalInvariant
+        );
+        assert_eq!(
+            parser.require_statement_plan(root_id).unwrap_err().kind,
+            crate::error::DFDLErrorKind::InternalInvariant
+        );
+        assert_eq!(
+            parser.parse_document().unwrap_err().kind,
+            crate::error::DFDLErrorKind::InternalInvariant
+        );
+
+        let sink = VecByteSink::new();
+        let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let unparser = UnparserEngine::new(&schema, &mut writer);
+        assert_eq!(
+            unparser.require_framing_plan(root_id).unwrap_err().kind,
+            crate::error::DFDLErrorKind::InternalInvariant
+        );
+        assert_eq!(
+            unparser.require_validation_plan(root_id).unwrap_err().kind,
+            crate::error::DFDLErrorKind::InternalInvariant
+        );
+    }
 }

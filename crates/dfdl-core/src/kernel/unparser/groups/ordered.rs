@@ -203,31 +203,41 @@ impl<'a> UnparserEngine<'a> {
                 self.eval_dynamic_separator_ast(ctx, &expr.ast, start_m_idx)
             }
             None => match ctx.sep_opt {
-                Some(raw_sep) => match crate::expr::PropertySyntax::parse(raw_sep) {
-                    crate::expr::PropertySyntax::Expression(inner) => {
-                        let ast = crate::expr::parse_expr(inner).map_err(|e| {
-                            if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable()
-                            {
-                                e
-                            } else {
-                                DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
-                                    &alloc::format!(
-                                        "Schema Definition Error: Invalid separator expression '{}': {}",
-                                        raw_sep, e
-                                    ),
-                                )
+                Some(raw_sep) => {
+                    if let Some(sir_ast) = self.schema.term_expr_ast(
+                        ctx.term.id,
+                        crate::schema::semantic::ExprOrigin::DynamicProperty("separator"),
+                    ) {
+                        self.eval_dynamic_separator_ast(ctx, sir_ast, start_m_idx)
+                    } else {
+                        match crate::expr::PropertySyntax::parse(raw_sep) {
+                            crate::expr::PropertySyntax::Expression(inner) => {
+                                let ast = crate::expr::parse_expr(inner).map_err(|e| {
+                                    if e.kind == DFDLErrorKind::SchemaDefinition
+                                        || e.is_suspension_retryable()
+                                    {
+                                        e
+                                    } else {
+                                        DFDLError::new(
+                                            DFDLErrorKind::SchemaDefinition,
+                                            &alloc::format!(
+                                                "Schema Definition Error: Invalid separator expression '{}': {}",
+                                                raw_sep, e
+                                            ),
+                                        )
+                                    }
+                                })?;
+                                self.eval_dynamic_separator_ast(ctx, &ast, start_m_idx)
                             }
-                        })?;
-                        self.eval_dynamic_separator_ast(ctx, &ast, start_m_idx)
+                            crate::expr::PropertySyntax::Literal(lit) => {
+                                Ok((Some(Cow::Borrowed(lit)).filter(|s| !s.is_empty()), true))
+                            }
+                            crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                                Err(crate::expr::PropertySyntax::unterminated_error(unterminated))
+                            }
+                        }
                     }
-                    crate::expr::PropertySyntax::Literal(lit) => {
-                        Ok((Some(Cow::Borrowed(lit)).filter(|s| !s.is_empty()), true))
-                    }
-                    crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                        Err(crate::expr::PropertySyntax::unterminated_error(unterminated))
-                    }
-                },
+                }
                 None => Ok((None, false)),
             },
         }
@@ -1512,11 +1522,7 @@ impl<'a> UnparserEngine<'a> {
             {
                 break;
             }
-            let framing = self
-                .schema
-                .framing_plan(mid)
-                .copied()
-                .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(mterm));
+            let framing = self.require_framing_plan(mid)?;
             let saved_member_bit_order = known_bit_order;
             if framing.bit_order != known_bit_order && known_bit_pos.is_multiple_of(8) {
                 known_bit_order = framing.bit_order;

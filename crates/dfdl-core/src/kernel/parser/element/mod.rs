@@ -227,11 +227,7 @@ impl<'a> ParserEngine<'a> {
         sep_ctx: SeparatorParseContext<'_>,
     ) -> DFDLResult<(usize, usize)> {
         use crate::schema::ir::OccursCountKind;
-        let occ = self
-            .schema
-            .occurrence_plan(term.id)
-            .copied()
-            .unwrap_or_else(|| Self::lower_occurrence_fallback(term, elem));
+        let occ = *self.require_occurrence_plan(term.id)?;
 
         if term.properties.parse_unparse_policy == crate::schema::ir::ParseUnparsePolicy::UnparseOnly
         {
@@ -664,15 +660,6 @@ impl<'a> ParserEngine<'a> {
             );
         }
         Some(Ok((0, 0)))
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn lower_occurrence_fallback(
-        term: &CompiledTerm,
-        elem: &CompiledElement,
-    ) -> crate::schema::semantic::OccurrencePlan {
-        crate::schema::semantic::OccurrencePlan::lower(term, elem, false)
     }
 
     #[inline]

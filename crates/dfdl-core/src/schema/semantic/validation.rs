@@ -7,6 +7,13 @@
 //! classification (`discriminator`, `assert`, `setVariable`, `newVariableInstance`) so
 //! all backends share one authoritative source of truth.
 
+extern crate alloc;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::expr_plan::ExprId;
+use crate::infoset::DfdlValue;
 use crate::schema::ir::{CompiledTerm, CompiledType, NodeId, TermKind, TestKind};
 
 /// Diagnostic severity policy for validation constraint failures.
@@ -42,8 +49,50 @@ pub struct ValidationIssue {
     pub byte_pos: Option<usize>,
 }
 
+/// Lowered XSD facet, fixed-value, and `dfdlx:repValues` payloads stored on [`CompiledValidationPlan`]
+/// only when an element declares constraints (zero heap allocation for unconstrained elements).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredValidationConstraints {
+    /// Element declares XSD `pattern` (including `extra_patterns`).
+    pub has_pattern: bool,
+    /// Element declares XSD string length facets (`length`, `minLength`, `maxLength`).
+    pub has_string_length_facets: bool,
+    /// Element declares XSD decimal digit facets (`totalDigits`, `fractionDigits`).
+    pub has_digit_facets: bool,
+    /// Element declares XSD `xs:union` member restrictions.
+    pub has_union_members: bool,
+    /// Declared XSD `xs:element/@fixed` logical value.
+    pub fixed_value: Option<DfdlValue>,
+    /// Lowered `(logical, wire)` pairs for `dfdlx:repValues`.
+    pub rep_values: Vec<(String, String)>,
+    /// Pre-parsed numeric `(wire_int, logical)` pairs for `dfdlx:repValues` when numeric.
+    pub rep_values_numeric: Vec<(i64, String)>,
+    /// Declared XSD `enumeration` lexical values.
+    pub enumeration: Vec<String>,
+    /// Declared XSD `minInclusive` bound.
+    pub min_inclusive: Option<String>,
+    /// Declared XSD `maxInclusive` bound.
+    pub max_inclusive: Option<String>,
+    /// Declared XSD `minExclusive` bound.
+    pub min_exclusive: Option<String>,
+    /// Declared XSD `maxExclusive` bound.
+    pub max_exclusive: Option<String>,
+}
+
+impl LoweredValidationConstraints {
+    /// Returns `true` if any non-enumeration/non-range complex facet or union restriction is present.
+    #[inline]
+    #[must_use]
+    pub const fn has_unsupported_simple_facets(&self) -> bool {
+        self.has_pattern
+            || self.has_string_length_facets
+            || self.has_digit_facets
+            || self.has_union_members
+    }
+}
+
 /// Precomputed logical XSD validation and representation-mapping summary for a schema element.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompiledValidationPlan {
     /// Element declares `xs:element/@fixed`.
     pub has_fixed_constraint: bool,
@@ -56,6 +105,8 @@ pub struct CompiledValidationPlan {
     /// Element uses `dfdlx:repType` / `repValues` wire-to-logical mapping (normative processing error,
     /// distinct from optional logical XSD facet validation).
     pub has_rep_type_mapping: bool,
+    /// Lowered constraint values when facets, `fixed`, or `repValues` are declared; `None` otherwise.
+    pub constraints: Option<Box<LoweredValidationConstraints>>,
 }
 
 impl CompiledValidationPlan {
@@ -68,14 +119,47 @@ impl CompiledValidationPlan {
             term.kind,
             TermKind::Element(ref el) if matches!(el.type_ir, CompiledType::Simple(_))
         );
+        let has_fixed_constraint = is_simple_elem && props.fixed_value().is_some();
+        let has_facet_constraints = is_element && props.facets.has_facets();
+        let has_rep_type_mapping = is_simple_elem
+            && (props.rep_type().is_some() || props.rep_simple_type().is_some())
+            && !props.facets.rep_values.is_empty();
+        let constraints = if has_fixed_constraint
+            || has_facet_constraints
+            || !props.facets.rep_values.is_empty()
+            || !props.facets.rep_values_numeric.is_empty()
+        {
+            let f = &props.facets;
+            Some(Box::new(LoweredValidationConstraints {
+                has_pattern: f.pattern.is_some() || !f.extra_patterns.is_empty(),
+                has_string_length_facets: f.min_length.is_some()
+                    || f.max_length.is_some()
+                    || f.length.is_some(),
+                has_digit_facets: f.total_digits.is_some() || f.fraction_digits.is_some(),
+                has_union_members: !f.union_members.is_empty(),
+                fixed_value: if is_simple_elem {
+                    props.fixed_value().cloned()
+                } else {
+                    None
+                },
+                rep_values: f.rep_values.clone(),
+                rep_values_numeric: f.rep_values_numeric.clone(),
+                enumeration: f.enumeration.clone(),
+                min_inclusive: f.min_inclusive.clone(),
+                max_inclusive: f.max_inclusive.clone(),
+                min_exclusive: f.min_exclusive.clone(),
+                max_exclusive: f.max_exclusive.clone(),
+            }))
+        } else {
+            None
+        };
         Self {
-            has_fixed_constraint: is_simple_elem && props.fixed_value().is_some(),
-            has_facet_constraints: is_element && props.facets.has_facets(),
+            has_fixed_constraint,
+            has_facet_constraints,
             has_enumeration: is_element && !props.facets.enumeration.is_empty(),
             string_as_xml: is_element && props.string_as_xml,
-            has_rep_type_mapping: is_simple_elem
-                && (props.rep_type().is_some() || props.rep_simple_type().is_some())
-                && !props.facets.rep_values.is_empty(),
+            has_rep_type_mapping,
+            constraints,
         }
     }
 
@@ -88,7 +172,7 @@ impl CompiledValidationPlan {
 }
 
 /// Precomputed statement presence and point-of-uncertainty classification for a schema term.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatementPlan {
     /// Term declares a `dfdl:discriminator` with `testKind="pattern"`.
     pub has_pattern_discriminator: bool,
@@ -102,6 +186,10 @@ pub struct StatementPlan {
     pub has_set_variables: bool,
     /// Term declares one or more `dfdl:newVariableInstance` statements.
     pub has_new_variable_instances: bool,
+    /// Unified expression inventory ID for `dfdl:discriminator` when `testKind="expression"`.
+    pub discriminator_expr: Option<ExprId>,
+    /// Unified expression inventory IDs for `dfdl:assert` statements with `testKind="expression"`.
+    pub assert_exprs: Vec<ExprId>,
 }
 
 impl StatementPlan {
@@ -125,6 +213,8 @@ impl StatementPlan {
                 .any(|a| a.test_kind == TestKind::Expression),
             has_set_variables: !props.set_variables_compiled.is_empty(),
             has_new_variable_instances: !props.new_variable_instances_compiled.is_empty(),
+            discriminator_expr: None,
+            assert_exprs: Vec::new(),
         }
     }
 

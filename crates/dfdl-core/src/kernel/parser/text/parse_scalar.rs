@@ -898,32 +898,22 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<DfdlValue> {
         use crate::schema::semantic::PhysicalCodecPlan;
 
-        let owned_text_plan;
         let wire_plan = match plan {
             PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
             other => other,
         };
-        let text_plan = if matches!(
-            wire_plan,
-            PhysicalCodecPlan::TextString { .. }
-                | PhysicalCodecPlan::TextNumber { .. }
-                | PhysicalCodecPlan::TextBoolean { .. }
-                | PhysicalCodecPlan::TextCalendar { .. }
-                | PhysicalCodecPlan::TextHexBinary { .. }
-        ) {
-            wire_plan
-        } else {
-            owned_text_plan = PhysicalCodecPlan::from_text_simple_type(simple_type, props);
-            &owned_text_plan
-        };
-
-        let trim_kind = match text_plan {
+        let (text_plan, trim_kind) = match wire_plan {
             PhysicalCodecPlan::TextString { trim_kind, .. }
             | PhysicalCodecPlan::TextNumber { trim_kind, .. }
             | PhysicalCodecPlan::TextBoolean { trim_kind, .. }
             | PhysicalCodecPlan::TextCalendar { trim_kind, .. }
-            | PhysicalCodecPlan::TextHexBinary { trim_kind, .. } => *trim_kind,
-            _ => props.effective_trim_kind(simple_type),
+            | PhysicalCodecPlan::TextHexBinary { trim_kind, .. } => (wire_plan, *trim_kind),
+            _ => {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal Semantic IR invariant violation: expected text PhysicalCodecPlan",
+                ));
+            }
         };
         let raw_val_str = payload.raw_val_string.as_str();
         let val_str = trim_scalar_text(

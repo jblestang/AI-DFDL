@@ -19,19 +19,7 @@ impl<'a> ParserEngine<'a> {
         elem: &CompiledElement,
         builder: &mut InfosetBuilder,
     ) -> DFDLResult<()> {
-        let has_pattern_stmt = self.schema.statement_plan(term.id).map_or_else(
-            || {
-                (term.properties.discriminator.is_some()
-                    && term.properties.discriminator_test_kind
-                        == crate::schema::ir::TestKind::Pattern)
-                    || term
-                        .properties
-                        .asserts
-                        .iter()
-                        .any(|a| a.test_kind == crate::schema::ir::TestKind::Pattern)
-            },
-            crate::schema::semantic::StatementPlan::has_pattern_statements,
-        );
+        let has_pattern_stmt = self.require_statement_plan(term.id)?.has_pattern_statements();
         if !has_pattern_stmt {
             return Ok(());
         }

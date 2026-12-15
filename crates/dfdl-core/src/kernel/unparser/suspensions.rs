@@ -547,6 +547,7 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
         match crate::expr::PropertySyntax::parse(raw) {
             crate::expr::PropertySyntax::Expression(inner) => {
+                // Standalone raw escape-scheme strings lack DfdlProp/NodeId AST backing.
                 let ast = crate::expr::parse_expr(inner).map_err(|e| {
                     if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
                         e

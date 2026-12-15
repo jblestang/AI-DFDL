@@ -328,9 +328,17 @@ impl SchemaAnalysis {
             }
             TermKind::Choice(choice) => {
                 let dispatch_expr = term.properties.choice_dispatch_key.clone();
-                let disc_name = dispatch_expr
-                    .as_deref()
-                    .and_then(extract_target_element_from_expr);
+                let disc_name = schema
+                    .term_expr_entry(
+                        term.id,
+                        dfdl_core::schema::semantic::ExprOrigin::ChoiceDispatchKey,
+                    )
+                    .and_then(|entry| entry.ast.as_ref().and_then(walk_expr_ast_target))
+                    .or_else(|| {
+                        dispatch_expr
+                            .as_deref()
+                            .and_then(extract_target_element_from_expr)
+                    });
                 let choice_plan = schema.choice_plan(term.id);
 
                 for (idx, &branch_id) in choice.branches.iter().enumerate() {

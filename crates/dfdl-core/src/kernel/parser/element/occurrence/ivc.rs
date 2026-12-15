@@ -23,23 +23,30 @@ impl<'a> ParserEngine<'a> {
         is_hidden: bool,
     ) -> DFDLResult<bool> {
             let ivc_ast_opt = if let Some(ref ivc_prop) = term.properties.input_value_calc_prop {
-                match ivc_prop {
-                    crate::schema::ir::DfdlProp::Constant(c) => {
-                        let trimmed = c.trim();
-                        let ast = crate::expr::parse_expr(trimmed).map_err(|e| {
-                            if e.kind == DFDLErrorKind::SchemaDefinition {
-                                e
-                            } else {
-                                DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
-                                    &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
-                                )
-                            }
-                        })?;
-                        Some(alloc::borrow::Cow::Owned(ast))
-                    }
-                    crate::schema::ir::DfdlProp::Expression(expr) => {
-                        Some(alloc::borrow::Cow::Borrowed(&expr.ast))
+                if let Some(sir_ast) = self
+                    .schema
+                    .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::InputValueCalc)
+                {
+                    Some(alloc::borrow::Cow::Borrowed(sir_ast))
+                } else {
+                    match ivc_prop {
+                        crate::schema::ir::DfdlProp::Constant(c) => {
+                            let trimmed = c.trim();
+                            let ast = crate::expr::parse_expr(trimmed).map_err(|e| {
+                                if e.kind == DFDLErrorKind::SchemaDefinition {
+                                    e
+                                } else {
+                                    DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
+                                    )
+                                }
+                            })?;
+                            Some(alloc::borrow::Cow::Owned(ast))
+                        }
+                        crate::schema::ir::DfdlProp::Expression(expr) => {
+                            Some(alloc::borrow::Cow::Borrowed(&expr.ast))
+                        }
                     }
                 }
             } else {
@@ -116,15 +123,9 @@ impl<'a> ParserEngine<'a> {
                         }
                     };
                     if self.validation_mode != ValidationMode::Off {
-                        let vplan = self.schema.validation_plan(term.id);
-                        let check_facets = vplan.map_or_else(
-                            || term.properties.facets.has_facets() || term.properties.string_as_xml,
-                            |vp| vp.has_facet_constraints || vp.string_as_xml,
-                        );
-                        let check_fixed = vplan.map_or_else(
-                            || term.properties.fixed_value().is_some(),
-                            |vp| vp.has_fixed_constraint,
-                        );
+                        let vplan = self.require_validation_plan(term.id)?;
+                        let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
+                        let check_fixed = vplan.has_fixed_constraint;
                         if check_facets {
                             let dropped = term.properties.push_facet_validation_errors(
                                 &value,

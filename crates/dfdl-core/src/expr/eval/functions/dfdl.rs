@@ -144,6 +144,7 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
     }
     match crate::expr::PropertySyntax::parse(raw_val.as_ref()) {
         crate::expr::PropertySyntax::Expression(inner) => {
+            // Standalone raw strings for escapeCharacter / escapeEscapeCharacter / choiceDispatchKey lack DfdlProp ASTs.
             let ast = crate::expr::parse_expr(inner)?;
             let frame = crate::expr::eval::context::PropertyEvalFrame {
                 name: prop_name,

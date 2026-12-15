@@ -5,10 +5,10 @@
 //! once at schema lowering time into a compact `Copy` plan shared by [`ParserEngine`](crate::kernel::parser::ParserEngine),
 //! [`UnparserEngine`](crate::kernel::unparser::UnparserEngine), and `dfdl-jit`.
 
-use crate::io::traits::BitOrder;
+use crate::io::traits::{BitOrder, ByteOrder};
 use crate::schema::ir::{
     AlignmentKind, AlignmentUnits, CompiledTerm, DfdlProp, LengthKind, LengthUnits,
-    ResolvedProperties, TermKind,
+    ParseUnparsePolicy, Representation, ResolvedProperties, TermKind,
 };
 
 /// Pre-classified delimiter presence and static wire length for initiator, terminator, or separator.
@@ -124,6 +124,22 @@ pub struct FramingPlan {
     pub has_escape_scheme: bool,
     /// Normalized content length/boundary mode (`dfdl:lengthKind` or `dfdl:choiceLengthKind`).
     pub content_boundary: ContentBoundary,
+    /// Declared `dfdl:lengthKind` on this term.
+    pub length_kind: LengthKind,
+    /// Declared `dfdl:representation` on this term.
+    pub representation: Representation,
+    /// Static `dfdl:byteOrder` on this term.
+    pub byte_order: ByteOrder,
+    /// Whether this term originates from a hidden group reference (`dfdl:hiddenGroupRef`).
+    pub is_hidden: bool,
+    /// Declared `dfdlx:parseUnparsePolicy` on this term.
+    pub parse_unparse_policy: ParseUnparsePolicy,
+    /// `true` when `dfdl:length` is a dynamic `{ expr }` expression.
+    pub has_dynamic_length: bool,
+    /// `true` when `dfdl:byteOrder` is a dynamic `{ expr }` expression.
+    pub has_dynamic_byte_order: bool,
+    /// `true` when `dfdl:encoding` is a dynamic `{ expr }` expression.
+    pub has_dynamic_encoding: bool,
 }
 
 impl FramingPlan {
@@ -195,6 +211,14 @@ impl FramingPlan {
             separator,
             has_escape_scheme: props.escape_scheme.is_some(),
             content_boundary,
+            length_kind: props.length_kind,
+            representation: props.representation,
+            byte_order: props.byte_order,
+            is_hidden: props.is_hidden,
+            parse_unparse_policy: props.parse_unparse_policy,
+            has_dynamic_length: props.length_expr_str().is_some(),
+            has_dynamic_byte_order: !props.byte_order_prop.is_constant(),
+            has_dynamic_encoding: !props.encoding_prop.is_constant(),
         }
     }
 

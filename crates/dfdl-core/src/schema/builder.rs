@@ -1,7 +1,7 @@
 //! Schema IR Builder and Schema Graph Validation.
 //!
 //! Provides [`SchemaBuilder`] for programmatically building compiled schemas without XML,
-//! and [`validate_schema_ir`] to detect invalid references, property conflicts, and cycle loops.
+//! separating pre-lowering structural HIR checks from post-lowering SIR semantic validation.
 //!
 //! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221).
 
@@ -819,12 +819,10 @@ fn validate_initiated_content_child(
     Ok(())
 }
 
-/// Read-only HIR slice view shared by pre-lowering [`validate_hir_parts`] and public
-/// [`validate_schema_ir`].
+/// Read-only HIR slice view used by structural HIR and post-lowering SIR validation.
 struct HirValidationView<'a> {
     root_element_id: NodeId,
     terms: &'a [CompiledTerm],
-    max_skip_length_in_bytes: usize,
 }
 
 impl<'a> HirValidationView<'a> {
@@ -845,29 +843,114 @@ impl<'a> HirValidationView<'a> {
     }
 }
 
-/// Validates unlowered [`CompiledSchemaParts`] structural invariants (term bounds, root, missing
-/// references, cycles, depth limits, and local property consistency) BEFORE SIR lowering.
-pub(crate) fn validate_hir_parts(
+/// Validates pure structural HIR invariants (term bounds, unique IDs, root, missing references,
+/// cycles, depth limits, and non-SIR local property checks) BEFORE SIR lowering.
+pub(crate) fn validate_hir_structural_parts(
     parts: &crate::schema::ir::schema::CompiledSchemaParts,
 ) -> DFDLResult<()> {
     let view = HirValidationView {
         root_element_id: parts.root_element_id,
         terms: &parts.terms,
-        max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
     };
     validate_hir_view(&view)
 }
 
-/// Validates a [`CompiledSchema`] graph for missing references, invalid property sets, cycle loops,
-/// and Semantic IR completeness invariants.
-pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
+/// Validates post-lowering Semantic IR constraints (skip bounds, text alignment multiples,
+/// `textNumberRep="zoned"` float restrictions, and initiated-content representation) using the
+/// already-lowered [`SemanticSchema`](crate::schema::semantic::SemanticSchema) without rebuilding SIR plans.
+pub(crate) fn validate_sir_semantic_parts(
+    parts: &crate::schema::ir::schema::CompiledSchemaParts,
+    semantic: &crate::schema::semantic::SemanticSchema,
+) -> DFDLResult<()> {
     let view = HirValidationView {
-        root_element_id: schema.root_element_id(),
-        terms: schema.terms(),
-        max_skip_length_in_bytes: schema.max_skip_length_in_bytes(),
+        root_element_id: parts.root_element_id,
+        terms: &parts.terms,
     };
-    validate_hir_view(&view)?;
-    schema.verify_sir_invariants()
+    for term in view.terms() {
+        let framing = semantic.framing_plan(term.id).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal SIR invariant error: missing FramingPlan slot",
+            )
+        })?;
+        let lead_bytes = framing.leading_skip_bits.div_ceil(8);
+        let trail_bytes = framing.trailing_skip_bits.div_ceil(8);
+        if lead_bytes > parts.max_skip_length_in_bytes
+            || trail_bytes > parts.max_skip_length_in_bytes
+        {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::SchemaDefinition,
+                "Tunable Limit Exceeded Error: leadingSkip or trailingSkip exceeds max_skip_length_in_bytes",
+            ));
+        }
+
+        match &term.kind {
+            TermKind::Element(elem) => {
+                if matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_)) {
+                    let codec_opt = semantic.codec_plan(term.id);
+                    let is_eff_text = codec_opt.is_some_and(|c| {
+                        c.effective_representation() == crate::schema::ir::Representation::Text
+                    });
+                    if is_eff_text
+                        && !term.properties.is_alignment_implicit()
+                        && term.properties.input_value_calc_prop.is_none()
+                        && !matches!(
+                            codec_opt,
+                            Some(crate::schema::semantic::PhysicalCodecPlan::RepType { .. })
+                        )
+                        && term.properties.rep_type().is_none()
+                        && framing.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
+                        && term.properties.alignment_units == crate::schema::ir::AlignmentUnits::Bits
+                    {
+                        let mta = crate::encoding::encoding_mandatory_alignment_bits(
+                            &term.properties.encoding,
+                        );
+                        if !framing.alignment_bits.is_multiple_of(mta) {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: The given alignment ({} bits) must be a multiple of the encoding specified alignment ({} bits)",
+                                    framing.alignment_bits, mta
+                                ),
+                            ));
+                        }
+                    }
+                    if term.properties.input_value_calc_prop.is_none() {
+                        if let Some(crate::schema::semantic::PhysicalCodecPlan::TextNumber {
+                            simple_type:
+                                st @ (crate::infoset::DfdlSimpleType::Float
+                                | crate::infoset::DfdlSimpleType::Double),
+                            rep: crate::schema::ir::TextNumberRep::Zoned,
+                            ..
+                        }) = codec_opt
+                        {
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
+                                    st
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            TermKind::Sequence(seq) => {
+                if term.properties.initiated_content {
+                    for member_id in &seq.members {
+                        if semantic
+                            .term_analysis(*member_id)
+                            .is_some_and(|a| a.has_representation)
+                        {
+                            validate_initiated_content_child(&view, *member_id, "Sequence")?;
+                        }
+                    }
+                }
+            }
+            TermKind::Choice(_) | TermKind::GroupRef(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
@@ -876,6 +959,15 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
             DFDLErrorKind::ImplementationLimit,
             "Implementation Limit Exceeded: schema term count exceeds MAX_COMPILE_SCHEMA_TERMS",
         ));
+    }
+    let mut seen_ids = alloc::collections::BTreeSet::new();
+    for term in view.terms() {
+        if !seen_ids.insert(term.id.0) {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal HIR invariant error: duplicate NodeId in schema graph",
+            ));
+        }
     }
     let Some(root_term) = view.get_term(view.root_element_id) else {
         return Err(DFDLError::new(
@@ -940,30 +1032,13 @@ fn validate_hir_view(view: &HirValidationView<'_>) -> DFDLResult<()> {
     detect_reference_cycles(view, view.root_element_id, 0, &mut visited, &mut completed)?;
 
     for term in view.terms() {
-        validate_term_skip_bounds(view, term)?;
         match term.kind {
             TermKind::Element(ref elem) => validate_element_term(view, term, elem)?,
-            TermKind::Sequence(ref seq) => validate_sequence_term(view, term, seq)?,
+            TermKind::Sequence(_) | TermKind::GroupRef(_) => {}
             TermKind::Choice(ref choice) => validate_choice_term(view, term, choice)?,
-            TermKind::GroupRef(_) => {}
         }
     }
 
-    Ok(())
-}
-
-fn validate_term_skip_bounds(view: &HirValidationView<'_>, term: &CompiledTerm) -> DFDLResult<()> {
-    let framing = crate::schema::semantic::FramingPlan::from_term(term);
-    let lead_bytes = framing.leading_skip_bits.div_ceil(8);
-    let trail_bytes = framing.trailing_skip_bits.div_ceil(8);
-    if lead_bytes > view.max_skip_length_in_bytes
-        || trail_bytes > view.max_skip_length_in_bytes
-    {
-        return Err(DFDLError::new_static(
-            DFDLErrorKind::SchemaDefinition,
-            "Tunable Limit Exceeded Error: leadingSkip or trailingSkip exceeds max_skip_length_in_bytes",
-        ));
-    }
     Ok(())
 }
 
@@ -972,61 +1047,6 @@ fn validate_element_term(
     term: &CompiledTerm,
     elem: &CompiledElement,
 ) -> DFDLResult<()> {
-    let codec_opt = match elem.type_ir {
-        crate::schema::ir::CompiledType::Simple(st) => {
-            Some(crate::schema::semantic::PhysicalCodecPlan::from_simple_type(
-                st,
-                &term.properties,
-            ))
-        }
-        crate::schema::ir::CompiledType::Complex(_) => None,
-    };
-    let framing = crate::schema::semantic::FramingPlan::from_term(term);
-    if matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_)) {
-        let is_eff_text = codec_opt.as_ref().is_some_and(|c| {
-            c.effective_representation() == crate::schema::ir::Representation::Text
-        });
-        if is_eff_text
-            && !term.properties.is_alignment_implicit()
-            && term.properties.input_value_calc_prop.is_none()
-            && !matches!(
-                codec_opt,
-                Some(crate::schema::semantic::PhysicalCodecPlan::RepType { .. })
-            )
-            && term.properties.rep_type().is_none()
-            && framing.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
-            && term.properties.alignment_units == crate::schema::ir::AlignmentUnits::Bits
-        {
-            let mta = crate::encoding::encoding_mandatory_alignment_bits(&term.properties.encoding);
-            if !framing.alignment_bits.is_multiple_of(mta) {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: The given alignment ({} bits) must be a multiple of the encoding specified alignment ({} bits)",
-                        framing.alignment_bits, mta
-                    ),
-                ));
-            }
-        }
-        if term.properties.input_value_calc_prop.is_none() {
-            if let Some(crate::schema::semantic::PhysicalCodecPlan::TextNumber {
-                simple_type:
-                    st @ (crate::infoset::DfdlSimpleType::Float
-                    | crate::infoset::DfdlSimpleType::Double),
-                rep: crate::schema::ir::TextNumberRep::Zoned,
-                ..
-            }) = codec_opt
-            {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
-                        st
-                    ),
-                ));
-            }
-        }
-    }
     if elem.min_occurs > elem.max_occurs.unwrap_or(usize::MAX) {
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
@@ -1327,71 +1347,7 @@ fn validate_element_delimiters_and_nil(
     Ok(())
 }
 
-/// Cycle-safe HIR check determining whether `term_id` has physical bitstream representation (§9.2).
-fn term_has_representation_hir(
-    view: &HirValidationView<'_>,
-    term_id: NodeId,
-    visited: &mut Vec<NodeId>,
-) -> bool {
-    if visited.contains(&term_id) {
-        return false;
-    }
-    let Some(term) = view.get_term(term_id) else {
-        return false;
-    };
-    if term.properties.input_value_calc_prop.is_some() {
-        return false;
-    }
-    let framing = crate::schema::semantic::FramingPlan::from_term(term);
-    if framing.implies_representation() {
-        return true;
-    }
-    visited.push(term_id);
-    let has_rep = match &term.kind {
-        TermKind::Element(elem) => match elem.type_ir {
-            crate::schema::ir::CompiledType::Simple(_) => true,
-            crate::schema::ir::CompiledType::Complex(cid) => {
-                matches!(
-                    framing.content_boundary,
-                    crate::schema::semantic::ContentBoundary::ExplicitExpr(_)
-                        | crate::schema::semantic::ContentBoundary::ExplicitUnspecified
-                        | crate::schema::semantic::ContentBoundary::FixedBits(_)
-                        | crate::schema::semantic::ContentBoundary::FixedChars(_)
-                        | crate::schema::semantic::ContentBoundary::Prefixed
-                        | crate::schema::semantic::ContentBoundary::Pattern
-                ) || term_has_representation_hir(view, cid, visited)
-            }
-        },
-        TermKind::Sequence(seq) => seq
-            .members
-            .iter()
-            .any(|&m| term_has_representation_hir(view, m, visited)),
-        TermKind::Choice(ch) => ch
-            .branches
-            .iter()
-            .any(|&b| term_has_representation_hir(view, b, visited)),
-        TermKind::GroupRef(gid) => term_has_representation_hir(view, *gid, visited),
-    };
-    let _ = visited.pop();
-    has_rep
-}
 
-fn validate_sequence_term(
-    view: &HirValidationView<'_>,
-    term: &CompiledTerm,
-    seq: &crate::schema::ir::CompiledSequence,
-) -> DFDLResult<()> {
-    let mut visited = Vec::new();
-    for member_id in &seq.members {
-        if term.properties.initiated_content {
-            visited.clear();
-            if term_has_representation_hir(view, *member_id, &mut visited) {
-                validate_initiated_content_child(view, *member_id, "Sequence")?;
-            }
-        }
-    }
-    Ok(())
-}
 
 fn validate_choice_term(
     view: &HirValidationView<'_>,

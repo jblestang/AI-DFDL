@@ -14,9 +14,16 @@ use crate::util::try_push;
 
 fn eval_statement_message(
     m_str: &str,
+    precompiled_ast: Option<&crate::expr::ExprAst>,
     ctx: &mut crate::expr::ExprContext,
     label: &str,
 ) -> String {
+    if let Some(ast) = precompiled_ast {
+        return match crate::expr::eval_expr(ast, ctx) {
+            Ok(v) => alloc::format!("{}", v),
+            Err(e) => alloc::format!("{} message expression evaluation failed: {}", label, e),
+        };
+    }
     match crate::expr::PropertySyntax::parse(m_str) {
         crate::expr::PropertySyntax::Expression(inner) => {
             match crate::expr::parse_expr(inner).and_then(|a| crate::expr::eval_expr(&a, ctx)) {
@@ -318,13 +325,17 @@ impl<'a> ParserEngine<'a> {
         if term.properties.asserts.is_empty() {
             return Ok(());
         }
-        for assert_item in &term.properties.asserts {
+        for (assert_idx, assert_item) in term.properties.asserts.iter().enumerate() {
             if assert_item.test_kind != crate::schema::ir::TestKind::Pattern {
                 continue;
             }
             let pat = assert_item.test_expr.as_str();
             let enc_for_pattern = self.eff_encoding(&term.properties);
             let err_policy = term.properties.encoding_error_policy_error;
+            let msg_ast = self.schema.term_expr_ast(
+                term.id,
+                crate::schema::semantic::ExprOrigin::AssertMessage(assert_idx),
+            );
             let eval_pat_msg = |this: &mut Self, raw_m: &str| -> DFDLResult<String> {
                 let full_path = builder.try_current_path_for_element(elem_name)?;
                 Ok(this.with_expr_context(
@@ -332,7 +343,7 @@ impl<'a> ParserEngine<'a> {
                     &full_path,
                     Some(&term.properties),
                     None,
-                    |msg_ctx| eval_statement_message(raw_m, msg_ctx, "Assertion"),
+                    |msg_ctx| eval_statement_message(raw_m, msg_ast, msg_ctx, "Assertion"),
                 ))
             };
             if pat == "." || pat == "^." {
@@ -397,8 +408,18 @@ impl<'a> ParserEngine<'a> {
             // Only expression discriminators with path navigation require building the active document.
             let dynamic_ast;
             let ast_opt = if term.properties.discriminator_test_kind == crate::schema::ir::TestKind::Expression {
-                if let Some(ref a) = term.properties.discriminator_ast {
-                    Some(a.as_ref())
+                if let Some(a) = term
+                    .properties
+                    .discriminator_ast
+                    .as_deref()
+                    .or_else(|| {
+                        self.schema.term_expr_ast(
+                            term.id,
+                            crate::schema::semantic::ExprOrigin::Discriminator,
+                        )
+                    })
+                {
+                    Some(a)
                 } else if !disc_expr.trim().is_empty() {
                     dynamic_ast = crate::expr::parse_expr(disc_expr)?;
                     Some(&dynamic_ast)
@@ -551,13 +572,17 @@ impl<'a> ParserEngine<'a> {
 
             if !is_true {
                 let raw_msg = if let Some(ref m_str) = term.properties.discriminator_message {
+                    let msg_ast = self.schema.term_expr_ast(
+                        term.id,
+                        crate::schema::semantic::ExprOrigin::DiscriminatorMessage,
+                    );
                     let full_path = builder.try_current_path_for_element(elem_name)?;
                     self.with_expr_context(
                         builder,
                         &full_path,
                         Some(&term.properties),
                         None,
-                        |msg_ctx| eval_statement_message(m_str, msg_ctx, "Discriminator"),
+                        |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Discriminator"),
                     )
                 } else if let Some(ref cause) = eval_cause {
                     alloc::format!("Discriminator failed for '{}' ({})", disc_expr, cause)
@@ -581,19 +606,26 @@ impl<'a> ParserEngine<'a> {
         if term.properties.asserts.is_empty() {
             return Ok(());
         }
-        for assert_item in &term.properties.asserts {
+        for (assert_idx, assert_item) in term.properties.asserts.iter().enumerate() {
             if assert_item.test_kind == crate::schema::ir::TestKind::Pattern {
                 continue;
             }
 
             let dynamic_ast;
-            let ast = match assert_item.test_ast.as_ref() {
+            let ast = match assert_item.test_ast.as_ref().or_else(|| {
+                self.schema
+                    .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::Assert(assert_idx))
+            }) {
                 Some(a) => a,
                 None => {
                     dynamic_ast = crate::expr::parse_expr(&assert_item.test_expr)?;
                     &dynamic_ast
                 }
             };
+            let msg_ast = self.schema.term_expr_ast(
+                term.id,
+                crate::schema::semantic::ExprOrigin::AssertMessage(assert_idx),
+            );
 
             let current_path = if ast.needs_full_current_path() {
                 builder.try_current_path_for_element(elem_name)?
@@ -620,7 +652,7 @@ impl<'a> ParserEngine<'a> {
                                 assert_item
                                     .message
                                     .as_deref()
-                                    .map(|m_str| eval_statement_message(m_str, ctx, "Assertion"))
+                                    .map(|m_str| eval_statement_message(m_str, msg_ast, ctx, "Assertion"))
                             } else {
                                 None
                             };
@@ -660,7 +692,7 @@ impl<'a> ParserEngine<'a> {
                         &full_path,
                         Some(&term.properties),
                         None,
-                        |msg_ctx| eval_statement_message(m_str, msg_ctx, "Assertion"),
+                        |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Assertion"),
                     )
                 } else {
                     if let Some(last_elem) = builder.last_child_element() {

@@ -181,7 +181,7 @@ impl<'a> UnparserEngine<'a> {
                         val_ref.as_ref(),
                         &elem.name,
                         is_nil,
-                    );
+                    )?;
                 }
             }
             if term.properties.output_value_calc_prop.is_none()

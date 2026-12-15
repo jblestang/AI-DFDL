@@ -6,7 +6,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::enums::{LengthKind, NodeId};
+use super::enums::NodeId;
 use super::properties::ResolvedProperties;
 use crate::infoset::value::{DfdlSimpleType, DfdlValue};
 use crate::types::QName;
@@ -129,12 +129,13 @@ pub(crate) struct CompiledSchemaParts {
 }
 
 impl CompiledSchema {
-    /// Validates HIR parts first, lowers [`SemanticSchema`](crate::schema::semantic::SemanticSchema)
-    /// under bounded compilation limits, verifies SIR invariants, and constructs [`CompiledSchema`].
+    /// Validates HIR structural parts first, lowers [`SemanticSchema`](crate::schema::semantic::SemanticSchema)
+    /// under bounded compilation limits, verifies SIR invariants, validates SIR semantic rules,
+    /// and constructs [`CompiledSchema`].
     pub(crate) fn try_from_builder_parts(
         parts: CompiledSchemaParts,
     ) -> crate::error::DFDLResult<Self> {
-        crate::schema::builder::validate_hir_parts(&parts)?;
+        crate::schema::builder::validate_hir_structural_parts(&parts)?;
         let semantic = crate::schema::semantic::SemanticSchema::try_lower_with_context(
             parts.root_element_id,
             &parts.terms,
@@ -142,6 +143,7 @@ impl CompiledSchema {
             parts.unqualified_path_step_policy,
         )?;
         semantic.verify_invariants(&parts.terms)?;
+        crate::schema::builder::validate_sir_semantic_parts(&parts, &semantic)?;
         Ok(Self {
             root_element_id: parts.root_element_id,
             terms: parts.terms,
@@ -159,7 +161,8 @@ impl CompiledSchema {
     }
 
     /// Test-only constructor allowing unit tests inside `dfdl-core` to build synthetic schemas
-    /// (including negative cases such as dangling root IDs) without failing construction.
+    /// (including intentionally malformed negative fixtures such as dangling root IDs or cyclic refs)
+    /// without failing construction; valid synthetic fixtures still receive lowered SIR plans.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn new_for_test(
@@ -274,6 +277,19 @@ impl CompiledSchema {
         &self.semantic
     }
 
+    /// Test-only mutable accessor for [`SemanticSchema`] invariant tests.
+    #[cfg(test)]
+    pub(crate) fn semantic_mut(&mut self) -> &mut crate::schema::semantic::SemanticSchema {
+        &mut self.semantic
+    }
+
+    /// Returns the complete [`SemanticTerm`](crate::schema::semantic::SemanticTerm) bundle for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn semantic_term(&self, id: NodeId) -> Option<&crate::schema::semantic::SemanticTerm> {
+        self.semantic.semantic_term(id)
+    }
+
     /// Returns the precomputed [`TermAnalysis`](crate::schema::semantic::TermAnalysis) for `id`, if present.
     #[inline]
     #[must_use]
@@ -358,6 +374,29 @@ impl CompiledSchema {
         id: crate::schema::semantic::ExprId,
     ) -> Option<&crate::schema::semantic::CompiledExprEntry> {
         self.semantic.expr_entry(id)
+    }
+
+    /// Looks up the [`CompiledExprEntry`](crate::schema::semantic::CompiledExprEntry) owned by
+    /// `term_id` for `origin`, if present.
+    #[inline]
+    #[must_use]
+    pub fn term_expr_entry(
+        &self,
+        term_id: NodeId,
+        origin: crate::schema::semantic::ExprOrigin,
+    ) -> Option<&crate::schema::semantic::CompiledExprEntry> {
+        self.semantic.term_expr_entry(term_id, origin)
+    }
+
+    /// Looks up the pre-parsed [`ExprAst`](crate::expr::ExprAst) owned by `term_id` for `origin`.
+    #[inline]
+    #[must_use]
+    pub fn term_expr_ast(
+        &self,
+        term_id: NodeId,
+        origin: crate::schema::semantic::ExprOrigin,
+    ) -> Option<&crate::expr::ExprAst> {
+        self.semantic.term_expr_ast(term_id, origin)
     }
 
     /// Returns the 3-state [`Requirement`](crate::schema::semantic::Requirement) for unparsed
@@ -524,161 +563,22 @@ impl CompiledSchema {
 
     /// Returns `true` if `term_id` strictly requires reading or consuming non-empty
     /// physical representation from the bitstream (mandatory element, delimiter, or all choice branches).
+    #[inline]
     #[must_use]
     pub fn term_requires_representation(&self, term_id: NodeId) -> bool {
-        let mut visited = alloc::vec::Vec::new();
-        self.term_requires_representation_impl(term_id, &mut visited)
-    }
-
-    fn term_requires_representation_impl(
-        &self,
-        term_id: NodeId,
-        visited: &mut alloc::vec::Vec<NodeId>,
-    ) -> bool {
-        if visited.contains(&term_id) {
-            return false;
-        }
-        visited.push(term_id);
-
-        let res = 'eval: {
-            let term = match self.get_term(term_id) {
-                Some(t) => t,
-                None => break 'eval false,
-            };
-
-            // An inputValueCalc element never consumes data from the bitstream (§11.3).
-            if term.properties.input_value_calc_prop.is_some() {
-                break 'eval false;
-            }
-
-            if term.properties.leading_skip > 0
-                || term.properties.trailing_skip > 0
-                || term
-                    .properties
-                    .initiator_str()
-                    .is_some_and(|s| !s.is_empty())
-                || term
-                    .properties
-                    .terminator_str()
-                    .is_some_and(|s| !s.is_empty())
-            {
-                break 'eval true;
-            }
-
-            match &term.kind {
-                TermKind::Element(elem) => match &elem.type_ir {
-                    CompiledType::Simple(_) => true,
-                    CompiledType::Complex(child_id) => {
-                        if matches!(
-                            term.properties.length_kind,
-                            LengthKind::Explicit | LengthKind::Prefixed | LengthKind::Pattern
-                        ) {
-                            true
-                        } else {
-                            self.term_requires_representation_impl(*child_id, visited)
-                        }
-                    }
-                },
-                TermKind::Sequence(seq) => seq.members.iter().any(|&member_id| {
-                    // Skip optional element members; only mandatory children require representation.
-                    if let Some(m_term) = self.get_term(member_id) {
-                        if let TermKind::Element(ref m_el) = m_term.kind {
-                            if m_el.min_occurs == 0 {
-                                return false;
-                            }
-                        }
-                    }
-                    self.term_requires_representation_impl(member_id, visited)
-                }),
-                TermKind::Choice(choice) => {
-                    !choice.branches.is_empty()
-                        && choice.branches.iter().all(|&branch_id| {
-                            if let Some(b_term) = self.get_term(branch_id) {
-                                if let TermKind::Element(ref b_el) = b_term.kind {
-                                    if b_el.min_occurs == 0 {
-                                        return false;
-                                    }
-                                }
-                            }
-                            self.term_requires_representation_impl(branch_id, visited)
-                        })
-                }
-                TermKind::GroupRef(ref_id) => {
-                    self.term_requires_representation_impl(*ref_id, visited)
-                }
-            }
-        };
-
-        visited.pop();
-        res
+        self.semantic
+            .term_analysis(term_id)
+            .is_some_and(|a| a.requires_representation)
     }
 
     /// Returns `true` if `term_id` contains mandatory zero-representation evaluation work
     /// (such as a required `dfdl:inputValueCalc` element) that can still fail or succeed at EOF.
+    #[inline]
     #[must_use]
     pub fn term_has_required_zero_repr_work(&self, term_id: NodeId) -> bool {
-        let mut visited = alloc::vec::Vec::new();
-        self.term_has_required_zero_repr_work_impl(term_id, &mut visited)
-    }
-
-    fn term_has_required_zero_repr_work_impl(
-        &self,
-        term_id: NodeId,
-        visited: &mut alloc::vec::Vec<NodeId>,
-    ) -> bool {
-        if visited.contains(&term_id) {
-            return false;
-        }
-        visited.push(term_id);
-
-        let res = 'eval: {
-            let term = match self.get_term(term_id) {
-                Some(t) => t,
-                None => break 'eval false,
-            };
-
-            if term.properties.input_value_calc_prop.is_some() {
-                break 'eval true;
-            }
-
-            match &term.kind {
-                TermKind::Element(elem) => match &elem.type_ir {
-                    CompiledType::Simple(_) => false,
-                    CompiledType::Complex(child_id) => {
-                        self.term_has_required_zero_repr_work_impl(*child_id, visited)
-                    }
-                },
-                TermKind::Sequence(seq) => seq.members.iter().any(|&member_id| {
-                    if let Some(m_term) = self.get_term(member_id) {
-                        if let TermKind::Element(ref m_el) = m_term.kind {
-                            if m_el.min_occurs == 0 {
-                                return false;
-                            }
-                        }
-                    }
-                    self.term_has_required_zero_repr_work_impl(member_id, visited)
-                }),
-                TermKind::Choice(choice) => {
-                    !choice.branches.is_empty()
-                        && choice.branches.iter().all(|&branch_id| {
-                            if let Some(b_term) = self.get_term(branch_id) {
-                                if let TermKind::Element(ref b_el) = b_term.kind {
-                                    if b_el.min_occurs == 0 {
-                                        return false;
-                                    }
-                                }
-                            }
-                            self.term_has_required_zero_repr_work_impl(branch_id, visited)
-                        })
-                }
-                TermKind::GroupRef(ref_id) => {
-                    self.term_has_required_zero_repr_work_impl(*ref_id, visited)
-                }
-            }
-        };
-
-        visited.pop();
-        res
+        self.semantic
+            .term_analysis(term_id)
+            .is_some_and(|a| a.has_required_zero_repr_work)
     }
 
     /// Finds a compiled element term by traversing an `InfosetPath` from schema root.

@@ -656,7 +656,10 @@ impl JitRecordLayout {
 
         match &term.kind {
             TermKind::Sequence(seq) => {
-                if term.properties.sequence_kind != SequenceKind::Ordered {
+                let seq_plan = schema.sequence_plan(node_id).ok_or_else(|| {
+                    JitError::UnsupportedSchema("sequence missing SequencePlan".to_string())
+                })?;
+                if seq_plan.kind != SequenceKind::Ordered {
                     return Err(JitError::UnsupportedSchema(
                         "sequenceKind='unordered' requires interpreter".to_string(),
                     ));
@@ -739,7 +742,7 @@ impl JitRecordLayout {
                 ) {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' uses non-fixed lengthKind {:?} (requires interpreter)",
-                        elem.name.local_name, term.properties.length_kind
+                        elem.name.local_name, framing.length_kind
                     )));
                 }
                 let init_ok = match framing.initiator {
@@ -955,6 +958,7 @@ impl JitRecordLayout {
                             PhysicalCodecPlan::BinaryHex {
                                 explicit_bits,
                                 dynamic_length,
+                                byte_order,
                             } => {
                                 if *dynamic_length {
                                     return Err(JitError::UnsupportedSchema(format!(
@@ -962,13 +966,19 @@ impl JitRecordLayout {
                                         elem.name.local_name
                                     )));
                                 }
+                                let DfdlProp::Constant(bo) = *byte_order else {
+                                    return Err(JitError::UnsupportedSchema(format!(
+                                        "element '{}' uses dynamic byteOrder (requires interpreter)",
+                                        elem.name.local_name
+                                    )));
+                                };
                                 let b_len = explicit_bits.ok_or_else(|| {
                                     JitError::UnsupportedSchema(format!(
                                         "element '{}' of type hexBinary missing explicit length",
                                         elem.name.local_name
                                     ))
                                 })?;
-                                (b_len, term.properties.byte_order)
+                                (b_len, bo)
                             }
                             PhysicalCodecPlan::TextString {
                                 encoding,
@@ -988,7 +998,7 @@ impl JitRecordLayout {
                                         elem.name.local_name
                                     ))
                                 })?;
-                                (b_len, term.properties.byte_order)
+                                (b_len, framing.byte_order)
                             }
                             PhysicalCodecPlan::BinaryDecimalOrBigInt { .. }
                             | PhysicalCodecPlan::BinaryPacked { .. }

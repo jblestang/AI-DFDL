@@ -841,6 +841,7 @@ pub(crate) fn eval_prop_str_with_ctx(
                 if c.depth >= MAX_EVAL_DEPTH {
                     return None;
                 }
+                // Standalone raw property strings (e.g. dynamic nilValue or unit tests) lack DfdlProp ASTs.
                 if let Ok(ast) = crate::expr::parse_expr(expr_content) {
                     let mut sub_ctx = c.derive_for_path(current_path);
                     if let Ok(val) = crate::expr::eval_expr(&ast, &mut sub_ctx) {

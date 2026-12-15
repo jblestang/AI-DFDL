@@ -340,15 +340,9 @@ impl<'a> ParserEngine<'a> {
         match parsed_opt {
             SimpleParsed::Value(value, content_start_bit) => {
                 if self.validation_mode != ValidationMode::Off {
-                    let vplan = self.schema.validation_plan(term.id);
-                    let check_facets = vplan.map_or_else(
-                        || term.properties.facets.has_facets() || term.properties.string_as_xml,
-                        |vp| vp.has_facet_constraints || vp.string_as_xml,
-                    );
-                    let check_fixed = vplan.map_or_else(
-                        || term.properties.fixed_value().is_some(),
-                        |vp| vp.has_fixed_constraint,
-                    );
+                    let vplan = self.require_validation_plan(term.id)?;
+                    let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
+                    let check_fixed = vplan.has_fixed_constraint;
                     if check_facets || check_fixed {
                         let byte_pos = self.reader.position().0 / 8;
                         if check_facets {

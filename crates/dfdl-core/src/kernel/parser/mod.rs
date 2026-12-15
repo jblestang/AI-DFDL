@@ -1112,16 +1112,68 @@ impl<'a> ParserEngine<'a> {
         self.ensure_bit_order(framing.bit_order)
     }
 
+    /// Returns the authoritative precomputed SIR [`FramingPlan`] for `id` or fails with `InternalInvariant`.
+    #[inline]
+    pub(crate) fn require_framing_plan(
+        &self,
+        id: NodeId,
+    ) -> DFDLResult<crate::schema::semantic::FramingPlan> {
+        self.schema.framing_plan(id).copied().ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Semantic IR invariant violation: missing FramingPlan for term",
+            )
+        })
+    }
+
+    /// Returns the authoritative precomputed SIR [`OccurrencePlan`] for `id` or fails with `InternalInvariant`.
+    #[inline]
+    pub(crate) fn require_occurrence_plan(
+        &self,
+        id: NodeId,
+    ) -> DFDLResult<&crate::schema::semantic::OccurrencePlan> {
+        self.schema.occurrence_plan(id).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Semantic IR invariant violation: missing OccurrencePlan for element",
+            )
+        })
+    }
+
+    /// Returns the authoritative precomputed SIR [`CompiledValidationPlan`] for `id` or fails with `InternalInvariant`.
+    #[inline]
+    pub(crate) fn require_validation_plan(
+        &self,
+        id: NodeId,
+    ) -> DFDLResult<&crate::schema::semantic::CompiledValidationPlan> {
+        self.schema.validation_plan(id).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Semantic IR invariant violation: missing CompiledValidationPlan for element",
+            )
+        })
+    }
+
+    /// Returns the authoritative precomputed SIR [`StatementPlan`] for `id` or fails with `InternalInvariant`.
+    #[inline]
+    pub(crate) fn require_statement_plan(
+        &self,
+        id: NodeId,
+    ) -> DFDLResult<&crate::schema::semantic::StatementPlan> {
+        self.schema.statement_plan(id).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Semantic IR invariant violation: missing StatementPlan for term",
+            )
+        })
+    }
+
     /// Skips `trailingSkip` bits after a term's own terminator and before post-parse statements.
     pub(crate) fn apply_term_trailing_skip(
         &mut self,
         term: &crate::schema::ir::CompiledTerm,
     ) -> DFDLResult<()> {
-        let framing = self
-            .schema
-            .framing_plan(term.id)
-            .copied()
-            .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+        let framing = self.require_framing_plan(term.id)?;
         if framing.trailing_skip_bits > 0 {
             self.ensure_bit_order(framing.bit_order)?;
             self.reader.skip_bits(framing.trailing_skip_bits)?;
@@ -1189,11 +1241,7 @@ impl<'a> ParserEngine<'a> {
                 }
                 self.execute_set_variables(term, builder, None)?;
                 self.evaluate_dynamic_bo_enc(&term.properties, builder, None, false)?;
-                let framing = self
-                    .schema
-                    .framing_plan(id)
-                    .copied()
-                    .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+                let framing = self.require_framing_plan(id)?;
                 if framing.bit_order != outer_saved_bit_order
                     && self.alignment_bit_position().is_multiple_of(8)
                 {

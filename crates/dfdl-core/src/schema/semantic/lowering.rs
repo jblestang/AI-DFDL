@@ -43,21 +43,54 @@ const DISALLOWED_CONST_LEN_EFFECTS: EffectFlags = EffectFlags::NONE
     .union(EffectFlags::HAS_LAYER)
     .union(EffectFlags::HAS_REP_TYPE);
 
-/// Precomputed semantic analyses, framing plans, choice dispatch tables, normalized group refs,
-/// validation/statement summaries, expression plans, and physical codec plans aligned by `NodeId` slot.
+/// Kind-specific precomputed Semantic IR plan for a single compiled schema term.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SemanticTermKind {
+    /// Simple-typed `xs:element` with precomputed physical codec, occurrence, and validation plans.
+    SimpleElement {
+        /// Physical wire codec plan.
+        codec: PhysicalCodecPlan,
+        /// Occurrence / defaulting / representation state plan.
+        occurrence: OccurrencePlan,
+        /// Logical XSD validation and `dfdlx:repType` mapping summary.
+        validation: CompiledValidationPlan,
+    },
+    /// Complex-typed `xs:element` with precomputed occurrence and validation plans.
+    ComplexElement {
+        /// Occurrence / defaulting / representation state plan.
+        occurrence: OccurrencePlan,
+        /// Logical XSD validation summary.
+        validation: CompiledValidationPlan,
+    },
+    /// `xs:sequence` group plan.
+    Sequence(SequencePlan),
+    /// `xs:choice` group plan.
+    Choice(ChoicePlan),
+    /// Normalized `xs:group` reference plan.
+    GroupRef(ResolvedGroupRef),
+}
+
+/// Complete algebraic Semantic IR bundle for a single [`CompiledTerm`](crate::schema::ir::CompiledTerm).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SemanticTerm {
+    /// Static semantic facts (representation, suspension, presence, bit-length bounds, effects).
+    pub analysis: TermAnalysis,
+    /// DFDL §12 framing and content-boundary metadata.
+    pub framing: FramingPlan,
+    /// Precomputed statement presence classification (`discriminator`, `assert`, variables).
+    pub statements: StatementPlan,
+    /// Expressions declared directly on this term.
+    pub expr_plan: TermExprPlan,
+    /// Conservative suspension and bit-offset dependency summary.
+    pub suspension: SuspensionPlan,
+    /// Kind-specific lowered plan aligned with the owning [`TermKind`].
+    pub kind: SemanticTermKind,
+}
+
+/// Precomputed Semantic IR terms, expression inventory, and global unparse requirements aligned by `NodeId` slot.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SemanticSchema {
-    analyses: Vec<TermAnalysis>,
-    codecs: Vec<Option<PhysicalCodecPlan>>,
-    framings: Vec<Option<FramingPlan>>,
-    choices: Vec<Option<ChoicePlan>>,
-    group_refs: Vec<Option<ResolvedGroupRef>>,
-    occurrences: Vec<Option<OccurrencePlan>>,
-    sequences: Vec<Option<SequencePlan>>,
-    validations: Vec<Option<CompiledValidationPlan>>,
-    statements: Vec<Option<StatementPlan>>,
-    expr_plans: Vec<TermExprPlan>,
-    suspensions: Vec<SuspensionPlan>,
+    terms: Vec<Option<SemanticTerm>>,
     expr_inventory: Vec<CompiledExprEntry>,
     unparsed_start_bits_req: Requirement,
 }
@@ -203,6 +236,8 @@ impl SemanticSchema {
         let default_analysis = TermAnalysis::new(
             false,
             false,
+            false,
+            false,
             Presence::RequiredSingle,
             BitLengthBounds::Range { min: 0, max: None },
             EffectFlags::NONE,
@@ -242,6 +277,20 @@ impl SemanticSchema {
             slot_len,
         )?;
 
+        for entry in &expr_inventory {
+            if let Some(Some(sp)) = statements.get_mut(entry.owner.0 as usize) {
+                match entry.origin {
+                    super::expr_plan::ExprOrigin::Discriminator => {
+                        sp.discriminator_expr = Some(entry.id);
+                    }
+                    super::expr_plan::ExprOrigin::Assert(_) => {
+                        sp.assert_exprs.push(entry.id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         let mut occurrences: Vec<Option<OccurrencePlan>> = vec![None; slot_len];
         let mut sequences: Vec<Option<SequencePlan>> = vec![None; slot_len];
         for term in terms {
@@ -268,151 +317,265 @@ impl SemanticSchema {
             }
         }
 
+        let mut semantic_terms: Vec<Option<SemanticTerm>> = vec![None; slot_len];
+        for term in terms {
+            let slot = term.id.0 as usize;
+            let Some(analysis) = analyses.get(slot).cloned() else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR lowering error: missing TermAnalysis slot",
+                ));
+            };
+            let Some(framing) = framings.get_mut(slot).and_then(Option::take) else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR lowering error: missing FramingPlan slot",
+                ));
+            };
+            let Some(statements) = statements.get_mut(slot).and_then(Option::take) else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR lowering error: missing StatementPlan slot",
+                ));
+            };
+            let Some(expr_plan) = expr_plans.get(slot).cloned() else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR lowering error: missing TermExprPlan slot",
+                ));
+            };
+            let Some(suspension) = suspensions.get(slot).cloned() else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR lowering error: missing SuspensionPlan slot",
+                ));
+            };
+            let kind = match &term.kind {
+                TermKind::Element(elem) => {
+                    let Some(occurrence) = occurrences.get_mut(slot).and_then(Option::take) else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "Internal SIR lowering error: missing OccurrencePlan slot",
+                        ));
+                    };
+                    let Some(validation) = validations.get_mut(slot).and_then(Option::take) else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "Internal SIR lowering error: missing CompiledValidationPlan slot",
+                        ));
+                    };
+                    match elem.type_ir {
+                        CompiledType::Simple(_) => {
+                            let Some(codec) = codecs.get_mut(slot).and_then(Option::take) else {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::InternalInvariant,
+                                    "Internal SIR lowering error: missing PhysicalCodecPlan for simple element",
+                                ));
+                            };
+                            SemanticTermKind::SimpleElement {
+                                codec,
+                                occurrence,
+                                validation,
+                            }
+                        }
+                        CompiledType::Complex(_) => SemanticTermKind::ComplexElement {
+                            occurrence,
+                            validation,
+                        },
+                    }
+                }
+                TermKind::Sequence(_) => {
+                    let Some(seq_plan) = sequences.get_mut(slot).and_then(Option::take) else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "Internal SIR lowering error: missing SequencePlan slot",
+                        ));
+                    };
+                    SemanticTermKind::Sequence(seq_plan)
+                }
+                TermKind::Choice(_) => {
+                    let Some(choice_plan) = choices.get_mut(slot).and_then(Option::take) else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "Internal SIR lowering error: missing ChoicePlan slot",
+                        ));
+                    };
+                    SemanticTermKind::Choice(choice_plan)
+                }
+                TermKind::GroupRef(_) => {
+                    let Some(gref_plan) = group_refs.get_mut(slot).and_then(Option::take) else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "Internal SIR lowering error: missing ResolvedGroupRef slot",
+                        ));
+                    };
+                    SemanticTermKind::GroupRef(gref_plan)
+                }
+            };
+            if let Some(dst) = semantic_terms.get_mut(slot) {
+                *dst = Some(SemanticTerm {
+                    analysis,
+                    framing,
+                    statements,
+                    expr_plan,
+                    suspension,
+                    kind,
+                });
+            }
+        }
+
         Ok(Self {
-            analyses,
-            codecs,
-            framings,
-            choices,
-            group_refs,
-            occurrences,
-            sequences,
-            validations,
-            statements,
-            expr_plans,
-            suspensions,
+            terms: semantic_terms,
             expr_inventory,
             unparsed_start_bits_req,
         })
     }
 
-    /// Verifies post-lowering Semantic IR structural completeness invariants across all `terms`.
+    /// Verifies post-lowering Semantic IR structural completeness and kind-alignment invariants.
     pub(crate) fn verify_invariants(&self, terms: &[CompiledTerm]) -> DFDLResult<()> {
-        let missing = |msg: &'static str| DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg));
+        let missing = |msg: &'static str| {
+            DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
+        };
         for term in terms {
-            if self.term_analysis(term.id).is_none() {
-                return missing("Internal SIR invariant error: missing TermAnalysis slot");
-            }
-            if self.framing_plan(term.id).is_none() {
-                return missing("Internal SIR invariant error: missing FramingPlan slot");
-            }
-            if self.expr_plan(term.id).is_none() {
-                return missing("Internal SIR invariant error: missing TermExprPlan slot");
-            }
-            if self.suspension_plan(term.id).is_none() {
-                return missing("Internal SIR invariant error: missing SuspensionPlan slot");
-            }
-            if self.statement_plan(term.id).is_none() {
-                return missing("Internal SIR invariant error: missing StatementPlan slot");
-            }
-            match &term.kind {
-                TermKind::Element(elem) => {
-                    if self.occurrence_plan(term.id).is_none() {
-                        return missing("Internal SIR invariant error: missing OccurrencePlan slot");
-                    }
-                    if self.validation_plan(term.id).is_none() {
-                        return missing("Internal SIR invariant error: missing CompiledValidationPlan slot");
-                    }
-                    if matches!(elem.type_ir, CompiledType::Simple(_))
-                        && self.codec_plan(term.id).is_none()
-                    {
-                        return missing("Internal SIR invariant error: missing PhysicalCodecPlan for simple element");
-                    }
+            let Some(sem_term) = self.semantic_term(term.id) else {
+                return missing("Internal SIR invariant error: missing SemanticTerm slot");
+            };
+            match (&term.kind, &sem_term.kind) {
+                (TermKind::Element(elem), SemanticTermKind::SimpleElement { .. })
+                    if matches!(elem.type_ir, CompiledType::Simple(_)) => {}
+                (TermKind::Element(elem), SemanticTermKind::ComplexElement { .. })
+                    if matches!(elem.type_ir, CompiledType::Complex(_)) => {}
+                (TermKind::Sequence(_), SemanticTermKind::Sequence(_))
+                | (TermKind::Choice(_), SemanticTermKind::Choice(_))
+                | (TermKind::GroupRef(_), SemanticTermKind::GroupRef(_)) => {}
+                (TermKind::Element(elem), _)
+                    if matches!(elem.type_ir, CompiledType::Simple(_)) =>
+                {
+                    return missing(
+                        "Internal SIR invariant error: missing PhysicalCodecPlan for simple element",
+                    );
                 }
-                TermKind::Sequence(_) => {
-                    if self.sequence_plan(term.id).is_none() {
-                        return missing("Internal SIR invariant error: missing SequencePlan slot");
-                    }
+                (TermKind::Element(_), _) => {
+                    return missing(
+                        "Internal SIR invariant error: SemanticTerm kind mismatch for complex element",
+                    );
                 }
-                TermKind::Choice(_) => {
-                    if self.choice_plan(term.id).is_none() {
-                        return missing("Internal SIR invariant error: missing ChoicePlan slot");
-                    }
+                (TermKind::Sequence(_), _) => {
+                    return missing("Internal SIR invariant error: missing SequencePlan slot");
                 }
-                TermKind::GroupRef(_) => {
-                    if self.group_ref_plan(term.id).is_none() {
-                        return missing("Internal SIR invariant error: missing ResolvedGroupRef slot");
-                    }
+                (TermKind::Choice(_), _) => {
+                    return missing("Internal SIR invariant error: missing ChoicePlan slot");
+                }
+                (TermKind::GroupRef(_), _) => {
+                    return missing("Internal SIR invariant error: missing ResolvedGroupRef slot");
                 }
             }
         }
         Ok(())
     }
 
+    /// Returns the complete [`SemanticTerm`] bundle for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn semantic_term(&self, id: NodeId) -> Option<&SemanticTerm> {
+        self.terms.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
     /// Returns the precomputed [`TermAnalysis`] for `id`, if present.
     #[inline]
     #[must_use]
     pub fn term_analysis(&self, id: NodeId) -> Option<&TermAnalysis> {
-        self.analyses.get(id.0 as usize)
+        self.semantic_term(id).map(|t| &t.analysis)
     }
 
     /// Returns the precomputed [`PhysicalCodecPlan`] for `id` (present for simple elements).
     #[inline]
     #[must_use]
     pub fn codec_plan(&self, id: NodeId) -> Option<&PhysicalCodecPlan> {
-        self.codecs.get(id.0 as usize).and_then(Option::as_ref)
+        self.semantic_term(id).and_then(|t| match &t.kind {
+            SemanticTermKind::SimpleElement { codec, .. } => Some(codec),
+            _ => None,
+        })
     }
 
     /// Returns the precomputed [`FramingPlan`] for `id`, if present.
     #[inline]
     #[must_use]
     pub fn framing_plan(&self, id: NodeId) -> Option<&FramingPlan> {
-        self.framings.get(id.0 as usize).and_then(Option::as_ref)
+        self.semantic_term(id).map(|t| &t.framing)
     }
 
     /// Returns the precomputed [`ChoicePlan`] for `id`, if `id` is a `Choice`.
     #[inline]
     #[must_use]
     pub fn choice_plan(&self, id: NodeId) -> Option<&ChoicePlan> {
-        self.choices.get(id.0 as usize).and_then(Option::as_ref)
+        self.semantic_term(id).and_then(|t| match &t.kind {
+            SemanticTermKind::Choice(choice) => Some(choice),
+            _ => None,
+        })
     }
 
     /// Returns the precomputed [`ResolvedGroupRef`] for `id`, if `id` is a `GroupRef`.
     #[inline]
     #[must_use]
     pub fn group_ref_plan(&self, id: NodeId) -> Option<&ResolvedGroupRef> {
-        self.group_refs.get(id.0 as usize).and_then(Option::as_ref)
+        self.semantic_term(id).and_then(|t| match &t.kind {
+            SemanticTermKind::GroupRef(gref) => Some(gref),
+            _ => None,
+        })
     }
 
     /// Returns the precomputed [`OccurrencePlan`] for `id`, if `id` is an `Element`.
     #[inline]
     #[must_use]
     pub fn occurrence_plan(&self, id: NodeId) -> Option<&OccurrencePlan> {
-        self.occurrences.get(id.0 as usize).and_then(Option::as_ref)
+        self.semantic_term(id).and_then(|t| match &t.kind {
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => Some(occurrence),
+            _ => None,
+        })
     }
 
     /// Returns the precomputed [`SequencePlan`] for `id`, if `id` is a `Sequence`.
     #[inline]
     #[must_use]
     pub fn sequence_plan(&self, id: NodeId) -> Option<&SequencePlan> {
-        self.sequences.get(id.0 as usize).and_then(Option::as_ref)
+        self.semantic_term(id).and_then(|t| match &t.kind {
+            SemanticTermKind::Sequence(seq) => Some(seq),
+            _ => None,
+        })
     }
 
     /// Returns the precomputed [`CompiledValidationPlan`] for `id`, if `id` is an `Element`.
     #[inline]
     #[must_use]
     pub fn validation_plan(&self, id: NodeId) -> Option<&CompiledValidationPlan> {
-        self.validations.get(id.0 as usize).and_then(Option::as_ref)
+        self.semantic_term(id).and_then(|t| match &t.kind {
+            SemanticTermKind::SimpleElement { validation, .. }
+            | SemanticTermKind::ComplexElement { validation, .. } => Some(validation),
+            _ => None,
+        })
     }
 
     /// Returns the precomputed [`StatementPlan`] for `id`, if present.
     #[inline]
     #[must_use]
     pub fn statement_plan(&self, id: NodeId) -> Option<&StatementPlan> {
-        self.statements.get(id.0 as usize).and_then(Option::as_ref)
+        self.semantic_term(id).map(|t| &t.statements)
     }
 
     /// Returns the precomputed [`TermExprPlan`] for `id`, if present.
     #[inline]
     #[must_use]
     pub fn expr_plan(&self, id: NodeId) -> Option<&TermExprPlan> {
-        self.expr_plans.get(id.0 as usize)
+        self.semantic_term(id).map(|t| &t.expr_plan)
     }
 
     /// Returns the precomputed [`SuspensionPlan`] for `id`, if present.
     #[inline]
     #[must_use]
     pub fn suspension_plan(&self, id: NodeId) -> Option<&SuspensionPlan> {
-        self.suspensions.get(id.0 as usize)
+        self.semantic_term(id).map(|t| &t.suspension)
     }
 
     /// Returns the complete unified [`ExprId`] expression inventory for this schema.
@@ -427,6 +590,32 @@ impl SemanticSchema {
     #[must_use]
     pub fn expr_entry(&self, id: ExprId) -> Option<&CompiledExprEntry> {
         self.expr_inventory.get(id.0 as usize)
+    }
+
+    /// Looks up the [`CompiledExprEntry`] owned by `term_id` matching `origin`, if present.
+    #[inline]
+    #[must_use]
+    pub fn term_expr_entry(
+        &self,
+        term_id: NodeId,
+        origin: super::expr_plan::ExprOrigin,
+    ) -> Option<&CompiledExprEntry> {
+        let ep = self.expr_plan(term_id)?;
+        ep.expr_ids
+            .iter()
+            .filter_map(|&eid| self.expr_entry(eid))
+            .find(|entry| entry.origin == origin)
+    }
+
+    /// Looks up the pre-parsed [`ExprAst`](crate::expr::ExprAst) owned by `term_id` matching `origin`.
+    #[inline]
+    #[must_use]
+    pub fn term_expr_ast(
+        &self,
+        term_id: NodeId,
+        origin: super::expr_plan::ExprOrigin,
+    ) -> Option<&crate::expr::ExprAst> {
+        self.term_expr_entry(term_id, origin)?.ast.as_ref()
     }
 
     /// Returns the conservative 3-state suspension [`Requirement`] for `id`.
@@ -467,11 +656,29 @@ impl SemanticSchema {
         self.unparsed_start_bits_req.is_needed()
     }
 
-    /// Test-only helper stripping a codec slot to verify `verify_invariants` failure detection.
+    /// Test-only helper stripping an entire [`SemanticTerm`] slot to verify fail-fast `InternalInvariant`.
+    #[cfg(test)]
+    pub(crate) fn clear_term_for_test(&mut self, id: NodeId) {
+        if let Some(slot) = self.terms.get_mut(id.0 as usize) {
+            *slot = None;
+        }
+    }
+
+    /// Test-only helper corrupting a simple element's codec slot to verify `verify_invariants` failure detection.
     #[cfg(test)]
     pub(crate) fn clear_codec_plan_for_test(&mut self, id: NodeId) {
-        if let Some(slot) = self.codecs.get_mut(id.0 as usize) {
-            *slot = None;
+        if let Some(Some(term)) = self.terms.get_mut(id.0 as usize) {
+            if let SemanticTermKind::SimpleElement {
+                occurrence,
+                validation,
+                ..
+            } = &term.kind
+            {
+                term.kind = SemanticTermKind::ComplexElement {
+                    occurrence: *occurrence,
+                    validation: validation.clone(),
+                };
+            }
         }
     }
 
@@ -483,7 +690,7 @@ impl SemanticSchema {
         branch_id: NodeId,
         target: &crate::types::QName,
     ) -> bool {
-        super::choice::branch_matches_qname_for_test(terms, &self.analyses, branch_id, target)
+        super::choice::branch_matches_qname_for_test(terms, &self.terms, branch_id, target)
     }
 }
 
@@ -818,6 +1025,8 @@ fn lower_term_recursive(
         return Ok(TermAnalysis::new(
             false,
             false,
+            false,
+            false,
             Presence::VariableOrNillable,
             BitLengthBounds::Range { min: 0, max: None },
             EffectFlags::NONE,
@@ -828,6 +1037,8 @@ fn lower_term_recursive(
     }
     let Some(term) = find_term(terms, term_id) else {
         return Ok(TermAnalysis::new(
+            false,
+            false,
             false,
             false,
             Presence::VariableOrNillable,
@@ -867,6 +1078,8 @@ fn lower_term_recursive(
     let local_suspends = has_local_suspension_props(props);
     let mut subtree_eff = local_eff;
     let mut child_has_rep = false;
+    let mut child_requires_rep = false;
+    let mut child_has_zero_repr_work = false;
     let mut child_suspends = false;
     let next_depth = depth.saturating_add(1);
 
@@ -874,6 +1087,7 @@ fn lower_term_recursive(
         TermKind::Element(elem) => match elem.type_ir {
             CompiledType::Simple(_) => {
                 child_has_rep = true;
+                child_requires_rep = true;
                 let codec_opt = codecs.get(slot).and_then(Option::as_ref);
                 compute_simple_bounds_and_constant(props, framing, local_eff, codec_opt)
             }
@@ -892,7 +1106,7 @@ fn lower_term_recursive(
                 )?;
                 subtree_eff = subtree_eff.union(child.subtree_effects);
                 child_suspends = child.can_suspend;
-                child_has_rep = matches!(
+                let explicit_complex_len = matches!(
                     framing.content_boundary,
                     ContentBoundary::ExplicitExpr(_)
                         | ContentBoundary::ExplicitUnspecified
@@ -900,7 +1114,10 @@ fn lower_term_recursive(
                         | ContentBoundary::FixedChars(_)
                         | ContentBoundary::Prefixed
                         | ContentBoundary::Pattern
-                ) || child.has_representation;
+                );
+                child_has_rep = explicit_complex_len || child.has_representation;
+                child_requires_rep = explicit_complex_len || child.requires_representation;
+                child_has_zero_repr_work = child.has_required_zero_repr_work;
 
                 compute_complex_element_bounds(
                     terms,
@@ -944,6 +1161,19 @@ fn lower_term_recursive(
                 subtree_eff = subtree_eff.union(member.subtree_effects);
                 child_has_rep |= member.has_representation;
                 child_suspends |= member.can_suspend;
+
+                let member_term = find_term(terms, member_id);
+                let member_is_optional_elem = matches!(
+                    member_term,
+                    Some(CompiledTerm {
+                        kind: TermKind::Element(me),
+                        ..
+                    }) if me.min_occurs == 0
+                );
+                if !member_is_optional_elem {
+                    child_requires_rep |= member.requires_representation;
+                    child_has_zero_repr_work |= member.has_required_zero_repr_work;
+                }
 
                 let member_term = find_term(terms, member_id);
                 let member_framing = framings.get(member_id.0 as usize).and_then(Option::as_ref);
@@ -1007,6 +1237,8 @@ fn lower_term_recursive(
             let mut max_bits: Option<usize> = Some(0);
             let mut common_exact: Option<usize> = None;
             let mut all_exact_same = !choice.branches.is_empty();
+            let mut all_branches_require_rep = !choice.branches.is_empty();
+            let mut all_branches_zero_repr_work = !choice.branches.is_empty();
 
             for (idx, &branch_id) in choice.branches.iter().enumerate() {
                 let br = lower_term_recursive(
@@ -1024,6 +1256,21 @@ fn lower_term_recursive(
                 subtree_eff = subtree_eff.union(br.subtree_effects);
                 child_has_rep |= br.has_representation;
                 child_suspends |= br.can_suspend;
+
+                let branch_is_optional_elem = matches!(
+                    find_term(terms, branch_id),
+                    Some(CompiledTerm {
+                        kind: TermKind::Element(be),
+                        ..
+                    }) if be.min_occurs == 0
+                );
+                if branch_is_optional_elem {
+                    all_branches_require_rep = false;
+                    all_branches_zero_repr_work = false;
+                } else {
+                    all_branches_require_rep &= br.requires_representation;
+                    all_branches_zero_repr_work &= br.has_required_zero_repr_work;
+                }
 
                 min_bits = min_bits.min(br.bit_length.min_bits());
                 max_bits = match (max_bits, br.bit_length.max_bits()) {
@@ -1057,6 +1304,8 @@ fn lower_term_recursive(
                     max: max_bits,
                 }
             };
+            child_requires_rep = all_branches_require_rep;
+            child_has_zero_repr_work = all_branches_zero_repr_work;
             (bounds, None)
         }
         TermKind::GroupRef(target_id) => {
@@ -1074,6 +1323,8 @@ fn lower_term_recursive(
             )?;
             subtree_eff = subtree_eff.union(target.subtree_effects);
             child_has_rep = target.has_representation;
+            child_requires_rep = target.requires_representation;
+            child_has_zero_repr_work = target.has_required_zero_repr_work;
             child_suspends = target.can_suspend;
 
             let framing_clean =
@@ -1112,6 +1363,24 @@ fn lower_term_recursive(
         child_has_rep
     };
 
+    let requires_representation = if props.input_value_calc_prop.is_some() {
+        false
+    } else if framing.leading_skip_bits > 0
+        || framing.trailing_skip_bits > 0
+        || !framing.initiator.is_none()
+        || !framing.terminator.is_none()
+    {
+        true
+    } else {
+        child_requires_rep
+    };
+
+    let has_required_zero_repr_work = if props.input_value_calc_prop.is_some() {
+        true
+    } else {
+        child_has_zero_repr_work
+    };
+
     let can_suspend = local_suspends || child_suspends;
 
     let final_bounds = if props.input_value_calc_prop.is_some() {
@@ -1127,6 +1396,8 @@ fn lower_term_recursive(
 
     let analysis = TermAnalysis::new(
         has_representation,
+        requires_representation,
+        has_required_zero_repr_work,
         can_suspend,
         presence,
         final_bounds,
@@ -1226,6 +1497,7 @@ fn compute_wire_codec_bounds(
         PhysicalCodecPlan::BinaryHex {
             explicit_bits,
             dynamic_length,
+            ..
         }
         | PhysicalCodecPlan::BinaryDecimalOrBigInt {
             explicit_bits,

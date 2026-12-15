@@ -11,7 +11,6 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlValue, InfosetBuilder};
 use crate::kernel::parser::element;
 use crate::schema::ir::{CompiledChoice, CompiledTerm, LengthKind, TermKind};
-use crate::schema::semantic::FramingPlan;
 
 impl<'a> ParserEngine<'a> {
     /// Parses a `TermKind::Choice` term via `choiceDispatchKey` or backtracking branch exploration.
@@ -84,11 +83,7 @@ impl<'a> ParserEngine<'a> {
     }
 
     let mut inner_choice_res = (|| -> DFDLResult<()> {
-        let framing = self
-            .schema
-            .framing_plan(term.id)
-            .copied()
-            .unwrap_or_else(|| FramingPlan::from_term(term));
+        let framing = self.require_framing_plan(term.id)?;
         // DFDL §15.1.2: dfdl:choiceLength is always specified in bytes,
         // regardless of any in-scope dfdl:lengthUnits.
         let explicit_choice_bits = if term.properties.choice_length_kind == LengthKind::Explicit {
@@ -107,7 +102,16 @@ impl<'a> ParserEngine<'a> {
             || term.properties.choice_dispatch_key.is_some()
         {
             let dynamic_ast;
-            let ast = match term.properties.choice_dispatch_key_ast.as_ref() {
+            let ast = match term
+                .properties
+                .choice_dispatch_key_ast
+                .as_deref()
+                .or_else(|| {
+                    self.schema.term_expr_ast(
+                        term.id,
+                        crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
+                    )
+                }) {
                 Some(a) => a,
                 None => {
                     let raw_key = term

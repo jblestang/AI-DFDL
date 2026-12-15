@@ -1012,24 +1012,31 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
             None
         }
     })?;
-    let ast_cow = match term.properties.output_value_calc_prop.as_ref() {
-        Some(crate::schema::ir::DfdlProp::Constant(c)) => {
-            match crate::expr::PropertySyntax::parse(c) {
-                crate::expr::PropertySyntax::Expression(body) => {
-                    Some(alloc::borrow::Cow::Owned(crate::expr::parse_expr(body).ok()?))
-                }
-                crate::expr::PropertySyntax::UnterminatedExpression(_) => None,
-                crate::expr::PropertySyntax::Literal(_) => Some(alloc::borrow::Cow::Owned(
-                    crate::expr::ast::ExprAst::Literal(crate::infoset::value::DfdlValue::String(
-                        c.clone(),
+    let ast_cow = if let Some(sir_ast) = schema.term_expr_ast(
+        term.id,
+        crate::schema::semantic::ExprOrigin::OutputValueCalc,
+    ) {
+        Some(alloc::borrow::Cow::Borrowed(sir_ast))
+    } else {
+        match term.properties.output_value_calc_prop.as_ref() {
+            Some(crate::schema::ir::DfdlProp::Constant(c)) => {
+                match crate::expr::PropertySyntax::parse(c) {
+                    crate::expr::PropertySyntax::Expression(body) => {
+                        Some(alloc::borrow::Cow::Owned(crate::expr::parse_expr(body).ok()?))
+                    }
+                    crate::expr::PropertySyntax::UnterminatedExpression(_) => None,
+                    crate::expr::PropertySyntax::Literal(_) => Some(alloc::borrow::Cow::Owned(
+                        crate::expr::ast::ExprAst::Literal(
+                            crate::infoset::value::DfdlValue::String(c.clone()),
+                        ),
                     )),
-                )),
+                }
             }
+            Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
+                Some(alloc::borrow::Cow::Borrowed(&expr.ast))
+            }
+            None => None,
         }
-        Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-            Some(alloc::borrow::Cow::Borrowed(&expr.ast))
-        }
-        None => None,
     };
     let ast = ast_cow?;
     if ctx.unparsed_start_bits.is_some() {

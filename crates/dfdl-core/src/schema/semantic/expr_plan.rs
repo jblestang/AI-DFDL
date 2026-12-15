@@ -186,7 +186,7 @@ impl ExprOrigin {
 }
 
 /// One compiled expression entry recorded in the unified [`ExprId`] inventory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledExprEntry {
     /// Unique identifier within `SemanticSchema::expr_inventory`.
     pub id: ExprId,
@@ -194,6 +194,8 @@ pub struct CompiledExprEntry {
     pub owner: NodeId,
     /// Property or statement origin on `owner`.
     pub origin: ExprOrigin,
+    /// Pre-parsed expression AST when available.
+    pub ast: Option<ExprAst>,
     /// Extracted static dependency and type summary.
     pub deps: ExprDependencies,
     /// `false` if the raw `{ ... }` expression failed to parse into an AST (degrades analyses to `Unknown`).
@@ -268,6 +270,8 @@ pub struct TermExprPlan {
     /// `true` when this term is reachable through multiple distinct enclosing contexts
     /// (e.g. reused `xs:group` references) or exceeded `MAX_COMPILE_NODE_CONTEXTS`.
     pub is_multi_context: bool,
+    /// Primary enclosing element `NodeId` stack from schema root down to this term (empty if detached).
+    pub primary_elem_context: Vec<NodeId>,
     /// All [`ExprId`] entries owned by this schema term in the unified expression inventory.
     pub expr_ids: Vec<ExprId>,
 }
@@ -339,6 +343,7 @@ impl SuspensionPlan {
 /// Compact multi-context static structural index built once during Semantic IR lowering.
 struct StaticDfsInfo {
     elem_contexts: Vec<Vec<Vec<NodeId>>>,
+    primary_elem_contexts: Vec<Vec<NodeId>>,
     term_contexts: Vec<Vec<Vec<NodeId>>>,
     context_overflow: Vec<bool>,
     min_enter_order: Vec<usize>,
@@ -364,7 +369,8 @@ fn extend_unique<T: Copy + PartialEq>(dst: &mut Vec<T>, src: &[T]) {
 }
 
 /// Unwraps transparent `dfdlx:trace(expr, ...)` wrappers around an expression AST.
-fn unwrap_trace_ast(mut ast: &ExprAst) -> &ExprAst {
+#[must_use]
+pub(crate) fn unwrap_trace_ast(mut ast: &ExprAst) -> &ExprAst {
     while let ExprAst::FnCall { name, args } = ast {
         if name.local_name == "trace" && name.prefix.as_deref() != Some("fn") {
             if let Some(first) = args.first() {
@@ -386,6 +392,7 @@ fn build_static_dfs_info(
 ) -> DFDLResult<StaticDfsInfo> {
     let mut info = StaticDfsInfo {
         elem_contexts: vec![Vec::new(); slot_len],
+        primary_elem_contexts: vec![Vec::new(); slot_len],
         term_contexts: vec![Vec::new(); slot_len],
         context_overflow: vec![false; slot_len],
         min_enter_order: vec![usize::MAX; slot_len],
@@ -413,12 +420,23 @@ fn build_static_dfs_info(
     )?;
 
     // Snapshot nodes reachable from root so detached schema fragments cannot
-    // pollute live nodes with spurious multi-context intervals.
+    // pollute live nodes with spurious multi-context intervals, and capture
+    // primary element ancestor stacks from the root-reachable pass.
     let root_reachable: Vec<bool> = info
         .min_enter_order
         .iter()
         .map(|&ord| ord != usize::MAX)
         .collect();
+    for (slot, reachable) in root_reachable.iter().copied().enumerate() {
+        if reachable {
+            if let (Some(dst), Some(first_ctx)) = (
+                info.primary_elem_contexts.get_mut(slot),
+                info.elem_contexts.get(slot).and_then(|v| v.first()),
+            ) {
+                *dst = first_ctx.clone();
+            }
+        }
+    }
 
     // Also cover detached terms added directly in unit tests that are not reachable from root.
     for term in terms {
@@ -1761,6 +1779,8 @@ fn collect_term_dynamic_and_statement_exprs(
             out.push((ExprOrigin::InputValueCalc, Some(a.clone()), true));
         } else if let Some((ast_opt, ok)) = parse_optional_braced_expr(ivc.as_str()) {
             out.push((ExprOrigin::InputValueCalc, ast_opt, ok));
+        } else if let Some(ast) = parse_ovc_ast(ivc) {
+            out.push((ExprOrigin::InputValueCalc, Some(ast), true));
         }
     }
     if let Some(ref es) = props.escape_scheme {
@@ -1971,6 +1991,11 @@ pub(crate) fn lower_expr_and_suspension_plans(
         let multi_term = dfs.term_contexts.get(slot).is_some_and(|c| c.len() > 1);
         let overflowed = dfs.context_overflow.get(slot).copied().unwrap_or(false);
         ep.is_multi_context = multi_elem || multi_term || overflowed;
+        ep.primary_elem_context = dfs
+            .primary_elem_contexts
+            .get(slot)
+            .cloned()
+            .unwrap_or_default();
 
         if let Some(DfdlProp::Expression(ref len_expr)) = term.properties.length_prop {
             if let ExprAst::Variable(ref qn) = len_expr.ast {
@@ -2044,10 +2069,11 @@ pub(crate) fn lower_expr_and_suspension_plans(
         sp.writes_vars = write_sets.get(slot).cloned().unwrap_or_default();
 
         if let Some(ref ovc_prop) = term.properties.output_value_calc_prop {
-            let (deps, parsed) = if let Some(ast) = parse_ovc_ast(ovc_prop) {
+            let ast_opt = parse_ovc_ast(ovc_prop);
+            let (deps, parsed) = if let Some(ref ast) = ast_opt {
                 (
                     analyze_expr_ast(
-                        &ast,
+                        ast,
                         root_element_id,
                         terms,
                         &dfs,
@@ -2087,6 +2113,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
                 id: eid,
                 owner: term.id,
                 origin: ExprOrigin::OutputValueCalc,
+                ast: ast_opt,
                 deps: deps.clone(),
                 parsed,
             });
@@ -2098,7 +2125,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
 
         for (sv_idx, (_, ast_opt, raw)) in term.properties.set_variables_compiled.iter().enumerate()
         {
-            let (deps, parsed) = if let Some(ast) = ast_opt {
+            let (deps, parsed, entry_ast) = if let Some(ast) = ast_opt {
                 (
                     analyze_expr_ast(
                         ast,
@@ -2111,6 +2138,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
                         unqualified_path_step_policy,
                     ),
                     true,
+                    Some(ast.clone()),
                 )
             } else if let Some((parsed_opt, ok)) = parse_optional_braced_expr(raw) {
                 if let Some(ast) = parsed_opt {
@@ -2126,16 +2154,17 @@ pub(crate) fn lower_expr_and_suspension_plans(
                             unqualified_path_step_policy,
                         ),
                         ok,
+                        Some(ast),
                     )
                 } else {
                     if let Some(u) = unparsed_unparse_flags.get_mut(slot) {
                         *u = true;
                     }
                     sp.has_unknown_dep = true;
-                    (ExprDependencies::default(), false)
+                    (ExprDependencies::default(), false, None)
                 }
             } else {
-                (ExprDependencies::default(), true)
+                (ExprDependencies::default(), true, None)
             };
             record_start_bits(&deps, parsed, &mut start_bits_req);
             extend_unique(&mut sp.reads_vars, &deps.var_reads);
@@ -2159,6 +2188,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
                 id: eid,
                 owner: term.id,
                 origin: ExprOrigin::SetVariable(sv_idx),
+                ast: entry_ast,
                 deps: deps.clone(),
                 parsed,
             });
@@ -2225,6 +2255,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
                 id: eid,
                 owner: term.id,
                 origin,
+                ast: ast_opt,
                 deps,
                 parsed,
             });

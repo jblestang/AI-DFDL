@@ -203,6 +203,7 @@ impl<'a> UnparserEngine<'a> {
             }
             None => match crate::expr::PropertySyntax::parse(raw_delim) {
                 crate::expr::PropertySyntax::Expression(body) => {
+                    // Inherited/stacked delimiters arrive as raw strings without owning NodeId.
                     let ast = crate::expr::parse_expr(body)?;
                     let mut ctx = self.try_make_expr_context()?;
                     let val = crate::expr::eval_expr(&ast, &mut ctx)?;
@@ -494,6 +495,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             }
             None => match crate::expr::PropertySyntax::parse(raw_delim) {
                 crate::expr::PropertySyntax::Expression(body) => {
+                    // Inherited/stacked delimiters arrive as raw strings without owning NodeId.
                     let ast = crate::expr::parse_expr(body).map_err(|e| {
                         if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
                             e

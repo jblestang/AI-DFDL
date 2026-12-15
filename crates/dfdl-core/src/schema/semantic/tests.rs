@@ -108,6 +108,7 @@ fn test_physical_codec_plan_classification() {
         PhysicalCodecPlan::BinaryHex {
             explicit_bits: Some(32),
             dynamic_length: false,
+            ..
         }
     ));
     assert_eq!(hex_plan.effective_representation(), Representation::Binary);
@@ -2380,4 +2381,162 @@ fn test_gate5b_ancestor_context_overflow_propagates_to_descendants() {
     assert_eq!(ovc_deps.path_refs[0].direction, DependencyDirection::Unknown);
     assert_eq!(sem.term_suspension_requirement(probe_id), Requirement::Unknown);
     assert!(sem.term_can_suspend_refined(probe_id));
+}
+
+#[test]
+fn test_sparse_node_ids_return_none_and_repr_work_precomputed() {
+    use crate::schema::ir::{DfdlProp, LengthKind, LengthUnits};
+
+    let clean = ResolvedProperties::default();
+    let ivc_props = ResolvedProperties {
+        input_value_calc_prop: Some(DfdlProp::Constant("1".to_string())),
+        ..Default::default()
+    };
+    let explicit_complex_props = ResolvedProperties {
+        length_kind: LengthKind::Explicit,
+        length: Some(4),
+        length_prop: Some(DfdlProp::Constant(4)),
+        length_units: LengthUnits::Bytes,
+        ..Default::default()
+    };
+    let delim_props = ResolvedProperties {
+        initiator_prop: Some(DfdlProp::Constant("[".to_string())),
+        ..Default::default()
+    };
+
+    // NodeIds intentionally leave gaps (NodeId(1), NodeId(3), NodeId(6)) to test sparse slot safety.
+    let terms = vec![
+        CompiledTerm {
+            id: NodeId(0),
+            name: QName::local("simple"),
+            kind: TermKind::Element(CompiledElement {
+                name: QName::local("simple"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(clean.clone()),
+        },
+        CompiledTerm {
+            id: NodeId(2),
+            name: QName::local("optSimple"),
+            kind: TermKind::Element(CompiledElement {
+                name: QName::local("optSimple"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 0,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(clean.clone()),
+        },
+        CompiledTerm {
+            id: NodeId(4),
+            name: QName::local("ivcElem"),
+            kind: TermKind::Element(CompiledElement {
+                name: QName::local("ivcElem"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(ivc_props),
+        },
+        CompiledTerm {
+            id: NodeId(5),
+            name: QName::local("seqAllOptAndIvc"),
+            kind: TermKind::Sequence(CompiledSequence {
+                members: vec![NodeId(2), NodeId(4)],
+            }),
+            properties: alloc::sync::Arc::new(clean.clone()),
+        },
+        CompiledTerm {
+            id: NodeId(7),
+            name: QName::local("delimSeq"),
+            kind: TermKind::Sequence(CompiledSequence {
+                members: vec![],
+            }),
+            properties: alloc::sync::Arc::new(delim_props),
+        },
+        CompiledTerm {
+            id: NodeId(8),
+            name: QName::local("choiceMixed"),
+            kind: TermKind::Choice(CompiledChoice {
+                branches: vec![NodeId(0), NodeId(2)],
+            }),
+            properties: alloc::sync::Arc::new(clean.clone()),
+        },
+        CompiledTerm {
+            id: NodeId(9),
+            name: QName::local("choiceAllReq"),
+            kind: TermKind::Choice(CompiledChoice {
+                branches: vec![NodeId(0), NodeId(7)],
+            }),
+            properties: alloc::sync::Arc::new(clean.clone()),
+        },
+        CompiledTerm {
+            id: NodeId(10),
+            name: QName::local("explicitComplex"),
+            kind: TermKind::Element(CompiledElement {
+                name: QName::local("explicitComplex"),
+                type_ir: CompiledType::Complex(NodeId(5)),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            properties: alloc::sync::Arc::new(explicit_complex_props),
+        },
+    ];
+
+    let sem = SemanticSchema::lower_with_context(
+        NodeId(0),
+        &terms,
+        &crate::expr::variables::VariableMap::new(),
+    );
+    assert!(sem.verify_invariants(&terms).is_ok());
+
+    // Sparse NodeId gaps must return None across all accessors instead of Default values.
+    for gap in [NodeId(1), NodeId(3), NodeId(6), NodeId(99)] {
+        assert!(sem.semantic_term(gap).is_none());
+        assert!(sem.term_analysis(gap).is_none());
+        assert!(sem.expr_plan(gap).is_none());
+        assert!(sem.suspension_plan(gap).is_none());
+        assert!(sem.framing_plan(gap).is_none());
+        assert!(sem.statement_plan(gap).is_none());
+    }
+
+    // Simple element requires representation and has no zero-repr work.
+    let a0 = sem.term_analysis(NodeId(0)).unwrap();
+    assert!(a0.requires_representation);
+    assert!(!a0.has_required_zero_repr_work);
+
+    // IVC element has no physical representation, but has required zero-repr work.
+    let a4 = sem.term_analysis(NodeId(4)).unwrap();
+    assert!(!a4.has_representation);
+    assert!(!a4.requires_representation);
+    assert!(a4.has_required_zero_repr_work);
+
+    // Sequence containing optional simple (skipped) + mandatory IVC:
+    // does not strictly require representation, but has required zero-repr work.
+    let a5 = sem.term_analysis(NodeId(5)).unwrap();
+    assert!(!a5.requires_representation);
+    assert!(a5.has_required_zero_repr_work);
+
+    // Delimited empty sequence strictly requires representation.
+    let a7 = sem.term_analysis(NodeId(7)).unwrap();
+    assert!(a7.requires_representation);
+    assert!(!a7.has_required_zero_repr_work);
+
+    // Choice with an optional branch does not strictly require representation; all-req choice does.
+    assert!(!sem.term_analysis(NodeId(8)).unwrap().requires_representation);
+    assert!(sem.term_analysis(NodeId(9)).unwrap().requires_representation);
+
+    // Complex element with lengthKind=explicit requires representation AND preserves zero-repr work.
+    let a10 = sem.term_analysis(NodeId(10)).unwrap();
+    assert!(a10.requires_representation);
+    assert!(a10.has_required_zero_repr_work);
 }

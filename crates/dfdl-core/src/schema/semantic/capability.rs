@@ -206,11 +206,14 @@ pub fn analyze_capability(
     match &root_term.kind {
         TermKind::Element(elem) if matches!(elem.type_ir, CompiledType::Complex(_)) => {}
         TermKind::Element(_) => {
+            let root_len_kind = schema
+                .framing_plan(root_id)
+                .map_or(crate::schema::ir::LengthKind::Implicit, |f| f.length_kind);
             report.status = CapabilityStatus::Unsupported;
             report.reasons.push(CapabilityDiagnostic {
                 term_id: root_id,
                 term_name: root_term.name.local_name.clone(),
-                reason: UnsupportedReason::UnsupportedLengthKind(root_term.properties.length_kind),
+                reason: UnsupportedReason::UnsupportedLengthKind(root_len_kind),
             });
             return report;
         }
@@ -354,7 +357,6 @@ fn check_common_term(
     state: &mut WalkState<'_>,
 ) -> bool {
     let label = term.name.local_name.as_str();
-    let props = &term.properties;
     let Some(analysis) = state.schema.term_analysis(term.id) else {
         state.push_reason(term.id, label, UnsupportedReason::MissingSemanticPlan(term.id));
         return false;
@@ -363,9 +365,9 @@ fn check_common_term(
         state.push_reason(term.id, label, UnsupportedReason::MissingSemanticPlan(term.id));
         return false;
     };
-    let sp = state.schema.statement_plan(term.id).copied().unwrap_or_default();
+    let sp = state.schema.statement_plan(term.id);
 
-    if !props.byte_order_prop.is_constant() {
+    if framing.has_dynamic_byte_order {
         state.push_reason(
             term.id,
             label,
@@ -373,7 +375,7 @@ fn check_common_term(
         );
         return false;
     }
-    if !props.encoding_prop.is_constant() {
+    if framing.has_dynamic_encoding {
         state.push_reason(
             term.id,
             label,
@@ -381,7 +383,7 @@ fn check_common_term(
         );
         return false;
     }
-    if props.length_expr_str().is_some() {
+    if framing.has_dynamic_length {
         state.push_reason(
             term.id,
             label,
@@ -397,13 +399,14 @@ fn check_common_term(
         state.push_reason(term.id, label, UnsupportedReason::EscapeSchemeUnsupported);
         return false;
     }
-    if sp.has_pattern_asserts
-        || sp.has_expr_asserts
-        || sp.has_pattern_discriminator
-        || sp.has_expr_discriminator
-        || analysis
-            .local_effects
-            .contains(EffectFlags::HAS_ASSERTS_OR_DISCRIMINATORS)
+    if sp.is_some_and(|s| {
+        s.has_pattern_asserts
+            || s.has_expr_asserts
+            || s.has_pattern_discriminator
+            || s.has_expr_discriminator
+    }) || analysis
+        .local_effects
+        .contains(EffectFlags::HAS_ASSERTS_OR_DISCRIMINATORS)
     {
         state.push_reason(
             term.id,
@@ -412,8 +415,7 @@ fn check_common_term(
         );
         return false;
     }
-    if sp.has_set_variables
-        || sp.has_new_variable_instances
+    if sp.is_some_and(|s| s.has_set_variables || s.has_new_variable_instances)
         || analysis.local_effects.intersects(
             EffectFlags::NONE
                 .union(EffectFlags::HAS_SET_VARIABLE)
@@ -431,7 +433,7 @@ fn check_common_term(
         state.push_reason(term.id, label, UnsupportedReason::UnalignedFramingOrSkip);
         return false;
     }
-    if props.is_hidden {
+    if framing.is_hidden {
         state.push_reason(
             term.id,
             label,
@@ -439,7 +441,7 @@ fn check_common_term(
         );
         return false;
     }
-    if props.parse_unparse_policy != ParseUnparsePolicy::Both {
+    if framing.parse_unparse_policy != ParseUnparsePolicy::Both {
         state.push_reason(
             term.id,
             label,
@@ -466,18 +468,14 @@ fn check_common_term(
     }
 
     if !state.is_jit() {
-        let f = &props.facets;
-        if f.pattern.is_some()
-            || !f.extra_patterns.is_empty()
-            || f.min_length.is_some()
-            || f.max_length.is_some()
-            || f.length.is_some()
-            || f.total_digits.is_some()
-            || f.fraction_digits.is_some()
-            || !f.union_members.is_empty()
-        {
-            if let TermKind::Element(elem) = &term.kind {
-                if let CompiledType::Simple(st) = elem.type_ir {
+        if let TermKind::Element(elem) = &term.kind {
+            if let CompiledType::Simple(st) = elem.type_ir {
+                let has_unsupported_facets = state
+                    .schema
+                    .validation_plan(term.id)
+                    .and_then(|vp| vp.constraints.as_deref())
+                    .is_some_and(super::validation::LoweredValidationConstraints::has_unsupported_simple_facets);
+                if has_unsupported_facets {
                     state.push_reason(
                         term.id,
                         label,
@@ -536,12 +534,11 @@ fn check_common_term(
             return false;
         }
 
-        if analysis
-            .local_effects
-            .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
-            || props.output_value_calc_prop.is_some()
-            || props.input_value_calc_prop.is_some()
-        {
+        if analysis.local_effects.intersects(
+            EffectFlags::NONE
+                .union(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                .union(EffectFlags::HAS_INPUT_VALUE_CALC),
+        ) {
             state.push_reason(
                 term.id,
                 label,
@@ -563,7 +560,7 @@ fn check_common_term(
             state.push_reason(
                 term.id,
                 label,
-                UnsupportedReason::UnsupportedLengthKind(props.length_kind),
+                UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
             );
             return false;
         }
@@ -683,12 +680,13 @@ fn check_simple_codec(
         PhysicalCodecPlan::BinaryHex {
             explicit_bits,
             dynamic_length,
+            ..
         } => {
             if *dynamic_length || explicit_bits.is_none() {
                 state.push_reason(
                     term.id,
                     label,
-                    UnsupportedReason::UnsupportedLengthKind(term.properties.length_kind),
+                    UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
                 );
                 return false;
             }
@@ -731,7 +729,7 @@ fn check_simple_codec(
                 );
                 return false;
             }
-            if term.properties.representation != Representation::Binary {
+            if framing.representation != Representation::Binary {
                 state.push_reason(term.id, label, UnsupportedReason::NonBinaryRepresentation);
                 return false;
             }
@@ -861,7 +859,11 @@ fn walk_subtree(
             }
         },
         TermKind::Sequence(seq) => {
-            let mut all_ok = if term.properties.sequence_kind != SequenceKind::Ordered {
+            let seq_kind = state
+                .schema
+                .sequence_plan(node_id)
+                .map_or(SequenceKind::Ordered, |sp| sp.kind);
+            let mut all_ok = if seq_kind != SequenceKind::Ordered {
                 state.push_reason(
                     node_id,
                     &term.name.local_name,

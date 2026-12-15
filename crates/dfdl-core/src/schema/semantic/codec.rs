@@ -111,6 +111,8 @@ pub enum PhysicalCodecPlan {
         explicit_bits: Option<usize>,
         /// `true` when length must be resolved dynamically or delimited.
         dynamic_length: bool,
+        /// Static or expression-driven byte order.
+        byte_order: DfdlProp<ByteOrder>,
     },
     /// Binary calendar value (`xs:date`, `xs:time`, `xs:dateTime`).
     BinaryCalendar {
@@ -374,6 +376,7 @@ impl PhysicalCodecPlan {
             DfdlSimpleType::HexBinary => Self::BinaryHex {
                 explicit_bits,
                 dynamic_length,
+                byte_order,
             },
             DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
                 Self::BinaryCalendar {
@@ -460,6 +463,24 @@ impl PhysicalCodecPlan {
             | Self::BinaryCalendar { .. }
             | Self::BinaryString { .. } => Representation::Binary,
             Self::RepType { wire_plan, .. } => wire_plan.effective_representation(),
+        }
+    }
+
+    /// Returns the static [`ByteOrder`] when this codec carries a constant `byte_order` property.
+    #[inline]
+    #[must_use]
+    pub fn static_byte_order(&self) -> Option<ByteOrder> {
+        match self {
+            Self::BinaryStandardInt { byte_order, .. }
+            | Self::BinaryDecimalOrBigInt { byte_order, .. }
+            | Self::BinaryFloat { byte_order, .. }
+            | Self::BinaryBoolean { byte_order, .. }
+            | Self::BinaryHex { byte_order, .. } => match byte_order {
+                DfdlProp::Constant(bo) => Some(*bo),
+                DfdlProp::Expression(_) => None,
+            },
+            Self::RepType { wire_plan, .. } => wire_plan.static_byte_order(),
+            _ => None,
         }
     }
 }

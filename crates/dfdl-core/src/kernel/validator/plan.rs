@@ -18,7 +18,8 @@ use crate::schema::ir::{
 };
 use crate::schema::semantic::{
     BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus, ChoiceParseDispatch,
-    ExprOrigin, FramingPlan, PhysicalCodecPlan, UnsupportedReason,
+    CompiledValidationPlan, ExprOrigin, FramingPlan, LoweredValidationConstraints,
+    PhysicalCodecPlan, UnsupportedReason,
 };
 
 /// Wire decoding strategy for a validated scalar field.
@@ -227,10 +228,13 @@ impl ValidatorPlan {
             TermKind::Element(el) => match el.type_ir {
                 CompiledType::Complex(cid) => cid,
                 CompiledType::Simple(_) => {
+                    let root_len_kind = schema
+                        .framing_plan(root_id)
+                        .map_or(crate::schema::ir::LengthKind::Implicit, |f| f.length_kind);
                     return Err(single_reason_report(
                         root_id,
                         &el.name.local_name,
-                        UnsupportedReason::UnsupportedLengthKind(root_term.properties.length_kind),
+                        UnsupportedReason::UnsupportedLengthKind(root_len_kind),
                     ));
                 }
             },
@@ -533,9 +537,14 @@ fn lower_term(
                         term_name: elem.name.local_name.clone(),
                         reason: UnsupportedReason::MissingSemanticPlan(node_id),
                     })?;
+                    let vplan = schema.validation_plan(node_id).ok_or_else(|| CapabilityDiagnostic {
+                        term_id: node_id,
+                        term_name: elem.name.local_name.clone(),
+                        reason: UnsupportedReason::MissingSemanticPlan(node_id),
+                    })?;
                     let retain_slot = live_slots.get(&node_id.0).copied();
                     let scalar_template =
-                        build_scalar_op(term, *st, codec, *cursor, retain_slot)?;
+                        build_scalar_op(term, *st, framing, codec, vplan, *cursor, retain_slot)?;
                     let bit_len = scalar_template.bit_length;
                     let can_skip = retain_slot.is_none()
                         && matches!(
@@ -717,7 +726,9 @@ fn lower_term(
 fn build_scalar_op(
     term: &CompiledTerm,
     logical_type: DfdlSimpleType,
+    framing: &FramingPlan,
     codec: &PhysicalCodecPlan,
+    vplan: &CompiledValidationPlan,
     bit_offset: usize,
     retain_slot: Option<ValueSlotId>,
 ) -> Result<ScalarCheckOp, CapabilityDiagnostic> {
@@ -801,13 +812,24 @@ fn build_scalar_op(
                 },
             )
         }
-        PhysicalCodecPlan::BinaryHex { explicit_bits, .. } => {
+        PhysicalCodecPlan::BinaryHex {
+            explicit_bits,
+            byte_order,
+            ..
+        } => {
             let bits = explicit_bits.ok_or_else(|| CapabilityDiagnostic {
                 term_id: term.id,
                 term_name: alloc::string::String::from(label),
-                reason: UnsupportedReason::UnsupportedLengthKind(term.properties.length_kind),
+                reason: UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
             })?;
-            (bits, term.properties.byte_order, term.properties.bit_order, WireKind::HexBinary)
+            let DfdlProp::Constant(bo) = *byte_order else {
+                return Err(CapabilityDiagnostic {
+                    term_id: term.id,
+                    term_name: alloc::string::String::from(label),
+                    reason: UnsupportedReason::DynamicPropertyOrExpression("byteOrder"),
+                });
+            };
+            (bits, bo, framing.bit_order, WireKind::HexBinary)
         }
         PhysicalCodecPlan::TextString {
             fixed_bit_length, ..
@@ -815,12 +837,12 @@ fn build_scalar_op(
             let bits = fixed_bit_length.ok_or_else(|| CapabilityDiagnostic {
                 term_id: term.id,
                 term_name: alloc::string::String::from(label),
-                reason: UnsupportedReason::UnsupportedLengthKind(term.properties.length_kind),
+                reason: UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
             })?;
             (
                 bits,
-                term.properties.byte_order,
-                term.properties.bit_order,
+                framing.byte_order,
+                framing.bit_order,
                 WireKind::AsciiString,
             )
         }
@@ -833,9 +855,9 @@ fn build_scalar_op(
         }
     };
 
-    let props = &term.properties;
-    let fixed = props
-        .fixed_value()
+    let constraints = vplan.constraints.as_deref();
+    let fixed = constraints
+        .and_then(|c| c.fixed_value.as_ref())
         .map(|dv| dfdl_val_to_scalar_const(dv, wire_kind))
         .transpose()
         .map_err(|()| CapabilityDiagnostic {
@@ -845,19 +867,23 @@ fn build_scalar_op(
         })?;
 
     let rep_values = if matches!(codec, PhysicalCodecPlan::RepType { .. }) {
-        let mut rv = Vec::with_capacity(props.facets.rep_values_numeric.len().max(props.facets.rep_values.len()));
-        if !props.facets.rep_values_numeric.is_empty() {
-            for &(wire_i, _) in &props.facets.rep_values_numeric {
-                rv.push(i128::from(wire_i));
-            }
-        } else {
-            for (_, rep_str) in &props.facets.rep_values {
-                let parsed = rep_str.trim().parse::<i128>().map_err(|_| CapabilityDiagnostic {
-                    term_id: term.id,
-                    term_name: alloc::string::String::from(label),
-                    reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
-                })?;
-                rv.push(parsed);
+        let mut rv = Vec::new();
+        if let Some(c) = constraints {
+            if !c.rep_values_numeric.is_empty() {
+                rv.reserve(c.rep_values_numeric.len());
+                for &(wire_i, _) in &c.rep_values_numeric {
+                    rv.push(i128::from(wire_i));
+                }
+            } else {
+                rv.reserve(c.rep_values.len());
+                for (_, rep_str) in &c.rep_values {
+                    let parsed = rep_str.trim().parse::<i128>().map_err(|_| CapabilityDiagnostic {
+                        term_id: term.id,
+                        term_name: alloc::string::String::from(label),
+                        reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+                    })?;
+                    rv.push(parsed);
+                }
             }
         }
         Some(rv)
@@ -867,25 +893,33 @@ fn build_scalar_op(
 
     // Logical enumeration applies directly against parsed logical/wire representation when not RepType
     // (for RepType without separate logical enum restriction, enumeration mirrors rep_values).
-    let enumeration = if !props.facets.enumeration.is_empty() && !matches!(codec, PhysicalCodecPlan::RepType { .. }) {
-        let mut enums = Vec::with_capacity(props.facets.enumeration.len());
-        for raw in &props.facets.enumeration {
-            enums.push(parse_facet_const(raw, wire_kind).map_err(|()| CapabilityDiagnostic {
-                term_id: term.id,
-                term_name: alloc::string::String::from(label),
-                reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
-            })?);
+    let enumeration = if !matches!(codec, PhysicalCodecPlan::RepType { .. }) {
+        if let Some(c) = constraints.filter(|c| !c.enumeration.is_empty()) {
+            let mut enums = Vec::with_capacity(c.enumeration.len());
+            for raw in &c.enumeration {
+                enums.push(parse_facet_const(raw, wire_kind).map_err(|()| CapabilityDiagnostic {
+                    term_id: term.id,
+                    term_name: alloc::string::String::from(label),
+                    reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+                })?);
+            }
+            Some(enums)
+        } else {
+            None
         }
-        Some(enums)
     } else {
         None
     };
 
-    let range = compile_scalar_range(&props.facets, wire_kind).map_err(|()| CapabilityDiagnostic {
-        term_id: term.id,
-        term_name: alloc::string::String::from(label),
-        reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
-    })?;
+    let range = constraints
+        .map(|c| compile_scalar_range(c, wire_kind))
+        .transpose()
+        .map_err(|()| CapabilityDiagnostic {
+            term_id: term.id,
+            term_name: alloc::string::String::from(label),
+            reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
+        })?
+        .flatten();
 
     Ok(ScalarCheckOp {
         term_id: term.id,
@@ -959,7 +993,7 @@ fn parse_facet_const(raw: &str, wire_kind: WireKind) -> Result<ScalarConst, ()> 
 }
 
 fn compile_scalar_range(
-    facets: &crate::schema::ir::SimpleTypeFacets,
+    facets: &LoweredValidationConstraints,
     wire_kind: WireKind,
 ) -> Result<Option<ScalarRange>, ()> {
     if facets.min_inclusive.is_none()

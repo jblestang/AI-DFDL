@@ -43,12 +43,12 @@ pub use expr_plan::{
 };
 pub use framing::{ContentBoundary, DelimiterKind, FramingPlan};
 pub use group_ref::ResolvedGroupRef;
-pub use lowering::SemanticSchema;
+pub use lowering::{SemanticSchema, SemanticTerm, SemanticTermKind};
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState,
     SeparatorContext, SeparatorObligation, SequenceMemberPlan, SequencePlan,
 };
 pub use validation::{
-    CompiledValidationPlan, StatementPlan, ValidationCheckKind, ValidationIssue,
-    ValidationSeverity,
+    CompiledValidationPlan, LoweredValidationConstraints, StatementPlan, ValidationCheckKind,
+    ValidationIssue, ValidationSeverity,
 };

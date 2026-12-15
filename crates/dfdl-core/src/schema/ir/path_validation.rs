@@ -11,6 +11,7 @@ use super::properties::DfdlProp;
 use super::schema::{CompiledSchema, CompiledTerm, CompiledType, TermKind};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::DfdlValue;
+use crate::schema::semantic::expr_plan::{unwrap_trace_ast, ExprOrigin};
 
 enum PathTargetResolution<'a> {
     Resolved {
@@ -21,102 +22,19 @@ enum PathTargetResolution<'a> {
     Unresolved,
 }
 
-fn parse_braced_expr(raw: &str) -> Option<crate::expr::ExprAst> {
-    crate::expr::PropertySyntax::parse_expression_body(raw)
-        .ok()
-        .flatten()
-        .and_then(|body| crate::expr::parse_expr(body).ok())
-}
-
-fn unwrap_trace_ast(mut ast: &crate::expr::ExprAst) -> &crate::expr::ExprAst {
-    while let crate::expr::ExprAst::FnCall { name, args } = ast {
-        if name.local_name == "trace" && name.prefix.as_deref() != Some("fn") {
-            if let Some(first) = args.first() {
-                ast = first;
-                continue;
-            }
-        }
-        break;
-    }
-    ast
-}
-
-
 impl CompiledSchema {
-    /// Computes for each term ID in `self.terms` the stack of enclosing `Element` `NodeId`s
-    /// (from root down to the element itself, or innermost enclosing element for groups).
-    fn build_element_ancestor_stacks(&self) -> Vec<Vec<NodeId>> {
-        let mut stacks: Vec<Vec<NodeId>> = alloc::vec![Vec::new(); self.terms().len()];
-        let mut visited: Vec<bool> = alloc::vec![false; self.terms().len()];
-        let mut elem_stack: Vec<NodeId> = Vec::new();
-        self.collect_ancestor_stacks_dfs(
-            self.root_element_id(),
-            &mut elem_stack,
-            &mut visited,
-            &mut stacks,
-        );
-        stacks
-    }
-
-    fn collect_ancestor_stacks_dfs(
-        &self,
-        term_id: NodeId,
-        elem_stack: &mut Vec<NodeId>,
-        visited: &mut [bool],
-        stacks: &mut [Vec<NodeId>],
-    ) {
-        let idx = term_id.0 as usize;
-        if visited.get(idx).copied().unwrap_or(true) {
-            return;
-        }
-        if let Some(slot) = visited.get_mut(idx) {
-            *slot = true;
-        }
-        let Some(term) = self.get_term(term_id) else {
-            return;
-        };
-        match &term.kind {
-            TermKind::Element(el) => {
-                elem_stack.push(term_id);
-                if let Some(stack_slot) = stacks.get_mut(idx) {
-                    *stack_slot = elem_stack.clone();
-                }
-                if let CompiledType::Complex(child_id) = el.type_ir {
-                    self.collect_ancestor_stacks_dfs(child_id, elem_stack, visited, stacks);
-                }
-                let _ = elem_stack.pop();
-            }
-            TermKind::Sequence(seq) => {
-                if let Some(stack_slot) = stacks.get_mut(idx) {
-                    *stack_slot = elem_stack.clone();
-                }
-                for &member_id in &seq.members {
-                    self.collect_ancestor_stacks_dfs(member_id, elem_stack, visited, stacks);
-                }
-            }
-            TermKind::Choice(ch) => {
-                if let Some(stack_slot) = stacks.get_mut(idx) {
-                    *stack_slot = elem_stack.clone();
-                }
-                for &branch_id in &ch.branches {
-                    self.collect_ancestor_stacks_dfs(branch_id, elem_stack, visited, stacks);
-                }
-            }
-            TermKind::GroupRef(target_id) => {
-                if let Some(stack_slot) = stacks.get_mut(idx) {
-                    *stack_slot = elem_stack.clone();
-                }
-                self.collect_ancestor_stacks_dfs(*target_id, elem_stack, visited, stacks);
-            }
-        }
+    #[inline]
+    fn primary_elem_ctx(&self, term_id: NodeId) -> Option<&[NodeId]> {
+        self.expr_plan(term_id)
+            .map(|ep| ep.primary_elem_context.as_slice())
+            .filter(|s| !s.is_empty())
     }
 
     /// Validates all path expressions in the compiled schema to ensure query-style paths
     /// (paths referencing array elements without index predicates) and static function signatures
     /// conform to DFDL §18, recording path-related warnings onto `self.warnings`.
     pub fn validate_query_style_paths(&mut self) -> DFDLResult<()> {
-        let ancestor_stacks = self.build_element_ancestor_stacks();
-        let ambig_counts = self.collect_ambiguous_count_targets(&ancestor_stacks);
+        let ambig_counts = self.collect_ambiguous_count_targets();
         let mut path_warnings: Vec<String> = Vec::new();
         for term in self.terms() {
             if !term.properties.in_scope_namespaces.is_empty() {
@@ -225,10 +143,7 @@ impl CompiledSchema {
                     }
                 }
             }
-            let ctx_stack = ancestor_stacks
-                .get(term.id.0 as usize)
-                .filter(|v| !v.is_empty())
-                .map(|v| v.as_slice());
+            let ctx_stack = self.primary_elem_ctx(term.id);
             self.validate_term_exprs(term, ctx_stack, &ambig_counts, &mut path_warnings)?;
         }
         for w in path_warnings {
@@ -291,27 +206,35 @@ impl CompiledSchema {
         let ns = &term.properties.in_scope_namespaces;
         if let Some(ref prop) = term.properties.input_value_calc_prop {
             let raw = prop.raw_expr().unwrap_or("");
-            let res = match prop {
-                DfdlProp::Expression(expr) => {
-                    self.check_ast_query_paths(&expr.ast, ctx_stack, ns, count_mults, warnings)
+            let ast_opt = match prop {
+                DfdlProp::Expression(expr) => Some(&expr.ast),
+                DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
+                    self.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
                 }
-                DfdlProp::Constant(raw) => {
-                    self.validate_expr_query_paths(raw, ctx_stack, ns, count_mults, warnings)
-                }
+                DfdlProp::Constant(_) => None,
             };
-            wrap_past_root(raw, res)?;
+            if let Some(ast) = ast_opt {
+                wrap_past_root(
+                    raw,
+                    self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
+                )?;
+            }
         }
         if let Some(ref prop) = term.properties.output_value_calc_prop {
             let raw = prop.raw_expr().unwrap_or("");
-            let res = match prop {
-                DfdlProp::Expression(expr) => {
-                    self.check_ast_query_paths(&expr.ast, ctx_stack, ns, count_mults, warnings)
+            let ast_opt = match prop {
+                DfdlProp::Expression(expr) => Some(&expr.ast),
+                DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
+                    self.term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
                 }
-                DfdlProp::Constant(raw) => {
-                    self.validate_expr_query_paths(raw, ctx_stack, ns, count_mults, warnings)
-                }
+                DfdlProp::Constant(_) => None,
             };
-            wrap_past_root(raw, res)?;
+            if let Some(ast) = ast_opt {
+                wrap_past_root(
+                    raw,
+                    self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
+                )?;
+            }
         }
         if let Some(DfdlProp::Expression(ref expr)) = term.properties.length_prop {
             let raw = term
@@ -376,19 +299,30 @@ impl CompiledSchema {
         }
         if term.properties.discriminator_test_kind == TestKind::Expression {
             if let Some(ref expr_str) = term.properties.discriminator {
-                wrap_past_root(
-                    expr_str,
-                    self.validate_expr_query_paths(expr_str, ctx_stack, ns, count_mults, warnings),
-                )?;
+                if let Some(ast) = term
+                    .properties
+                    .discriminator_ast
+                    .as_deref()
+                    .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Discriminator))
+                {
+                    wrap_past_root(
+                        expr_str,
+                        self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
+                    )?;
+                }
             }
         }
-        for assert in &term.properties.asserts {
+        for (assert_idx, assert) in term.properties.asserts.iter().enumerate() {
             if assert.test_kind != TestKind::Expression {
                 continue;
             }
+            let assert_ast = assert
+                .test_ast
+                .as_ref()
+                .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Assert(assert_idx)));
             if let TermKind::Element(ref el) = term.kind {
                 if matches!(el.type_ir, CompiledType::Complex(_)) {
-                    if let Some(ref ast) = parse_braced_expr(&assert.test_expr) {
+                    if let Some(ast) = assert_ast {
                         fn find_complex_self_cast<'a>(
                             ast: &'a crate::expr::ExprAst,
                             in_scope_namespaces: &[(String, String)],
@@ -461,44 +395,54 @@ impl CompiledSchema {
                     }
                 }
             }
-            wrap_past_root(
-                &assert.test_expr,
-                self.validate_expr_query_paths(&assert.test_expr, ctx_stack, ns, count_mults, warnings),
-            )?;
+            if let Some(ast) = assert_ast {
+                wrap_past_root(
+                    &assert.test_expr,
+                    self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
+                )?;
+            }
         }
-        for (_, ast_opt, expr_str) in &term.properties.set_variables_compiled {
-            let res = if let Some(ref ast) = ast_opt {
-                self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings)
-            } else {
-                self.validate_expr_query_paths(expr_str, ctx_stack, ns, count_mults, warnings)
-            };
-            wrap_past_root(expr_str, res)?;
+        for (sv_idx, (_, ast_opt, expr_str)) in
+            term.properties.set_variables_compiled.iter().enumerate()
+        {
+            if let Some(ast) = ast_opt
+                .as_ref()
+                .or_else(|| self.term_expr_ast(term.id, ExprOrigin::SetVariable(sv_idx)))
+            {
+                wrap_past_root(
+                    expr_str,
+                    self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
+                )?;
+            }
         }
-        for (_, ast_opt, expr_opt) in &term.properties.new_variable_instances_compiled {
-            if let Some(ref ast) = ast_opt {
+        for (nvi_idx, (_, ast_opt, expr_opt)) in term
+            .properties
+            .new_variable_instances_compiled
+            .iter()
+            .enumerate()
+        {
+            if let Some(ast) = ast_opt
+                .as_ref()
+                .or_else(|| self.term_expr_ast(term.id, ExprOrigin::NewVariableInstance(nvi_idx)))
+            {
                 let raw = expr_opt.as_deref().unwrap_or("");
                 wrap_past_root(
                     raw,
                     self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
                 )?;
-            } else if let Some(ref expr_str) = expr_opt {
-                wrap_past_root(
-                    expr_str,
-                    self.validate_expr_query_paths(expr_str, ctx_stack, ns, count_mults, warnings),
-                )?;
             }
         }
         if matches!(term.kind, TermKind::Choice(_)) {
-            if let Some(ref ast) = term.properties.choice_dispatch_key_ast {
+            if let Some(ast) = term
+                .properties
+                .choice_dispatch_key_ast
+                .as_deref()
+                .or_else(|| self.term_expr_ast(term.id, ExprOrigin::ChoiceDispatchKey))
+            {
                 let raw = term.properties.choice_dispatch_key.as_deref().unwrap_or("");
                 wrap_past_root(
                     raw,
                     self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
-                )?;
-            } else if let Some(ref raw) = term.properties.choice_dispatch_key {
-                wrap_past_root(
-                    raw,
-                    self.validate_expr_query_paths(raw, ctx_stack, ns, count_mults, warnings),
                 )?;
             }
         }
@@ -698,8 +642,7 @@ impl CompiledSchema {
                     if let Some(pred_ast) = step.predicate_ast.as_deref() {
                         Self::validate_occurs_count_ast(pred_ast, elem_name, false)?;
                     } else if let Some(ref pred) = step.predicate_expr {
-                        let wrapped = alloc::format!("{{{}}}", pred);
-                        if let Some(pred_ast) = parse_braced_expr(&wrapped) {
+                        if let Ok(pred_ast) = crate::expr::parse_expr(pred) {
                             Self::validate_occurs_count_ast(&pred_ast, elem_name, false)?;
                         }
                     }
@@ -744,26 +687,23 @@ impl CompiledSchema {
     /// Collects `(seen_req_scalar, seen_optional, seen_array)` per `(path_str, last_step_raw)` across all `fn:count` sites.
     fn collect_ambiguous_count_targets(
         &self,
-        ancestor_stacks: &[Vec<NodeId>],
     ) -> alloc::collections::BTreeMap<(String, String), (bool, bool, bool)> {
         let mut seen: alloc::collections::BTreeMap<(String, String), (bool, bool, bool)> =
             alloc::collections::BTreeMap::new();
         for term in self.terms() {
-            let ctx_stack = ancestor_stacks
-                .get(term.id.0 as usize)
-                .filter(|v| !v.is_empty())
-                .map(|v| v.as_slice());
+            let ctx_stack = self.primary_elem_ctx(term.id);
             let ns = &term.properties.in_scope_namespaces;
             if let Some(ref prop) = term.properties.input_value_calc_prop {
                 match prop {
                     DfdlProp::Expression(e) => {
                         self.collect_count_targets_in_ast(&e.ast, ctx_stack, ns, &mut seen)
                     }
-                    DfdlProp::Constant(s) => {
-                        if let Some(ast) = parse_braced_expr(s) {
-                            self.collect_count_targets_in_ast(&ast, ctx_stack, ns, &mut seen);
+                    DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
+                        if let Some(ast) = self.term_expr_ast(term.id, ExprOrigin::InputValueCalc) {
+                            self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
                         }
                     }
+                    DfdlProp::Constant(_) => {}
                 }
             }
             if let Some(ref prop) = term.properties.output_value_calc_prop {
@@ -771,27 +711,35 @@ impl CompiledSchema {
                     DfdlProp::Expression(e) => {
                         self.collect_count_targets_in_ast(&e.ast, ctx_stack, ns, &mut seen)
                     }
-                    DfdlProp::Constant(s) => {
-                        if let Some(ast) = parse_braced_expr(s) {
-                            self.collect_count_targets_in_ast(&ast, ctx_stack, ns, &mut seen);
+                    DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
+                        if let Some(ast) = self.term_expr_ast(term.id, ExprOrigin::OutputValueCalc) {
+                            self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
                         }
                     }
+                    DfdlProp::Constant(_) => {}
                 }
             }
             if let Some(DfdlProp::Expression(ref e)) = term.properties.occurs_count_prop {
                 self.collect_count_targets_in_ast(&e.ast, ctx_stack, ns, &mut seen);
             }
             if term.properties.discriminator_test_kind == TestKind::Expression {
-                if let Some(ref s) = term.properties.discriminator {
-                    if let Some(ast) = parse_braced_expr(s) {
-                        self.collect_count_targets_in_ast(&ast, ctx_stack, ns, &mut seen);
-                    }
+                if let Some(ast) = term
+                    .properties
+                    .discriminator_ast
+                    .as_deref()
+                    .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Discriminator))
+                {
+                    self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
                 }
             }
-            for assert in &term.properties.asserts {
+            for (idx, assert) in term.properties.asserts.iter().enumerate() {
                 if assert.test_kind == TestKind::Expression {
-                    if let Some(ast) = parse_braced_expr(&assert.test_expr) {
-                        self.collect_count_targets_in_ast(&ast, ctx_stack, ns, &mut seen);
+                    if let Some(ast) = assert
+                        .test_ast
+                        .as_ref()
+                        .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Assert(idx)))
+                    {
+                        self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
                     }
                 }
             }
@@ -904,26 +852,6 @@ impl CompiledSchema {
         }
     }
 
-    fn validate_expr_query_paths(
-        &self,
-        raw_expr: &str,
-        context_stack: Option<&[NodeId]>,
-        in_scope_namespaces: &[(String, String)],
-        count_mults: &alloc::collections::BTreeMap<(String, String), (bool, bool, bool)>,
-        warnings: &mut Vec<String>,
-    ) -> DFDLResult<()> {
-        if let Some(ast) = parse_braced_expr(raw_expr) {
-            self.check_ast_query_paths(
-                &ast,
-                context_stack,
-                in_scope_namespaces,
-                count_mults,
-                warnings,
-            )?;
-        }
-        Ok(())
-    }
-
     fn check_ast_query_paths(
         &self,
         ast: &crate::expr::ExprAst,
@@ -950,8 +878,7 @@ impl CompiledSchema {
                             warnings,
                         )?;
                     } else if let Some(ref pred) = step.predicate_expr {
-                        let wrapped = alloc::format!("{{{}}}", pred);
-                        if let Some(pred_ast) = parse_braced_expr(&wrapped) {
+                        if let Ok(pred_ast) = crate::expr::parse_expr(pred) {
                             self.check_ast_query_paths(
                                 &pred_ast,
                                 context_stack,
@@ -1248,8 +1175,7 @@ impl CompiledSchema {
                                             warnings,
                                         )?;
                                     } else if let Some(ref pred) = step.predicate_expr {
-                                        let wrapped = alloc::format!("{{{}}}", pred);
-                                        if let Some(pred_ast) = parse_braced_expr(&wrapped) {
+                                        if let Ok(pred_ast) = crate::expr::parse_expr(pred) {
                                             self.check_ast_query_paths(
                                                 &pred_ast,
                                                 context_stack,

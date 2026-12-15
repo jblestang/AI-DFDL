@@ -260,6 +260,12 @@ pub(crate) fn has_dynamic_expression_props(props: &ResolvedProperties) -> bool {
 pub struct TermAnalysis {
     /// Whether this term has any physical representation in the wire bitstream (§9.2, §11.3).
     pub has_representation: bool,
+    /// Whether this term strictly requires reading or consuming non-empty physical representation
+    /// from the bitstream (mandatory simple element, skip/delimiter framing, or all choice branches).
+    pub requires_representation: bool,
+    /// Whether this term contains mandatory zero-representation evaluation work (such as a required
+    /// `dfdl:inputValueCalc` element) that can still fail or succeed at EOF.
+    pub has_required_zero_repr_work: bool,
     /// Whether this term or its subtree may suspend during unparsing (§9.7, §17, §18.6).
     pub can_suspend: bool,
     /// Static occurrence / calculated-value presence summary.
@@ -283,6 +289,8 @@ impl TermAnalysis {
     #[must_use]
     pub const fn new(
         has_representation: bool,
+        requires_representation: bool,
+        has_required_zero_repr_work: bool,
         can_suspend: bool,
         presence: Presence,
         bit_length: BitLengthBounds,
@@ -293,6 +301,8 @@ impl TermAnalysis {
     ) -> Self {
         Self {
             has_representation,
+            requires_representation,
+            has_required_zero_repr_work,
             can_suspend,
             presence,
             bit_length,

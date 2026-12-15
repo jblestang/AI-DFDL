@@ -132,11 +132,7 @@ impl<'a> ParserEngine<'a> {
             let body_res = (|| -> DFDLResult<()> {
                 let saved_bit_order = self.reader.bit_order();
                 if apply_framing {
-                    let framing = self
-                        .schema
-                        .framing_plan(term.id)
-                        .copied()
-                        .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+                    let framing = self.require_framing_plan(term.id)?;
                     if framing.bit_order != saved_bit_order
                         && self.alignment_bit_position().is_multiple_of(8)
                     {

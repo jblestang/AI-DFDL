@@ -673,11 +673,7 @@ impl<'a> UnparserEngine<'a> {
             self.execute_new_variable_instances(term)?;
         }
 
-        let framing = self
-            .schema
-            .framing_plan(term_id)
-            .copied()
-            .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+        let framing = self.require_framing_plan(term_id)?;
 
         let outer_res: DFDLResult<()> = (|| {
             let outer_saved_bit_order = self.writer.bit_order();
@@ -1175,11 +1171,7 @@ impl<'a> UnparserEngine<'a> {
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
         let choice_plan = self.schema.choice_plan(term.id);
-        let framing = self
-            .schema
-            .framing_plan(term.id)
-            .copied()
-            .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+        let framing = self.require_framing_plan(term.id)?;
 
         if choice_plan.is_some_and(crate::schema::semantic::ChoicePlan::has_constant_dispatch_key) {
             if let Some(ref cdk) = term.properties.choice_dispatch_key {
@@ -1356,34 +1348,55 @@ impl<'a> UnparserEngine<'a> {
         g_res
     }
 
+    /// Returns the authoritative precomputed SIR [`FramingPlan`](crate::schema::semantic::FramingPlan)
+    /// for `id` or fails with `InternalInvariant`.
+    #[inline]
+    pub(crate) fn require_framing_plan(
+        &self,
+        id: NodeId,
+    ) -> DFDLResult<crate::schema::semantic::FramingPlan> {
+        self.schema.framing_plan(id).copied().ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Semantic IR invariant violation: missing FramingPlan for term",
+            )
+        })
+    }
+
+    /// Returns the authoritative precomputed SIR [`CompiledValidationPlan`](crate::schema::semantic::CompiledValidationPlan)
+    /// for `id` or fails with `InternalInvariant`.
+    #[inline]
+    pub(crate) fn require_validation_plan(
+        &self,
+        id: NodeId,
+    ) -> DFDLResult<&crate::schema::semantic::CompiledValidationPlan> {
+        self.schema.validation_plan(id).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal Semantic IR invariant violation: missing CompiledValidationPlan for element",
+            )
+        })
+    }
+
     /// Records schema facet/stringAsXml and `fixed` validation errors during unparse
     /// when validation mode is active (`Limited` or `Full`).
-    fn validate_unparse_facets_and_fixed(
+    pub(crate) fn validate_unparse_facets_and_fixed(
         &mut self,
         term: &crate::schema::ir::CompiledTerm,
         props: &crate::schema::ir::ResolvedProperties,
         val: &DfdlValue,
         elem_name: &crate::types::QName,
         require_no_rep_type: bool,
-    ) {
+    ) -> DFDLResult<()> {
         if self.suppress_stop_value_side_effects
             || self.validation_mode == crate::kernel::ValidationMode::Off
         {
-            return;
+            return Ok(());
         }
-        let vplan = self.schema.validation_plan(term.id);
-        let has_rep = vplan.map_or_else(
-            || props.rep_type().is_some() || props.rep_simple_type().is_some(),
-            |vp| vp.has_rep_type_mapping,
-        );
-        let check_facets = vplan.map_or_else(
-            || props.facets.has_facets() || props.string_as_xml,
-            |vp| vp.has_facet_constraints || vp.string_as_xml,
-        );
-        let check_fixed = vplan.map_or_else(
-            || props.fixed_value().is_some(),
-            |vp| vp.has_fixed_constraint,
-        );
+        let vplan = self.require_validation_plan(term.id)?;
+        let has_rep = vplan.has_rep_type_mapping;
+        let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
+        let check_fixed = vplan.has_fixed_constraint;
         let rep_ok = !require_no_rep_type || !has_rep;
         if rep_ok && check_facets {
             let dropped =
@@ -1407,6 +1420,7 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
         }
+        Ok(())
     }
 
     /// Counts the length of a serialized prefixed payload in `props.length_units`, honoring
@@ -1593,11 +1607,7 @@ impl<'a> UnparserEngine<'a> {
             let props = &term.properties;
             self.prepare_element_framing_and_delims(term, props, elem)?;
 
-            let framing = self
-                .schema
-                .framing_plan(term_id)
-                .copied()
-                .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+            let framing = self.require_framing_plan(term_id)?;
             let saved_elem_bit_order = self.writer.bit_order();
             if framing.bit_order != saved_elem_bit_order
                 && self.writer.position().0.checked_rem(8) == Some(0)
@@ -1931,20 +1941,27 @@ impl<'a> UnparserEngine<'a> {
             return Ok(None);
         };
         let mut is_measurement_placeholder = false;
+        let sir_ast = self
+            .schema
+            .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::OutputValueCalc);
         let mut ctx = self.try_make_expr_context()?;
-        let eval_res = match ovc_prop {
-            crate::schema::ir::DfdlProp::Constant(c) => {
-                let inner = match crate::expr::PropertySyntax::parse(c) {
-                    crate::expr::PropertySyntax::Expression(body) => body,
-                    crate::expr::PropertySyntax::UnterminatedExpression(u) => {
-                        return Err(crate::expr::PropertySyntax::unterminated_error(u));
-                    }
-                    crate::expr::PropertySyntax::Literal(lit) => lit.trim(),
-                };
-                crate::expr::parse_expr(inner).and_then(|ast| crate::expr::eval_expr(&ast, &mut ctx))
-            }
-            crate::schema::ir::DfdlProp::Expression(expr) => {
-                crate::expr::eval_expr(&expr.ast, &mut ctx)
+        let eval_res = if let Some(sir_ast) = sir_ast {
+            crate::expr::eval_expr(sir_ast, &mut ctx)
+        } else {
+            match ovc_prop {
+                crate::schema::ir::DfdlProp::Constant(c) => {
+                    let inner = match crate::expr::PropertySyntax::parse(c) {
+                        crate::expr::PropertySyntax::Expression(body) => body,
+                        crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                            return Err(crate::expr::PropertySyntax::unterminated_error(u));
+                        }
+                        crate::expr::PropertySyntax::Literal(lit) => lit.trim(),
+                    };
+                    crate::expr::parse_expr(inner).and_then(|ast| crate::expr::eval_expr(&ast, &mut ctx))
+                }
+                crate::schema::ir::DfdlProp::Expression(expr) => {
+                    crate::expr::eval_expr(&expr.ast, &mut ctx)
+                }
             }
         };
         let raw_val = match eval_res {
@@ -2033,7 +2050,7 @@ impl<'a> UnparserEngine<'a> {
             if !self.suppress_stop_value_side_effects {
                 self.execute_set_variables_after_ovc(term)?;
             }
-            self.validate_unparse_facets_and_fixed(term, props, &val, &elem.name, false);
+            self.validate_unparse_facets_and_fixed(term, props, &val, &elem.name, false)?;
         }
         let st_opt = match &term.kind {
             TermKind::Element(el) => match el.type_ir {
@@ -2157,7 +2174,7 @@ impl<'a> UnparserEngine<'a> {
             wire_plan,
         }) = self.schema.codec_plan(term.id)
         {
-            self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, false);
+            self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, false)?;
             let val_str = match val_ref {
                 DfdlValue::String(s) => s.as_str(),
                 _ => "",
@@ -2198,7 +2215,7 @@ impl<'a> UnparserEngine<'a> {
             );
         }
 
-        self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, true);
+        self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, true)?;
         let st_opt = match &term.kind {
             TermKind::Element(el) => match el.type_ir {
                 crate::schema::ir::CompiledType::Simple(st) => Some(st),
@@ -2285,7 +2302,7 @@ impl<'a> UnparserEngine<'a> {
                 self.schema.max_hex_binary_length_in_bytes(),
             )?;
         }
-        self.validate_unparse_facets_and_fixed(term, props, val, &elem.name, false);
+        self.validate_unparse_facets_and_fixed(term, props, val, &elem.name, false)?;
         let st_opt = match el.type_ir {
             crate::schema::ir::CompiledType::Simple(st) => Some(st),
             _ => None,
