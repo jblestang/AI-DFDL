@@ -1,4 +1,6 @@
 //! Assertions, discriminators, dynamic length evaluation, simple value dispatch, and XML string checking.
+//!
+//! Normative reference: [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117), [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125), [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150).
 
 extern crate alloc;
 

@@ -2,6 +2,8 @@
 //!
 //! Provides `#![no_std]` + `alloc` XML diagnostics independent of DFDL-specific
 //! domain layers.
+//!
+//! Normative reference: [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/), [Namespaces in XML 1.0](https://www.w3.org/TR/xml-names/).
 
 extern crate alloc;
 use alloc::string::String;

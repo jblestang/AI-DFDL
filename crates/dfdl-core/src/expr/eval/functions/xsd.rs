@@ -1,4 +1,6 @@
 //! XML Schema constructor and casting functions (`http://www.w3.org/2001/XMLSchema`).
+//!
+//! Normative reference: [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 extern crate alloc;
 use alloc::format;

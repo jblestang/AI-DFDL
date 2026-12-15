@@ -2,6 +2,8 @@
 //!
 //! Follows DFDL 1.0 Specification §6.3, §7, and §8.1.
 //! Handles property bindings, assertions, variables, enumerations, and parent merging.
+//!
+//! Normative reference: [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077), [DFDL 1.0 §7.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570086), [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088), [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095).
 
 extern crate alloc;
 use alloc::boxed::Box;

@@ -1,4 +1,6 @@
 //! Delimiter tokenization and matching logic for the DFDL parser engine.
+//!
+//! Normative reference: [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152).
 
 extern crate alloc;
 use alloc::string::String;
@@ -34,7 +36,7 @@ impl<'a> ParserEngine<'a> {
         Ok(val)
     }
 
-    /// Evaluates a pre-compiled [`DfdlProp<String>`] without runtime regex or string scanning.
+    /// Evaluates a pre-compiled [`DfdlProp<String>`](crate::schema::ir::DfdlProp) without runtime regex or string scanning.
     pub(crate) fn evaluate_prop_at(
         &mut self,
         prop: &crate::schema::ir::DfdlProp<String>,
@@ -50,7 +52,7 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
-    /// Evaluates a pre-compiled [`DfdlProp<String>`] returning a zero-copy [`alloc::borrow::Cow<str>`].
+    /// Evaluates a pre-compiled [`DfdlProp<String>`](crate::schema::ir::DfdlProp) returning a zero-copy [`alloc::borrow::Cow<str>`].
     ///
     /// If the property is a constant string, it borrows directly from schema metadata without allocation.
     pub(crate) fn evaluate_prop_cow<'p>(
@@ -68,7 +70,7 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
-    /// Directly evaluates a pre-compiled [`ExprAst`] in the current parser execution context.
+    /// Directly evaluates a pre-compiled [`crate::expr::ast::ExprAst`] in the current parser execution context.
     pub(crate) fn evaluate_ast_at(
         &mut self,
         ast: &crate::expr::ast::ExprAst,
@@ -77,7 +79,7 @@ impl<'a> ParserEngine<'a> {
         namespaces: Option<&[(alloc::string::String, alloc::string::String)]>,
     ) -> DFDLResult<String> {
         let current_path = if ast.needs_infoset_doc() {
-            builder.current_path_for_element(elem_name)
+            builder.try_current_path_for_element(elem_name)?
         } else {
             crate::types::InfosetPath::root()
         };

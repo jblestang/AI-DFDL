@@ -1,6 +1,8 @@
 //! Typed DFDL diagnostics and error classification.
 //!
 //! Implements structured failure classifications defined by DFDL 1.0 §3.2 and Appendix F.
+//!
+//! Normative reference: [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048), [DFDL 1.0 §9.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570106), [DFDL 1.0 §9.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570107), [DFDL 1.0 Appendix F](https://daffodil.apache.org/docs/dfdl/#_Toc62570273).
 
 extern crate alloc;
 use alloc::string::String;
@@ -113,7 +115,7 @@ pub struct DFDLError {
     /// Optional source location details.
     pub location: Option<SourceLocation>,
     /// Whether this error reflects an unresolved forward dependency eligible
-    /// for unparser suspension retry (§17, §23).
+    /// for unparser suspension retry (§17, §18.6).
     pub is_suspension_retryable: bool,
     /// Bitflags tracking structured diagnostic contexts already attached to this error.
     context_flags: u8,
@@ -195,7 +197,7 @@ impl DFDLError {
     }
 
     /// Marks this error as an unresolved forward dependency eligible for
-    /// unparser suspension retry (§17, §23).
+    /// unparser suspension retry (§17, §18.6).
     #[inline]
     #[must_use]
     pub const fn into_suspension_retryable(mut self) -> Self {

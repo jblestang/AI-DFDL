@@ -1,4 +1,6 @@
 //! DFDL §13.4: Properties Specific to String with Text Representation.
+//!
+//! Normative reference: [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163), [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161).
 
 use alloc::string::String;
 

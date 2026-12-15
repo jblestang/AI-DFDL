@@ -1,4 +1,6 @@
 //! Dynamic and pattern length property evaluation for elements.
+//!
+//! Normative reference: [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150), [DFDL 1.0 §12.3.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570155), [DFDL 1.0 §12.3.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570157).
 
 extern crate alloc;
 use alloc::string::String;
@@ -119,7 +121,7 @@ impl<'a> ParserEngine<'a> {
                     }
 
                     let current_path = if expr.ast.needs_full_current_path() {
-                        builder.current_path_for_element(elem_name)
+                        builder.try_current_path_for_element(elem_name)?
                     } else {
                         crate::types::InfosetPath::root()
                     };

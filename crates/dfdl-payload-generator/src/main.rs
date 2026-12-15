@@ -2,6 +2,8 @@
 //!
 //! Command-line tool to synthesize valid and anomalous PCAP captures
 //! from any compiled DFDL schema.
+//!
+//! Standard reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131).
 
 use std::env;
 use std::fs::{self, File};

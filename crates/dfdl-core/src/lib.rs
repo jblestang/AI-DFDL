@@ -1,6 +1,8 @@
 //! `dfdl-core`: Core vocabulary, types, diagnostics, limits, and panic-free utilities.
 //!
 //! Designed for `#![no_std]` + `alloc` environments.
+//!
+//! Normative reference: [DFDL 1.0 §1](https://daffodil.apache.org/docs/dfdl/#_Toc62570039), [DFDL 1.0 §2](https://daffodil.apache.org/docs/dfdl/#_Toc62570045), [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233).
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 #![forbid(unsafe_code)]

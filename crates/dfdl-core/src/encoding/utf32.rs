@@ -1,4 +1,6 @@
 //! UTF-32 character encoding implementation (Big-Endian and Little-Endian).
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139).
 
 extern crate alloc;
 use alloc::string::String;

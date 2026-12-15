@@ -2,6 +2,8 @@
 //!
 //! Provides immutable, executable schema graph components independent of XML DOM structures.
 //! Aligned with DFDL 1.0 §§5–8 semantic model.
+//!
+//! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071), [DFDL 1.0 §8](https://daffodil.apache.org/docs/dfdl/#_Toc62570094), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132).
 
 extern crate alloc;
 

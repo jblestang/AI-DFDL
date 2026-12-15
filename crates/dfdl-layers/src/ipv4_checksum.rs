@@ -2,6 +2,8 @@
 //!
 //! Computes the 16-bit one's complement sum of the 20-byte IPv4 header
 //! and validates/injects it into the header stream and infoset variables.
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/), [RFC 791 (IPv4)](https://www.rfc-editor.org/rfc/rfc791).
 
 extern crate alloc;
 use alloc::vec::Vec;

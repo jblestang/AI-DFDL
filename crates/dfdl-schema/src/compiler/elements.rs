@@ -1,4 +1,6 @@
 //! Element, simple type, and complex type parsing and facet validation.
+//!
+//! Normative reference: [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095).
 
 use alloc::string::String;
 use alloc::vec::Vec;

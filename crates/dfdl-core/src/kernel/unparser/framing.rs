@@ -1,4 +1,6 @@
 //! Framing, delimiters, padding, and alignment logic for DFDL unparser.
+//!
+//! Normative reference: [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154), [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161).
 
 extern crate alloc;
 use alloc::borrow::Cow;

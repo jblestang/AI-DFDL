@@ -1,4 +1,6 @@
 //! Expected error matching logic for TDML negative test cases.
+//!
+//! Normative reference: [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048), [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
 
 use alloc::string::{String, ToString};
 

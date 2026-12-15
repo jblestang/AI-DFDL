@@ -4,6 +4,8 @@
 //! DFDL extensions (`dfdlx` / `daf`), and XPath math (`math`), along with single-source
 //! resolution and built-in function arity tables shared by static validation and runtime
 //! evaluation.
+//!
+//! Normative reference: [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069), [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [Apache Daffodil UDFs](https://daffodil.apache.org/udf/).
 
 extern crate alloc;
 
@@ -104,7 +106,7 @@ impl<'a> FnNamespace<'a> {
 /// falling back to standard DFDL/XPath prefixes when the prefix is undeclared in scope.
 ///
 /// Unprefixed function names default to [`FN_NS`] unless resolved as a default-namespace
-/// user-defined function via [`resolve_fn_target`].
+/// user-defined function via `resolve_fn_target`.
 #[must_use]
 pub fn resolve_fn_uri<'a>(
     name: &'a QName,
@@ -195,7 +197,7 @@ pub(crate) fn builtin_fn_arity(ns: FnNamespace<'_>, local: &str) -> Option<(usiz
 /// schema compilation.
 ///
 /// Differs from [`builtin_fn_arity`] for `fn:string-length`, which requires 1 argument per
-/// DFDL 1.0 §23.5.1 static expression rules while runtime evaluation retains 0-arg context support.
+/// DFDL 1.0 §18.5.2 static expression rules while runtime evaluation retains 0-arg context support.
 #[must_use]
 pub(crate) fn static_builtin_fn_arity(ns: FnNamespace<'_>, local: &str) -> Option<(usize, usize)> {
     if ns == FnNamespace::Fn && local == "string-length" {

@@ -2,6 +2,8 @@
 //!
 //! Provides the [`SchemaResolver`] trait, allowing custom, in-memory,
 //! or cached resolution of external schemas referenced by `xs:include` and `xs:import`.
+//!
+//! Normative reference: [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069), [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/).
 
 extern crate alloc;
 use alloc::collections::BTreeMap;

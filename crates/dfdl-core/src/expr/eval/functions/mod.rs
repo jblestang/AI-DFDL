@@ -1,4 +1,6 @@
 //! Standard XPath and DFDL function evaluation.
+//!
+//! Normative reference: [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/), [Apache Daffodil UDFs](https://daffodil.apache.org/udf/).
 
 pub mod namespace;
 pub mod registry;

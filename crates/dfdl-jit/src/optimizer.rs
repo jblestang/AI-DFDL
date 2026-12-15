@@ -1,7 +1,9 @@
 //! Optimization pipeline and intermediate execution planning for DFDL-JIT.
 //!
-//! Transforms the raw [`JitRecordLayout`] into an [`OptimizedPlan`] containing
+//! Transforms the raw [`crate::layout::JitRecordLayout`] into an [`OptimizedPlan`] containing
 //! coalesced word transfers, fused bitfield register operations, and hoisted bounds checks.
+//!
+//! Normative reference: [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168).
 
 use crate::layout::JitFieldMeta;
 use dfdl_core::io::traits::ByteOrder;

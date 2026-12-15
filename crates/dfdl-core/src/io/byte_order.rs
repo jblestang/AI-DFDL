@@ -1,4 +1,6 @@
 //! Arbitrary-width integer byte-order reordering helpers (§13.7.1.4).
+//!
+//! Normative reference: [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169).
 
 /// Reorders integer bytes between machine representation and wire format according to DFDL `ByteOrder`.
 ///

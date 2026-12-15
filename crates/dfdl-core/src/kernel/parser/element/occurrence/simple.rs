@@ -1,4 +1,6 @@
 //! Simple element content parsing, defaulting, `repType` mapping, and EVDP handling (§12, §13).
+//!
+//! Normative reference: [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158), [DFDL 1.0 §9.4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570123), [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150).
 
 extern crate alloc;
 use alloc::string::{String, ToString};

@@ -2,6 +2,8 @@
 //!
 //! Conforms to DFDL Specification §11 for packed 2-bit quaternary representations.
 //! Characters `'0'..'3'` map directly to numeric values `0..3`.
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;

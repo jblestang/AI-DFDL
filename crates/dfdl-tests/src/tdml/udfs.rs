@@ -2,6 +2,8 @@
 //!
 //! Exercises both [`UserDefinedFunction`] (per-function) and [`FunctionNamespaceProvider`]
 //! (per-namespace) registration against `dfdl_core`'s global function registry.
+//!
+//! Normative reference: [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [Apache Daffodil UDFs](https://daffodil.apache.org/udf/), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
 
 use alloc::format;
 use alloc::string::String;

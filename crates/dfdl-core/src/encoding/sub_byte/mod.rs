@@ -15,6 +15,8 @@
 //! - [`dfi_alpha`]: Aviation DFI 746/747/336/769 alpha representation (`X-DFDL-6-BIT-DFI-746`)
 //! - [`dfi_264`]: Tactical DFI-264-DUI-001 representation (`X-DFDL-6-BIT-DFI-264-DUI-001`)
 //! - [`dfi_1661`]: Tactical DFI-1661-DUI-001 representation (`X-DFDL-5-BIT-DFI-1661-DUI-001`)
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;

@@ -2,6 +2,8 @@
 //!
 //! Conforms to Libpcap / tcpdump file format specification and IEEE 802.3 / IETF RFC 791 / RFC 768
 //! standards for Ethernet, IPv4, and UDP encapsulation.
+//!
+//! Standard reference: [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168), [IETF PCAP Capture Format](https://www.ietf.org/archive/id/draft-gharris-opsawg-pcap-05.html).
 
 use std::io::{self, Write};
 

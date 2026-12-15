@@ -1,4 +1,6 @@
 //! DFDL variable definition and binding annotation parsing.
+//!
+//! Normative reference: [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090), [DFDL 1.0 §7.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570091), [DFDL 1.0 §7.7.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570092), [DFDL 1.0 §7.7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570093).
 
 use alloc::string::String;
 use alloc::vec::Vec;

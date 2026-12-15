@@ -1,4 +1,6 @@
 //! Direction-agnostic number pattern, zoned encoding, and text formatting helpers.
+//!
+//! Normative reference: [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166).
 
 pub(crate) mod format;
 pub(crate) mod pattern;

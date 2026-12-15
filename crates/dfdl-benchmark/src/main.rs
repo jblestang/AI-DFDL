@@ -4,6 +4,8 @@
 //! validating byte accuracy and infoset conformance against reference XML datasets,
 //! and comparing performance directly across Raw DFDL (interpreted engine)
 //! and hand-written native Rust codecs.
+//!
+//! Standard reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [FakeTDL DFDL Schema](https://github.com/DFDLSchemas/faketdl).
 
 #![deny(missing_docs)]
 

@@ -1,4 +1,6 @@
 //! Element reference resolution, property store inheritance, and `prefixLengthType` resolution.
+//!
+//! Normative reference: [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057), [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [DFDL 1.0 §8.1.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570099).
 
 use alloc::borrow::Cow;
 use alloc::boxed::Box;

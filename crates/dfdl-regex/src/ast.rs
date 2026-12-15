@@ -4,6 +4,8 @@
 //! case/multiline/dotall/comments flags, nested and intersected character classes,
 //! greedy/reluctant/possessive quantifiers, atomic groups, bounded lookbehind,
 //! positive/negative lookahead, captures, and numbered/named backreferences.
+//!
+//! Normative reference: [DFDL 1.0 §6.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570074), [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

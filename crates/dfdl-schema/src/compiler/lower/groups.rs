@@ -1,4 +1,6 @@
 //! Sequence, Choice, and Group lowering to CompiledSchema IR terms.
+//!
+//! Normative reference: [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192).
 
 use alloc::collections::BTreeSet;
 use alloc::string::String;

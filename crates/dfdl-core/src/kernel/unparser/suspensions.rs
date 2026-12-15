@@ -1,7 +1,10 @@
 //! DFDL unparser variable map and runtime property evaluation.
+//!
+//! Normative reference: [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131), [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212), [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228).
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -14,8 +17,140 @@ use crate::schema::{CompiledTerm, NodeId};
 use crate::types::InfosetPath;
 use super::UnparserEngine;
 
-/// Maximum multi-pass iterations allowed when resolving chained DFDL §20 unparser suspensions.
+/// Maximum multi-pass iterations allowed when resolving chained DFDL §9.7 / §18.6 unparser suspensions.
 pub(crate) const MAX_SUSPENSION_PASSES: usize = 16;
+
+/// `BTreeMap` wrapper with an append-only undo log for allocation-free speculative
+/// checkpointing and O(k) rollback during unparser suspension handling.
+#[derive(Debug, Clone)]
+pub(crate) struct UndoMap<K, V> {
+    map: BTreeMap<K, V>,
+    undo_log: Vec<(K, Option<V>)>,
+}
+
+impl<K, V> Default for UndoMap<K, V> {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K, V> core::ops::Deref for UndoMap<K, V> {
+    type Target = BTreeMap<K, V>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl<K, V> UndoMap<K, V> {
+    /// Constructs an empty [`UndoMap`].
+    #[inline]
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            map: BTreeMap::new(),
+            undo_log: Vec::new(),
+        }
+    }
+}
+
+impl<K: Ord + Clone, V> UndoMap<K, V> {
+
+    /// Wraps an existing `BTreeMap` with an empty undo log.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn from_map(map: BTreeMap<K, V>) -> Self {
+        Self {
+            map,
+            undo_log: Vec::new(),
+        }
+    }
+
+    /// Consumes the wrapper and returns the underlying `BTreeMap`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn into_map(self) -> BTreeMap<K, V> {
+        self.map
+    }
+
+    /// Borrows the underlying `BTreeMap`.
+    #[inline]
+    #[must_use]
+    pub(crate) const fn as_map(&self) -> &BTreeMap<K, V> {
+        &self.map
+    }
+
+    /// Replaces the entire map and clears any prior undo entries.
+    #[inline]
+    pub(crate) fn replace_map(&mut self, map: BTreeMap<K, V>) {
+        self.map = map;
+        self.undo_log.clear();
+    }
+
+    /// Returns a cloned snapshot of the underlying `BTreeMap`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn clone_map(&self) -> BTreeMap<K, V>
+    where
+        V: Clone,
+    {
+        self.map.clone()
+    }
+
+    /// Inserts or replaces `key`, recording the prior state in the undo log.
+    #[inline]
+    pub(crate) fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        V: Clone,
+    {
+        let prev = self.map.insert(key.clone(), value);
+        self.undo_log.push((key, prev.clone()));
+        prev
+    }
+
+    /// Returns an O(1) allocation-free checkpoint marker.
+    #[inline]
+    #[must_use]
+    pub(crate) fn checkpoint(&self) -> usize {
+        self.undo_log.len()
+    }
+
+    /// Rolls back map entries to the state captured at `cp`.
+    pub(crate) fn rollback(&mut self, cp: usize) {
+        while self.undo_log.len() > cp {
+            if let Some((k, prev)) = self.undo_log.pop() {
+                match prev {
+                    Some(v) => {
+                        self.map.insert(k, v);
+                    }
+                    None => {
+                        self.map.remove(&k);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Discards accumulated rollback history when no speculative checkpoint is active.
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn clear_undo_log(&mut self) {
+        self.undo_log.clear();
+    }
+}
+
+/// Allocation-free composite checkpoint marker for speculative unparse / suspension rollback.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UnparseCheckpoint {
+    pub(crate) writer_cp: crate::io::Checkpoint,
+    pub(crate) vmap_cp: Option<crate::expr::variables::VariableCheckpoint>,
+    pub(crate) ovc_cp: usize,
+    pub(crate) val_err_len: usize,
+    pub(crate) warn_len: usize,
+    pub(crate) skip_next_leading_sep: bool,
+}
 
 /// Remaining occurrences in a slice after a suspended infoset-present array OVC.
 #[derive(Clone, Copy)]
@@ -105,7 +240,7 @@ pub(crate) struct DeferredSegment {
 
 /// Writes `total_bits` serialized from a flushed `BitWriter<VecByteSink>` sub-writer starting at
 /// bit-in-byte offset `initial_pad_bits` (`0..8`) into `writer`, switching `writer.bit_order()`
-/// at byte boundaries to preserve `initial_bit_order` and `final_bit_order` (§11.2, §17).
+/// at byte boundaries to preserve `initial_bit_order` and `final_bit_order` (§11.3, §11.4, §17).
 pub(crate) fn write_bit_chunk(
     writer: &mut BitWriter<dyn ByteSink + '_>,
     bytes: &[u8],
@@ -200,7 +335,7 @@ impl<'a> UnparserEngine<'a> {
         .with_in_array(self.in_array_context)
         .with_current_bit_pos(self.writer.position().0)
         .with_namespaces(self.current_namespaces)
-        .with_ovc_values(Some(&self.ovc_values))
+        .with_ovc_values(Some(self.ovc_values.as_map()))
         .with_unparsed_start_bits(Some(&self.unparsed_start_bits))
         .with_content_length_cache(Some(&self.content_length_cache))
         .with_function_registry_opt(self.function_registry)
@@ -338,7 +473,7 @@ impl<'a> UnparserEngine<'a> {
     }
 
 
-    /// Evaluates a dynamic `DfdlProp<String>` runtime property with in-scope namespaces, propagating expression errors (§20, §23).
+    /// Evaluates a dynamic `DfdlProp<String>` runtime property with in-scope namespaces, propagating expression errors (§9.7, §18.6).
     pub(crate) fn eval_runtime_dfdl_prop<'p>(
         &mut self,
         prop: &'p crate::schema::ir::DfdlProp<String>,
@@ -355,7 +490,7 @@ impl<'a> UnparserEngine<'a> {
         }
     }
 
-    /// Evaluates a raw property string that may contain a `{ ... }` expression, propagating errors (§20, §23).
+    /// Evaluates a raw property string that may contain a `{ ... }` expression, propagating errors (§9.7, §18.6).
     pub(crate) fn eval_runtime_prop_str<'p>(
         &mut self,
         raw: &'p str,
@@ -386,4 +521,136 @@ impl<'a> UnparserEngine<'a> {
         }
     }
 
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::infoset::DfdlSimpleType;
+    use crate::io::{BitOrder, BitWriter, ByteOrder, VecByteSink};
+    use crate::schema::CompiledSchema;
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{CompiledElement, CompiledType, TermKind};
+    use crate::types::QName;
+
+    fn minimal_unparse_schema() -> CompiledSchema {
+        let mut builder = SchemaBuilder::new();
+        let root_id = builder
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        builder.set_root(root_id);
+        builder.build().unwrap()
+    }
+
+    #[test]
+    fn test_undo_map_nested_checkpoints_and_replace() {
+        let mut map = UndoMap::<String, i32>::new();
+        map.insert("a".into(), 1);
+        let cp1 = map.checkpoint();
+
+        map.insert("a".into(), 2);
+        map.insert("b".into(), 20);
+        let cp2 = map.checkpoint();
+
+        map.insert("a".into(), 3);
+        map.insert("c".into(), 30);
+        assert_eq!(map.get("a"), Some(&3));
+        assert_eq!(map.get("b"), Some(&20));
+        assert_eq!(map.get("c"), Some(&30));
+
+        // Rollback to inner checkpoint restores `a` and removes `c`, keeping `b`.
+        map.rollback(cp2);
+        assert_eq!(map.get("a"), Some(&2));
+        assert_eq!(map.get("b"), Some(&20));
+        assert_eq!(map.get("c"), None);
+
+        // Rollback to outer checkpoint restores `a = 1` and removes `b`.
+        map.rollback(cp1);
+        assert_eq!(map.get("a"), Some(&1));
+        assert_eq!(map.get("b"), None);
+
+        map.clear_undo_log();
+        assert_eq!(map.checkpoint(), 0);
+
+        let mut replacement = BTreeMap::new();
+        replacement.insert("x".into(), 99);
+        map.replace_map(replacement);
+        assert_eq!(map.checkpoint(), 0);
+        assert_eq!(map.get("a"), None);
+        assert_eq!(map.get("x"), Some(&99));
+    }
+
+    #[test]
+    fn test_unparse_checkpoint_and_conditional_skip_sep_rollback() {
+        let schema = minimal_unparse_schema();
+        let mut writer = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
+        unparser.ovc_values.insert("/a".into(), DfdlValue::Int(1));
+        unparser.unparsed_start_bits.insert("/a".into(), 0);
+        unparser.warnings.push("pre-warn".into());
+        unparser
+            .validation_errors
+            .push(DFDLError::new_static(DFDLErrorKind::Validation, "pre-err"));
+        unparser.skip_next_leading_sep = true;
+        let var_qn = QName::local("x");
+        if let Some(ref mut vm) = unparser.active_variable_map {
+            vm.define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(7)));
+        }
+
+        // Case 1: rollback_writer == false restores OVC/diags/vars, keeps writer + cleared flag + monotonic start_bits.
+        let cp_no_writer = unparser.checkpoint_for_suspension();
+        unparser.writer.write_bits(0xAB, 8).unwrap();
+        unparser.skip_next_leading_sep = false;
+        unparser.ovc_values.insert("/b".into(), DfdlValue::Int(2));
+        unparser.unparsed_start_bits.insert("/b".into(), 8);
+        unparser.warnings.push("spec-warn".into());
+        unparser
+            .validation_errors
+            .push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
+        if let Some(ref mut vm) = unparser.active_variable_map {
+            vm.set_variable(&var_qn, DfdlValue::Int(99)).unwrap();
+        }
+
+        unparser.rollback_for_suspension(&cp_no_writer, false).unwrap();
+        assert_eq!(unparser.writer.position().0, 8);
+        assert!(!unparser.skip_next_leading_sep);
+        assert_eq!(unparser.ovc_values.get("/b"), None);
+        assert_eq!(unparser.unparsed_start_bits.get("/b"), Some(&8));
+        assert_eq!(unparser.warnings.len(), 1);
+        assert_eq!(unparser.validation_errors.len(), 1);
+        assert_eq!(
+            unparser
+                .active_variable_map
+                .as_ref()
+                .and_then(|vm| vm.get_variable_qname(&var_qn)),
+            Some(&DfdlValue::Int(7))
+        );
+
+        // Case 2: rollback_writer == true restores writer position AND `skip_next_leading_sep`.
+        unparser.skip_next_leading_sep = true;
+        let cp_with_writer = unparser.checkpoint_for_suspension();
+        unparser.writer.write_bits(0xCD, 8).unwrap();
+        unparser.skip_next_leading_sep = false;
+        unparser.ovc_values.insert("/a".into(), DfdlValue::Int(42));
+
+        unparser.rollback_for_suspension(&cp_with_writer, true).unwrap();
+        assert_eq!(unparser.writer.position().0, 8);
+        assert!(unparser.skip_next_leading_sep);
+        assert_eq!(unparser.ovc_values.get("/a"), Some(&DfdlValue::Int(1)));
+    }
 }

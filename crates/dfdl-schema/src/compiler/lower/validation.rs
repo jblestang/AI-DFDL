@@ -1,6 +1,8 @@
 //! Semantic validation passes performed during lower.
 //!
 //! Includes simple type enumeration subset validation and polymorphic model group expression checks.
+//!
+//! Normative reference: [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -407,7 +409,7 @@ fn validate_term_vars(
 }
 
 impl SchemaCompiler<'_> {
-    /// Validates that all variable references in `setVariable`, `newVariableInstance`, and DFDL expressions reachable from `root_elem` resolve to declared variables (§7.6–§7.9, §23.5.1).
+    /// Validates that all variable references in `setVariable`, `newVariableInstance`, and DFDL expressions reachable from `root_elem` resolve to declared variables (§7.7, §18.2).
     pub(crate) fn validate_schema_var_refs(
         schema: &XsdSchema,
         root_elem: &XsdElement,
@@ -498,7 +500,7 @@ impl SchemaCompiler<'_> {
         Ok(())
     }
 
-    /// Validates that model group expressions do not reference elements with polymorphic/inconsistent types (§23).
+    /// Validates that model group expressions do not reference elements with polymorphic/inconsistent types (§18.4).
     ///
     /// Resolves actual AST `ExprAst::Path` steps across each call site of a reusable named group
     /// rather than scanning expression strings by unprefixed name substring.

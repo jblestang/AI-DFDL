@@ -1,4 +1,6 @@
 //! DFDL §13.15–§13.16: Properties for Nillable Elements (`nilKind`, `nilValue`, `nilValueDelimiterPolicy`).
+//!
+//! Normative reference: [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179), [DFDL 1.0 §13.16](https://daffodil.apache.org/docs/dfdl/#_Toc62570180).
 
 use alloc::string::String;
 

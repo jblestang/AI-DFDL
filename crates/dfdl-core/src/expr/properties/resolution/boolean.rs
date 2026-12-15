@@ -1,5 +1,7 @@
 //! DFDL §13.9–§13.10: Properties Specific to Boolean with Text Representation (§13.9)
 //! and Properties Specific to Boolean with Binary Representation (§13.10).
+//!
+//! Normative reference: [DFDL 1.0 §13.9](https://daffodil.apache.org/docs/dfdl/#_Toc62570171), [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172).
 
 use alloc::string::String;
 

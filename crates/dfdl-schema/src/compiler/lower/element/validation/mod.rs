@@ -1,4 +1,6 @@
 //! Static Schema Definition validations and `dfdlx:repType` / facet / representation checks for elements.
+//!
+//! Normative reference: [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
 mod pre_resolution;
 pub(in crate::compiler::lower) mod rep_type_and_facets;

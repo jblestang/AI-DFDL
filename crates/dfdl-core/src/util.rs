@@ -1,6 +1,8 @@
 //! Panic-free utilities: checked arithmetic, checked slicing, and fallible collection operations.
 //!
 //! Enforces Section B panic-free contract provisions.
+//!
+//! Normative reference: [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234), [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048).
 
 extern crate alloc;
 use alloc::vec::Vec;

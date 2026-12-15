@@ -1,4 +1,6 @@
 //! UTF-8 character encoding implementation.
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135).
 
 extern crate alloc;
 use alloc::string::String;

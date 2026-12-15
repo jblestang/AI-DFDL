@@ -1,4 +1,6 @@
 //! DFDL 1.0 built-in functions (`http://www.ogf.org/dfdl/dfdl-1.0/`).
+//!
+//! Normative reference: [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225), [DFDL 1.0 §18.5.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570226).
 
 extern crate alloc;
 use alloc::format;
@@ -75,7 +77,7 @@ fn contains_dfdl_entities_str(s: &str) -> bool {
     crate::expr::properties::has_dfdl_entities(s)
 }
 
-/// Evaluates `dfdl:property($propertyName)` (§23.5.3.2) in a dedicated stack frame
+/// Evaluates `dfdl:property($propertyName)` (§18.5.3) in a dedicated stack frame
 /// so dynamic property recursion cannot inflate `eval_fn_call` frames in debug builds.
 #[inline(never)]
 fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlValue> {

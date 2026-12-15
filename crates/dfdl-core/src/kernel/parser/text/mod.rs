@@ -1,4 +1,6 @@
 //! Text parsing and character decoding logic for the DFDL parser engine.
+//!
+//! Normative reference: [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160), [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163), [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165).
 
 mod delim_scan;
 mod escape;

@@ -3,6 +3,8 @@
 //! Pre-tokenizes delimiter alternatives and pre-encodes literal and newline byte sequences
 //! at schema compilation / delimiter push time so parser hot paths perform zero string
 //! splitting, entity decoding, or character encoding allocations.
+//!
+//! Normative reference: [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072), [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248).
 
 extern crate alloc;
 use alloc::string::String;

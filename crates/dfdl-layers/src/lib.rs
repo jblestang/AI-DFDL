@@ -11,6 +11,8 @@
 //! - Boundary mark stream limiting (`boundaryMark`)
 //! - Simple test layers (`stlBombOutLayer`, `stlOk1`, `stlOk2`, `stlOk3`, `stlOk4`, `allTypesLayer`)
 //! - GPS-SPS navigation parity layers (`parityLayer`, `parityLayerHOW`)
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]

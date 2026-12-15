@@ -1,3 +1,7 @@
+//! Sequence member emptiness, skip-cursor advance, and separator-suppression lookahead for DFDL unparsing.
+//!
+//! Normative reference: [DFDL 1.0 §9.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570110), [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184), [DFDL 1.0 §14.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570186).
+
 extern crate alloc;
 use alloc::vec::Vec;
 
@@ -11,7 +15,7 @@ use crate::kernel::unparser::UnparserEngine;
 
 impl<'a> UnparserEngine<'a> {
     /// Computes the cursor position after consuming infoset children belonging to `term_id`
-    /// starting at `cursor` (used to advance past suspended nested model groups, §20).
+    /// starting at `cursor` (used to advance past suspended nested model groups, §9.7, §18.6).
     pub(super) fn skip_term_children(
         &self,
         term_id: NodeId,

@@ -6,6 +6,8 @@
 //! - Numbered and named backreferences (`\1`, `\k<name>`) with `UNICODE_CASE` folding
 //! - Accurate Java 7 / ICU boundary anchors (`^`, `$`, `\A`, `\Z`, `\z`, `\G`, `\b`, `\B`)
 //! - Zero-width infinite-loop protection and configurable step budgets against ReDoS
+//!
+//! Normative reference: [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [DFDL 1.0 §12.3.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570155), [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234).
 
 use alloc::vec::Vec;
 

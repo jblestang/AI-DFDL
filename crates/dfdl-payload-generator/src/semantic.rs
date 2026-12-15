@@ -6,6 +6,8 @@
 //! - Unmatched choice dispatch keys (`dfdl:choiceDispatchKey`)
 //! - Failed DFDL assertions (`dfdl:assert`)
 //! - Type and lexical pattern violations
+//!
+//! Standard reference: [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198).
 
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};

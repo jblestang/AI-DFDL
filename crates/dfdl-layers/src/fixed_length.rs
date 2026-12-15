@@ -2,6 +2,8 @@
 //!
 //! Constrains parsing to an exact byte length given by the `fixedLength` layer
 //! variable, and pads or validates buffered output length during unparsing.
+//!
+//! Normative reference: [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
 
 extern crate alloc;
 use alloc::vec::Vec;

@@ -1,4 +1,6 @@
 //! Byte source implementations: `SliceByteSource` and `BoundedSource`.
+//!
+//! Normative reference: [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144).
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::io::traits::ByteSource;

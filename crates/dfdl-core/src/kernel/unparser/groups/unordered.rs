@@ -1,3 +1,7 @@
+//! Unordered sequence group unparsing with member occurrence grouping and separator suppression.
+//!
+//! Normative reference: [DFDL 1.0 §14.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570190).
+
 extern crate alloc;
 use alloc::vec::Vec;
 
@@ -231,39 +235,20 @@ impl<'a> UnparserEngine<'a> {
             });
             if is_non_repr {
                 let can_susp_nr = term_can_suspend(self.schema, member_id, 0);
-                let writer_cp = self.writer.checkpoint();
-                let vmap_cp = if can_susp_nr {
-                    self.active_variable_map
-                        .as_ref()
-                        .map(crate::expr::variables::VariableMap::checkpoint)
-                } else {
-                    None
-                };
-                let ovc_snap = can_susp_nr.then(|| self.ovc_values.clone());
-                let val_err_len = self.validation_errors.len();
-                let warn_len = self.warnings.len();
+                let cp = self.checkpoint_for_suspension();
                 let r = self.unparse_element_with_index(member_id, child_elem, occ_idx);
                 self.current_occurs_index = prev_idx;
                 self.in_array_context = prev_arr;
                 if let Err(err) = r {
                     if can_susp_nr && is_suspendable_ovc_error(&err) {
-                        if let (Some(ref mut vm), Some(cp)) =
-                            (&mut self.active_variable_map, vmap_cp)
-                        {
-                            vm.rollback(cp);
-                        }
-                        if let Some(snap) = ovc_snap {
-                            self.ovc_values = snap;
-                        }
-                        self.validation_errors.truncate(val_err_len);
-                        self.warnings.truncate(warn_len);
+                        self.rollback_for_suspension(&cp, false)?;
                         let has_subseq = self.unordered_has_subsequent_output(eval_ctx, counts);
                         return self.suspend_unordered_tail(
 eval_ctx,
 TailCaptureOrigin {
     m_idx: idx,
     member_id,
-    writer_cp,
+    writer_cp: cp.writer_cp,
     pre_sep_cp: None,
     write_leading_prefix_infix: false,
     write_only_postfix: false,
@@ -312,17 +297,8 @@ out_segs,);
                     || !self.unordered_has_subsequent_output(eval_ctx, counts));
             let has_subseq = self.unordered_has_subsequent_output(eval_ctx, counts);
             let can_suspend = term_can_suspend(self.schema, member_id, 0);
-            let vmap_cp = if can_suspend || sep_is_dyn {
-                self.active_variable_map
-                    .as_ref()
-                    .map(crate::expr::variables::VariableMap::checkpoint)
-            } else {
-                None
-            };
-            let ovc_snap = (can_suspend || sep_is_dyn).then(|| self.ovc_values.clone());
-            let val_err_len = self.validation_errors.len();
-            let warn_len = self.warnings.len();
-            let pre_sep_cp = self.writer.checkpoint();
+            let cp = self.checkpoint_for_suspension();
+            let pre_sep_cp = cp.writer_cp;
             if suppress_empty {
                 let side_res =
                     self.run_suppressed_element_side_effects(member_id, child_elem, occ_idx);
@@ -330,14 +306,7 @@ out_segs,);
                 self.in_array_context = prev_arr;
                 if let Err(err) = side_res {
                     if can_suspend && is_suspendable_ovc_error(&err) {
-                        if let (Some(ref mut vm), Some(cp)) = (&mut self.active_variable_map, vmap_cp) {
-                            vm.rollback(cp);
-                        }
-                        if let Some(snap) = ovc_snap {
-                            self.ovc_values = snap;
-                        }
-                        self.validation_errors.truncate(val_err_len);
-                        self.warnings.truncate(warn_len);
+                        self.rollback_for_suspension(&cp, false)?;
                         return self.suspend_unordered_tail(
 eval_ctx,
 TailCaptureOrigin {
@@ -385,17 +354,7 @@ out_segs,);
                             if let Some(c) = counts.get_mut(idx) {
                                 *c = new_count.saturating_sub(1);
                             }
-                            self.writer.rollback(pre_sep_cp)?;
-                            if let (Some(ref mut vm), Some(cp)) =
-                                (&mut self.active_variable_map, vmap_cp)
-                            {
-                                vm.rollback(cp);
-                            }
-                            if let Some(snap) = ovc_snap {
-                                self.ovc_values = snap;
-                            }
-                            self.validation_errors.truncate(val_err_len);
-                            self.warnings.truncate(warn_len);
+                            self.rollback_for_suspension(&cp, true)?;
                             return self.suspend_unordered_tail(
 eval_ctx,
 TailCaptureOrigin {
@@ -433,14 +392,7 @@ out_segs,);
             self.in_array_context = prev_arr;
             if let Err(err) = elem_res {
                 if can_suspend && is_suspendable_ovc_error(&err) {
-                    if let (Some(ref mut vm), Some(cp)) = (&mut self.active_variable_map, vmap_cp) {
-                        vm.rollback(cp);
-                    }
-                    if let Some(snap) = ovc_snap {
-                        self.ovc_values = snap;
-                    }
-                    self.validation_errors.truncate(val_err_len);
-                    self.warnings.truncate(warn_len);
+                    self.rollback_for_suspension(&cp, false)?;
                     return self.suspend_unordered_tail(
 eval_ctx,
 TailCaptureOrigin {
@@ -499,36 +451,16 @@ out_segs,);
                     continue;
                 }
                 if sep_pos == crate::schema::ir::SeparatorPosition::Postfix && !suppress_postfix {
-                    let post_vmap_cp = if sep_is_dyn {
-                        self.active_variable_map
-                            .as_ref()
-                            .map(crate::expr::variables::VariableMap::checkpoint)
-                    } else {
-                        None
-                    };
-                    let post_ovc_snap = sep_is_dyn.then(|| self.ovc_values.clone());
-                    let post_val_err_len = self.validation_errors.len();
-                    let post_warn_len = self.warnings.len();
-                    let post_sep_cp = self.writer.checkpoint();
+                    let post_cp = self.checkpoint_for_suspension();
                     if let Err(err) = self.write_sequence_separator(eval_ctx, sep) {
                         if sep_is_dyn && is_suspendable_ovc_error(&err) {
-                            self.writer.rollback(post_sep_cp)?;
-                            if let (Some(ref mut vm), Some(cp)) =
-                                (&mut self.active_variable_map, post_vmap_cp)
-                            {
-                                vm.rollback(cp);
-                            }
-                            if let Some(snap) = post_ovc_snap {
-                                self.ovc_values = snap;
-                            }
-                            self.validation_errors.truncate(post_val_err_len);
-                            self.warnings.truncate(post_warn_len);
+                            self.rollback_for_suspension(&post_cp, true)?;
                             return self.suspend_unordered_tail(
 eval_ctx,
 TailCaptureOrigin {
     m_idx: idx,
     member_id,
-    writer_cp: post_sep_cp,
+    writer_cp: post_cp.writer_cp,
     pre_sep_cp: None,
     write_leading_prefix_infix: false,
     write_only_postfix: true,
@@ -618,17 +550,7 @@ out_segs,);
                             el.max_occurs.is_none() || el.max_occurs.is_some_and(|m| m > 1);
                         let can_suspend = term_can_suspend(self.schema, member_id, 0);
                         for occ in cnt..target_min {
-                            let vmap_cp = if can_suspend || sep_is_dyn {
-                                self.active_variable_map
-                                    .as_ref()
-                                    .map(crate::expr::variables::VariableMap::checkpoint)
-                            } else {
-                                None
-                            };
-                            let ovc_snap =
-                                (can_suspend || sep_is_dyn).then(|| self.ovc_values.clone());
-                            let val_err_len = self.validation_errors.len();
-                            let warn_len = self.warnings.len();
+                            let cp = self.checkpoint_for_suspension();
                             let dummy = match state_opt {
                                 Some(ref state) => {
                                     if let ElementState::Value(ref def_val) = state {
@@ -669,7 +591,7 @@ out_segs,);
                                 || !seq.members.get(idx.saturating_add(1)..).is_none_or(|rem| {
                                     rem.is_empty()
                                 });
-                            let pre_sep_cp = self.writer.checkpoint();
+                            let pre_sep_cp = cp.writer_cp;
                             if let Some(sep) = sep_opt {
                                 if sep_pos == crate::schema::ir::SeparatorPosition::Prefix
                                     || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
@@ -683,17 +605,7 @@ out_segs,);
                                     };
                                     if let Some(err) = skipped {
                                         if sep_is_dyn && is_suspendable_ovc_error(&err) {
-                                            self.writer.rollback(pre_sep_cp)?;
-                                            if let (Some(ref mut vm), Some(cp)) =
-                                                (&mut self.active_variable_map, vmap_cp)
-                                            {
-                                                vm.rollback(cp);
-                                            }
-                                            if let Some(snap) = ovc_snap {
-                                                self.ovc_values = snap;
-                                            }
-                                            self.validation_errors.truncate(val_err_len);
-                                            self.warnings.truncate(warn_len);
+                                            self.rollback_for_suspension(&cp, true)?;
                                             let rem_synth = Some(suspensions::RemainingSynthSlice {
                                                 member_id,
                                                 elem_name: el.name.clone(),
@@ -743,16 +655,7 @@ out_segs,);
                             self.in_array_context = prev_arr;
                             if let Err(err) = m_res {
                                 if can_suspend && is_suspendable_ovc_error(&err) {
-                                    if let (Some(ref mut vm), Some(cp)) =
-                                        (&mut self.active_variable_map, vmap_cp)
-                                    {
-                                        vm.rollback(cp);
-                                    }
-                                    if let Some(snap) = ovc_snap {
-                                        self.ovc_values = snap;
-                                    }
-                                    self.validation_errors.truncate(val_err_len);
-                                    self.warnings.truncate(warn_len);
+                                    self.rollback_for_suspension(&cp, false)?;
                                     let rem_synth = (occ.saturating_add(1) < target_min).then(|| {
                                         suspensions::RemainingSynthSlice {
                                             member_id,
@@ -793,30 +696,10 @@ out_segs,);
                             }
                             if let Some(sep) = sep_opt {
                                 if sep_pos == crate::schema::ir::SeparatorPosition::Postfix {
-                                    let post_vmap_cp = if sep_is_dyn {
-                                        self.active_variable_map
-                                            .as_ref()
-                                            .map(crate::expr::variables::VariableMap::checkpoint)
-                                    } else {
-                                        None
-                                    };
-                                    let post_ovc_snap = sep_is_dyn.then(|| self.ovc_values.clone());
-                                    let post_val_err_len = self.validation_errors.len();
-                                    let post_warn_len = self.warnings.len();
-                                    let post_sep_cp = self.writer.checkpoint();
+                                    let post_cp = self.checkpoint_for_suspension();
                                     if let Err(err) = self.write_sequence_separator(eval_ctx, sep) {
                                         if sep_is_dyn && is_suspendable_ovc_error(&err) {
-                                            self.writer.rollback(post_sep_cp)?;
-                                            if let (Some(ref mut vm), Some(cp)) =
-                                                (&mut self.active_variable_map, post_vmap_cp)
-                                            {
-                                                vm.rollback(cp);
-                                            }
-                                            if let Some(snap) = post_ovc_snap {
-                                                self.ovc_values = snap;
-                                            }
-                                            self.validation_errors.truncate(post_val_err_len);
-                                            self.warnings.truncate(post_warn_len);
+                                            self.rollback_for_suspension(&post_cp, true)?;
                                             let rem_synth =
                                                 (occ.saturating_add(1) < target_min).then(|| {
                                                     suspensions::RemainingSynthSlice {
@@ -835,7 +718,7 @@ eval_ctx,
 TailCaptureOrigin {
     m_idx: idx,
     member_id,
-    writer_cp: post_sep_cp,
+    writer_cp: post_cp.writer_cp,
     pre_sep_cp: None,
     write_leading_prefix_infix: false,
     write_only_postfix: true,

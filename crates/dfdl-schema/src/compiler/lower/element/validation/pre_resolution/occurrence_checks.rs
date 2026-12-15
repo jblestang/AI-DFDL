@@ -1,4 +1,6 @@
 //! Pre-resolution facet, base/type conflict, and occurrence-count checks.
+//!
+//! Normative reference: [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199).
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::{PropertyKey, PropertyScope, PropertyStore};

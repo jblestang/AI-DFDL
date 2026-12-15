@@ -1,3 +1,7 @@
+//! DFDL choice group unparsing helpers (branch QName matching, UPA ambiguity checks, and dispatch key stripping).
+//!
+//! Normative reference: [DFDL 1.0 §15.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570197).
+
 extern crate alloc;
 use alloc::vec::Vec;
 

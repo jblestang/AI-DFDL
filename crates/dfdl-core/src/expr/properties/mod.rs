@@ -6,7 +6,7 @@
 //! # Architecture & Modularization
 //!
 //! The properties subsystem is organized into distinct domain modules following separation of concerns:
-//! - [`entities`]: DFDL character and byte entity encoding, decoding, syntax validation, and regex checks (§23.4).
+//! - [`entities`]: DFDL character and byte entity encoding, decoding, syntax validation, and regex checks (§6.3.1, §6.3.3, Appendix C).
 //! - [`keys`]: Strongly typed [`PropertyKey`] enum, dynamic [`PropertyKeyName`], and [`PropertyBinding`] (§6.3).
 //! - [`meta`]: Compiler-internal element/type metadata ([`PropertyMeta`]).
 //! - [`scope`]: Lexical hierarchy and property delegation without deep copying ([`PropertyScope`], §13).
@@ -14,6 +14,8 @@
 //! - [`resolution`]: Property compilation into typed [`crate::schema::ir::ResolvedProperties`]
 //!   organized by DFDL 1.0 §11–§17 categories (framing, length, text, string, number_text,
 //!   number_binary, boolean, calendar, nil, groups, calc, extensions).
+//!
+//! Normative reference: [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071), [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 Appendix G](https://daffodil.apache.org/docs/dfdl/#_Toc62570274).
 
 pub mod entities;
 pub(crate) mod entity_parser;

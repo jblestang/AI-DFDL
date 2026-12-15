@@ -1,4 +1,6 @@
 //! TDML test suite execution loop and parser/unparser test case driver.
+//!
+//! Normative reference: [DFDL 1.0 §9.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570104), [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131), [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
 
 use alloc::format;
 use alloc::string::{String, ToString};

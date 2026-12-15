@@ -13,6 +13,8 @@
 //! - [`groups`]: §14 Sequence Groups, §15 Choice Groups & §16 Arrays/Occurs
 //! - [`calc`]: §17 Calculated Value Properties & §7 Assertions/Discriminators/Variables
 //! - [`extensions`]: `dfdlx:`/`daf:` Extensions, `parseUnparsePolicy`, XSD Facets & Namespaces
+//!
+//! Normative reference: [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132), [DFDL 1.0 Appendix G](https://daffodil.apache.org/docs/dfdl/#_Toc62570274).
 
 extern crate alloc;
 

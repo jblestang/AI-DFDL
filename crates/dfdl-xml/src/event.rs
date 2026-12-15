@@ -1,6 +1,8 @@
 //! XML token event definitions and attribute representations.
 //!
 //! Represents streaming XML events produced by [`crate::reader::XmlReader`].
+//!
+//! Normative reference: [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/), [Namespaces in XML 1.0](https://www.w3.org/TR/xml-names/).
 
 extern crate alloc;
 use alloc::borrow::Cow;

@@ -2,6 +2,8 @@
 //!
 //! Provides [`SchemaBuilder`] for programmatically building compiled schemas without XML,
 //! and [`validate_schema_ir`] to detect invalid references, property conflicts, and cycle loops.
+//!
+//! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221).
 
 extern crate alloc;
 use alloc::sync::Arc;
@@ -23,7 +25,7 @@ pub struct SchemaBuilder {
     root_id: Option<NodeId>,
     /// Schema variable map.
     pub variable_map: crate::expr::variables::VariableMap,
-    /// Policy for resolving unqualified path steps in expressions (§23).
+    /// Policy for resolving unqualified path steps in expressions (§18.4).
     pub unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
     /// Tunable maxHexBinaryLengthInBytes limit.
     pub max_hex_binary_length_in_bytes: Option<usize>,

@@ -1,4 +1,6 @@
 //! DFDL `dfdl:defineEscapeScheme` parsing and conflict validation.
+//!
+//! Normative reference: [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083), [DFDL 1.0 §7.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570085), [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161).
 
 use alloc::string::String;
 use alloc::vec::Vec;

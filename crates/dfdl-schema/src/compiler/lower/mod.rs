@@ -5,6 +5,8 @@
 //! - [`element`]: Lowering XSD element declarations and complex types.
 //! - [`groups`]: Lowering sequence, choice, and group references.
 //! - [`helpers`]: Property evaluation, type coercion, and runtime layer registries.
+//!
+//! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100).
 
 use alloc::string::String;
 use alloc::vec::Vec;

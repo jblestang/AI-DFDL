@@ -1,4 +1,6 @@
 //! Calendar, date, and time parsing utilities for the DFDL parser engine.
+//!
+//! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176), [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177).
 
 extern crate alloc;
 

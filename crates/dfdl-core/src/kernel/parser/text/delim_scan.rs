@@ -1,4 +1,6 @@
 //! Delimiter lookahead scanning, ASCII stop tables, UTF-8 character framing, and alignment checks.
+//!
+//! Normative reference: [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152), [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161).
 
 extern crate alloc;
 use alloc::vec::Vec;

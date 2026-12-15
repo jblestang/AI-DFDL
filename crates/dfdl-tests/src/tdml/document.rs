@@ -1,4 +1,6 @@
 //! TDML document assembly helpers (text entities, byte/hex/bit parts, external files).
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
 
 use alloc::string::String;
 use alloc::vec::Vec;

@@ -2,6 +2,8 @@
 //!
 //! Delimits variable-length bitstreams using an explicit boundary marker string
 //! without consuming or retaining trailing delimiters in the infoset.
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
 
 extern crate alloc;
 use alloc::vec::Vec;

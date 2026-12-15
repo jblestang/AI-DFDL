@@ -1,4 +1,6 @@
 //! ICU DecimalFormat pattern affixes, normalization, scaling, and grouping helpers.
+//!
+//! Normative reference: [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166).
 
 extern crate alloc;
 use alloc::borrow::Cow;
@@ -1116,7 +1118,7 @@ pub(crate) fn normalize_text_number_with_compiled(
     Some((is_neg, scaled_dec))
 }
 
-/// Extended [`normalize_text_number_with_policy`] supporting `exp_rep` and `ignore_case`.
+/// Extended `normalize_text_number_with_policy` supporting `exp_rep` and `ignore_case`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn normalize_text_number_with_opts(
     s: &str,

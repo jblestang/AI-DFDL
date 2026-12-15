@@ -1,4 +1,6 @@
 //! Shared implementation helpers reused across multiple built-in function namespaces.
+//!
+//! Normative reference: [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223), [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224), [DFDL 1.0 §18.5.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570226).
 
 extern crate alloc;
 use alloc::format;

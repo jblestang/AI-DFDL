@@ -2,6 +2,8 @@
 //!
 //! Conforms to DFDL Specification §11 for packed 8-bit representations (codes `0..=255`).
 //! Supports raw byte value mapping to ISO-8859-1 Unicode scalar code points.
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;

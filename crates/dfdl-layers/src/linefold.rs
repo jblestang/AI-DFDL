@@ -2,6 +2,8 @@
 //!
 //! Provides transparent unfolding of wrapped header/body fields where CRLF or bare LF/CR
 //! is followed by whitespace (SP or HTAB).
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/), [RFC 5322 (IMF)](https://www.rfc-editor.org/rfc/rfc5322).
 
 extern crate alloc;
 use alloc::vec::Vec;

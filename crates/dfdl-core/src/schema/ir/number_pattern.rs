@@ -5,6 +5,8 @@
 //! standard/scientific decimal bodies, dual integer grouping, and zoned patterns)
 //! live in `number_pattern.pest` and compile once during schema resolution into
 //! [`CompiledNumberPattern`].
+//!
+//! Normative reference: [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166), [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167), [Unicode LDML Numbers](https://unicode.org/reports/tr35/tr35-numbers.html).
 
 extern crate alloc;
 

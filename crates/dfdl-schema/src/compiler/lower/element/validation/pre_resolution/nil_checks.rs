@@ -1,4 +1,6 @@
 //! Pre-resolution nillable and nil-kind compatibility checks.
+//!
+//! Normative reference: [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179), [DFDL 1.0 §13.16](https://daffodil.apache.org/docs/dfdl/#_Toc62570180).
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::{PropertyKey, PropertyScope, PropertyStore};

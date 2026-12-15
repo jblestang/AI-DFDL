@@ -1,4 +1,6 @@
 //! Infoset path navigation and strict/loose element query helpers.
+//!
+//! Normative reference: [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221).
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -61,7 +63,7 @@ impl InfosetDocument {
     }
 
     /// Finds an [`InfosetElement`] by path navigation, matching namespaces and respecting
-    /// the [`UnqualifiedPathStepPolicy`] for unqualified path steps.
+    /// the [`crate::types::UnqualifiedPathStepPolicy`] for unqualified path steps.
     pub fn find_element_with_policy_checked<'a>(
         &'a self,
         path: &InfosetPath,

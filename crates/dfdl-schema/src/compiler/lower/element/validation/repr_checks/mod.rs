@@ -1,4 +1,6 @@
 //! Post-resolution validation of binary/text representations, bit lengths, and calendar patterns.
+//!
+//! Normative reference: [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
 mod alignment_checks;
 mod binary_checks;

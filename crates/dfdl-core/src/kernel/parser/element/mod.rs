@@ -1,4 +1,6 @@
 //! Element and occurrence parsing logic for the DFDL parser engine.
+//!
+//! Normative reference: [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108), [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117), [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198), [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199).
 
 extern crate alloc;
 
@@ -49,19 +51,6 @@ pub(super) struct SeparatorMatchSpec<'b> {
     pub(super) alignment_kind: crate::schema::ir::AlignmentKind,
     pub(super) bit_order: crate::io::traits::BitOrder,
     pub(super) encoding: &'b crate::encoding::EncodingKind,
-}
-
-/// Snapshot of parser, infoset, variable map, diagnostic, and delimiter-stack state.
-struct OccurrenceCheckpoint {
-    reader_cp: crate::io::Checkpoint,
-    builder_cp: crate::infoset::InfosetCheckpoint,
-    vmap_cp: usize,
-    val_err_cp: usize,
-    warn_cp: usize,
-    bo_cp: crate::io::traits::BitOrder,
-    delims_cp: usize,
-    terms_cp: usize,
-    enc_cp: usize,
 }
 
 /// Mutable state threaded through the separated-element occurrence parsing loop.
@@ -131,9 +120,10 @@ impl<'a> ParserEngine<'a> {
                     crate::schema::ir::SeparatorPosition::Infix => "infix",
                     crate::schema::ir::SeparatorPosition::Postfix => "postfix",
                 };
+                let curr_path = builder.try_current_path()?;
                 let enc_qname = self
                     .schema
-                    .find_term_by_path(&builder.current_path())
+                    .find_term_by_path(&curr_path)
                     .map(|pt| pt.properties.format_element_qname(&pt.name))
                     .or_else(|| {
                         elem_ctx.map(|(t, el)| t.properties.format_element_qname(&el.name))
@@ -353,7 +343,7 @@ impl<'a> ParserEngine<'a> {
                     return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                 }
             }
-            let cp = self.capture_occurrence_checkpoint(builder);
+            let cp = self.checkpoint_state(builder);
             let mut attempt = self.try_parse_separated_attempt(&mut state, builder, &cp);
             let res = core::mem::replace(&mut attempt.res, Ok(()));
             let should_continue = match res {
@@ -366,58 +356,6 @@ impl<'a> ParserEngine<'a> {
         }
 
         self.finalize_separated_element(&state)
-    }
-
-    fn capture_occurrence_checkpoint(&self, builder: &InfosetBuilder) -> OccurrenceCheckpoint {
-        OccurrenceCheckpoint {
-            reader_cp: self.reader.checkpoint(),
-            builder_cp: builder.checkpoint(),
-            vmap_cp: self.checkpoint_variable_map(),
-            val_err_cp: self.validation_errors.len(),
-            warn_cp: self.warnings.len(),
-            bo_cp: self.reader.bit_order(),
-            delims_cp: self.in_scope_delimiters.len(),
-            terms_cp: self.in_scope_terminators.len(),
-            enc_cp: self.enclosing_complex_elements.len(),
-        }
-    }
-
-    fn rollback_occurrence_state(
-        &mut self,
-        builder: &mut InfosetBuilder,
-        cp: &OccurrenceCheckpoint,
-        reader_pos: Option<crate::io::Checkpoint>,
-        rollback_vmap: bool,
-        reset_bit_order: bool,
-    ) -> DFDLResult<()> {
-        if let Some(pos) = reader_pos {
-            self.reader.rollback(pos)?;
-        }
-        if reset_bit_order {
-            self.reader.set_bit_order(cp.bo_cp);
-        }
-        builder.rollback(cp.builder_cp);
-        if rollback_vmap {
-            self.rollback_variable_map(cp.vmap_cp);
-        }
-        self.validation_errors.truncate(cp.val_err_cp);
-        self.warnings.truncate(cp.warn_cp);
-        self.in_scope_delimiters.truncate(cp.delims_cp);
-        self.in_scope_terminators.truncate(cp.terms_cp);
-        self.enclosing_complex_elements.truncate(cp.enc_cp);
-        Ok(())
-    }
-
-    fn rollback_occurrence_fatal_err(
-        &mut self,
-        builder: &mut InfosetBuilder,
-        cp: &OccurrenceCheckpoint,
-    ) {
-        self.reader.set_bit_order(cp.bo_cp);
-        builder.rollback(cp.builder_cp);
-        self.in_scope_delimiters.truncate(cp.delims_cp);
-        self.in_scope_terminators.truncate(cp.terms_cp);
-        self.enclosing_complex_elements.truncate(cp.enc_cp);
     }
 
     fn resolve_element_max_occurs(
@@ -433,14 +371,14 @@ impl<'a> ParserEngine<'a> {
             OccursCountKind::Expression => {
                 let eval_ast_fn = |ast: &crate::expr::ast::ExprAst, this: &mut Self| -> DFDLResult<usize> {
                     let current_path = if ast.needs_full_current_path() {
-                        let mut path = builder.current_path();
+                        let mut path = builder.try_current_path()?;
                         let clean_name = elem
                             .name
                             .local_name
                             .split(':')
                             .next_back()
                             .unwrap_or(&elem.name.local_name);
-                        let _ = path.try_push(clean_name);
+                        path.try_push(clean_name)?;
                         path
                     } else {
                         crate::types::InfosetPath::root()
@@ -567,7 +505,7 @@ impl<'a> ParserEngine<'a> {
                 term.properties.occurs_count_kind,
                 OccursCountKind::Expression | OccursCountKind::Fixed
             ) && count >= elem.min_occurs;
-            let cp = self.capture_occurrence_checkpoint(builder);
+            let cp = self.checkpoint_state(builder);
             if is_occurrence_pou {
                 self.pou_stack.push(PointOfUncertainty {
                     kind: PouKind::Occurrence {
@@ -614,7 +552,7 @@ impl<'a> ParserEngine<'a> {
                                 && e.children.is_empty()
                         });
                     if empty_opt_complex {
-                        self.rollback_occurrence_state(
+                        self.rollback_state_with_opts(
                             builder,
                             &cp,
                             Some(cp.reader_cp),
@@ -626,7 +564,7 @@ impl<'a> ParserEngine<'a> {
                     count = count.saturating_add(1);
                 }
                 Err(e) => {
-                    self.rollback_occurrence_state(
+                    self.rollback_state_with_opts(
                         builder,
                         &cp,
                         Some(cp.reader_cp),
@@ -733,7 +671,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<(usize, usize)> {
         // Fast-path: Mandatory scalar element without separators elides all occurrence PoU
         // checkpointing, stack allocations, and rollback bookkeeping.
-        let cp = self.capture_occurrence_checkpoint(builder);
+        let cp = self.checkpoint_state(builder);
         let fast_res: DFDLResult<()> = (|| {
             self.evaluate_element_pattern_statements(term, elem, builder)?;
             let mut unused_stop = false;
@@ -809,7 +747,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         state: &mut SeparatedLoopState<'_, '_, 'a>,
         builder: &mut InfosetBuilder,
-        cp: &OccurrenceCheckpoint,
+        cp: &crate::kernel::parser::ParserCheckpoint,
     ) -> SeparatedAttemptOutcome {
         use crate::schema::ir::OccursCountKind;
         let is_occurrence_pou = !state.is_stop_value && state.count >= state.min_occurs;
@@ -966,7 +904,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         state: &mut SeparatedLoopState<'_, '_, '_>,
         builder: &mut InfosetBuilder,
-        cp: &OccurrenceCheckpoint,
+        cp: &crate::kernel::parser::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
     ) -> DFDLResult<bool> {
         use crate::schema::ir::OccursCountKind;
@@ -976,7 +914,7 @@ impl<'a> ParserEngine<'a> {
             false
         };
         if state.is_stop_value && attempt.matched_stop_value {
-            self.rollback_occurrence_state(builder, cp, None, true, false)?;
+            self.rollback_state_with_opts(builder, cp, None, true, false)?;
             state.found_stop_value = true;
             return Ok(false);
         }
@@ -1005,7 +943,7 @@ impl<'a> ParserEngine<'a> {
                     .sep_opt
                     .is_some_and(|sep| self.peek_only_separators_to_group_end(sep)))
         {
-            self.rollback_occurrence_fatal_err(builder, cp);
+            self.rollback_fatal_err(builder, cp);
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Parse,
                 "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
@@ -1019,14 +957,14 @@ impl<'a> ParserEngine<'a> {
                 == crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
         {
             if state.count < state.min_occurs {
-                self.rollback_occurrence_fatal_err(builder, cp);
+                self.rollback_fatal_err(builder, cp);
                 let msg = alloc::format!(
                     "Parse Error: Empty element not allowed in this position for required element '{}'",
                     state.elem.name.local_name
                 );
                 return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
             }
-            self.rollback_occurrence_state(builder, cp, None, true, false)?;
+            self.rollback_state_with_opts(builder, cp, None, true, false)?;
             state.slots_processed = state.slots_processed.saturating_add(1);
             state.sep_ctx.total_element_count = state.sep_ctx.total_element_count.saturating_add(1);
             return Ok(!(state.elem.max_occurs == Some(1)
@@ -1055,7 +993,7 @@ impl<'a> ParserEngine<'a> {
             && (state.is_simple_repr || is_empty_optional_complex)
             && !last_is_nilled
         {
-            self.rollback_occurrence_state(builder, cp, None, true, false)?;
+            self.rollback_state_with_opts(builder, cp, None, true, false)?;
             state.slots_processed = state.slots_processed.saturating_add(1);
             state.sep_ctx.total_element_count = state.sep_ctx.total_element_count.saturating_add(1);
             return Ok(!(state.elem.max_occurs == Some(1)
@@ -1091,7 +1029,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         state: &mut SeparatedLoopState<'_, '_, '_>,
         builder: &mut InfosetBuilder,
-        cp: &OccurrenceCheckpoint,
+        cp: &crate::kernel::parser::ParserCheckpoint,
         attempt: &SeparatedAttemptOutcome,
         e: DFDLError,
     ) -> DFDLResult<bool> {
@@ -1105,7 +1043,7 @@ impl<'a> ParserEngine<'a> {
             return Err(e);
         }
         if is_discriminated {
-            self.rollback_occurrence_state(builder, cp, Some(cp.reader_cp), true, true)?;
+            self.rollback_state_with_opts(builder, cp, Some(cp.reader_cp), true, true)?;
             let qname = state.term.properties.format_element_qname(&state.elem.name);
             let msg = alloc::format!("Parse Error: Failed to populate {}: {}", qname, e);
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg).with_populate_context());
@@ -1124,14 +1062,14 @@ impl<'a> ParserEngine<'a> {
                 == crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
                 && is_trailing
             {
-                self.rollback_occurrence_fatal_err(builder, cp);
+                self.rollback_fatal_err(builder, cp);
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Parse,
                     "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
                 ));
             }
             if state.sep_ctx.sep_policy == crate::schema::ir::SeparatorSuppressionPolicy::Never {
-                self.rollback_occurrence_state(
+                self.rollback_state_with_opts(
                     builder,
                     cp,
                     Some(attempt.pre_elem_cp),
@@ -1150,7 +1088,7 @@ impl<'a> ParserEngine<'a> {
                     .max_occurs
                     .is_some_and(|m| state.slots_processed.saturating_add(1) < m);
             if continue_prefix_interior {
-                self.rollback_occurrence_state(
+                self.rollback_state_with_opts(
                     builder,
                     cp,
                     Some(attempt.pre_elem_cp),
@@ -1169,7 +1107,7 @@ impl<'a> ParserEngine<'a> {
                 state.slots_processed = state.slots_processed.saturating_add(1);
                 attempt.pre_elem_cp
             };
-            self.rollback_occurrence_state(builder, cp, Some(pos), true, true)?;
+            self.rollback_state_with_opts(builder, cp, Some(pos), true, true)?;
             return Ok(false);
         }
 
@@ -1185,7 +1123,7 @@ impl<'a> ParserEngine<'a> {
             });
             if state.sep_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Infix {
                 if attempt.sep_consumed || has_more_sep {
-                    self.rollback_occurrence_state(
+                    self.rollback_state_with_opts(
                         builder,
                         cp,
                         Some(attempt.pre_elem_cp),
@@ -1197,14 +1135,14 @@ impl<'a> ParserEngine<'a> {
                 }
             } else if let Some(sep) = state.sep_ctx.sep_opt {
                 if has_more_sep {
-                    self.rollback_occurrence_state(builder, cp, None, true, false)?;
+                    self.rollback_state_with_opts(builder, cp, None, true, false)?;
                     state.slots_processed = state.slots_processed.saturating_add(1);
                     let _ = self.match_literal_delimiter(sep);
                     return Ok(true);
                 }
             }
             if (attempt.sep_consumed || state.slots_processed > 0) && self.reader.is_eof() {
-                self.rollback_occurrence_state(builder, cp, None, true, false)?;
+                self.rollback_state_with_opts(builder, cp, None, true, false)?;
                 state.slots_processed = state.slots_processed.saturating_add(1);
                 return Ok(false);
             }
@@ -1233,7 +1171,7 @@ impl<'a> ParserEngine<'a> {
                 == crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
                 && is_trailing
             {
-                self.rollback_occurrence_fatal_err(builder, cp);
+                self.rollback_fatal_err(builder, cp);
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Parse,
                     "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
@@ -1247,7 +1185,7 @@ impl<'a> ParserEngine<'a> {
                 && state.elem.max_occurs == Some(1)
                 && state.count == 0
             {
-                self.rollback_occurrence_state(
+                self.rollback_state_with_opts(
                     builder,
                     cp,
                     Some(attempt.pre_elem_cp),
@@ -1278,7 +1216,7 @@ impl<'a> ParserEngine<'a> {
                                 == OccursCountKind::Implicit
                                 && state.elem.max_occurs.is_none()))));
             if can_skip_interior_empty {
-                self.rollback_occurrence_state(
+                self.rollback_state_with_opts(
                     builder,
                     cp,
                     Some(attempt.pre_elem_cp),
@@ -1302,12 +1240,12 @@ impl<'a> ParserEngine<'a> {
             } else {
                 cp.reader_cp
             };
-            self.rollback_occurrence_state(builder, cp, Some(rollback_pos), true, true)?;
+            self.rollback_state_with_opts(builder, cp, Some(rollback_pos), true, true)?;
             return Ok(false);
         }
 
         let rollback_vmap = attempt.is_occurrence_pou || state.is_stop_value;
-        self.rollback_occurrence_state(builder, cp, Some(cp.reader_cp), rollback_vmap, false)?;
+        self.rollback_state_with_opts(builder, cp, Some(cp.reader_cp), rollback_vmap, false)?;
         if state.is_stop_value {
             if !attempt.sep_consumed
                 && (self.reader.is_eof() || self.peek_any_in_scope_delimiter())

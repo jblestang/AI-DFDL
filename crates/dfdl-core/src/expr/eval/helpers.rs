@@ -1,4 +1,6 @@
 //! Helper conversion and mathematical functions for expression evaluation.
+//!
+//! Normative reference: [DFDL 1.0 §18.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570216), [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224), [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/).
 
 extern crate alloc;
 
@@ -241,7 +243,7 @@ pub(crate) fn xpath_round_f32(x: f32) -> f32 {
     }
 }
 
-/// Computes `fn:round-half-to-even` on `f64` via shortest exact base-10 decimal representation (§23.5.2).
+/// Computes `fn:round-half-to-even` on `f64` via shortest exact base-10 decimal representation (§18.5.2).
 pub(crate) fn xpath_round_half_to_even_f64(num: f64, precision: i32) -> f64 {
     if num.is_nan() || num.is_infinite() || num == 0.0 {
         return num;
@@ -256,7 +258,7 @@ pub(crate) fn xpath_round_half_to_even_f64(num: f64, precision: i32) -> f64 {
     }
 }
 
-/// Computes `fn:round-half-to-even` on `f32` via shortest exact base-10 decimal representation (§23.5.2).
+/// Computes `fn:round-half-to-even` on `f32` via shortest exact base-10 decimal representation (§18.5.2).
 pub(crate) fn xpath_round_half_to_even_f32(num: f32, precision: i32) -> f32 {
     if num.is_nan() || num.is_infinite() || num == 0.0 {
         return num;

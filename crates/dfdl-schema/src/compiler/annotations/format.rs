@@ -1,4 +1,6 @@
 //! DFDL `dfdl:defineFormat` and format reference resolution.
+//!
+//! Normative reference: [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077), [DFDL 1.0 §7.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570080), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095).
 
 use alloc::string::String;
 use alloc::vec::Vec;

@@ -1,4 +1,6 @@
 //! Suspension capture, isolated segment evaluation, and fixed-point replay resolution.
+//!
+//! Normative reference: [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131), [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212), [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228).
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -25,6 +27,26 @@ struct PreparedTailCapture {
     tail_init_bo: crate::io::traits::BitOrder,
     pre_sep_total_count: usize,
     write_leading_postfix: bool,
+}
+
+/// Upserts `deltas` into `base`, returning `true` if `base` changed.
+fn upsert_delta_pairs<K: PartialEq, V: PartialEq>(
+    base: &mut Vec<(K, V)>,
+    deltas: Vec<(K, V)>,
+) -> bool {
+    let mut changed = false;
+    for (k, v) in deltas {
+        if let Some(existing) = base.iter_mut().find(|(ek, _)| *ek == k) {
+            if existing.1 != v {
+                existing.1 = v;
+                changed = true;
+            }
+        } else {
+            base.push((k, v));
+            changed = true;
+        }
+    }
+    changed
 }
 
 impl<'a> UnparserEngine<'a> {
@@ -144,9 +166,12 @@ impl<'a> UnparserEngine<'a> {
         let pre_tail_warn_len = self.warnings.len();
         let tail_start_cursor = self.child_cursor;
         let tail_start_total_count = *total_element_count;
-        let tail_start_vmap = self.active_variable_map.clone();
+        let tail_start_vmap = self
+            .active_variable_map
+            .as_ref()
+            .map(crate::expr::variables::VariableMap::clone_without_undo_log);
         let tail_start_unparsed_start_bits = self.unparsed_start_bits.clone();
-        let tail_start_ovc_values = self.ovc_values.clone();
+        let tail_start_ovc_values = self.ovc_values.clone_map();
         let unordered_tail_counts = Some(counts.to_vec());
         let mut tail_counts = counts.to_vec();
         let mut tail_writer = BitWriter::with_bit_offset(
@@ -188,30 +213,10 @@ impl<'a> UnparserEngine<'a> {
             let r = (|| -> DFDLResult<()> {
                 if prep.write_leading_postfix {
                     if let Some(sep) = eval_ctx.sep_opt {
-                        let p_vmap_cp = if sep_is_dyn {
-                            sub.active_variable_map
-                                .as_ref()
-                                .map(crate::expr::variables::VariableMap::checkpoint)
-                        } else {
-                            None
-                        };
-                        let p_ovc_snap = sep_is_dyn.then(|| sub.ovc_values.clone());
-                        let p_val_err = sub.validation_errors.len();
-                        let p_warn = sub.warnings.len();
-                        let p_cp = sub.writer.checkpoint();
+                        let p_cp = sub.checkpoint_for_suspension();
                         if let Err(err) = sub.write_sequence_separator(eval_ctx, sep) {
                             if sep_is_dyn && is_suspendable_ovc_error(&err) {
-                                sub.writer.rollback(p_cp)?;
-                                if let (Some(ref mut vm), Some(cp)) =
-                                    (&mut sub.active_variable_map, p_vmap_cp)
-                                {
-                                    vm.rollback(cp);
-                                }
-                                if let Some(snap) = p_ovc_snap {
-                                    sub.ovc_values = snap;
-                                }
-                                sub.validation_errors.truncate(p_val_err);
-                                sub.warnings.truncate(p_warn);
+                                sub.rollback_for_suspension(&p_cp, true)?;
                                 skipped_leading_postfix = true;
                             } else {
                                 return Err(err);
@@ -338,9 +343,12 @@ impl<'a> UnparserEngine<'a> {
         }
         let tail_start_cursor = self.child_cursor;
         let tail_start_total_count = *total_element_count;
-        let tail_start_vmap = self.active_variable_map.clone();
+        let tail_start_vmap = self
+            .active_variable_map
+            .as_ref()
+            .map(crate::expr::variables::VariableMap::clone_without_undo_log);
         let tail_start_unparsed_start_bits = self.unparsed_start_bits.clone();
-        let tail_start_ovc_values = self.ovc_values.clone();
+        let tail_start_ovc_values = self.ovc_values.clone_map();
         let next_m_idx = if write_leading_prefix_infix
             && cont.remaining_member_children.is_none()
             && cont.remaining_synth.is_none()
@@ -474,30 +482,10 @@ impl<'a> UnparserEngine<'a> {
             let run_res = (|| -> DFDLResult<()> {
                 if write_leading_postfix {
                     if let Some(sep) = sep_opt {
-                        let p_vmap_cp = if sep_is_dyn {
-                            sub.active_variable_map
-                                .as_ref()
-                                .map(crate::expr::variables::VariableMap::checkpoint)
-                        } else {
-                            None
-                        };
-                        let p_ovc_snap = sep_is_dyn.then(|| sub.ovc_values.clone());
-                        let p_val_err = sub.validation_errors.len();
-                        let p_warn = sub.warnings.len();
-                        let p_cp = sub.writer.checkpoint();
+                        let p_cp = sub.checkpoint_for_suspension();
                         if let Err(err) = sub.write_sequence_separator(ctx, sep) {
                             if sep_is_dyn && is_suspendable_ovc_error(&err) {
-                                sub.writer.rollback(p_cp)?;
-                                if let (Some(ref mut vm), Some(cp)) =
-                                    (&mut sub.active_variable_map, p_vmap_cp)
-                                {
-                                    vm.rollback(cp);
-                                }
-                                if let Some(snap) = p_ovc_snap {
-                                    sub.ovc_values = snap;
-                                }
-                                sub.validation_errors.truncate(p_val_err);
-                                sub.warnings.truncate(p_warn);
+                                sub.rollback_for_suspension(&p_cp, true)?;
                                 skipped_leading_postfix = true;
                             } else {
                                 return Err(err);
@@ -805,7 +793,7 @@ impl<'a> UnparserEngine<'a> {
             .map(|vm| vm.variables.iter().map(|v| v.state.get()).collect::<Vec<_>>());
         sub.active_variable_map = prepared_vm;
         if !ovc_values.is_empty() {
-            sub.ovc_values = ovc_values.clone();
+            sub.ovc_values = super::suspensions::UndoMap::from_map(ovc_values.clone());
         }
         sub.unparsed_start_bits = unparsed_start_bits.clone();
         sub.active_delimiters = core::mem::take(shared_delims);
@@ -878,6 +866,7 @@ impl<'a> UnparserEngine<'a> {
         });
         let ovc_updates = sub
             .ovc_values
+            .into_map()
             .into_iter()
             .filter(|(k, v)| ovc_values.get(k) != Some(v))
             .collect::<Vec<_>>();
@@ -951,7 +940,7 @@ impl<'a> UnparserEngine<'a> {
                     SegmentEvalEnv {
                         shared_delims: &mut shared_delims,
                         active_vmap: self.active_variable_map.as_ref(),
-                        ovc_values: &self.ovc_values,
+                        ovc_values: self.ovc_values.as_map(),
                         unparsed_start_bits: &self.unparsed_start_bits,
                         clen_cache: &clen_snapshot,
                         reset_var_qnames: &[],
@@ -1081,7 +1070,7 @@ impl<'a> UnparserEngine<'a> {
                 let pre_seg0_writer_cp = self.writer.checkpoint();
                 let mut rolled_back_pre_sep = false;
                 let mut last_seg0_start_bits = self.unparsed_start_bits.clone();
-                let mut last_seg0_ovc_values = self.ovc_values.clone();
+                let mut last_seg0_ovc_values = self.ovc_values.clone_map();
                 let var_values_snapshot = |vm: Option<&crate::expr::variables::VariableMap>| -> Vec<(crate::types::QName, Option<DfdlValue>)> {
                     vm.map_or_else(Vec::new, |m| {
                         m.variables
@@ -1142,7 +1131,10 @@ impl<'a> UnparserEngine<'a> {
                         }
                         ReplayMode::Unordered => seg0.tail_start_cursor,
                     };
-                    self.active_variable_map = seg0.tail_start_vmap.clone();
+                    self.active_variable_map = seg0
+                        .tail_start_vmap
+                        .as_ref()
+                        .map(crate::expr::variables::VariableMap::clone_without_undo_log);
                     if let Some(ref mut vm) = self.active_variable_map {
                         Self::apply_seg0_var_updates(vm, &seg0_var_updates);
                     }
@@ -1150,7 +1142,8 @@ impl<'a> UnparserEngine<'a> {
                     for (k, v) in &seg0_start_bits {
                         self.unparsed_start_bits.insert(k.clone(), *v);
                     }
-                    self.ovc_values = seg0.tail_start_ovc_values.clone();
+                    self.ovc_values
+                        .replace_map(seg0.tail_start_ovc_values.clone());
                     for (k, v) in &seg0_ovc_updates {
                         self.ovc_values.insert(k.clone(), v.clone());
                     }
@@ -1188,7 +1181,7 @@ impl<'a> UnparserEngine<'a> {
                         )?;
                     }
                     if self.unparsed_start_bits == last_seg0_start_bits
-                        && self.ovc_values == last_seg0_ovc_values
+                        && *self.ovc_values == last_seg0_ovc_values
                         && var_values_snapshot(self.active_variable_map.as_ref())
                             == last_seg0_var_snapshot
                     {
@@ -1206,7 +1199,7 @@ impl<'a> UnparserEngine<'a> {
                         SegmentEvalEnv {
                             shared_delims: &mut fp_delims,
                             active_vmap: self.active_variable_map.as_ref(),
-                            ovc_values: &self.ovc_values,
+                            ovc_values: self.ovc_values.as_map(),
                             unparsed_start_bits: &self.unparsed_start_bits,
                             clen_cache: &fresh_cache,
                             reset_var_qnames: &reset_qnames,
@@ -1215,10 +1208,14 @@ impl<'a> UnparserEngine<'a> {
                     )?;
                     let cursor_unchanged = mode == ReplayMode::Unordered
                         || new_eval.replayed_group_cursor == resolved_seg0_group_cursor;
+                    let mut next_ovc_updates = seg0_ovc_updates.clone();
+                    let ovc_changed = upsert_delta_pairs(&mut next_ovc_updates, new_eval.ovc_updates);
+                    let mut next_start_bits = seg0_start_bits.clone();
+                    upsert_delta_pairs(&mut next_start_bits, new_eval.start_bits_updates);
                     if new_eval.chunk == cur_chunk
                         && cursor_unchanged
                         && new_eval.var_updates == seg0_var_updates
-                        && new_eval.ovc_updates == seg0_ovc_updates
+                        && !ovc_changed
                     {
                         return Ok(());
                     }
@@ -1230,8 +1227,8 @@ impl<'a> UnparserEngine<'a> {
                     self.writer.rollback(rollback_target)?;
                     cur_chunk = new_eval.chunk;
                     seg0_var_updates = new_eval.var_updates;
-                    seg0_ovc_updates = new_eval.ovc_updates;
-                    seg0_start_bits = new_eval.start_bits_updates;
+                    seg0_ovc_updates = next_ovc_updates;
+                    seg0_start_bits = next_start_bits;
                     if mode == ReplayMode::Ordered && new_eval.replayed_group_cursor.is_some() {
                         resolved_seg0_group_cursor = new_eval.replayed_group_cursor;
                     }
@@ -1240,11 +1237,14 @@ impl<'a> UnparserEngine<'a> {
                     for (k, v) in &seg0_start_bits {
                         last_seg0_start_bits.insert(k.clone(), *v);
                     }
-                    last_seg0_ovc_values = self.ovc_values.clone();
+                    last_seg0_ovc_values = self.ovc_values.clone_map();
                     for (k, v) in &seg0_ovc_updates {
                         last_seg0_ovc_values.insert(k.clone(), v.clone());
                     }
-                    let mut post_vmap = self.active_variable_map.clone();
+                    let mut post_vmap = self
+                        .active_variable_map
+                        .as_ref()
+                        .map(crate::expr::variables::VariableMap::clone_without_undo_log);
                     if let Some(ref mut vm) = post_vmap {
                         Self::apply_seg0_var_updates(vm, &seg0_var_updates);
                     }

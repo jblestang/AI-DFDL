@@ -797,7 +797,7 @@ fn test_benchmark_pure_parse_unparse() {
                 b.push_event_with_hidden(InfosetEvent::SimpleValue { name: QName::local("SublabelJSeries_271-005"), value: DfdlValue::UnsignedInt(7) }, false).unwrap();
 
                 // Evaluate Disc 1
-                let cur_p1 = b.current_path();
+                let cur_p1 = b.try_current_path().unwrap();
                 let mut ctx1 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p1, &[], None)
                     .with_builder(&b)
                     .with_schema(&schema)
@@ -813,7 +813,7 @@ fn test_benchmark_pure_parse_unparse() {
 
                 // Evaluate Disc 3 (. eq 0)
                 b.push_event_with_hidden(InfosetEvent::SimpleValue { name: QName::local("ExerciseIndicator_385-003"), value: DfdlValue::UnsignedInt(0) }, false).unwrap();
-                let mut cur_p3 = b.current_path();
+                let mut cur_p3 = b.try_current_path().unwrap();
                 let _ = cur_p3.try_push("ExerciseIndicator_385-003");
                 let mut ctx3 = dfdl_core::expr::ExprContext::with_variable_map(None, &cur_p3, &[], None)
                     .with_builder(&b)

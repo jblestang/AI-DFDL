@@ -2,6 +2,8 @@
 //!
 //! Extracts DFDL properties from XML attributes (`dfdl:property="value"`) and
 //! annotation elements (`<dfdl:format>`, `<dfdl:element>`, `<dfdl:property>`).
+//!
+//! Normative reference: [DFDL 1.0 §6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570070), [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077), [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090).
 
 extern crate alloc;
 

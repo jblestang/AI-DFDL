@@ -1,4 +1,6 @@
 //! Evaluation and coercion of `dfdl:inputValueCalc` simple elements (§17).
+//!
+//! Normative reference: [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212), [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125).
 
 extern crate alloc;
 
@@ -48,8 +50,8 @@ impl<'a> ParserEngine<'a> {
                 let ivc_res: DFDLResult<()> = (|| {
                     let raw_val = {
                         let current_path = if ast.needs_full_current_path() {
-                            let mut path = builder.current_path();
-                            let _ = path.try_push(&elem.name.local_name);
+                            let mut path = builder.try_current_path()?;
+                            path.try_push(&elem.name.local_name)?;
                             path
                         } else {
                             crate::types::InfosetPath::root()

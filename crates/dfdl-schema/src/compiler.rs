@@ -1,6 +1,8 @@
 //! Main Schema Compiler implementation transforming XSD XML into CompiledSchema IR.
 //!
 //! Conforms strictly to DFDL 1.0 Specification §4, §5, §6, §7. Panic-free  + .
+//!
+//! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/).
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -93,7 +95,7 @@ pub struct SchemaCompiler<'a> {
     pub suppressed_warnings: Vec<alloc::string::String>,
     /// Whether to escalate schema definition warnings to errors (`daf:escalateWarningsToErrors`).
     pub escalate_warnings: bool,
-    /// Policy for resolving unqualified path steps in expressions (§23).
+    /// Policy for resolving unqualified path steps in expressions (§18.4).
     pub unqualified_path_step_policy: UnqualifiedPathStepPolicy,
     /// Tracks whether `unqualified_path_step_policy` was explicitly configured by the caller.
     pub(crate) unqualified_path_step_policy_explicit: bool,
@@ -229,7 +231,7 @@ impl<'a> SchemaCompiler<'a> {
         self
     }
 
-    /// Sets the policy for resolving unqualified path steps in DFDL expressions (§23).
+    /// Sets the policy for resolving unqualified path steps in DFDL expressions (§18.4).
     #[inline]
     #[must_use]
     pub const fn with_unqualified_path_step_policy(mut self, policy: UnqualifiedPathStepPolicy) -> Self {

@@ -3,6 +3,8 @@
 //! Compiles `dfdl:calendarPattern` once during schema property resolution into
 //! [`CompiledCalendarPattern`] so calendar parsing, formatting, and binary digit
 //! counting do not re-scan quotes or letter runs on every value.
+//!
+//! Normative reference: [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174), [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175), [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html).
 
 extern crate alloc;
 

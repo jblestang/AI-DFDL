@@ -2,6 +2,8 @@
 //!
 //! Conforms to DFDL Specification §11 for packed 7-bit ASCII representations (codes `0..=127`).
 //! Characters strictly conform to standard 7-bit ASCII character codes.
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570256).
 
 extern crate alloc;
 use alloc::string::String;

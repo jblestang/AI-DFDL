@@ -2,6 +2,8 @@
 //!
 //! Reverses the byte order of multi-byte words in physical bitstreams
 //! according to Daffodil layer specifications.
+//!
+//! Normative reference: [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
 
 extern crate alloc;
 use alloc::vec::Vec;

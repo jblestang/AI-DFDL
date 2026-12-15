@@ -2,6 +2,8 @@
 //!
 //! Provides zero-allocation matching for normative DFDL property keys (DFDL 1.0 §6.3, §7, §8.1)
 //! while accommodating custom and dynamic vendor properties (`dfdlx:`, `daf:`).
+//!
+//! Normative reference: [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071), [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095).
 
 extern crate alloc;
 use alloc::string::String;

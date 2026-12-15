@@ -1,4 +1,6 @@
 //! DFDL `dfdl:assert` and `dfdl:discriminator` annotation parsing.
+//!
+//! Normative reference: [DFDL 1.0 §7.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570086), [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088).
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::PropertyStore;

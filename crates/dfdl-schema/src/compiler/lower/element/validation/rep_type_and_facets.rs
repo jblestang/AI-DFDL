@@ -1,4 +1,6 @@
 //! Post-resolution `dfdlx:repType`, `prefixLengthType`, facet, and binary/decimal alignment validation.
+//!
+//! Normative reference: [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/), [Apache Daffodil Extensions](https://daffodil.apache.org/dfdl-extensions/).
 
 use alloc::collections::BTreeSet;
 

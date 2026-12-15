@@ -1,4 +1,6 @@
 //! Byte/bit scanning and in-scope delimiter matching helpers for [`ParserEngine`].
+//!
+//! Normative reference: [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072), [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152).
 
 extern crate alloc;
 use alloc::string::String;

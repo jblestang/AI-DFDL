@@ -1,4 +1,6 @@
 //! TDML expected infoset XML parsing and deep comparison logic.
+//!
+//! Normative reference: [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049), [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/).
 
 use alloc::format;
 use alloc::string::ToString;

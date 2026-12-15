@@ -1,4 +1,6 @@
 //! Scalar conversion of extracted text strings into typed [`DfdlValue`] instances.
+//!
+//! Normative reference: [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163), [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [DFDL 1.0 §13.9](https://daffodil.apache.org/docs/dfdl/#_Toc62570171), [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176).
 
 extern crate alloc;
 use alloc::borrow::Cow;

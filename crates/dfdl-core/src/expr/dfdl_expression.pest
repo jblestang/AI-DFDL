@@ -7,26 +7,26 @@ standalone_path = { SOI ~ path ~ EOI }
 expr = { if_expr | logic_or }
 
 if_expr = { kw_if ~ "(" ~ expr ~ ")" ~ kw_then ~ expr ~ kw_else ~ expr }
-kw_if = @{ "if" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
-kw_then = @{ "then" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
-kw_else = @{ "else" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
+kw_if = @{ "if" ~ !ncname_char }
+kw_then = @{ "then" ~ !ncname_char }
+kw_else = @{ "else" ~ !ncname_char }
 
 logic_or = { logic_and ~ (or_op ~ logic_and)* }
-or_op = @{ "or" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
+or_op = @{ "or" ~ !ncname_char }
 
 logic_and = { comparison ~ (and_op ~ comparison)* }
-and_op = @{ "and" ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
+and_op = @{ "and" ~ !ncname_char }
 
 comparison = { additive ~ (cmp_op ~ additive)? }
 cmp_op = _{ eq_op | rel_op }
-eq_op = @{ "=" | "!=" | ("eq" | "ne") ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
-rel_op = @{ "<=" | ">=" | "<" | ">" | ("lt" | "le" | "gt" | "ge") ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
+eq_op = @{ "=" | "!=" | ("eq" | "ne") ~ !ncname_char }
+rel_op = @{ "<=" | ">=" | "<" | ">" | ("lt" | "le" | "gt" | "ge") ~ !ncname_char }
 
 additive = { multiplicative ~ (add_op ~ multiplicative)* }
 add_op = { "+" | "-" }
 
 multiplicative = { unary ~ (mul_op ~ unary)* }
-mul_op = @{ "*" | ("idiv" | "div" | "mod") ~ !(ASCII_ALPHANUMERIC | "_" | "-" | ".") }
+mul_op = @{ "*" | ("idiv" | "div" | "mod") ~ !ncname_char }
 
 unary = { unary_op ~ unary | primary }
 unary_op = @{ "+" | "-" }
@@ -64,5 +64,33 @@ local_name = @{ qname_ident | "*" }
 predicate = { "[" ~ (int_predicate ~ &"]" | expr) ~ "]" }
 int_predicate = @{ ASCII_DIGIT+ }
 
-qname_ident = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_" | "-" | ".")* }
+qname_ident = @{ ncname_start_char ~ ncname_char* }
+
+// W3C XML 1.0 (5th Ed.) §2.3 NameStartChar without ':' (NCNameStartChar) and NameChar without ':' (NCNameChar).
+ncname_start_char = _{
+    ASCII_ALPHA
+    | "_"
+    | '\u{00C0}'..'\u{00D6}'
+    | '\u{00D8}'..'\u{00F6}'
+    | '\u{00F8}'..'\u{02FF}'
+    | '\u{0370}'..'\u{037D}'
+    | '\u{037F}'..'\u{1FFF}'
+    | '\u{200C}'..'\u{200D}'
+    | '\u{2070}'..'\u{218F}'
+    | '\u{2C00}'..'\u{2FEF}'
+    | '\u{3001}'..'\u{D7FF}'
+    | '\u{F900}'..'\u{FDCF}'
+    | '\u{FDF0}'..'\u{FFFD}'
+    | '\u{10000}'..'\u{EFFFF}'
+}
+
+ncname_char = _{
+    ncname_start_char
+    | "-"
+    | "."
+    | ASCII_DIGIT
+    | "\u{00B7}"
+    | '\u{0300}'..'\u{036F}'
+    | '\u{203F}'..'\u{2040}'
+}
 

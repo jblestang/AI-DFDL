@@ -1,4 +1,6 @@
 //! XML 1.0 / DFDL §22 Private Use Area (PUA) control-character remapping.
+//!
+//! Normative reference: [DFDL 1.0 §11.2.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570138), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/).
 
 extern crate alloc;
 

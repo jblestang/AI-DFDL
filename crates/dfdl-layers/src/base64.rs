@@ -2,6 +2,8 @@
 //!
 //! Provides Base64 encoding and decoding with automatic omission of MIME whitespace
 //! and standard 76-character column wrapping.
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/), [RFC 4648 (Base64)](https://www.rfc-editor.org/rfc/rfc4648).
 
 extern crate alloc;
 use alloc::vec::Vec;

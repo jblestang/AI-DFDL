@@ -1,4 +1,6 @@
 //! Standard XPath 2.0 Functions & Operators (`http://www.w3.org/2005/xpath-functions`).
+//!
+//! Normative reference: [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224), [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/).
 
 mod calendar;
 mod numeric;

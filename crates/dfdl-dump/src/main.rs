@@ -1,5 +1,7 @@
 //! Command-line binary that compiles a DFDL schema, parses a `.bin` file,
 //! and writes the resulting XML Infoset to standard output.
+//!
+//! Standard reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/).
 
 #![deny(missing_docs)]
 

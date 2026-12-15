@@ -1,6 +1,8 @@
 //! Core vocabulary types: QNames, Namespaces, SourceLocations, InfosetPaths, Offsets, and Internal IDs.
 //!
 //! Aligned with DFDL 1.0 §3.1 and Appendix E terminology.
+//!
+//! Normative reference: [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049), [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221), [Namespaces in XML 1.0](https://www.w3.org/TR/xml-names/).
 
 extern crate alloc;
 use alloc::string::String;
@@ -341,7 +343,7 @@ impl fmt::Display for QName {
 
 pub use dfdl_xml::SourceLocation;
 
-/// Path navigation axis for an XPath step (§23.2).
+/// Path navigation axis for an XPath step (§18.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PathAxis {
     /// Default child axis.
@@ -436,7 +438,7 @@ pub struct PathStep {
     pub index_predicate: Option<usize>,
     /// Optional dynamic predicate expression string if not a simple positive integer literal.
     pub predicate_expr: Option<String>,
-    /// Pre-parsed predicate AST when constructed by [`crate::expr::parse_path`], avoiding runtime re-parsing.
+    /// Pre-parsed predicate AST when constructed by [`crate::expr::parser::parse_path`], avoiding runtime re-parsing.
     pub predicate_ast: Option<alloc::boxed::Box<crate::expr::ast::ExprAst>>,
 }
 
@@ -957,7 +959,7 @@ impl ByteOffset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SymbolId(pub u32);
 
-/// Policy for resolving unqualified path steps in DFDL expressions (§23).
+/// Policy for resolving unqualified path steps in DFDL expressions (§18.4).
 ///
 /// In DFDL expressions, a path step may omit an XML namespace prefix.
 /// This policy governs how unqualified step names are bound to elements

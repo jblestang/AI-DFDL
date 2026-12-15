@@ -1,4 +1,6 @@
 //! External schema, import/include, infoset file, and TDML config/tunable resolution.
+//!
+//! Normative reference: [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
 
 use alloc::format;
 use alloc::string::{String, ToString};

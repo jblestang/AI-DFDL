@@ -1,4 +1,6 @@
 //! Error types for the DFDL JIT compiler and runtime.
+//!
+//! Normative reference: [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048), [DFDL 1.0 §9.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570106).
 
 use std::fmt;
 

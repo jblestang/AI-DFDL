@@ -1,4 +1,6 @@
-//! Content- and value-length bit/character measurement for DFDL unparsing (§17, §23.5.3.1).
+//! Content- and value-length bit/character measurement for DFDL unparsing (§17, §18.5.3).
+//!
+//! Normative reference: [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150), [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212), [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225).
 
 extern crate alloc;
 
@@ -502,10 +504,10 @@ fn measure_element_content_core(
         in_scope_namespaces
     };
     if let Some(vm) = vmap {
-        unparser.active_variable_map = Some(vm.clone());
+        unparser.active_variable_map = Some(vm.clone_without_undo_log());
     }
     if let Some(ovc) = ovc_values {
-        unparser.ovc_values = ovc.clone();
+        unparser.ovc_values.replace_map(ovc.clone());
     }
     if let Some(usb) = unparsed_start_bits {
         unparser.unparsed_start_bits = usb.clone();
@@ -862,7 +864,7 @@ fn measure_element_content_core(
     Ok((measured, bytes, eff_enc, term.properties.utf16_width()))
 }
 
-/// Measures the exact content/value length in bits of `elem` according to schema (§17, §23.5.3.1).
+/// Measures the exact content/value length in bits of `elem` according to schema (§17, §18.5.3).
 ///
 /// Leading `prefixLength` framing is always excluded.
 pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> DFDLResult<usize> {
@@ -917,7 +919,7 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
     Ok(measured)
 }
 
-/// Measures character count of `elem` during unparse by decoding the rendered byte sequence in its effective encoding (§23.5.3.1).
+/// Measures character count of `elem` during unparse by decoding the rendered byte sequence in its effective encoding (§18.5.3).
 pub(crate) fn measure_element_content_chars_ex(req: &MeasurementRequest<'_>) -> DFDLResult<usize> {
     let (bits, bytes, eff_enc, utf16_width) = measure_element_content_core(req, true)?;
     if let Some(cb) = eff_enc.char_bits() {

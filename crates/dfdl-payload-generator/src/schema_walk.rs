@@ -3,6 +3,8 @@
 //! Analyzes compiled DFDL schema terms to discover choice branches, array bounds,
 //! facet constraints, framing delimiters, and explicit length bindings without
 //! making any assumptions about specific protocols or field names.
+//!
+//! Standard reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193).
 
 use std::collections::{BTreeMap, BTreeSet};
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};

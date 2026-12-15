@@ -1,4 +1,6 @@
 //! Pre-resolution static validation for element facets, occurrence constraints, and length/representation compatibility.
+//!
+//! Normative reference: [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158), [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198).
 
 mod calc_checks;
 mod framing_checks;

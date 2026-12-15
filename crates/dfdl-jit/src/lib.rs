@@ -2,6 +2,8 @@
 //!
 //! Provides near-native, zero-heap-allocation decoding for fixed and structured binary
 //! protocols by compiling DFDL schema layouts directly into native machine code.
+//!
+//! Normative reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168), [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170).
 
 #![deny(missing_docs)]
 
@@ -1215,5 +1217,255 @@ mod tests {
                 "expected UnsupportedSchema for case {idx}"
             );
         }
+    }
+
+    #[test]
+    fn test_p0_jit_layout_validation_rejects_forged_oob_layouts() {
+        use dfdl_core::infoset::DfdlSimpleType;
+        use dfdl_core::io::traits::ByteOrder;
+
+        let valid_field = JitFieldMeta {
+            name: "a".to_string(),
+            simple_type: DfdlSimpleType::UnsignedByte,
+            wire_bit_offset: 0,
+            wire_bit_length: 8,
+            byte_order: ByteOrder::BigEndian,
+            dst_offset: 0,
+            dst_size: 1,
+            is_signed: false,
+            is_float: false,
+        };
+
+        let forged_layouts = [
+            // OOB dst_offset
+            JitRecordLayout {
+                root_name: "OobDst".to_string(),
+                fields: vec![JitFieldMeta {
+                    dst_offset: 1_000_000,
+                    ..valid_field.clone()
+                }],
+                choice_branches: vec![],
+                record_size: 8,
+                min_wire_bytes: 1,
+                fill_byte: 0,
+            },
+            // OOB wire_bit_offset
+            JitRecordLayout {
+                root_name: "OobWire".to_string(),
+                fields: vec![JitFieldMeta {
+                    wire_bit_offset: 64,
+                    ..valid_field.clone()
+                }],
+                choice_branches: vec![],
+                record_size: 8,
+                min_wire_bytes: 1,
+                fill_byte: 0,
+            },
+            // Non-power-of-two dst_size = 3
+            JitRecordLayout {
+                root_name: "BadDstSize".to_string(),
+                fields: vec![JitFieldMeta {
+                    simple_type: DfdlSimpleType::Int,
+                    wire_bit_length: 24,
+                    dst_size: 3,
+                    is_signed: true,
+                    ..valid_field.clone()
+                }],
+                choice_branches: vec![],
+                record_size: 8,
+                min_wire_bytes: 3,
+                fill_byte: 0,
+            },
+            // Choice with record_size = 0
+            JitRecordLayout {
+                root_name: "ChoiceZeroRecord".to_string(),
+                fields: vec![],
+                choice_branches: vec![JitBranchLayout {
+                    discriminant: 0,
+                    tag_value: 1,
+                    tag_bit_offset: 0,
+                    tag_bit_length: 8,
+                    fields: vec![],
+                    min_wire_bytes: 1,
+                }],
+                record_size: 0,
+                min_wire_bytes: 1,
+                fill_byte: 0,
+            },
+            // 0-byte choice branch (OOB tag store)
+            JitRecordLayout {
+                root_name: "ZeroByteBranch".to_string(),
+                fields: vec![],
+                choice_branches: vec![JitBranchLayout {
+                    discriminant: 0,
+                    tag_value: 1,
+                    tag_bit_offset: 0,
+                    tag_bit_length: 8,
+                    fields: vec![],
+                    min_wire_bytes: 0,
+                }],
+                record_size: 8,
+                min_wire_bytes: 0,
+                fill_byte: 0,
+            },
+            // Exceeds MAX_JIT_RECORD_BYTES
+            JitRecordLayout {
+                root_name: "TooLarge".to_string(),
+                fields: vec![],
+                choice_branches: vec![],
+                record_size: layout::MAX_JIT_RECORD_BYTES + 8,
+                min_wire_bytes: 1,
+                fill_byte: 0,
+            },
+        ];
+
+        for forged in forged_layouts {
+            let name = forged.root_name.clone();
+            assert!(
+                compile_record_with_options(forged.clone(), JitOptimizationLevel::Standard).is_err(),
+                "decoder must reject forged layout {name}"
+            );
+            assert!(
+                compile_encoder_with_options(forged, JitOptimizationLevel::Standard).is_err(),
+                "encoder must reject forged layout {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_p0_jit_rejects_arbitrary_precision_and_unaligned_raw_types() {
+        let compiler = SchemaCompiler::new();
+        let rejected_xsds = [
+            // xs:decimal
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="d" type="xs:decimal" dfdl:length="8"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // xs:integer
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="i" type="xs:integer" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // xs:nonNegativeInteger
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="u" type="xs:nonNegativeInteger" dfdl:length="4"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // Unaligned 20-bit xs:hexBinary
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bits"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="h" type="xs:hexBinary" dfdl:length="20"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // Unaligned 20-bit xs:string
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bits"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:element name="s" type="xs:string" dfdl:length="20"/></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+            // 0-byte choice branch (tag via choiceBranchKey on empty sequence)
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+                <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+                <xs:element name="R"><xs:complexType><xs:sequence><xs:choice>
+                    <xs:sequence dfdl:choiceBranchKey="1"/>
+                </xs:choice></xs:sequence></xs:complexType></xs:element>
+            </xs:schema>"#,
+        ];
+
+        for (idx, xsd) in rejected_xsds.iter().enumerate() {
+            let compiled = compiler.compile_str(xsd).expect("compile rejected schema");
+            assert!(
+                matches!(
+                    JitCompiler::compile(&compiled, None),
+                    Err(JitError::UnsupportedSchema(_))
+                ),
+                "expected UnsupportedSchema for case {idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_p0_jit_fused_long_bitfield_large_loop_and_branch_short_errors() {
+        let compiler = SchemaCompiler::new();
+
+        // 1. Fused 2-byte word containing a 4-bit unsignedByte and a 12-bit xs:long (dst_size = 8).
+        let xsd_long_bf = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <dfdl:format byteOrder="bigEndian" alignment="1" alignmentUnits="bits" representation="binary" lengthKind="explicit" lengthUnits="bits"/>
+            <xs:element name="BF">
+                <xs:complexType><xs:sequence>
+                    <xs:element name="hdr" type="xs:unsignedByte" dfdl:length="4"/>
+                    <xs:element name="val" type="xs:long" dfdl:length="12"/>
+                </xs:sequence></xs:complexType>
+            </xs:element>
+        </xs:schema>"#;
+        let schema_bf = compiler.compile_str(xsd_long_bf).expect("bf schema");
+        let dec_bf = JitCompiler::compile(&schema_bf, None).expect("dec bf");
+        let enc_bf = JitCompiler::compile_encoder(&schema_bf, None).expect("enc bf");
+
+        let wire_bf = [0xAFu8, 0xFE]; // hdr = 0xA, val = -2 (0xFFE sign-extended 12-bit)
+        let mut dst_bf = vec![0u8; dec_bf.record_size()];
+        assert_eq!(dec_bf.decode(&wire_bf, &mut dst_bf).expect("decode bf"), 2);
+        assert_eq!(dec_bf.get_value::<u8>(&dst_bf, "hdr"), Some(0xA));
+        assert_eq!(dec_bf.get_value::<i64>(&dst_bf, "val"), Some(-2));
+
+        let mut out_bf = vec![0u8; 2];
+        assert_eq!(enc_bf.encode(&dst_bf, &mut out_bf).expect("encode bf"), 2);
+        assert_eq!(out_bf, wire_bf);
+
+        // 2. Large 2048-byte field exercises Cranelift loop path without IR explosion.
+        let xsd_large = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+            <xs:element name="Big">
+                <xs:complexType><xs:sequence>
+                    <xs:element name="blob" type="xs:hexBinary" dfdl:length="2048"/>
+                </xs:sequence></xs:complexType>
+            </xs:element>
+        </xs:schema>"#;
+        let schema_big = compiler.compile_str(xsd_large).expect("big schema");
+        let dec_big = JitCompiler::compile(&schema_big, None).expect("dec big");
+        let enc_big = JitCompiler::compile_encoder(&schema_big, None).expect("enc big");
+
+        let wire_big: Vec<u8> = (0..2048).map(|i| (i % 251) as u8).collect();
+        let mut dst_big = vec![0u8; dec_big.record_size()];
+        assert_eq!(dec_big.decode(&wire_big, &mut dst_big).expect("dec big"), 2048);
+        assert_eq!(dec_big.get_bytes(&dst_big, "blob"), Some(wire_big.as_slice()));
+
+        let mut out_big = vec![0u8; 2048];
+        assert_eq!(enc_big.encode(&dst_big, &mut out_big).expect("enc big"), 2048);
+        assert_eq!(out_big, wire_big);
+
+        // 3. Choice branch short-buffer errors must report the matched/selected branch's min_wire_bytes.
+        let xsd_choice = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="explicit" lengthUnits="bytes"/>
+            <xs:element name="Ch">
+                <xs:complexType><xs:sequence><xs:choice>
+                    <xs:element name="shortBranch" type="xs:unsignedByte" dfdl:length="1" dfdl:initiator="S"/>
+                    <xs:element name="longBranch" type="xs:unsignedLong" dfdl:length="8" dfdl:initiator="L"/>
+                </xs:choice></xs:sequence></xs:complexType>
+            </xs:element>
+        </xs:schema>"#;
+        let schema_ch = compiler.compile_str(xsd_choice).expect("choice schema");
+        let dec_ch = JitCompiler::compile(&schema_ch, None).expect("dec ch");
+        let enc_ch = JitCompiler::compile_encoder(&schema_ch, None).expect("enc ch");
+        assert_eq!(dec_ch.min_wire_bytes(), 2);
+
+        let mut dst_ch = vec![0u8; dec_ch.record_size()];
+        let err_dec = dec_ch.decode(b"L\x01\x02", &mut dst_ch).expect_err("short longBranch");
+        assert_eq!(
+            err_dec,
+            JitError::BufferTooShort {
+                expected: 9,
+                actual: 3,
+            }
+        );
+
+        assert!(enc_ch.set_discriminant(&mut dst_ch, 1));
+        let mut out_ch = vec![0u8; 3];
+        let err_enc = enc_ch.encode(&dst_ch, &mut out_ch).expect_err("small out for longBranch");
+        assert_eq!(
+            err_enc,
+            JitError::DestinationTooSmall {
+                required: 9,
+                actual: 3,
+            }
+        );
     }
 }

@@ -1,6 +1,8 @@
 //! Simple Test Layers (STL) and Daffodil conformance test suite extensions.
 //!
 //! Includes `stlBombOutLayer`, `stlOk1`, `stlOk2`, `stlOk3`, `stlOk4`, and `allTypesLayer`.
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
 
 extern crate alloc;
 use alloc::string::String;

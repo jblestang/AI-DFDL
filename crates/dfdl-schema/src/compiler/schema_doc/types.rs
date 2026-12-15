@@ -1,4 +1,6 @@
 //! Top-level `<xs:complexType>` and `<xs:simpleType>` schema document parsing.
+//!
+//! Normative reference: [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057), [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 use alloc::string::String;
 use alloc::vec::Vec;

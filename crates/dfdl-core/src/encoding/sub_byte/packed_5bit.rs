@@ -5,6 +5,8 @@
 //! - Codes `0..7` represent digits `'0'..'7'`
 //! - Codes `8..31` represent letters `'A'..'Z'` excluding `'I'` and `'O'`
 //! - Letters `'O'` and `'I'` are alias-mapped to `'0'` and `'1'` respectively on encode
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;

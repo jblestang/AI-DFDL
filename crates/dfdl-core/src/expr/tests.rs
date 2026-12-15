@@ -170,8 +170,8 @@
             )
             .unwrap();
 
-        let doc = builder.active_doc();
-        let curr_path = builder.current_path();
+        let doc = builder.try_active_doc().unwrap();
+        let curr_path = builder.try_current_path().unwrap();
         let mut ctx = ExprContext::new(Some(&doc), &curr_path, &[]);
 
         let res = eval_expr(&ast, &mut ctx);
@@ -621,7 +621,7 @@
             )
             .unwrap();
 
-        let active_doc = builder.active_doc();
+        let active_doc = builder.try_active_doc().unwrap();
         let path = InfosetPath::parse("/root/count");
         let elem = active_doc.find_element(&path);
         assert!(elem.is_some());
@@ -1142,4 +1142,47 @@
             (String::from("p"), String::from("http://p.example.com")),
         ];
         assert!(validate_expression_namespaces("{ /ex:root/ex:arr[$p:idx] }", &ns_both).is_ok());
+    }
+
+    #[test]
+    fn test_unicode_xml_ncname_in_expressions() {
+        // Valid Unicode XML 1.0 NCNames in paths, variables, and function arguments
+        for valid_expr in [
+            "{ ../température }",
+            "{ ../量 }",
+            "{ $préfixe:élément }",
+            "{ fn:string-length(../donnée) }",
+            // Keyword-prefixed Unicode identifiers must parse as paths, not keywords/operators
+            "{ ../ifé }",
+            "{ ../or量 }",
+            "{ ../divé }",
+            "{ ../then_α }",
+            "{ ../eq·1 }",
+        ] {
+            let parsed = parse_expr(valid_expr);
+            assert!(
+                parsed.is_ok(),
+                "expected valid Unicode XML QName expression to parse: {valid_expr}, got {:?}",
+                parsed.err()
+            );
+        }
+
+        // Verify keyword-prefixed Unicode identifiers actually produce Path ASTs
+        assert!(matches!(parse_expr("../ifé"), Ok(ExprAst::Path(_))));
+        assert!(matches!(parse_expr("../or量"), Ok(ExprAst::Path(_))));
+        assert!(matches!(parse_expr("../divé"), Ok(ExprAst::Path(_))));
+
+        // Invalid XML NameStartChar characters must still be rejected
+        for invalid_expr in [
+            "{ ../0foo }",
+            "{ ../-foo }",
+            "{ ../×bar }", // U+00D7 multiplication sign (excluded in XML NameStartChar)
+            "{ ../÷bar }", // U+00F7 division sign (excluded in XML NameStartChar)
+            "{ ../·bar }", // U+00B7 middle dot (valid NameChar, invalid NameStartChar)
+        ] {
+            assert!(
+                parse_expr(invalid_expr).is_err(),
+                "expected invalid XML NCName expression to fail: {invalid_expr}"
+            );
+        }
     }

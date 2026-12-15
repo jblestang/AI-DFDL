@@ -1,4 +1,6 @@
 //! Post-resolution binary boolean, encoding, byte-order, virtual point, and alignment checks.
+//!
+//! Normative reference: [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §12.3.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570157).
 
 use alloc::vec::Vec;
 

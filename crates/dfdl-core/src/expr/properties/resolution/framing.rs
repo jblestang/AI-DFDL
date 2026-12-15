@@ -1,4 +1,6 @@
 //! DFDL §11 & §12.1–§12.2: Properties Common to Content/Framing and Delimiter/Alignment Framing.
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149).
 
 use alloc::string::String;
 

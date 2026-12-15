@@ -7,6 +7,8 @@
 //! # Specification Conformance
 //! Follows standard `libpcap` file format specifications (magic `0xa1b2c3d4` / `0xd4c3b2a1`),
 //! IEEE 802.3 Ethernet, IETF RFC 791 (IPv4), and IETF RFC 768 (UDP).
+//!
+//! Standard reference: [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150), [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168), [IETF PCAP Capture Format](https://www.ietf.org/archive/id/draft-gharris-opsawg-pcap-05.html).
 
 use core::fmt;
 

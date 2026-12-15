@@ -1,4 +1,6 @@
 //! Unit-test UDF fixtures registered via [`FunctionRegistry`] for `dfdl-core` tests.
+//!
+//! Normative reference: [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [Apache Daffodil UDFs](https://daffodil.apache.org/udf/).
 
 extern crate alloc;
 

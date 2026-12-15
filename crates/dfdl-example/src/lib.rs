@@ -11,6 +11,8 @@
 //! Provides integration with:
 //! - [`dfdl_schema::SchemaCompiler`]: Compiles DFDL XML Schemas into in-memory schema graphs.
 //! - [`dfdl_core::ParserEngine`]: High-assurance DFDL parser with full validation diagnostics.
+//!
+//! Standard reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168).
 
 pub mod adexp;
 pub mod pcap;
@@ -95,7 +97,7 @@ pub const SAMPLE_CAT_034_048_PCAP: &[u8] = include_bytes!("../data/cat_034_048.p
 /// Other available roots include `AsterixPacket`, `AsterixDatagram`, `Cat034Record`, `Cat048Record`, `Cat001Record`, `Cat002Record`.
 ///
 /// # Errors
-/// Returns [`DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
 pub fn compile_asterix_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("AsterixRecord");
@@ -105,7 +107,7 @@ pub fn compile_asterix_schema(root_element: Option<&str>) -> DFDLResult<Compiled
 /// Parses an ASTERIX raw byte slice using [`ParserEngine`] and returns an [`InfosetDocument`].
 ///
 /// # Errors
-/// Returns [`DFDLError`] if the binary input violates schema constraints or unexpected EOF occurs.
+/// Returns [`dfdl_core::error::DFDLError`] if the binary input violates schema constraints or unexpected EOF occurs.
 pub fn parse_asterix_record(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(
@@ -133,7 +135,7 @@ pub const STANAG5602_CONTROL_DFDL_XSD: &str = include_str!("../schemas/stanag560
 /// Other available roots include `SimpleStream`.
 ///
 /// # Errors
-/// Returns [`DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
 pub fn compile_simple_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("SimplePacket");
@@ -159,7 +161,7 @@ pub fn compile_simple_schema(root_element: Option<&str>) -> DFDLResult<CompiledS
 /// If `root_element` is `None`, defaults to `Link16Message`.
 ///
 /// # Errors
-/// Returns [`DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
 pub fn compile_link16_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("Link16Message");
@@ -172,7 +174,7 @@ pub fn compile_link16_schema(root_element: Option<&str>) -> DFDLResult<CompiledS
 /// Other available roots include `SimpleTimeSync`, `SimpleRfEvent`, `SimpleFilterConfig`.
 ///
 /// # Errors
-/// Returns [`DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
 pub fn compile_control_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("SimpleTerminalStatus");
@@ -182,7 +184,7 @@ pub fn compile_control_schema(root_element: Option<&str>) -> DFDLResult<Compiled
 /// Parses a STANAG 5602 (SIMPLE) packet using [`ParserEngine`] and returns an [`InfosetDocument`].
 ///
 /// # Errors
-/// Returns [`DFDLError`] if binary parsing fails.
+/// Returns [`dfdl_core::error::DFDLError`] if binary parsing fails.
 pub fn parse_simple_packet(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(

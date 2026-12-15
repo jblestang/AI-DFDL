@@ -1,4 +1,6 @@
 //! Event-driven [`InfosetBuilder`] and backtracking [`InfosetCheckpoint`] for constructing [`InfosetDocument`] trees.
+//!
+//! Normative reference: [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051), [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192), [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198).
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -208,13 +210,6 @@ impl InfosetBuilder {
         })
     }
 
-    /// Returns active [`InfosetDocument`] representation, incorporating active element stack.
-    #[must_use]
-    pub fn active_doc(&self) -> InfosetDocument {
-        self.try_active_doc()
-            .unwrap_or_else(|_| InfosetDocument::new())
-    }
-
     /// Computes the path step corresponding to an infoset element on demand.
     fn path_step_for_elem(
         elem: &InfosetElement,
@@ -278,15 +273,6 @@ impl InfosetBuilder {
         Ok(path)
     }
 
-    /// Computes the InfosetPath to the currently open element on `stack`.
-    ///
-    /// Computing the path on demand eliminates per-element path step string allocations and pops
-    /// during ordinary parsing when relative expressions are not evaluated.
-    #[must_use]
-    pub fn current_path(&self) -> InfosetPath {
-        self.try_current_path().unwrap_or_else(|_| InfosetPath::root())
-    }
-
     /// Returns `true` when a root element has been populated and closed (`stack` is empty).
     #[inline]
     #[must_use]
@@ -339,14 +325,6 @@ impl InfosetBuilder {
         Ok(path)
     }
 
-    /// Returns current Infoset path for an element context, appending `elem_name` when
-    /// the element is not yet on `stack` and the root has not already closed.
-    #[must_use]
-    pub fn current_path_for_element(&self, elem_name: Option<&str>) -> InfosetPath {
-        self.try_current_path_for_element(elem_name)
-            .unwrap_or_else(|_| InfosetPath::root())
-    }
-
     #[inline]
     fn check_next_node_count(&self) -> DFDLResult<()> {
         if !self
@@ -393,7 +371,7 @@ impl InfosetBuilder {
     }
 
     /// Returns the number of child elements matching `name` (by QName namespace + local name)
-    /// and hidden-group visibility `is_hidden` in the active parent (§14.5, §16, §23.5.2.3).
+    /// and hidden-group visibility `is_hidden` in the active parent (§14.5, §16, §18.5.2).
     #[must_use]
     pub fn count_child_occurrences_qname(&self, name: &QName, is_hidden: bool) -> usize {
         let target_local = local_part(&name.local_name);

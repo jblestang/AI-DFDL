@@ -2,42 +2,60 @@
 
 ## 1. System Overview
 
-This engine is a production-oriented, panic-free Data Format Description Language (DFDL 1.0) parser, unparser, and schema compiler written in Rust for `#![no_std]` environments with `extern crate alloc`.
-
-The architecture enforces strict separation of concerns across zero-dependency (or minimal `no_std` dependency) core crates and optional runtime/std host adapters.
+This engine is a production-oriented, panic-free Data Format Description Language (DFDL 1.0) parser, unparser, schema compiler, and optional native JIT compiler written in Rust. Its core crates target `#![no_std]` + `alloc` environments while optional host crates provide CLI tooling, benchmarking, payload generation, Cranelift JIT acceleration, and conformance testing.
 
 ```mermaid
 graph TD
     XML[XML Schema / Annotations] -->|dfdl-xml| AST[XML Event / Token Stream]
     AST -->|dfdl-schema| IR[Compiled Schema IR]
     IR -->|dfdl-core| Kernel[Parse & Unparse Execution Kernel]
+    IR -->|dfdl-jit| JIT[Cranelift Native Decoder / Encoder]
     DataIn[Binary / Text Physical Input] -->|dfdl-core I/O| Kernel
     Kernel -->|dfdl-core Infoset| Infoset[DFDL Infoset Events / Tree]
     Infoset -->|dfdl-core I/O| DataOut[Binary / Text Physical Output]
 
-    subgraph "Core Production Crates (no_std + alloc)"
+    subgraph "Core no_std + alloc Crates"
         dfdl-xml
-        dfdl-schema
+        dfdl-regex
         dfdl-core
+        dfdl-schema
+        dfdl-layers
     end
 
-    subgraph "Optional Adapters & Host Tools"
+    subgraph "Host / std Crates & Tools"
+        dfdl-jit
         dfdl-tests
         dfdl-dump
+        dfdl-benchmark
+        dfdl-example
+        dfdl-payload-generator
     end
 ```
 
-## 2. Workspace Crate Boundaries
+## 2. Workspace Crate Boundaries (11 Crates)
 
-- **`dfdl-core`**: Core domain types, typed diagnostics (`DFDLError`), panic-free utilities, transactional bit/byte I/O streams, DFDL Infoset model, compiled schema IR execution kernel, property resolution rules, and basic expression evaluation.
-- **`dfdl-xml`**: High-performance, streaming, panic-free XML parser operating under `#![no_std]` + `alloc`. Transforms raw byte streams into structured XML events with namespace resolution and precise source locations. Contains zero DFDL or XSD domain logic.
-- **`dfdl-schema`**: XSD and DFDL schema compiler. Consumes XML events from `dfdl-xml`, builds XSD component graphs, resolves property inheritance and scoping, compiles DFDL expression strings, and outputs immutable `CompiledSchema` IR objects for `dfdl-core`.
-- **`dfdl-tests`**: Integration suite, specification test vectors, and conformance test runner.
-- **`dfdl-dump`**: Command-line binary that compiles a DFDL schema file, parses a binary input file, and emits the resulting XML Infoset to standard output.
+### Core `#![no_std]` + `alloc` Crates
+- **`dfdl-xml`**: Streaming, panic-free XML parser (`#![no_std]`). Transforms raw byte streams into structured XML events with namespace resolution and precise source locations. Contains zero DFDL or XSD domain logic. Depends only on `xmlparser`.
+- **`dfdl-regex`**: DFDL 1.0 §19 regular expression compiler and VM (`#![no_std]` + `alloc`). Compiles DFDL patterns with Java 7 ∩ ICU semantics using `regex-syntax` for Unicode character classes.
+- **`dfdl-core`**: Core domain types, typed diagnostics (`DFDLError`, `DFDLErrorCode`), panic-free utilities, transactional bit/byte I/O streams, DFDL Infoset model, compiled schema IR (`CompiledSchema`), parse/unparse execution kernel, property resolution rules, expression parser/evaluator, and `stringAsXml` validation. Depends on `dfdl-xml`, `dfdl-regex`, `xmlparser`, `pest`/`pest_derive`, `chrono`, `chrono-tz`, and `icu_*`. (`#![forbid(unsafe_code)]`, `#![cfg_attr(not(any(feature = "std", test)), no_std)]`).
+- **`dfdl-schema`**: XSD and DFDL schema compiler (`#![no_std]` + `alloc`). Consumes XML events from `dfdl-xml`, builds XSD component graphs, resolves property inheritance and scoping, compiles DFDL expression strings, and outputs `CompiledSchema` IR objects for `dfdl-core`. Depends on `dfdl-core` and `dfdl-xml`.
+- **`dfdl-layers`**: Concrete DFDL `dfdlx:layer` transforms (`gzip`, `base64`, `lineFold`, `ipv4Checksum`, `ais`, `byteswap`, `fixedLength`, `checkDigit`, `boundaryMark`). Depends on `dfdl-core` and `miniz_oxide` (`no_std` + `alloc`).
+
+### Optional Host / `std` Crates
+- **`dfdl-jit`**: Cranelift-based native decoder/encoder JIT compiler for eligible fixed/choice binary schemas. Depends on `dfdl-core` and `dfdl-schema`.
+- **`dfdl-tests`**: Integration suite, Apache Daffodil TDML conformance runner, and specification test vectors.
+- **`dfdl-dump`**: CLI binary (`dfdl-dump`) that compiles a DFDL schema file, parses a binary input file, and emits the resulting XML Infoset.
+- **`dfdl-benchmark`**: Benchmarking and validation harness using FakeTDL messaging assets.
+- **`dfdl-example`**: Concrete domain examples (Eurocontrol ASTERIX, STANAG 5602, ADEXP, Control).
+- **`dfdl-payload-generator`**: DFDL-driven valid and anomalous payload / PCAP generator (`dfdl-pcap-gen`).
 
 ## 3. Core Architectural Constraints & Rules
 
-1. **Dependency Cycles**: Strictly prohibited. `dfdl-xml` does NOT depend on `dfdl-schema` or `dfdl-core`. `dfdl-core` does NOT depend on `dfdl-xml` or `dfdl-schema`. `dfdl-schema` depends on `dfdl-xml` and `dfdl-core`.
-2. **`no_std` Isolation**: Core production crates (`dfdl-core`, `dfdl-xml`, `dfdl-schema`) MUST build cleanly for bare-metal targets such as `thumbv7m-none-eabi` without `std`.
-3. **Panic Freedom**: All production routines MUST return `Result<T, E>`. Panics, indexing (`[]`), unwrap, expect, and unchecked math are forbidden.
-4. **Allocation Boundaries**: Dynamic memory growth MUST use fallible `try_reserve` allocation or caller-managed fixed-capacity buffers.
+1. **Acyclic Crate DAG**: Dependency cycles are strictly prohibited:
+   - `dfdl-xml` and `dfdl-regex` are leaf crates (no internal workspace dependencies).
+   - `dfdl-core` depends on `dfdl-xml` and `dfdl-regex`, and does NOT depend on `dfdl-schema`, `dfdl-layers`, or `dfdl-jit`.
+   - `dfdl-schema` and `dfdl-layers` depend on `dfdl-core` (and `dfdl-schema` depends on `dfdl-xml`).
+   - Host crates (`dfdl-jit`, `dfdl-tests`, `dfdl-dump`, `dfdl-benchmark`, `dfdl-example`, `dfdl-payload-generator`) sit above the core crates.
+2. **`no_std` Isolation**: Core production crates (`dfdl-core`, `dfdl-schema`, `dfdl-xml`, `dfdl-regex`, `dfdl-layers`) MUST check cleanly with `--no-default-features` both on the host and on bare-metal target `thumbv7m-none-eabi`.
+3. **Panic Freedom**: Workspace Clippy lints deny `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, `indexing_slicing`, and `arithmetic_side_effects` in production code. `dfdl-core` enforces `#![forbid(unsafe_code)]`.
+4. **Allocation Boundaries**: Dynamic memory growth in core paths uses fallible `try_reserve` / `try_push` and `ResourceLimits` bounds rather than unchecked unbounded growth.

@@ -2,6 +2,8 @@
 //!
 //! Provides encoding/decoding for ITU-R M.1371 Automatic Identification System (AIS)
 //! 6-bit ASCII payload armoring.
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
 
 extern crate alloc;
 use alloc::vec::Vec;

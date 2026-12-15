@@ -1,4 +1,6 @@
 //! XPath path resolution and infoset navigation.
+//!
+//! Normative reference: [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221), [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225), [XPath 2.0](https://www.w3.org/TR/xpath20/).
 
 extern crate alloc;
 use alloc::format;
@@ -929,7 +931,7 @@ fn steps_match_node(
 }
 
 /// Returns `true` when normalized expression path `norm` refers to the exact same element
-/// instance as `curr` under active namespace bindings and `occurs_index` (§23.2).
+/// instance as `curr` under active namespace bindings and `occurs_index` (§18.4).
 pub(crate) fn paths_refer_to_same_node(
     norm: &InfosetPath,
     curr: &InfosetPath,
@@ -1438,7 +1440,7 @@ fn ast_references_local_name(ast: &ExprAst, target_local: &str) -> bool {
     }
 }
 
-/// Checks for circular length dependencies on `truncateSpecifiedLengthString="yes"` targets (§23.2).
+/// Checks for circular length dependencies on `truncateSpecifiedLengthString="yes"` targets (§18.4, §18.6).
 pub(crate) fn check_truncate_length_circularity(
     ctx: &ExprContext,
     norm: &InfosetPath,

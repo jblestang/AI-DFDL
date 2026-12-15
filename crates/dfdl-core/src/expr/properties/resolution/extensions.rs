@@ -1,4 +1,6 @@
 //! DFDL Extensions (`dfdlx:`, `daf:`), `parseUnparsePolicy`, XSD Simple Type Facets, and Namespace Context.
+//!
+//! Normative reference: [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [DFDL 1.0 §13.14](https://daffodil.apache.org/docs/dfdl/#_Toc62570178), [Apache Daffodil Extensions](https://daffodil.apache.org/dfdl-extensions/), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 use alloc::string::String;
 use alloc::vec::Vec;

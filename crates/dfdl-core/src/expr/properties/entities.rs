@@ -1,7 +1,9 @@
-//! DFDL Character and Byte Entities (DFDL 1.0 §23.4 & §13.2.1).
+//! DFDL Character and Byte Entities (DFDL 1.0 §6.3.1, Appendix C & §13.2.1).
 //!
 //! Handles encoding, decoding, syntax validation, and character class restrictions
 //! for DFDL String Literal properties.
+//!
+//! Normative reference: [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072), [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161), [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225), [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248).
 
 extern crate alloc;
 use alloc::string::String;
@@ -469,7 +471,7 @@ pub fn has_dfdl_entities(s: &str) -> bool {
 }
 
 /// Validates that `val` contains only `%%` and single-character DFDL entities allowed by
-/// `dfdl:decodeDFDLEntities` (§23.5.3), rejecting `%ES;`, `%NL;`, `%WSP*;`, `%#rXX;`, and unknown entities.
+/// `dfdl:decodeDFDLEntities` (§18.5.3), rejecting `%ES;`, `%NL;`, `%WSP*;`, `%#rXX;`, and unknown entities.
 pub fn validate_decode_dfdl_entities(val: &str) -> DFDLResult<()> {
     if !val.contains('%') {
         return Ok(());
@@ -627,7 +629,7 @@ pub fn decode_tdml_dfdl_entities(text: &str) -> DFDLResult<String> {
     Ok(out)
 }
 
-/// Encodes special characters and control characters into DFDL character entity references (DFDL §23.4).
+/// Encodes special characters and control characters into DFDL character entity references (DFDL §6.3.1, §18.5.3).
 pub fn encode_dfdl_character_entities(val: &str) -> String {
     let mut out = String::new();
     let mut i = 0;

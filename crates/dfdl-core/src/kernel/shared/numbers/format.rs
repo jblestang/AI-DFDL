@@ -1,4 +1,6 @@
 //! Direction-agnostic text number separator and formatting helpers (DFDL §13.6-13.7).
+//!
+//! Normative reference: [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166), [Unicode LDML Numbers](https://unicode.org/reports/tr35/tr35-numbers.html).
 
 extern crate alloc;
 use alloc::string::String;

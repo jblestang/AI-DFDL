@@ -1,4 +1,6 @@
 //! `xs:choice` dispatch-key selection, speculative PoU branch evaluation, and explicit length padding.
+//!
+//! Normative reference: [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §15.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570194), [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196).
 
 extern crate alloc;
 use alloc::string::String;
@@ -127,7 +129,7 @@ impl<'a> ParserEngine<'a> {
                 }
             };
             let current_path = if ast.needs_infoset_doc() {
-                builder.current_path()
+                builder.try_current_path()?
             } else {
                 crate::types::InfosetPath::root()
             };
@@ -217,32 +219,12 @@ impl<'a> ParserEngine<'a> {
             };
 
             let branch_start_pos = self.reader.position().0;
-            let prev_bit_limit = self.reader.bit_limit();
-            let saved_bounded_delims = if let Some(choice_bits) = explicit_choice_bits {
-                let limit = branch_start_pos.saturating_add(choice_bits);
-                let bounded = Some(prev_bit_limit.map_or(limit, |l| l.min(limit)));
-                self.reader.set_bit_limit(bounded);
-                let prev_outer = self.outer_bounded_terminators;
-                let prev_following = self.has_following_enclosing_sibling;
-                self.has_following_enclosing_sibling = false;
-                let d = core::mem::take(&mut self.in_scope_delimiters);
-                let t = core::mem::take(&mut self.in_scope_terminators);
-                if !t.is_empty() || eval_term.is_some() {
-                    self.outer_bounded_terminators =
-                        self.outer_bounded_terminators.saturating_add(1);
-                }
-                Some((d, t, prev_outer, prev_following))
-            } else {
-                None
-            };
-            let dispatch_res = self.parse_term(branch_id, builder);
-            if let Some((d, t, prev_outer, prev_following)) = saved_bounded_delims {
-                self.in_scope_delimiters = d;
-                self.in_scope_terminators = t;
-                self.outer_bounded_terminators = prev_outer;
-                self.has_following_enclosing_sibling = prev_following;
-            }
-            self.reader.set_bit_limit(prev_bit_limit);
+            let limit_bit =
+                explicit_choice_bits.map(|choice_bits| branch_start_pos.saturating_add(choice_bits));
+            let dispatch_res =
+                self.with_bounded_scope(builder, limit_bit, eval_term.is_some(), |this, builder| {
+                    this.parse_term(branch_id, builder)
+                });
             match dispatch_res {
                 Ok(()) => {
                     if let Some(choice_bits) = explicit_choice_bits {
@@ -293,14 +275,7 @@ impl<'a> ParserEngine<'a> {
         let top_pou_idx = self.pou_stack.len().saturating_sub(1);
 
         for &branch_id in &choice.branches {
-            let reader_cp = self.reader.checkpoint();
-            let builder_cp = builder.checkpoint();
-            let vmap_cp = self.checkpoint_variable_map();
-            let val_err_cp = self.validation_errors.len();
-            let warn_cp = self.warnings.len();
-            let delims_cp = self.in_scope_delimiters.len();
-            let terms_cp = self.in_scope_terminators.len();
-            let enc_cp = self.enclosing_complex_elements.len();
+            let cp = self.checkpoint_state(builder);
 
             let branch_term = match self.schema.get_term(branch_id) {
                 Some(t) => t,
@@ -317,65 +292,31 @@ impl<'a> ParserEngine<'a> {
                 ));
             }
 
-            let prev_bit_limit = self.reader.bit_limit();
-            let saved_bounded_delims = if let Some(choice_bits) = explicit_choice_bits {
-                let limit = reader_cp.bit_position.0.saturating_add(choice_bits);
-                let bounded = Some(prev_bit_limit.map_or(limit, |l| l.min(limit)));
-                self.reader.set_bit_limit(bounded);
-                let prev_outer = self.outer_bounded_terminators;
-                let prev_following = self.has_following_enclosing_sibling;
-                self.has_following_enclosing_sibling = false;
-                let d = core::mem::take(&mut self.in_scope_delimiters);
-                let t = core::mem::take(&mut self.in_scope_terminators);
-                if !t.is_empty() || eval_term.is_some() {
-                    self.outer_bounded_terminators =
-                        self.outer_bounded_terminators.saturating_add(1);
-                }
-                Some((d, t, prev_outer, prev_following))
-            } else {
-                None
-            };
-            let branch_res = self.parse_term_with_initiated_parent(
-                branch_id,
-                builder,
-                choice_initiated_content,
-            );
-            if let Some((d, t, prev_outer, prev_following)) = saved_bounded_delims {
-                self.in_scope_delimiters = d;
-                self.in_scope_terminators = t;
-                self.outer_bounded_terminators = prev_outer;
-                self.has_following_enclosing_sibling = prev_following;
-            }
-            self.reader.set_bit_limit(prev_bit_limit);
+            let limit_bit = explicit_choice_bits
+                .map(|choice_bits| cp.reader_cp.bit_position.0.saturating_add(choice_bits));
+            let branch_res =
+                self.with_bounded_scope(builder, limit_bit, eval_term.is_some(), |this, builder| {
+                    this.parse_term_with_initiated_parent(
+                        branch_id,
+                        builder,
+                        choice_initiated_content,
+                    )
+                });
             match branch_res {
                 Ok(()) => {
                     if let Some(choice_bits) = explicit_choice_bits {
-                        let start_pos = reader_cp.bit_position.0;
+                        let start_pos = cp.reader_cp.bit_position.0;
                         let consumed = self.reader.position().0.saturating_sub(start_pos);
                         if consumed > choice_bits {
                             if self.pou_stack.get(top_pou_idx).map(|p| p.is_discriminated).unwrap_or(false) {
                                 self.pou_stack.pop();
-                                self.reader.rollback(reader_cp)?;
-                                builder.rollback(builder_cp);
-                                self.rollback_variable_map(vmap_cp);
-                                self.validation_errors.truncate(val_err_cp);
-                                self.warnings.truncate(warn_cp);
-                                self.in_scope_delimiters.truncate(delims_cp);
-                                self.in_scope_terminators.truncate(terms_cp);
-                                self.enclosing_complex_elements.truncate(enc_cp);
+                                self.rollback_state(builder, &cp)?;
                                 return Err(DFDLError::new(
                                     DFDLErrorKind::Parse,
                                     "Parse Error: All Choice Alternatives Failed: Branch consumed data exceeding explicit choiceLength",
                                 ));
                             }
-                            self.reader.rollback(reader_cp)?;
-                            builder.rollback(builder_cp);
-                            self.rollback_variable_map(vmap_cp);
-                            self.validation_errors.truncate(val_err_cp);
-                            self.warnings.truncate(warn_cp);
-                            self.in_scope_delimiters.truncate(delims_cp);
-                            self.in_scope_terminators.truncate(terms_cp);
-                            self.enclosing_complex_elements.truncate(enc_cp);
+                            self.rollback_state(builder, &cp)?;
                             push_branch_err(
                                 &mut branch_errors,
                                 String::from("Parse Error: Branch consumed data exceeding explicit choiceLength"),
@@ -394,14 +335,7 @@ impl<'a> ParserEngine<'a> {
                             if let Err(e) = self.reader.skip_bits(pad_bits) {
                                 if self.pou_stack.get(top_pou_idx).map(|p| p.is_discriminated).unwrap_or(false) {
                                     self.pou_stack.pop();
-                                    self.reader.rollback(reader_cp)?;
-                                    builder.rollback(builder_cp);
-                                    self.rollback_variable_map(vmap_cp);
-                                    self.validation_errors.truncate(val_err_cp);
-                                    self.warnings.truncate(warn_cp);
-                                    self.in_scope_delimiters.truncate(delims_cp);
-                                    self.in_scope_terminators.truncate(terms_cp);
-                                    self.enclosing_complex_elements.truncate(enc_cp);
+                                    self.rollback_state(builder, &cp)?;
                                     let msg = alloc::format!(
                                         "Parse Error: All Choice Alternatives Failed: {}",
                                         e
@@ -412,14 +346,7 @@ impl<'a> ParserEngine<'a> {
                                     &mut branch_errors,
                                     alloc::format!("Alternative failed. Reason(s): List({})", e.message.as_str()),
                                 );
-                                self.reader.rollback(reader_cp)?;
-                                builder.rollback(builder_cp);
-                                self.rollback_variable_map(vmap_cp);
-                                self.validation_errors.truncate(val_err_cp);
-                                self.warnings.truncate(warn_cp);
-                                self.in_scope_delimiters.truncate(delims_cp);
-                                self.in_scope_terminators.truncate(terms_cp);
-                                self.enclosing_complex_elements.truncate(enc_cp);
+                                self.rollback_state(builder, &cp)?;
                                 continue;
                             }
                         }
@@ -434,14 +361,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     if self.pou_stack.get(top_pou_idx).map(|p| p.is_discriminated).unwrap_or(false) {
                         self.pou_stack.pop();
-                        self.reader.rollback(reader_cp)?;
-                        builder.rollback(builder_cp);
-                        self.rollback_variable_map(vmap_cp);
-                        self.validation_errors.truncate(val_err_cp);
-                        self.warnings.truncate(warn_cp);
-                        self.in_scope_delimiters.truncate(delims_cp);
-                        self.in_scope_terminators.truncate(terms_cp);
-                        self.enclosing_complex_elements.truncate(enc_cp);
+                        self.rollback_state(builder, &cp)?;
                         let msg = alloc::format!(
                             "Parse Error: All Choice Alternatives Failed: {}",
                             e
@@ -452,14 +372,7 @@ impl<'a> ParserEngine<'a> {
                         &mut branch_errors,
                         alloc::format!("Alternative failed. Reason(s): List({})", e.message.as_str()),
                     );
-                    self.reader.rollback(reader_cp)?;
-                    builder.rollback(builder_cp);
-                    self.rollback_variable_map(vmap_cp);
-                    self.validation_errors.truncate(val_err_cp);
-                    self.warnings.truncate(warn_cp);
-                    self.in_scope_delimiters.truncate(delims_cp);
-                    self.in_scope_terminators.truncate(terms_cp);
-                    self.enclosing_complex_elements.truncate(enc_cp);
+                    self.rollback_state(builder, &cp)?;
                 }
             }
         }

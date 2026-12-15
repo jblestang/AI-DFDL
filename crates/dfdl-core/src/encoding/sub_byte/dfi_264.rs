@@ -4,6 +4,8 @@
 //! - Codes `0..=9` map to ASCII digits `'0'..'9'`
 //! - Code `10` maps to space `' '`
 //! - Codes `11..=36` map to uppercase letters `'A'..'Z'`
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;

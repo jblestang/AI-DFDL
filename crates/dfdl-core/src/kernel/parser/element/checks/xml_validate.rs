@@ -1,4 +1,6 @@
 //! Well-formed XML string validation for `stringAsXml`.
+//!
+//! Normative reference: [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/), [Apache Daffodil Extensions](https://daffodil.apache.org/dfdl-extensions/).
 
 extern crate alloc;
 

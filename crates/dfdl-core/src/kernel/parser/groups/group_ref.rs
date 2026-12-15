@@ -1,4 +1,6 @@
 //! `xs:group` reference framing, initiator/terminator scoping, and statement evaluation.
+//!
+//! Normative reference: [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192).
 
 extern crate alloc;
 

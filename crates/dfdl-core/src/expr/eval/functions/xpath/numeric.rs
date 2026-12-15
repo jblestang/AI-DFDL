@@ -1,4 +1,6 @@
 //! XPath 2.0 numeric functions (`fn:abs`, `fn:ceiling`, `fn:floor`, `fn:round`, `fn:round-half-to-even`).
+//!
+//! Normative reference: [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224), [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/).
 
 extern crate alloc;
 use alloc::format;

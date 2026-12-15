@@ -1,4 +1,6 @@
 //! Numeric parsing and conversion utilities for the DFDL parser engine.
+//!
+//! Normative reference: [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166), [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167).
 
 extern crate alloc;
 use alloc::string::String;
@@ -149,7 +151,7 @@ fn parse_lax_decimal_abs_u64(
     Some((is_neg, abs_val))
 }
 
-/// Extended [`parse_lax_decimal_int_i64`] supporting scientific notation via `exp_rep` and `ignore_case`.
+/// Extended `parse_lax_decimal_int_i64` supporting scientific notation via `exp_rep` and `ignore_case`.
 pub(crate) fn parse_lax_decimal_int_i64_with_exp(
     s: &str,
     decimal_sep: &str,

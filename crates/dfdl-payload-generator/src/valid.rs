@@ -2,6 +2,8 @@
 //!
 //! Generates well-formed DFDL Infoset DOM trees conforming to all schema facets,
 //! types, and choice branches, and unparses them into authentic binary payloads.
+//!
+//! Standard reference: [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049), [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198).
 
 use std::collections::BTreeSet;
 

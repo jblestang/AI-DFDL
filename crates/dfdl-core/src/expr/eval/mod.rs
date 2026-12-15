@@ -1,7 +1,9 @@
 //! Expression Evaluation Engine for DFDL expressions.
 //!
-//! Evaluates compiled [`ExprAst`] against an [`InfosetDocument`] context.
+//! Evaluates compiled [`ExprAst`] against an [`crate::infoset::InfosetDocument`] context.
 //! Enforces bounded stack depth. Panic-free.
+//!
+//! Normative reference: [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215), [DFDL 1.0 §18.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570216), [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [XPath 2.0](https://www.w3.org/TR/xpath20/).
 
 pub mod context;
 pub mod functions;

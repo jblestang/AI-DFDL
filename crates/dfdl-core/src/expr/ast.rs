@@ -2,6 +2,8 @@
 //!
 //! Follows DFDL 1.0 Specification §18. Defines literals, operators, variables,
 //! function calls, conditional if-then-else, and relative/absolute path expressions.
+//!
+//! Normative reference: [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221), [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [XPath 2.0](https://www.w3.org/TR/xpath20/).
 
 extern crate alloc;
 use alloc::boxed::Box;

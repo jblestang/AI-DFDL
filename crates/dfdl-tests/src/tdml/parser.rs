@@ -1,4 +1,6 @@
 //! TDML XML suite parser and external schema/data file resolution helpers.
+//!
+//! Normative reference: [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/).
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

@@ -2,6 +2,8 @@
 //!
 //! Stores parsed XSD element nodes, type definitions, sequences, choices, and annotation blocks
 //! before lower-level DFDL IR graph compilation.
+//!
+//! Normative reference: [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [DFDL 1.0 §6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570070), [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076), [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 extern crate alloc;
 use alloc::collections::BTreeMap;
@@ -300,7 +302,7 @@ pub struct XsdSchema {
     pub defined_escape_schemes: Vec<(QName, PropertyStore)>,
     /// Table of declared DFDL variables (`<dfdl:defineVariable>`).
     pub defined_variables: Vec<DfdlVariableDef>,
-    /// Namespace prefixes mapped to http://www.w3.org/2001/XMLSchema.
+    /// Namespace prefixes mapped to <http://www.w3.org/2001/XMLSchema>.
     pub xsd_prefixes: Vec<String>,
     /// Whether local elements are qualified by default (elementFormDefault="qualified").
     pub element_form_default: bool,

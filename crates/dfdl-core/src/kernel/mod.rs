@@ -1,6 +1,8 @@
 //! Bidirectional DFDL execution kernel (parser and unparser engines).
 //!
 //! Aligned with DFDL 1.0 Specification §9, §10, §11, §12. Operates strictly under `#![no_std]` + `alloc`.
+//!
+//! Normative reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131).
 
 pub mod layer;
 pub mod parser;

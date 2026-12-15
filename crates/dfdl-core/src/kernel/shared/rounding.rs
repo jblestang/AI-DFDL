@@ -5,6 +5,8 @@
 //! (explicit via `dfdl:textNumberRoundingIncrement`, or implied by non-zero digits
 //! `1`-`9` in the pattern, e.g. `0.02#`). Values are handled as exact decimal digit
 //! strings so no binary floating-point error is introduced.
+//!
+//! Normative reference: [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165).
 
 extern crate alloc;
 use alloc::format;

@@ -6,6 +6,8 @@
 //! - Syntactically invalid payloads (truncations, framing errors, length mismatches, bit misalignment)
 //! - Semantically invalid payloads (out-of-bounds facets, wrong enums, unmatched dispatch keys, failed asserts)
 //! - Direct export to PCAP capture format with Ethernet, IPv4, and UDP encapsulation.
+//!
+//! Standard reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131).
 
 pub mod generator;
 pub mod pcap;

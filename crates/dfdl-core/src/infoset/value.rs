@@ -1,6 +1,8 @@
 //! DFDL primitive simple types and scalar values.
 //!
 //! Aligned with DFDL 1.0 §5.1 simple types specification.
+//!
+//! Normative reference: [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050), [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057), [DFDL 1.0 §13.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570159), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 extern crate alloc;
 use alloc::string::String;

@@ -1,4 +1,6 @@
 //! `dfdl:prefixLengthType` recursive prefix parsing for text and binary representations.
+//!
+//! Normative reference: [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154).
 
 extern crate alloc;
 use alloc::string::String;

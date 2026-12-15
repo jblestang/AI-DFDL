@@ -1,3 +1,7 @@
+//! Mock layer implementations used for unit testing the DFDL layer SPI.
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
+
 use super::*;
 use crate::error::{DFDLError, DFDLErrorKind};
 use crate::infoset::value::DfdlValue;

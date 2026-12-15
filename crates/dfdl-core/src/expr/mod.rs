@@ -3,6 +3,8 @@
 //! Follows DFDL 1.0 Specification §6, §7, §8, and §18.
 //! Features Pest-based expression parsing, typed AST, static type checking, bounded evaluation,
 //! and inheritance-based property resolution.
+//!
+//! Normative reference: [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073), [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221).
 
 pub mod ast;
 pub mod eval;
@@ -23,11 +25,11 @@ pub use parser::parse_expr;
 pub use properties::{
     PropertyBinding, PropertyKey, PropertyKeyName, PropertyMeta, PropertyScope, PropertyStore,
 };
-pub use variables::{DfdlVariable, VariableMap};
+pub use variables::{DfdlVariable, VariableCheckpoint, VariableMap};
 
-/// Syntactic classification of a raw DFDL property value (DFDL 1.0 §6.3.1, §23.1).
+/// Syntactic classification of a raw DFDL property value (DFDL 1.0 §6.3.1, §6.3.2).
 ///
-/// Under DFDL §6.3.1 and §23.1, a property value that begins with a single `{` (ignoring
+/// Under DFDL §6.3.1 and §6.3.2, a property value that begins with a single `{` (ignoring
 /// leading XML whitespace) is a DFDL expression delimited by `{ ... }`, whereas a leading
 /// `{{` escapes a literal `{` character without introducing an expression.
 ///
@@ -39,12 +41,12 @@ pub enum PropertySyntax<'a> {
     /// Literal property value; any leading `{{` escape is already collapsed to `{`
     /// as a borrowed slice without allocating.
     Literal(&'a str),
-    /// Begins with an unescaped `{` without a closing `}` (DFDL §23.1 Schema Definition Error).
+    /// Begins with an unescaped `{` without a closing `}` (DFDL §6.3.2 Schema Definition Error).
     UnterminatedExpression(&'a str),
 }
 
 impl<'a> PropertySyntax<'a> {
-    /// Classifies a raw DFDL property value once without allocating (DFDL 1.0 §6.3.1, §23.1).
+    /// Classifies a raw DFDL property value once without allocating (DFDL 1.0 §6.3.1, §6.3.2).
     ///
     /// Preserves raw whitespace for plain literals and preserves trailing whitespace after a
     /// leading `{{` escape (e.g. `"{{ "` -> `Literal("{ ")`).
@@ -136,7 +138,7 @@ impl<'a> PropertySyntax<'a> {
     }
 }
 
-/// Returns whether `text` represents a DFDL expression (DFDL 1.0 §23.1).
+/// Returns whether `text` represents a DFDL expression (DFDL 1.0 §6.3.2).
 ///
 /// Under the DFDL specification, a property value is an expression if and only if
 /// it is enclosed in curly braces `{...}` and does not begin with an escaped brace `{{`.
@@ -146,7 +148,7 @@ pub fn is_expression(text: &str) -> bool {
     PropertySyntax::parse(text).is_expression()
 }
 
-/// Evaluates a DFDL property string that may be either an expression or a literal string (DFDL §23.1).
+/// Evaluates a DFDL property string that may be either an expression or a literal string (DFDL §6.3.2, §18).
 ///
 /// If `text` is enclosed in `{...}` (and not escaped `{{...}}`), it is parsed and evaluated
 /// against the given expression context. If evaluation succeeds, the formatted string value
@@ -166,7 +168,7 @@ pub fn eval_property_or_literal(text: &str, ctx: &mut ExprContext) -> alloc::str
 }
 
 /// Validates that all prefixes used in QNames, function calls, variables, and path steps
-/// within a DFDL expression are bound in the in-scope XML namespaces (DFDL §23.1).
+/// within a DFDL expression are bound in the in-scope XML namespaces (DFDL §6.1, §18.4).
 pub fn validate_expression_namespaces(
     raw_expr: &str,
     in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],

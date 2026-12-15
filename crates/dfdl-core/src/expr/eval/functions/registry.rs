@@ -8,6 +8,8 @@
 //! or `UnparserEngine` for isolated evaluation, or (when `std` is enabled) configure a
 //! process-wide fallback via `set_global_function_registry` / `set_default_function_init`
 //! (mirroring [`crate::kernel::layer`]).
+//!
+//! Normative reference: [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069), [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [Apache Daffodil UDFs](https://daffodil.apache.org/udf/).
 
 extern crate alloc;
 

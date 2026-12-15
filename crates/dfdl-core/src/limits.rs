@@ -2,6 +2,8 @@
 //!
 //! To enforce panic-freedom and prevent infinite recursion or unbounded memory growth,
 //! all engine operations evaluate operations against configured [`ResourceLimits`].
+//!
+//! Normative reference: [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234), [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048).
 
 /// Execution and memory limits for the DFDL engine.
 ///

@@ -1,4 +1,6 @@
-//! Evaluation of `dfdl:valueLength` and `dfdl:contentLength` functions (§23.5.1).
+//! Evaluation of `dfdl:valueLength` and `dfdl:contentLength` functions (§18.5.3).
+//!
+//! Normative reference: [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150), [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225).
 
 extern crate alloc;
 use alloc::string::String;

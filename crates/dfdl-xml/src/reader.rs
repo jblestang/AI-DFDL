@@ -1,6 +1,8 @@
 //! Panic-free, streaming XML tokenizer and namespace resolver powered by `xmlparser`.
 //!
 //! Implements XML 1.0 and Namespaces in XML 1.0 specs under `#![no_std]` + `alloc`.
+//!
+//! Normative reference: [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/), [Namespaces in XML 1.0](https://www.w3.org/TR/xml-names/).
 
 extern crate alloc;
 use alloc::borrow::Cow;

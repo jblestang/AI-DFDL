@@ -1,4 +1,6 @@
 //! XSD Simple Type Facet Restrictions and validation helpers (§5.2, §15.2).
+//!
+//! Normative reference: [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 extern crate alloc;
 

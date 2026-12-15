@@ -2,6 +2,8 @@
 //!
 //! Generates native machine code for decoding (wire to host record) and encoding
 //! (host record to wire) structured binary messages at near-native throughput.
+//!
+//! Normative reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168).
 
 use cranelift::codegen::ir::MachMemFlags;
 use cranelift_jit::JITModule;
@@ -14,10 +16,10 @@ use crate::optimizer::JitOptimizationLevel;
 /// Offset below `-1` (`BufferTooShort`) and `-2` (`DestinationTooSmall`) so tag `0`/`1`/`2` never collide.
 pub(super) const UNKNOWN_BRANCH_ERR_BASE: i64 = -1000;
 
-/// Unaligned, non-trapping Cranelift memory flags for raw byte slice buffers.
+/// Unaligned Cranelift memory flags for raw byte slice buffers.
 #[inline]
 pub(super) fn unaligned_mem_flags() -> MachMemFlags {
-    MachMemFlags::new().with_notrap()
+    MachMemFlags::new()
 }
 
 mod private {
@@ -103,8 +105,9 @@ impl JitDecoder {
         if ret >= 0 {
             Ok(ret as usize)
         } else if ret == -1 {
+            let expected = self.expected_short_wire_bytes(src);
             Err(JitError::BufferTooShort {
-                expected: self.layout.min_wire_bytes,
+                expected,
                 actual: src.len(),
             })
         } else if ret == -2 {
@@ -121,6 +124,28 @@ impl JitDecoder {
                 tag: ret.unsigned_abs(),
             })
         }
+    }
+
+    fn expected_short_wire_bytes(&self, src: &[u8]) -> usize {
+        if let Some(first_branch) = self.layout.choice_branches.first() {
+            let tag_offset = first_branch.tag_bit_offset / 8;
+            if let Some(&tag) = src.get(tag_offset) {
+                let tag_u64 = u64::from(tag);
+                if let Some(matched) = self
+                    .layout
+                    .choice_branches
+                    .iter()
+                    .find(|b| b.tag_value == tag_u64)
+                {
+                    return matched.min_wire_bytes;
+                }
+            }
+            return self
+                .layout
+                .min_wire_bytes
+                .max(tag_offset.saturating_add(1));
+        }
+        self.layout.min_wire_bytes
     }
 
     /// Returns the raw compiled machine code bytes.
@@ -271,8 +296,9 @@ impl JitEncoder {
                 actual: src.len(),
             })
         } else if ret == -2 {
+            let required = self.required_small_wire_bytes(src);
             Err(JitError::DestinationTooSmall {
-                required: self.layout.min_wire_bytes,
+                required,
                 actual: dst.len(),
             })
         } else if ret <= UNKNOWN_BRANCH_ERR_BASE {
@@ -284,6 +310,27 @@ impl JitEncoder {
                 tag: ret.unsigned_abs(),
             })
         }
+    }
+
+    fn required_small_wire_bytes(&self, src: &[u8]) -> usize {
+        if !self.layout.choice_branches.is_empty() {
+            if let Some(slice) = src.get(..4) {
+                if let (Some(&b0), Some(&b1), Some(&b2), Some(&b3)) =
+                    (slice.first(), slice.get(1), slice.get(2), slice.get(3))
+                {
+                    let disc = u32::from_ne_bytes([b0, b1, b2, b3]);
+                    if let Some(matched) = self
+                        .layout
+                        .choice_branches
+                        .iter()
+                        .find(|b| b.discriminant == disc)
+                    {
+                        return matched.min_wire_bytes;
+                    }
+                }
+            }
+        }
+        self.layout.min_wire_bytes
     }
 
     fn find_writable_field(&self, dst: &[u8], field_name: &str) -> Option<&JitFieldMeta> {

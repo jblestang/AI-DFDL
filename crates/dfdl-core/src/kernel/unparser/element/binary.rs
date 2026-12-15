@@ -1,4 +1,6 @@
 //! Binary representation and binary calendar unparsing methods.
+//!
+//! Normative reference: [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168), [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170), [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172), [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177), [DFDL 1.0 §13.14](https://daffodil.apache.org/docs/dfdl/#_Toc62570178).
 
 extern crate alloc;
 use alloc::vec::Vec;

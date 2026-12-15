@@ -1,6 +1,8 @@
 //! TDML (Test Data Markup Language) Test Suite Parser & Runner for DFDL Conformance Verification.
 //!
 //! Complies with OGF DFDL v1.0 Specification Appendix F (TDML Format).
+//!
+//! Normative reference: [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
 
 use alloc::string::String;
 use alloc::vec::Vec;

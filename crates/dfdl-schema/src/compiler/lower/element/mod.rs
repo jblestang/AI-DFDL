@@ -1,4 +1,6 @@
 //! Element lowering to CompiledSchema IR terms.
+//!
+//! Normative reference: [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100).
 
 mod complex_type;
 mod type_resolution;

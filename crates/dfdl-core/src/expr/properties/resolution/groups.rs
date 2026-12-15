@@ -1,4 +1,6 @@
 //! DFDL §14 Sequence Groups, §15 Choice Groups, and §16 Arrays and Optional Elements.
+//!
+//! Normative reference: [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192).
 
 use alloc::string::String;
 

@@ -1,4 +1,6 @@
 //! Evaluation context for DFDL expressions.
+//!
+//! Normative reference: [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215), [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221), [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225).
 
 extern crate alloc;
 use alloc::string::String;
@@ -11,7 +13,7 @@ use crate::types::InfosetPath;
 /// Maximum evaluation recursion depth to prevent stack overflow.
 pub const MAX_EVAL_DEPTH: usize = 64;
 
-/// Cache key for unparser content/value length measurement (§23.5.3.1).
+/// Cache key for unparser content/value length measurement (§18.5.3).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ContentLengthCacheKey {
     /// Target element address pointer (stable within an evaluation pass).
@@ -58,9 +60,9 @@ pub struct ExprContext<'a> {
     pub schema: Option<&'a crate::schema::ir::CompiledSchema>,
     /// Current recursion depth.
     pub depth: usize,
-    /// Current 1-based array iteration index (DFDL §23.1 dfdl:occursIndex()).
+    /// Current 1-based array iteration index (DFDL §18.5.3 `dfdl:occursIndex()`).
     pub occurs_index: usize,
-    /// True when currently inside an array element (required by `dfdl:occursIndex()` §23.5.3.2).
+    /// True when currently inside an array element (required by `dfdl:occursIndex()`, §18.5.3).
     pub in_array_context: bool,
     /// Indicates whether evaluation is occurring during parsing (`true`) or unparsing (`false`).
     pub is_parsing: bool,
@@ -68,7 +70,7 @@ pub struct ExprContext<'a> {
     pub lookahead_fn: Option<&'a (dyn Fn(usize, usize) -> DFDLResult<u128> + 'a)>,
     /// Enclosing complex elements and their known lengths, length units, and encodings during parsing.
     pub enclosing_lengths: &'a [(String, usize, crate::schema::ir::LengthUnits, crate::encoding::EncodingKind)],
-    /// Policy for resolving unqualified path steps in expressions (§23).
+    /// Policy for resolving unqualified path steps in expressions (§18.4).
     pub unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
     /// In-scope namespaces at the expression evaluation point (`[(prefix, uri)]`).
     pub in_scope_namespaces: &'a [(alloc::string::String, alloc::string::String)],
@@ -84,7 +86,7 @@ pub struct ExprContext<'a> {
     pub current_props: Option<&'a crate::schema::ir::ResolvedProperties>,
     /// Stack of active `dfdl:property(...)` property names for circularity detection.
     pub(crate) active_property: Option<&'a PropertyEvalFrame<'a>>,
-    /// True while evaluating an element's own `dfdl:length` expression (§23.5.3.1).
+    /// True while evaluating an element's own `dfdl:length` expression (§18.5.3).
     pub evaluating_length_expr: bool,
     /// Optional context-scoped user-defined function registry; overrides the global fallback when set.
     pub function_registry: Option<&'a crate::expr::eval::functions::FunctionRegistry>,
@@ -126,7 +128,7 @@ impl<'a> ExprContext<'a> {
         }
     }
 
-    /// Creates a new [`ExprContext`] with an active schema [`VariableMap`].
+    /// Creates a new [`ExprContext`] with an active schema [`crate::expr::variables::VariableMap`].
     pub fn with_variable_map(
         doc: Option<&'a InfosetDocument>,
         current_path: &'a InfosetPath,
@@ -190,7 +192,7 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Returns the DFDL processing error kind (`Parse` or `Unparse`) for the active phase (§2.3, §23.3).
+    /// Returns the DFDL processing error kind (`Parse` or `Unparse`) for the active phase (§9.1, §18).
     #[inline]
     #[must_use]
     pub const fn processing_error_kind(&self) -> crate::error::DFDLErrorKind {
@@ -355,7 +357,7 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches an active [`InfosetBuilder`] for zero-copy element lookup during parsing.
+    /// Attaches an active [`crate::infoset::InfosetBuilder`] for zero-copy element lookup during parsing.
     #[must_use]
     pub fn with_builder(mut self, builder: &'a crate::infoset::InfosetBuilder) -> Self {
         self.builder = Some(builder);

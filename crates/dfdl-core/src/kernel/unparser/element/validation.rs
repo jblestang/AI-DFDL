@@ -1,4 +1,6 @@
 //! Unparse value, rounding, and explicit binary bounds validation helpers.
+//!
+//! Normative reference: [DFDL 1.0 §5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570059), [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130), [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165).
 
 extern crate alloc;
 

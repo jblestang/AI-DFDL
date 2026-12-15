@@ -1,4 +1,6 @@
 //! Serialization and validation of DFDL simple and complex elements.
+//!
+//! Normative reference: [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
 extern crate alloc;
 

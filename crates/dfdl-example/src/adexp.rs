@@ -1,4 +1,6 @@
 //! EUROCONTROL ADEXP message view extraction and structural/occurrence validation (§5.2.3).
+//!
+//! Standard reference: [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163).
 
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
@@ -19,7 +21,7 @@ pub struct AdexpRoutePoint {
     pub to: Option<String>,
 }
 
-/// Represents a structured `ORIGIN` field (-ORIGIN -NETWORKTYPE <type> -FAC <fac>).
+/// Represents a structured `ORIGIN` field (`-ORIGIN -NETWORKTYPE <type> -FAC <fac>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpOrigin {
     /// Network type (e.g. "AFTN", "SITA").
@@ -28,7 +30,7 @@ pub struct AdexpOrigin {
     pub fac: String,
 }
 
-/// Represents a structured `GEO` field (-GEO -GEOID <geoid> -LATTD <lattd> -LONGTD <longtd>).
+/// Represents a structured `GEO` field (`-GEO -GEOID <geoid> -LATTD <lattd> -LONGTD <longtd>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpGeo {
     /// Geographic fix identifier (e.g. "GEO01").
@@ -39,7 +41,7 @@ pub struct AdexpGeo {
     pub longtd: String,
 }
 
-/// Represents a structured `CFL` field (-CFL -FL <fl> [-ASPEED <aspeed>] [-RATE <rate>]).
+/// Represents a structured `CFL` field (`-CFL -FL <fl> [-ASPEED <aspeed>] [-RATE <rate>]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpCfl {
     /// Cleared flight level (e.g. "F190").
@@ -50,7 +52,7 @@ pub struct AdexpCfl {
     pub rate: Option<String>,
 }
 
-/// Represents a structured `COORDATA` field (-COORDATA -PTID <ptid> -TO <to> -TFL <tfl>).
+/// Represents a structured `COORDATA` field (`-COORDATA -PTID <ptid> -TO <to> -TFL <tfl>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpCoorData {
     /// Coordination point identifier.
@@ -61,7 +63,7 @@ pub struct AdexpCoorData {
     pub tfl: String,
 }
 
-/// Represents a structured `ESTDATA` field (-ESTDATA -PTID <ptid> -ETO <eto> [-FL <fl>]).
+/// Represents a structured `ESTDATA` field (`-ESTDATA -PTID <ptid> -ETO <eto> [-FL <fl>]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpEstData {
     /// Estimate fix identifier.
@@ -72,7 +74,7 @@ pub struct AdexpEstData {
     pub fl: Option<String>,
 }
 
-/// Represents a structured `PART` field (-PART -NUM <num> -LASTNUM <lastnum>).
+/// Represents a structured `PART` field (`-PART -NUM <num> -LASTNUM <lastnum>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpPart {
     /// Part sequence number.
@@ -81,7 +83,7 @@ pub struct AdexpPart {
     pub lastnum: String,
 }
 
-/// Represents a structured `AIRROUTE` field (-AIRROUTE -NUM <num> -REFATSRTE <refatsrte>).
+/// Represents a structured `AIRROUTE` field (`-AIRROUTE -NUM <num> -REFATSRTE <refatsrte>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpAirRoute {
     /// Route sequence number.
@@ -90,7 +92,7 @@ pub struct AdexpAirRoute {
     pub refatsrte: String,
 }
 
-/// Represents a structured `FLBLOCK` field (-FLBLOCK -FL <fl1> [-FL <fl2>] -VALPERIOD <valperiod>).
+/// Represents a structured `FLBLOCK` field (`-FLBLOCK -FL <fl1> [-FL <fl2>] -VALPERIOD <valperiod>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpFlBlock {
     /// Flight levels in block.
@@ -99,7 +101,7 @@ pub struct AdexpFlBlock {
     pub valperiod: String,
 }
 
-/// Represents a structured `POSITION` field (-POSITION [-ADID <adid> | -PTID <ptid>] -TO <to> [-FL <fl>]).
+/// Represents a structured `POSITION` field (`-POSITION [-ADID <adid> | -PTID <ptid>] -TO <to> [-FL <fl>]`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpPosition {
     /// Point or airport identifier.
@@ -112,7 +114,7 @@ pub struct AdexpPosition {
     pub fl: Option<String>,
 }
 
-/// Represents a structured `STAY` field (-STAY -STAYIDENT <stayident> -TIME <time> -PTID <ptid>...).
+/// Represents a structured `STAY` field (`-STAY -STAYIDENT <stayident> -TIME <time> -PTID <ptid>...`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpStay {
     /// Stay area identifier.
@@ -123,7 +125,7 @@ pub struct AdexpStay {
     pub ptids: Vec<String>,
 }
 
-/// Represents a structured `REFDATA` or `MSGREF` field (-REFDATA -SENDER -FAC <fac> -RECVR -FAC <fac> -SEQNUM <seqnum>).
+/// Represents a structured `REFDATA` or `MSGREF` field (`-REFDATA -SENDER -FAC <fac> -RECVR -FAC <fac> -SEQNUM <seqnum>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdexpRefData {
     /// Sender facility.

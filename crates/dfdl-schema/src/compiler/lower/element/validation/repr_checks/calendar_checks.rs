@@ -1,4 +1,6 @@
 //! Post-resolution binary and text calendar checks.
+//!
+//! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176), [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177).
 
 use alloc::vec::Vec;
 

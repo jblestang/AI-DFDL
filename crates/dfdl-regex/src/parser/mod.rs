@@ -4,6 +4,8 @@
 //! while rejecting all constructs listed in Section 19 Table 68 (`DisallowedConstruct`),
 //! recording Section 19 portability warnings (`\w` / `\W`), enforcing brace syntax rules,
 //! and resolving named backreferences.
+//!
+//! Normative reference: [DFDL 1.0 §6.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570074), [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

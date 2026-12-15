@@ -1,4 +1,6 @@
 //! Static XPath query-style path and expression signature validation for [`CompiledSchema`].
+//!
+//! Normative reference: [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221), [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224).
 
 extern crate alloc;
 use alloc::string::String;
@@ -111,7 +113,7 @@ impl CompiledSchema {
 
     /// Validates all path expressions in the compiled schema to ensure query-style paths
     /// (paths referencing array elements without index predicates) and static function signatures
-    /// conform to DFDL §23, recording path-related warnings onto `self.warnings`.
+    /// conform to DFDL §18, recording path-related warnings onto `self.warnings`.
     pub fn validate_query_style_paths(&mut self) -> DFDLResult<()> {
         let ancestor_stacks = self.build_element_ancestor_stacks();
         let ambig_counts = self.collect_ambiguous_count_targets(&ancestor_stacks);

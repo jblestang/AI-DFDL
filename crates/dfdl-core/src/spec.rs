@@ -2,6 +2,8 @@
 //!
 //! This module pins the normative DFDL specification baseline (OGF GFD-R-P.240)
 //! along with incorporated errata, conformance levels, and feature profiles.
+//!
+//! Normative reference: [DFDL 1.0 §1](https://daffodil.apache.org/docs/dfdl/#_Toc62570039), [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233).
 
 /// Normative specification reference metadata.
 ///

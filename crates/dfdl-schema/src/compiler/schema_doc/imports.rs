@@ -1,4 +1,6 @@
 //! `<xs:include>` / `<xs:import>` resolution, chameleon namespace adoption, and RFC 3986 path normalization.
+//!
+//! Normative reference: [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069), [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
 
 use alloc::string::String;
 use alloc::vec::Vec;

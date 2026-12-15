@@ -1,6 +1,8 @@
 //! Owned in-memory DFDL Infoset tree representation (`alloc`).
 //!
 //! Provides [`InfosetDocument`], [`InfosetElement`], and [`InfosetNode`] structures for owned DOM traversal and verification.
+//!
+//! Normative reference: [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049), [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051), [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054).
 
 extern crate alloc;
 use alloc::vec::Vec;

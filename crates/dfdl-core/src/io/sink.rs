@@ -1,4 +1,6 @@
 //! Byte sink implementations: `FixedSliceByteSink` and `VecByteSink`.
+//!
+//! Normative reference: [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144).
 
 extern crate alloc;
 use alloc::vec::Vec;

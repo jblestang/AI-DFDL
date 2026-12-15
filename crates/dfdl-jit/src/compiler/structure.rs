@@ -1,6 +1,8 @@
 //! Cranelift JIT function builder orchestration for decoder and encoder records.
+//!
+//! Normative reference: [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199).
 
-use cranelift::codegen::ir::JumpTableData;
+use cranelift::codegen::ir::{BlockArg, JumpTableData};
 use cranelift::prelude::*;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module};
@@ -49,6 +51,8 @@ pub fn compile_record_with_options(
     layout: JitRecordLayout,
     opt_level: JitOptimizationLevel,
 ) -> JitResult<JitDecoder> {
+    layout.validate()?;
+
     let mut flag_builder = settings::builder();
     flag_builder
         .set("use_colocated_libcalls", "false")
@@ -130,10 +134,12 @@ pub fn compile_record_with_options(
 
         bcx.switch_to_block(decode_body_block);
         if !layout.choice_branches.is_empty() {
-            let tag_offset = match layout.choice_branches.first() {
-                Some(b) => (b.tag_bit_offset / 8) as i32,
-                None => 0,
-            };
+            let tag_byte_offset = layout
+                .choice_branches
+                .first()
+                .map_or(0usize, |b| b.tag_bit_offset / 8);
+            let tag_offset = i32::try_from(tag_byte_offset)
+                .map_err(|_| JitError::CompilationFailed("tag offset overflows i32".into()))?;
             // Always verify the tag byte itself is within `src_len` before loading it.
             let load_tag_block = bcx.create_block();
             let need_tag = bcx.ins().iconst(ptr_type, i64::from(tag_offset).saturating_add(1));
@@ -236,7 +242,7 @@ pub fn compile_record_with_options(
                     opt_level,
                 );
                 for op in &plan.ops {
-                    emit_decode_op(&mut bcx, src, dst, op, branch.min_wire_bytes);
+                    emit_decode_op(&mut bcx, ptr_type, src, dst, op, branch.min_wire_bytes)?;
                 }
                 let branch_consumed = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
                 bcx.ins().return_(&[branch_consumed]);
@@ -256,7 +262,7 @@ pub fn compile_record_with_options(
                 opt_level,
             );
             for op in &plan.ops {
-                emit_decode_op(&mut bcx, src, dst, op, layout.min_wire_bytes);
+                emit_decode_op(&mut bcx, ptr_type, src, dst, op, layout.min_wire_bytes)?;
             }
 
             // Jump to success
@@ -315,6 +321,8 @@ pub fn compile_encoder_with_options(
     layout: JitRecordLayout,
     opt_level: JitOptimizationLevel,
 ) -> JitResult<JitEncoder> {
+    layout.validate()?;
+
     let mut flag_builder = settings::builder();
     flag_builder
         .set("use_colocated_libcalls", "false")
@@ -423,10 +431,11 @@ pub fn compile_encoder_with_options(
                 bcx.switch_to_block(branch_encode_block);
 
                 // Pre-fill wire buffer bytes with schema fillByte before encoding branch tag/fields.
-                emit_fill_wire_bytes(&mut bcx, dst, branch.min_wire_bytes, layout.fill_byte);
+                emit_fill_wire_bytes(&mut bcx, ptr_type, dst, branch.min_wire_bytes, layout.fill_byte)?;
 
                 // Store tag byte to wire buffer dst
-                let tag_offset = (branch.tag_bit_offset / 8) as i32;
+                let tag_offset = i32::try_from(branch.tag_bit_offset / 8)
+                    .map_err(|_| JitError::CompilationFailed("tag offset overflows i32".into()))?;
                 let tag_val = bcx.ins().iconst(types::I8, branch.tag_value as i64);
                 bcx.ins().store(unaligned_mem_flags(), tag_val, dst, tag_offset);
 
@@ -437,7 +446,7 @@ pub fn compile_encoder_with_options(
                     opt_level,
                 );
                 for op in &plan.ops {
-                    emit_encode_op(&mut bcx, src, dst, op, branch.min_wire_bytes);
+                    emit_encode_op(&mut bcx, ptr_type, src, dst, op, branch.min_wire_bytes)?;
                 }
                 let branch_consumed = bcx.ins().iconst(types::I64, branch.min_wire_bytes as i64);
                 bcx.ins().return_(&[branch_consumed]);
@@ -455,7 +464,7 @@ pub fn compile_encoder_with_options(
             bcx.ins().return_(&[err_branch]);
         } else {
             // Pre-fill wire buffer bytes with schema fillByte before encoding flat fields.
-            emit_fill_wire_bytes(&mut bcx, dst, layout.min_wire_bytes, layout.fill_byte);
+            emit_fill_wire_bytes(&mut bcx, ptr_type, dst, layout.min_wire_bytes, layout.fill_byte)?;
             // Encode flat fields via optimizer plan
             let plan = JitOptimizer::optimize_fields(
                 &layout.fields,
@@ -464,7 +473,7 @@ pub fn compile_encoder_with_options(
                 opt_level,
             );
             for op in &plan.ops {
-                emit_encode_op(&mut bcx, src, dst, op, layout.min_wire_bytes);
+                emit_encode_op(&mut bcx, ptr_type, src, dst, op, layout.min_wire_bytes)?;
             }
             bcx.ins().jump(success_block, &[]);
         }
@@ -514,12 +523,14 @@ pub fn compile_encoder_with_options(
 }
 
 /// Initializes `dst[0..wire_bytes]` with repeated `fill_byte` prior to JIT field encoding.
+/// Uses a compact loop for `wire_bytes > 256` to avoid unbounded Cranelift IR unrolling.
 fn emit_fill_wire_bytes(
     bcx: &mut FunctionBuilder<'_>,
+    ptr_type: Type,
     dst: Value,
     wire_bytes: usize,
     fill_byte: u8,
-) {
+) -> JitResult<()> {
     let mut offset = 0usize;
     let fill_word = i64::from_ne_bytes([fill_byte; 8]);
     let fill_word_val = if wire_bytes >= 8 {
@@ -527,21 +538,56 @@ fn emit_fill_wire_bytes(
     } else {
         None
     };
-    while offset.saturating_add(8) <= wire_bytes {
+
+    if wire_bytes > 256 {
+        let loop_bytes = wire_bytes & !7usize;
+        let loop_bytes_i64 = i64::try_from(loop_bytes)
+            .map_err(|_| JitError::CompilationFailed("fill length overflows i64".into()))?;
+        let loop_header = bcx.create_block();
+        let loop_body = bcx.create_block();
+        let loop_exit = bcx.create_block();
+        let idx_param = bcx.append_block_param(loop_header, ptr_type);
+
+        let zero = bcx.ins().iconst(ptr_type, 0);
+        bcx.ins().jump(loop_header, &[BlockArg::Value(zero)]);
+
+        bcx.switch_to_block(loop_header);
+        let limit_val = bcx.ins().iconst(ptr_type, loop_bytes_i64);
+        let cont = bcx.ins().icmp(IntCC::UnsignedLessThan, idx_param, limit_val);
+        bcx.ins().brif(cont, loop_body, &[], loop_exit, &[]);
+
+        bcx.switch_to_block(loop_body);
         if let Some(word_val) = fill_word_val {
-            bcx.ins()
-                .store(unaligned_mem_flags(), word_val, dst, offset as i32);
+            let cur_dst = bcx.ins().iadd(dst, idx_param);
+            bcx.ins().store(unaligned_mem_flags(), word_val, cur_dst, 0);
         }
-        offset = offset.saturating_add(8);
+        let eight = bcx.ins().iconst(ptr_type, 8);
+        let next_idx = bcx.ins().iadd(idx_param, eight);
+        bcx.ins().jump(loop_header, &[BlockArg::Value(next_idx)]);
+
+        bcx.switch_to_block(loop_exit);
+        offset = loop_bytes;
+    } else {
+        while offset.saturating_add(8) <= wire_bytes {
+            if let Some(word_val) = fill_word_val {
+                let off_i32 = i32::try_from(offset)
+                    .map_err(|_| JitError::CompilationFailed("fill offset overflows i32".into()))?;
+                bcx.ins().store(unaligned_mem_flags(), word_val, dst, off_i32);
+            }
+            offset = offset.saturating_add(8);
+        }
     }
+
     if offset < wire_bytes {
         let byte_val = bcx.ins().iconst(types::I8, i64::from(fill_byte));
         while offset < wire_bytes {
-            bcx.ins()
-                .store(unaligned_mem_flags(), byte_val, dst, offset as i32);
+            let off_i32 = i32::try_from(offset)
+                .map_err(|_| JitError::CompilationFailed("fill offset overflows i32".into()))?;
+            bcx.ins().store(unaligned_mem_flags(), byte_val, dst, off_i32);
             offset = offset.saturating_add(1);
         }
     }
+    Ok(())
 }
 
 /// Dispatches execution of an optimized decoding operation.
@@ -550,28 +596,26 @@ fn emit_fill_wire_bytes(
 /// or register-fused sub-byte bitfield groups according to the compiled plan.
 fn emit_decode_op(
     bcx: &mut FunctionBuilder,
+    ptr_type: Type,
     src: Value,
     dst: Value,
     op: &OptimizedOp,
     min_wire_bytes: usize,
-) {
+) -> JitResult<()> {
     match op {
         OptimizedOp::Scalar(field) => {
-            emit_decode_field(bcx, src, dst, field, min_wire_bytes);
+            emit_decode_field(bcx, ptr_type, src, dst, field, min_wire_bytes)?;
         }
         OptimizedOp::ChunkedBytes {
             wire_byte_offset,
             dst_byte_offset,
             length,
         } => {
-            emit_chunked_copy(
-                bcx,
-                src,
-                *wire_byte_offset as i32,
-                dst,
-                *dst_byte_offset as i32,
-                *length,
-            );
+            let wire_off = i32::try_from(*wire_byte_offset)
+                .map_err(|_| JitError::CompilationFailed("wire offset overflows i32".into()))?;
+            let dst_off = i32::try_from(*dst_byte_offset)
+                .map_err(|_| JitError::CompilationFailed("dst offset overflows i32".into()))?;
+            emit_chunked_copy(bcx, ptr_type, src, wire_off, dst, dst_off, *length)?;
         }
         OptimizedOp::FusedBitfields {
             start_byte,
@@ -587,9 +631,10 @@ fn emit_decode_op(
                 *word_bytes,
                 *byte_order,
                 fields,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 /// Dispatches execution of an optimized encoding operation.
@@ -598,28 +643,26 @@ fn emit_decode_op(
 /// chunked block copies, or fused bitfield register updates.
 fn emit_encode_op(
     bcx: &mut FunctionBuilder,
+    ptr_type: Type,
     src: Value,
     dst: Value,
     op: &OptimizedOp,
     min_wire_bytes: usize,
-) {
+) -> JitResult<()> {
     match op {
         OptimizedOp::Scalar(field) => {
-            emit_encode_field(bcx, src, dst, field, min_wire_bytes);
+            emit_encode_field(bcx, ptr_type, src, dst, field, min_wire_bytes)?;
         }
         OptimizedOp::ChunkedBytes {
             wire_byte_offset,
             dst_byte_offset,
             length,
         } => {
-            emit_chunked_copy(
-                bcx,
-                src,
-                *dst_byte_offset as i32,
-                dst,
-                *wire_byte_offset as i32,
-                *length,
-            );
+            let wire_off = i32::try_from(*wire_byte_offset)
+                .map_err(|_| JitError::CompilationFailed("wire offset overflows i32".into()))?;
+            let dst_off = i32::try_from(*dst_byte_offset)
+                .map_err(|_| JitError::CompilationFailed("dst offset overflows i32".into()))?;
+            emit_chunked_copy(bcx, ptr_type, src, dst_off, dst, wire_off, *length)?;
         }
         OptimizedOp::FusedBitfields {
             start_byte,
@@ -635,9 +678,10 @@ fn emit_encode_op(
                 *word_bytes,
                 *byte_order,
                 fields,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

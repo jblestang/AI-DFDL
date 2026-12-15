@@ -2,6 +2,8 @@
 //!
 //! Transforms XML Schema documents with DFDL annotations into executable [`dfdl_core::schema::ir::CompiledSchema`] IR.
 //! Operates strictly under `#![no_std]` + `alloc`. Panic-free by design.
+//!
+//! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068), [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076), [DFDL 1.0 §8](https://daffodil.apache.org/docs/dfdl/#_Toc62570094), [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 #![no_std]
 #![warn(missing_docs)]

@@ -1,4 +1,6 @@
 //! Traversal and hidden-element stripping helpers for [`InfosetDocument`].
+//!
+//! Normative reference: [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/).
 
 use super::{InfosetDocument, InfosetElement, InfosetNode};
 

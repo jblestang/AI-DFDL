@@ -1,6 +1,8 @@
 //! Low-allocation streaming Infoset events and I/O pipeline interfaces.
 //!
 //! Provides [`InfosetEvent`], [`InfosetEventSink`], and [`InfosetSource`] traits for DFDL parse and unparse execution.
+//!
+//! Normative reference: [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051), [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054), [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179).
 
 use crate::error::DFDLResult;
 use crate::infoset::value::DfdlValue;

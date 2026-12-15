@@ -1,4 +1,6 @@
 //! DFDL extension functions (`http://www.ogf.org/dfdl/dfdl-1.0/extensions` and `daf:`).
+//!
+//! Normative reference: [DFDL 1.0 §18.5.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570227), [Apache Daffodil Extensions](https://daffodil.apache.org/dfdl-extensions/).
 
 extern crate alloc;
 use alloc::format;

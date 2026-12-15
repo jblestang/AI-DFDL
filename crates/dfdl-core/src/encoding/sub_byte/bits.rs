@@ -4,6 +4,8 @@
 //! In this encoding, character code unit is 1 bit wide:
 //! - Code `0` maps to character `'0'`
 //! - Code `1` maps to character `'1'`
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::String;

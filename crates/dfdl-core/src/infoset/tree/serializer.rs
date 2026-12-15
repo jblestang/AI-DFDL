@@ -1,4 +1,6 @@
 //! Streaming [`InfosetSource`] adapter flattening an [`InfosetDocument`].
+//!
+//! Normative reference: [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049), [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/).
 
 extern crate alloc;
 use alloc::collections::VecDeque;

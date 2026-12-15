@@ -1,4 +1,6 @@
 //! TDML multi-pass round-trip verification (1-pass, 2-pass, 3-pass) and bitstream comparison.
+//!
+//! Normative reference: [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108), [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
 
 use alloc::format;
 use alloc::string::String;

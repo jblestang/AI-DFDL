@@ -3,6 +3,8 @@
 //! Provides panic-free command-line argument parsing, filesystem-aware DFDL schema
 //! compilation (supporting relative `xs:include` and `xs:import` directives),
 //! binary payload parsing via [`ParserEngine`], and indented XML Infoset serialization.
+//!
+//! Standard reference: [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049), [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/).
 
 #![deny(missing_docs)]
 

@@ -1,4 +1,6 @@
 //! Layout computation and field extraction from DFDL schema IR.
+//!
+//! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144), [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168), [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172).
 
 use dfdl_core::encoding::EncodingKind;
 use dfdl_core::infoset::DfdlSimpleType;
@@ -11,6 +13,10 @@ use dfdl_core::schema::ir::{
 };
 
 use crate::error::{JitError, JitResult};
+
+/// Maximum record or wire size (16 MiB) accepted by the JIT compiler.
+/// Keeps all byte offsets strictly within `i32::MAX` to prevent Cranelift `Offset32` wraparound.
+pub const MAX_JIT_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 /// Metadata for a single field in the compiled JIT layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,14 +162,282 @@ impl JitRecordLayout {
             (min_b, (max_dst.saturating_add(7) / 8).saturating_mul(8))
         };
 
-        Ok(Self {
+        let layout = Self {
             root_name: root_elem.name.local_name.clone(),
             fields,
             choice_branches: branches,
             record_size,
             min_wire_bytes,
             fill_byte: record_fill_byte.unwrap_or(0),
-        })
+        };
+        layout.validate()?;
+        Ok(layout)
+    }
+
+    /// Validates all memory-safety invariants on a [`JitRecordLayout`] before JIT codegen.
+    ///
+    /// Prevents untrusted or manually constructed layouts from triggering out-of-bounds
+    /// Cranelift loads/stores, `Offset32` wraparound, discriminant clobbering, or invalid
+    /// scalar transfer widths.
+    ///
+    /// # Errors
+    /// Returns [`JitError::UnsupportedSchema`] if any layout invariant is violated.
+    pub fn validate(&self) -> JitResult<()> {
+        if self.record_size > MAX_JIT_RECORD_BYTES || self.min_wire_bytes > MAX_JIT_RECORD_BYTES {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT layout exceeds maximum {MAX_JIT_RECORD_BYTES}-byte limit"
+            )));
+        }
+        if !self.fields.is_empty() && !self.choice_branches.is_empty() {
+            return Err(JitError::UnsupportedSchema(
+                "JIT layout cannot mix top-level fields and choice branches".to_string(),
+            ));
+        }
+        if !self.choice_branches.is_empty() {
+            if self.record_size < 4 {
+                return Err(JitError::UnsupportedSchema(
+                    "JIT choice layout requires record_size >= 4 for discriminant".to_string(),
+                ));
+            }
+            let mut seen_tags: Vec<u64> = Vec::new();
+            let mut seen_discs: Vec<u32> = Vec::new();
+            let mut expected_tag_bit_offset: Option<usize> = None;
+
+            for branch in &self.choice_branches {
+                if branch.tag_value > 255 {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT choice tag {} exceeds single-byte range",
+                        branch.tag_value
+                    )));
+                }
+                if seen_tags.contains(&branch.tag_value) {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "duplicate JIT choice tag {}",
+                        branch.tag_value
+                    )));
+                }
+                seen_tags.push(branch.tag_value);
+
+                if seen_discs.contains(&branch.discriminant) {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "duplicate JIT choice discriminant {}",
+                        branch.discriminant
+                    )));
+                }
+                seen_discs.push(branch.discriminant);
+
+                if branch.tag_bit_length != 8 || !branch.tag_bit_offset.is_multiple_of(8) {
+                    return Err(JitError::UnsupportedSchema(
+                        "JIT choice tag must be 8 bits and byte-aligned".to_string(),
+                    ));
+                }
+                match expected_tag_bit_offset {
+                    Some(prev) if prev != branch.tag_bit_offset => {
+                        return Err(JitError::UnsupportedSchema(
+                            "JIT choice branches must share the same tag_bit_offset".to_string(),
+                        ));
+                    }
+                    None => expected_tag_bit_offset = Some(branch.tag_bit_offset),
+                    Some(_) => {}
+                }
+
+                let tag_byte_offset = branch.tag_bit_offset / 8;
+                if i32::try_from(tag_byte_offset).is_err() {
+                    return Err(JitError::UnsupportedSchema(
+                        "JIT choice tag offset overflows i32".to_string(),
+                    ));
+                }
+                if branch.min_wire_bytes > MAX_JIT_RECORD_BYTES
+                    || branch.min_wire_bytes < tag_byte_offset.saturating_add(1)
+                {
+                    return Err(JitError::UnsupportedSchema(
+                        "JIT choice branch min_wire_bytes must cover its tag byte and stay within limits"
+                            .to_string(),
+                    ));
+                }
+                if self.min_wire_bytes > branch.min_wire_bytes {
+                    return Err(JitError::UnsupportedSchema(
+                        "JIT layout min_wire_bytes exceeds branch min_wire_bytes".to_string(),
+                    ));
+                }
+
+                for field in &branch.fields {
+                    Self::validate_field(field, branch.min_wire_bytes, self.record_size, 4)?;
+                }
+            }
+        } else {
+            for field in &self.fields {
+                Self::validate_field(field, self.min_wire_bytes, self.record_size, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_field(
+        field: &JitFieldMeta,
+        wire_bytes: usize,
+        record_size: usize,
+        min_dst_offset: usize,
+    ) -> JitResult<()> {
+        if field.dst_offset < min_dst_offset {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT field '{}' dst_offset {} below minimum {}",
+                field.name, field.dst_offset, min_dst_offset
+            )));
+        }
+        let Some(end_dst) = field.dst_offset.checked_add(field.dst_size) else {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT field '{}' destination range overflows",
+                field.name
+            )));
+        };
+        if end_dst > record_size
+            || i32::try_from(field.dst_offset).is_err()
+            || i32::try_from(end_dst).is_err()
+        {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT field '{}' destination range [{}..{}) out of bounds for record_size {}",
+                field.name, field.dst_offset, end_dst, record_size
+            )));
+        }
+
+        let Some(end_bit) = field.wire_bit_offset.checked_add(field.wire_bit_length) else {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT field '{}' wire bit range overflows",
+                field.name
+            )));
+        };
+        let end_wire_byte = end_bit.div_ceil(8);
+        if end_wire_byte > wire_bytes
+            || i32::try_from(field.wire_bit_offset / 8).is_err()
+            || i32::try_from(wire_bytes).is_err()
+        {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT field '{}' wire range [{}..{}) bits out of bounds for {} wire bytes",
+                field.name, field.wire_bit_offset, end_bit, wire_bytes
+            )));
+        }
+
+        let is_byte_aligned =
+            field.wire_bit_offset.is_multiple_of(8) && field.wire_bit_length.is_multiple_of(8);
+
+        match field.simple_type {
+            DfdlSimpleType::Boolean => {
+                if field.dst_size != 1 || field.is_float {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT boolean field '{}' invalid dst storage",
+                        field.name
+                    )));
+                }
+                if field.wire_bit_length == 0 || field.wire_bit_length > 64 {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT boolean field '{}' bit length {} out of range",
+                        field.name, field.wire_bit_length
+                    )));
+                }
+                if is_byte_aligned {
+                    if !matches!(field.wire_bit_length, 8 | 16 | 32 | 64) {
+                        return Err(JitError::UnsupportedSchema(format!(
+                            "JIT byte-aligned boolean field '{}' invalid width {}",
+                            field.name, field.wire_bit_length
+                        )));
+                    }
+                } else if (field.wire_bit_offset % 8).saturating_add(field.wire_bit_length) > 64
+                    || field.byte_order != ByteOrder::BigEndian
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT sub-byte boolean field '{}' unsupported span or byte order",
+                        field.name
+                    )));
+                }
+            }
+            DfdlSimpleType::Byte
+            | DfdlSimpleType::UnsignedByte
+            | DfdlSimpleType::Short
+            | DfdlSimpleType::UnsignedShort
+            | DfdlSimpleType::Int
+            | DfdlSimpleType::UnsignedInt
+            | DfdlSimpleType::Long
+            | DfdlSimpleType::UnsignedLong => {
+                let expected_dst_size = match field.simple_type {
+                    DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => 1,
+                    DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => 2,
+                    DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => 4,
+                    DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => 8,
+                    _ => 0,
+                };
+                if field.dst_size != expected_dst_size || field.is_float {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT integer field '{}' dst_size {} != expected {}",
+                        field.name, field.dst_size, expected_dst_size
+                    )));
+                }
+                let max_bits = expected_dst_size.saturating_mul(8);
+                if field.wire_bit_length == 0 || field.wire_bit_length > max_bits {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT integer field '{}' wire_bit_length {} out of range 1..={}",
+                        field.name, field.wire_bit_length, max_bits
+                    )));
+                }
+                if is_byte_aligned {
+                    if field.wire_bit_length != max_bits {
+                        return Err(JitError::UnsupportedSchema(format!(
+                            "JIT byte-aligned integer field '{}' width {} != {}",
+                            field.name, field.wire_bit_length, max_bits
+                        )));
+                    }
+                } else if (field.wire_bit_offset % 8).saturating_add(field.wire_bit_length) > 64
+                    || field.byte_order != ByteOrder::BigEndian
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT sub-byte integer field '{}' unsupported span or byte order",
+                        field.name
+                    )));
+                }
+            }
+            DfdlSimpleType::Float => {
+                if field.dst_size != 4
+                    || field.wire_bit_length != 32
+                    || !field.wire_bit_offset.is_multiple_of(8)
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT float field '{}' requires 32-bit byte-aligned layout",
+                        field.name
+                    )));
+                }
+            }
+            DfdlSimpleType::Double => {
+                if field.dst_size != 8
+                    || field.wire_bit_length != 64
+                    || !field.wire_bit_offset.is_multiple_of(8)
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT double field '{}' requires 64-bit byte-aligned layout",
+                        field.name
+                    )));
+                }
+            }
+            DfdlSimpleType::String | DfdlSimpleType::HexBinary => {
+                if !is_byte_aligned
+                    || field.dst_size != field.wire_bit_length / 8
+                    || field.is_float
+                    || field.is_signed
+                {
+                    return Err(JitError::UnsupportedSchema(format!(
+                        "JIT raw/string field '{}' must be byte-aligned with dst_size == wire_bit_length / 8",
+                        field.name
+                    )));
+                }
+            }
+            _ => {
+                return Err(JitError::UnsupportedSchema(format!(
+                    "JIT field '{}' uses unsupported simple type {:?}",
+                    field.name, field.simple_type
+                )));
+            }
+        }
+
+        Ok(())
     }
 
     fn record_fill_byte(slot: &mut Option<u8>, fill_byte: u8) -> JitResult<()> {
@@ -486,6 +760,28 @@ impl JitRecordLayout {
 
                 match &elem.type_ir {
                     CompiledType::Simple(st) => {
+                        let is_supported_type = matches!(
+                            st,
+                            DfdlSimpleType::Boolean
+                                | DfdlSimpleType::Byte
+                                | DfdlSimpleType::UnsignedByte
+                                | DfdlSimpleType::Short
+                                | DfdlSimpleType::UnsignedShort
+                                | DfdlSimpleType::Int
+                                | DfdlSimpleType::UnsignedInt
+                                | DfdlSimpleType::Long
+                                | DfdlSimpleType::UnsignedLong
+                                | DfdlSimpleType::Float
+                                | DfdlSimpleType::Double
+                                | DfdlSimpleType::String
+                                | DfdlSimpleType::HexBinary
+                        );
+                        if !is_supported_type {
+                            return Err(JitError::UnsupportedSchema(format!(
+                                "simple type '{:?}' on element '{}' requires interpreter",
+                                st, elem.name.local_name
+                            )));
+                        }
                         let bit_len = Self::get_simple_type_bit_length(elem, term, *st)?;
                         if *st == DfdlSimpleType::Boolean {
                             let valid_true = matches!(
@@ -515,6 +811,18 @@ impl JitRecordLayout {
                         let is_byte_aligned =
                             wire_bit_cursor.is_multiple_of(8) && bit_len.is_multiple_of(8);
                         if !is_byte_aligned {
+                            if matches!(
+                                *st,
+                                DfdlSimpleType::String
+                                    | DfdlSimpleType::HexBinary
+                                    | DfdlSimpleType::Float
+                                    | DfdlSimpleType::Double
+                            ) {
+                                return Err(JitError::UnsupportedSchema(format!(
+                                    "non-byte-aligned {:?} element '{}' requires interpreter",
+                                    st, elem.name.local_name
+                                )));
+                            }
                             let bit_in_byte = *wire_bit_cursor % 8;
                             if bit_in_byte.saturating_add(bit_len) > 64 {
                                 return Err(JitError::UnsupportedSchema(format!(
@@ -695,6 +1003,13 @@ impl JitRecordLayout {
                     if !dummy_branches.is_empty() {
                         return Err(JitError::UnsupportedSchema(
                             "nested choice requires interpreter".to_string(),
+                        ));
+                    }
+
+                    if branch_wire_cursor < (*wire_bit_cursor).saturating_add(8) {
+                        return Err(JitError::UnsupportedSchema(
+                            "choice branch shorter than 1-byte discriminator tag requires interpreter"
+                                .to_string(),
                         ));
                     }
 

@@ -4,6 +4,8 @@
 //! according to a compiled schema graph (`CompiledSchema`).
 //!
 //! Aligned with DFDL 1.0 Specification §11, §12. Panic-free `#![no_std]` + `alloc`.
+//!
+//! Normative reference: [DFDL 1.0 §9.4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570124), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212).
 
 pub mod element;
 pub mod framing;
@@ -72,7 +74,7 @@ pub(super) fn is_nested_prefix_alignment_probe_err(err: &DFDLError) -> bool {
 }
 
 /// Sparse per-element runtime property overrides evaluated from DFDL expressions,
-/// avoiding cloning an entire [`ResolvedProperties`] struct on dynamic unparsed elements.
+/// avoiding cloning an entire [`crate::schema::ir::ResolvedProperties`] struct on dynamic unparsed elements.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DynamicUnparseOverrides {
     pub(crate) encoding: Option<crate::encoding::EncodingKind>,
@@ -95,7 +97,7 @@ pub struct UnparserEngine<'a> {
     pub(crate) child_cursor: usize,
     pub(crate) active_delimiters: Vec<(String, bool, bool)>,
     pub(crate) current_namespaces: &'a [(alloc::string::String, alloc::string::String)],
-    pub(crate) ovc_values: alloc::collections::BTreeMap<alloc::string::String, DfdlValue>,
+    pub(crate) ovc_values: crate::kernel::unparser::suspensions::UndoMap<alloc::string::String, DfdlValue>,
     /// Canonical infoset-path -> unparse start bit offset (before alignment/framing) for `contentLength`/`valueLength`.
     pub(crate) unparsed_start_bits: alloc::collections::BTreeMap<alloc::string::String, usize>,
     /// Optional raw byte payload override used by `emit_direct_stop_value` for `%#rXX;` entities.
@@ -178,7 +180,7 @@ impl<'a> UnparserEngine<'a> {
             child_cursor: 0,
             active_delimiters: Vec::new(),
             current_namespaces: &[],
-            ovc_values: alloc::collections::BTreeMap::new(),
+            ovc_values: crate::kernel::unparser::suspensions::UndoMap::new(),
             unparsed_start_bits: alloc::collections::BTreeMap::new(),
             raw_stop_bytes_override: None,
             content_length_cache: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
@@ -338,7 +340,7 @@ impl<'a> UnparserEngine<'a> {
         self.dynamic_overrides.byte_order.unwrap_or(props.byte_order)
     }
 
-    /// Evaluates dynamic `byteOrder`, `encoding` (including unsignaled UTF-16/UTF-32), and runtime `fillByte` re-encoding (§11.1, §11.2, §12.1).
+    /// Evaluates dynamic `byteOrder`, `encoding` (including unsignaled UTF-16/UTF-32), and runtime `fillByte` re-encoding (§11.1, §11.3, §12.1).
     pub(crate) fn evaluate_unparse_dynamic_bo_enc(
         &mut self,
         props: &crate::schema::ir::ResolvedProperties,
@@ -468,10 +470,50 @@ impl<'a> UnparserEngine<'a> {
             .get_or_insert_with(|| self.schema.variable_map.fresh_copy())
     }
 
-    /// Sets the validation mode for the unparser (§21).
+    /// Sets the validation mode for the unparser (§9.6).
     #[inline]
     pub fn set_validation_mode(&mut self, mode: crate::kernel::ValidationMode) {
         self.validation_mode = mode;
+    }
+
+    /// Captures an allocation-free composite checkpoint before attempting a potentially suspendable region.
+    #[inline]
+    pub(crate) fn checkpoint_for_suspension(&self) -> suspensions::UnparseCheckpoint {
+        suspensions::UnparseCheckpoint {
+            writer_cp: self.writer.checkpoint(),
+            vmap_cp: self
+                .active_variable_map
+                .as_ref()
+                .map(crate::expr::variables::VariableMap::checkpoint),
+            ovc_cp: self.ovc_values.checkpoint(),
+            val_err_len: self.validation_errors.len(),
+            warn_len: self.warnings.len(),
+            skip_next_leading_sep: self.skip_next_leading_sep,
+        }
+    }
+
+    /// Rolls back variable mutations, `ovc_values`, diagnostics, and optionally the output
+    /// bitstream (along with `skip_next_leading_sep`) back to `cp`.
+    ///
+    /// Note: `unparsed_start_bits` anchors are intentionally preserved across suspension rollback
+    /// so downstream `contentLength`/`valueLength` expressions referencing an earlier suspended
+    /// complex element still observe its start bit offset.
+    pub(crate) fn rollback_for_suspension(
+        &mut self,
+        cp: &suspensions::UnparseCheckpoint,
+        rollback_writer: bool,
+    ) -> DFDLResult<()> {
+        if rollback_writer {
+            self.writer.rollback(cp.writer_cp)?;
+            self.skip_next_leading_sep = cp.skip_next_leading_sep;
+        }
+        if let (Some(ref mut vm), Some(vcp)) = (&mut self.active_variable_map, cp.vmap_cp) {
+            vm.rollback(vcp);
+        }
+        self.ovc_values.rollback(cp.ovc_cp);
+        self.validation_errors.truncate(cp.val_err_len);
+        self.warnings.truncate(cp.warn_len);
+        Ok(())
     }
 
     /// Returns a slice of collected validation errors.
@@ -1052,7 +1094,7 @@ impl<'a> UnparserEngine<'a> {
         sub_unparser.in_array_context = self.in_array_context;
         sub_unparser.suppress_stop_value_side_effects = self.suppress_stop_value_side_effects;
         sub_unparser.active_variable_map = self.active_variable_map.clone();
-        sub_unparser.ovc_values = self.ovc_values.clone();
+        sub_unparser.ovc_values.replace_map(self.ovc_values.clone_map());
         if self.schema.needs_unparsed_start_bits {
             sub_unparser.unparsed_start_bits = self.unparsed_start_bits.clone();
         }
@@ -1072,7 +1114,9 @@ impl<'a> UnparserEngine<'a> {
         if sub_unparser.active_variable_map.is_some() {
             self.active_variable_map = sub_unparser.active_variable_map;
         }
-        self.ovc_values = sub_unparser.ovc_values;
+        for (k, v) in sub_unparser.ovc_values.into_map() {
+            self.ovc_values.insert(k, v);
+        }
         if self.schema.needs_unparsed_start_bits {
             for (k, v) in sub_unparser.unparsed_start_bits {
                 self.unparsed_start_bits.insert(k, v);
@@ -1315,7 +1359,7 @@ impl<'a> UnparserEngine<'a> {
     }
 
     /// Counts the length of a serialized prefixed payload in `props.length_units`, honoring
-    /// Validates that the writer is on a byte boundary before switching `dfdl:bitOrder` to `target` (§11.2).
+    /// Validates that the writer is on a byte boundary before switching `dfdl:bitOrder` to `target` (§11.3, §11.4).
     pub(crate) fn ensure_bit_order(
         &mut self,
         target: crate::io::traits::BitOrder,
@@ -2295,7 +2339,7 @@ impl<'a> UnparserEngine<'a> {
         Ok(())
     }
 
-    /// Emits Mandatory Text Alignment fill bits before a non-empty delimiter per DFDL §12.1.4.
+    /// Emits Mandatory Text Alignment fill bits before a non-empty delimiter per DFDL §12.1.2.
     pub(crate) fn align_for_delimiter(
         &mut self,
         props: &crate::schema::ir::ResolvedProperties,

@@ -1,4 +1,6 @@
 //! Raw text byte/character extraction (fixed-length, delimited, and escape-scheme framing).
+//!
+//! Normative reference: [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150), [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160), [DFDL 1.0 §13.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570163).
 
 extern crate alloc;
 use alloc::string::String;

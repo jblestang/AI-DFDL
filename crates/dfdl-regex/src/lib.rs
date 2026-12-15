@@ -13,6 +13,8 @@
 //! - Capturing groups (numbered and `(?<name>...)`) with `\1` and `\k<name>` backreferences
 //! - Nested character classes, `&&` intersection/subtraction, POSIX classes, and Unicode blocks
 //! - Native `#![no_std]` ReDoS-bounded iterative backtracking bytecode VM (zero `regex` crate dependency)
+//!
+//! Normative reference: [DFDL 1.0 §6.3.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570074), [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs).
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![warn(missing_docs)]

@@ -2,6 +2,8 @@
 //!
 //! Orchestrates valid, syntactically mutated, and semantically mutated payload generation,
 //! and writes the resulting packets to PCAP captures.
+//!
+//! Standard reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198).
 
 use std::io::Write;
 

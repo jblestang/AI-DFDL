@@ -3,6 +3,8 @@
 //! Ensures DFDL Section 19 behavior where `UNICODE_CASE` and `UNICODE_CHARACTER_CLASS` are enabled
 //! by default for predefined classes (`\d`, `\w`, `\s`, `\h`, `\v`), POSIX classes (`\p{Alpha}`,
 //! `[:alpha:]`), scripts, general categories, and Unicode blocks (`\p{In...}`, `\p{Block=...}`).
+//!
+//! Normative reference: [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs).
 
 use alloc::format;
 use alloc::string::String;

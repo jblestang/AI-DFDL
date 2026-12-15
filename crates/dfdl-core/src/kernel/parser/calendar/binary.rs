@@ -1,4 +1,6 @@
 //! Binary calendar decoding helpers (packed, BCD, binarySeconds, binaryMilliseconds).
+//!
+//! Normative reference: [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177), [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173).
 
 extern crate alloc;
 use alloc::string::String;

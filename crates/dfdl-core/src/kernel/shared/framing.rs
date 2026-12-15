@@ -1,8 +1,10 @@
 //! Direction-agnostic framing checks shared between parser and unparser.
+//!
+//! Normative reference: [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144).
 
 use crate::error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult};
 
-/// Ensures a `dfdl:bitOrder` switch only occurs on a byte boundary (§11.2).
+/// Ensures a `dfdl:bitOrder` switch only occurs on a byte boundary (§11.3, §11.4).
 #[inline]
 pub(crate) fn check_bit_order_byte_boundary(bit_pos: usize) -> DFDLResult<()> {
     let rem = bit_pos % 8;

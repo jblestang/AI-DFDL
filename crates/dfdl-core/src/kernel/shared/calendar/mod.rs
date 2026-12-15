@@ -1,4 +1,6 @@
 //! Direction-agnostic calendar validation, timezone, locale, and formatting helpers.
+//!
+//! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174), [DFDL 1.0 §13.11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570175), [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html).
 
 pub(crate) mod format;
 pub(crate) mod iso;

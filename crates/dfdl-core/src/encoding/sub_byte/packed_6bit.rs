@@ -3,6 +3,8 @@
 //! Conforms to DFDL Specification §11 for packed 6-bit ASCII representations.
 //! Mapped range is ASCII `0x20..=0x5F` (space, punctuation, digits, uppercase letters).
 //! Characters with code `< 32` are normalized with `+ 0x40`.
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 Appendix D.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570264).
 
 extern crate alloc;
 use alloc::string::String;

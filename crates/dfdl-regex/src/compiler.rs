@@ -4,6 +4,8 @@
 //! backreferences inside `(?<=...)` / `(?<!...)`), optional W3C XML Schema Appendix F validation
 //! (rejecting lookarounds, atomic groups, possessive quantifiers, and backreferences for `xs:pattern`),
 //! and compiles patterns into native bytecode [`Program`]s for [`crate::vm`].
+//!
+//! Normative reference: [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs).
 
 use alloc::format;
 use alloc::vec::Vec;

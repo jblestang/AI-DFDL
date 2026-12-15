@@ -1,4 +1,6 @@
 //! IBM System/390 hexadecimal floating-point codecs (DFDL §13.8).
+//!
+//! Normative reference: [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170), [IEEE 754](https://standards.ieee.org/ieee/754/6210/).
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 

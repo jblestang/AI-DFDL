@@ -1,4 +1,6 @@
 //! Pre-resolution inputValueCalc/outputValueCalc and occursCount expression syntax checks.
+//!
+//! Normative reference: [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212), [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121), [DFDL 1.0 §13.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570159).
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::expr::{PropertyKey, PropertyStore};

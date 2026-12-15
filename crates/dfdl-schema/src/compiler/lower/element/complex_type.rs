@@ -1,4 +1,6 @@
 //! Lowering of resolved element `XsdType` definitions (simple, sequence, choice, named types) to IR.
+//!
+//! Normative reference: [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193).
 
 use alloc::vec::Vec;
 

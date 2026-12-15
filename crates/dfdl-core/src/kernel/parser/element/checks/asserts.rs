@@ -1,4 +1,6 @@
 //! DFDL statement evaluation: pattern/expression asserts and discriminators.
+//!
+//! Normative reference: [DFDL 1.0 §7.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570086), [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088), [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125).
 
 extern crate alloc;
 use alloc::string::String;
@@ -323,11 +325,15 @@ impl<'a> ParserEngine<'a> {
             let pat = assert_item.test_expr.as_str();
             let enc_for_pattern = self.eff_encoding(&term.properties);
             let err_policy = term.properties.encoding_error_policy_error;
-            let eval_pat_msg = |this: &mut Self, raw_m: &str| -> String {
-                let full_path = builder.current_path_for_element(elem_name);
-                this.with_expr_context(builder, &full_path, Some(&term.properties), None, |msg_ctx| {
-                    eval_statement_message(raw_m, msg_ctx, "Assertion")
-                })
+            let eval_pat_msg = |this: &mut Self, raw_m: &str| -> DFDLResult<String> {
+                let full_path = builder.try_current_path_for_element(elem_name)?;
+                Ok(this.with_expr_context(
+                    builder,
+                    &full_path,
+                    Some(&term.properties),
+                    None,
+                    |msg_ctx| eval_statement_message(raw_m, msg_ctx, "Assertion"),
+                ))
             };
             if pat == "." || pat == "^." {
                 let first_ch = self.peek_first_pattern_char(&enc_for_pattern, err_policy)?;
@@ -335,7 +341,7 @@ impl<'a> ParserEngine<'a> {
                     first_ch.is_some_and(|c| !matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'));
                 if !matches_dot {
                     let msg = match assert_item.message.as_deref() {
-                        Some(m) => eval_pat_msg(self, m),
+                        Some(m) => eval_pat_msg(self, m)?,
                         None => String::from("unexpected EOF or line terminator for pattern '.'"),
                     };
                     if assert_item.failure_type == crate::schema::ir::FailureType::RecoverableError {
@@ -363,7 +369,7 @@ impl<'a> ParserEngine<'a> {
 
             if !is_true {
                 let msg = match assert_item.message.as_deref() {
-                    Some(m) => eval_pat_msg(self, m),
+                    Some(m) => eval_pat_msg(self, m)?,
                     None => alloc::format!("for pattern '{}'", assert_item.test_expr),
                 };
                 if assert_item.failure_type == crate::schema::ir::FailureType::RecoverableError {
@@ -404,7 +410,7 @@ impl<'a> ParserEngine<'a> {
             };
             let needs_doc = ast_opt.is_some_and(|a| a.needs_full_current_path());
             let current_path = if needs_doc {
-                builder.current_path_for_element(elem_name)
+                builder.try_current_path_for_element(elem_name)?
             } else {
                 crate::types::InfosetPath::root()
             };
@@ -545,7 +551,7 @@ impl<'a> ParserEngine<'a> {
 
             if !is_true {
                 let raw_msg = if let Some(ref m_str) = term.properties.discriminator_message {
-                    let full_path = builder.current_path_for_element(elem_name);
+                    let full_path = builder.try_current_path_for_element(elem_name)?;
                     self.with_expr_context(
                         builder,
                         &full_path,
@@ -590,7 +596,7 @@ impl<'a> ParserEngine<'a> {
             };
 
             let current_path = if ast.needs_full_current_path() {
-                builder.current_path_for_element(elem_name)
+                builder.try_current_path_for_element(elem_name)?
             } else {
                 crate::types::InfosetPath::root()
             };
@@ -648,7 +654,7 @@ impl<'a> ParserEngine<'a> {
                 let msg = if let Some(pre) = precomputed_msg {
                     pre
                 } else if let Some(ref m_str) = assert_item.message {
-                    let full_path = builder.current_path_for_element(elem_name);
+                    let full_path = builder.try_current_path_for_element(elem_name)?;
                     self.with_expr_context(
                         builder,
                         &full_path,

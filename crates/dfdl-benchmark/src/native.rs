@@ -10,6 +10,8 @@
 //! Benchmarking this native codec alongside the interpreted DFDL engine measures
 //! the exact latency/throughput overhead introduced by schema interpretation and
 //! generic infoset abstraction.
+//!
+//! Standard reference: [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169), [FakeTDL DFDL Schema](https://github.com/DFDLSchemas/faketdl).
 
 use std::fmt;
 

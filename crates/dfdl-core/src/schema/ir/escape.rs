@@ -1,4 +1,6 @@
 //! Compiled escape scheme representation and unparse text escaping logic (DFDL §13.2).
+//!
+//! Normative reference: [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083), [DFDL 1.0 §7.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570085), [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161), [DFDL 1.0 Appendix A](https://daffodil.apache.org/docs/dfdl/#_Toc62570240).
 
 extern crate alloc;
 use alloc::string::String;

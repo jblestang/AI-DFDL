@@ -1,4 +1,6 @@
 //! Compiled executable schema graph structures (`CompiledSchema`, `CompiledTerm`, etc.).
+//!
+//! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §8.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570100), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131).
 
 extern crate alloc;
 use alloc::sync::Arc;
@@ -89,7 +91,7 @@ pub struct CompiledSchema {
     pub disallow_signed_integer_length_1bit: bool,
     /// `maxOccursBounds` tunable: upper bound on array occurrences parsed; `None` means unlimited.
     pub max_occurs_bounds: Option<usize>,
-    /// Policy for resolving unqualified path steps in expressions (§23).
+    /// Policy for resolving unqualified path steps in expressions (§18.4).
     pub unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
     /// `maxHexBinaryLengthInBytes` tunable: maximum allowed byte length for xs:hexBinary values.
     pub max_hex_binary_length_in_bytes: Option<usize>,
@@ -147,7 +149,7 @@ impl CompiledSchema {
             });
     }
 
-    /// Returns whether `term_id` (or any nested descendant) may suspend during unparsing (§17, §20).
+    /// Returns whether `term_id` (or any nested descendant) may suspend during unparsing (§9.7, §17, §18.6).
     #[inline]
     #[must_use]
     pub fn term_can_suspend(&self, term_id: NodeId) -> bool {

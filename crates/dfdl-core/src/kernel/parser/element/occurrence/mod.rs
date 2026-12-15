@@ -1,4 +1,6 @@
 //! Single element occurrence parsing, nillable handling, framing, and simple/complex dispatch.
+//!
+//! Normative reference: [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108), [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117), [DFDL 1.0 §9.4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570123), [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146).
 
 mod complex;
 mod ivc;
@@ -34,7 +36,7 @@ pub(super) struct OccurrenceFrameState {
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates a DFDL delimiter property (`initiator` / `terminator`) and validates runtime entity syntax
-    /// when the property was specified as a DFDL expression (§6.3.1, §23.4).
+    /// when the property was specified as a DFDL expression (§6.3.2, §18).
     pub(super) fn evaluate_delim_prop_at(
         &mut self,
         prop: &crate::schema::ir::DfdlProp<String>,

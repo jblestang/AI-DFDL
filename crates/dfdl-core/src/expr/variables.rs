@@ -2,6 +2,8 @@
 //!
 //! Stores variable declarations (`dfdl:defineVariable`) and active runtime values
 //! modified by `dfdl:setVariable`. Panic-free `#![no_std]` + `alloc`.
+//!
+//! Normative reference: [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090), [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217), [DFDL 1.0 Appendix B](https://daffodil.apache.org/docs/dfdl/#_Toc62570247).
 
 extern crate alloc;
 use alloc::format;
@@ -109,6 +111,15 @@ pub enum VariableUndo {
     },
 }
 
+/// Allocation-free checkpoint marker of [`VariableMap`] mutation and warning state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VariableCheckpoint {
+    /// Undo-log length at checkpoint time.
+    pub(crate) undo_len: usize,
+    /// Warning list length at checkpoint time.
+    pub(crate) warnings_len: usize,
+}
+
 /// Runtime storage manager for DFDL variables (§7).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VariableMap {
@@ -198,21 +209,25 @@ impl VariableMap {
         }
     }
 
-    /// Returns a lightweight checkpoint representing the current mutation position.
+    /// Returns a lightweight checkpoint representing the current mutation and warning state.
     ///
-    /// This is an allocation-free O(1) operation returning the current undo log length.
+    /// This is an allocation-free O(1) operation returning the current undo log and warning lengths.
     #[inline]
     #[must_use]
-    pub fn checkpoint(&self) -> usize {
-        self.undo_log.borrow().len()
+    pub fn checkpoint(&self) -> VariableCheckpoint {
+        VariableCheckpoint {
+            undo_len: self.undo_log.borrow().len(),
+            warnings_len: self.warnings.len(),
+        }
     }
 
-    /// Reverts all variable mutations back to the checkpoint position.
+    /// Reverts all variable mutations and speculative warnings back to the checkpoint position.
     ///
-    /// If no variables were mutated since `checkpoint`, this is an instant O(1) NO-OP.
-    pub fn rollback(&mut self, cp: usize) {
+    /// If no variables were mutated since `cp`, reverting the undo log is an instant O(1) NO-OP.
+    pub fn rollback(&mut self, cp: VariableCheckpoint) {
+        self.warnings.truncate(cp.warnings_len);
         let mut log = self.undo_log.borrow_mut();
-        while log.len() > cp {
+        while log.len() > cp.undo_len {
             if let Some(undo) = log.pop() {
                 match undo {
                     VariableUndo::SetValue { var_idx, prev_val, prev_state } => {
@@ -249,6 +264,23 @@ impl VariableMap {
                     }
                 }
             }
+        }
+    }
+
+    /// Discards accumulated rollback history once no outer speculative checkpoints remain active.
+    #[inline]
+    pub fn clear_undo_log(&mut self) {
+        self.undo_log.borrow_mut().clear();
+    }
+
+    /// Clones variable bindings and warnings without copying dead backtracking history.
+    #[must_use]
+    pub fn clone_without_undo_log(&self) -> Self {
+        Self {
+            variables: self.variables.clone(),
+            escalate_warnings: self.escalate_warnings,
+            undo_log: core::cell::RefCell::new(Vec::new()),
+            warnings: self.warnings.clone(),
         }
     }
 
@@ -1240,5 +1272,60 @@ mod tests {
         // Unprefixed lookup still must not match predefined dfdl:* variables.
         assert!(map.get_variable("encoding").is_none());
         assert!(map.get_variable_validated("encoding", true).is_err());
+    }
+
+    #[test]
+    fn test_variable_checkpoint_warnings_clear_and_clone_without_undo() {
+        let mut map = VariableMap::new();
+        let pre_qname = QName::local("preVar");
+        let spec_qname = QName::local("specVar");
+        map.define_variable(pre_qname.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(1)));
+        map.define_variable(spec_qname.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(2)));
+
+        // Record a pre-checkpoint warning by setting `preVar` after a ReadDefault state.
+        if let Some(idx) = map.find_var_index_by_qname(&pre_qname) {
+            if let Some(v) = map.variables.get(idx) {
+                v.state.set(VariableState::ReadDefault);
+            }
+        }
+        assert!(map
+            .set_variable_validated(&pre_qname, DfdlValue::Int(10), true)
+            .is_ok());
+        assert_eq!(map.warnings.len(), 1);
+
+        let cp = map.checkpoint();
+
+        // Inside speculative scope, trigger a second warning and mutate state.
+        if let Some(idx) = map.find_var_index_by_qname(&spec_qname) {
+            if let Some(v) = map.variables.get(idx) {
+                v.state.set(VariableState::ReadDefault);
+            }
+        }
+        assert!(map
+            .set_variable_validated(&spec_qname, DfdlValue::Int(20), true)
+            .is_ok());
+        assert_eq!(map.warnings.len(), 2);
+        assert_eq!(map.get_variable_qname(&spec_qname), Some(&DfdlValue::Int(20)));
+
+        // Rollback reverts speculative variable mutation AND truncates speculative warning,
+        // while keeping the pre-checkpoint warning intact.
+        map.rollback(cp);
+        assert_eq!(map.warnings.len(), 1);
+        assert_eq!(map.get_variable_qname(&spec_qname), Some(&DfdlValue::Int(2)));
+        assert_eq!(map.get_variable_qname(&pre_qname), Some(&DfdlValue::Int(10)));
+
+        // clone_without_undo_log preserves bindings/warnings and drops dead undo history.
+        let _ = map.set_variable_validated(&spec_qname, DfdlValue::Int(30), true);
+        let cloned = map.clone_without_undo_log();
+        assert_eq!(cloned.get_variable_qname(&spec_qname), Some(&DfdlValue::Int(30)));
+        assert_eq!(cloned.warnings.len(), map.warnings.len());
+        assert!(cloned.undo_log.borrow().is_empty());
+
+        // clear_undo_log empties accumulated history so rolling back to cp is a no-op on values.
+        map.clear_undo_log();
+        assert!(map.undo_log.borrow().is_empty());
+        let cp_after_clear = map.checkpoint();
+        assert_eq!(cp_after_clear.undo_len, 0);
+        assert_eq!(cp_after_clear.warnings_len, map.warnings.len());
     }
 }

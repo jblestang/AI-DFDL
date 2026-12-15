@@ -4,6 +4,8 @@
 //!
 //! Provides the [`Encoding`] trait, standard and sub-byte encoding handlers,
 //! and the [`EncodingKind`] enum for typed character set representation.
+//!
+//! Normative reference: [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133), [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134), [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135), [DFDL 1.0 Appendix D](https://daffodil.apache.org/docs/dfdl/#_Toc62570252).
 
 extern crate alloc;
 use alloc::string::{String, ToString};
@@ -450,7 +452,7 @@ impl EncodingKind {
         }
     }
 
-    /// Returns the inherent bit order required by this encoding, if any (`DFDL §11.1` / `§11.2`).
+    /// Returns the inherent bit order required by this encoding, if any (`DFDL §11.3` / `§11.4`).
     #[inline]
     #[must_use]
     pub const fn required_bit_order(&self) -> Option<crate::io::traits::BitOrder> {

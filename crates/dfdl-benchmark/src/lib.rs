@@ -6,6 +6,8 @@
 //!
 //! Provides automated latency measurement across parse, unparse, and roundtrip
 //! execution phases, as well as strict infoset validation against reference XML items.
+//!
+//! Standard reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [FakeTDL DFDL Schema](https://github.com/DFDLSchemas/faketdl).
 
 #![deny(missing_docs)]
 

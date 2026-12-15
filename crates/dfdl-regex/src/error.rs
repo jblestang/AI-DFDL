@@ -2,6 +2,8 @@
 //!
 //! Covers compile-time syntax errors, Table 68 disallowed-construct diagnostics,
 //! Section 19 portability warnings (such as `\w` / `\W`), and runtime VM execution limits.
+//!
+//! Normative reference: [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234), [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs).
 
 use alloc::string::String;
 use core::fmt;
@@ -151,7 +153,7 @@ pub enum MatchError {
         /// Maximum step budget allowed by [`crate::CompileOptions::max_steps`].
         limit: usize,
     },
-    /// Nested lookaround assertions exceeded [`MAX_LOOKAROUND_DEPTH`].
+    /// Nested lookaround assertions exceeded `MAX_LOOKAROUND_DEPTH`.
     LookaroundDepthExceeded {
         /// Maximum nested lookaround depth allowed during VM matching.
         limit: usize,

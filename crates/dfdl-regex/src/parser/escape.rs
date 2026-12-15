@@ -1,4 +1,6 @@
 //! Escape sequence, backreference, quoted-literal, and Unicode property parsing for DFDL Section 19 regexes.
+//!
+//! Normative reference: [DFDL 1.0 §19](https://daffodil.apache.org/docs/dfdl/#_Toc62570229), [XML Schema 1.0 Regular Expressions](https://www.w3.org/TR/xmlschema-2/#regexs).
 
 use alloc::format;
 use alloc::string::String;

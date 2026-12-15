@@ -1,4 +1,6 @@
 //! Complex element bounded-length scoping and child model-group dispatch (§9, §12.3).
+//!
+//! Normative reference: [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150), [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193), [DFDL 1.0 §9.4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570123).
 
 extern crate alloc;
 use alloc::string::String;
@@ -39,8 +41,8 @@ impl<'a> ParserEngine<'a> {
             term.properties.length_units
         };
         if let Some(l) = complex_len {
-            let mut enc_path = builder.current_path();
-            let _ = enc_path.try_push(&elem.name.local_name);
+            let mut enc_path = builder.try_current_path()?;
+            enc_path.try_push(&elem.name.local_name)?;
             let enc_str = crate::expr::eval::navigation::strip_path_namespaces(&enc_path);
             let eff_enc = self.eff_encoding(&term.properties);
             let _ = try_push(
@@ -266,98 +268,72 @@ impl<'a> ParserEngine<'a> {
                 self.push_in_scope_delimiter(t.clone(), term.properties.ignore_case, eff_enc);
             }
         }
-            let prev_bit_limit = self.reader.bit_limit();
             let avail_at_start = self.reader.available_bits();
-            let saved_bounded_delims = if let Some(exp_bits) = expected_bits {
-                let limit = start_bit.saturating_add(exp_bits);
-                self.reader.set_bit_limit(Some(match prev_bit_limit {
-                    Some(l) => l.min(limit),
-                    None => limit,
-                }));
-                let has_own_term = term
-                    .properties
-                    .terminator_prop
-                    .as_ref()
-                    .is_some_and(|p| !p.as_constant().is_some_and(String::is_empty));
-                let prev_outer = self.outer_bounded_terminators;
-                let prev_following = self.has_following_enclosing_sibling;
-                self.has_following_enclosing_sibling = false;
-                let d = core::mem::take(&mut self.in_scope_delimiters);
-                let t = core::mem::take(&mut self.in_scope_terminators);
-                if !t.is_empty() || has_own_term {
-                    self.outer_bounded_terminators =
-                        self.outer_bounded_terminators.saturating_add(1);
-                }
-                Some((d, t, prev_outer, prev_following))
-            } else {
-                None
-            };
-            if let Some(ref esc) = term.properties.escape_scheme {
-                for raw in [&esc.escape_character, &esc.escape_escape_character]
-                    .into_iter()
-                    .flatten()
-                {
-                    let trimmed = raw
-                        .trim()
-                        .strip_prefix('{')
-                        .and_then(|s| s.strip_suffix('}'))
-                        .map(str::trim)
-                        .unwrap_or("");
-                    if let Some(var_ref) = trimmed.strip_prefix('$') {
-                        if !var_ref.is_empty() && !var_ref.chars().any(char::is_whitespace) {
-                            let raw_qn = if let Some((pfx, local)) = var_ref.split_once(':')
-                            {
-                                crate::types::QName::new(
-                                    local,
-                                    Some(alloc::string::String::from(pfx)),
-                                    None,
-                                )
-                            } else {
-                                crate::types::QName::local(var_ref)
-                            };
-                            if let Ok((resolved_qn, has_explicit)) =
-                                crate::expr::eval::resolve_var_qname_in_scope(
-                                    &raw_qn,
-                                    &term.properties.in_scope_namespaces,
-                                )
-                            {
-                                let ns_clone = term.properties.in_scope_namespaces.clone();
-                                let schema_ref = self.schema;
-                                let found = self
-                                    .variable_map_mut()
-                                    .mark_default_read_if_defined_qname(&resolved_qn);
-                                if !found && !has_explicit && raw_qn.prefix.is_none() {
-                                    if let Some(tns) =
-                                        crate::expr::eval::schema_target_namespace(
-                                            &ns_clone,
-                                            Some(schema_ref),
-                                        )
-                                    {
-                                        let tns_qn = crate::types::QName::with_namespace(
-                                            tns,
-                                            raw_qn.local_name.as_str(),
-                                            None,
-                                        );
-                                        let _ = self
-                                            .variable_map_mut()
-                                            .mark_default_read_if_defined_qname(&tns_qn);
+            let limit_bit = expected_bits.map(|exp_bits| start_bit.saturating_add(exp_bits));
+            let has_own_term = term
+                .properties
+                .terminator_prop
+                .as_ref()
+                .is_some_and(|p| !p.as_constant().is_some_and(String::is_empty));
+            let child_res = self.with_bounded_scope(builder, limit_bit, has_own_term, |this, builder| {
+                if let Some(ref esc) = term.properties.escape_scheme {
+                    for raw in [&esc.escape_character, &esc.escape_escape_character]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let trimmed = raw
+                            .trim()
+                            .strip_prefix('{')
+                            .and_then(|s| s.strip_suffix('}'))
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if let Some(var_ref) = trimmed.strip_prefix('$') {
+                            if !var_ref.is_empty() && !var_ref.chars().any(char::is_whitespace) {
+                                let raw_qn = if let Some((pfx, local)) = var_ref.split_once(':')
+                                {
+                                    crate::types::QName::new(
+                                        local,
+                                        Some(alloc::string::String::from(pfx)),
+                                        None,
+                                    )
+                                } else {
+                                    crate::types::QName::local(var_ref)
+                                };
+                                if let Ok((resolved_qn, has_explicit)) =
+                                    crate::expr::eval::resolve_var_qname_in_scope(
+                                        &raw_qn,
+                                        &term.properties.in_scope_namespaces,
+                                    )
+                                {
+                                    let ns_clone = term.properties.in_scope_namespaces.clone();
+                                    let schema_ref = this.schema;
+                                    let found = this
+                                        .variable_map_mut()
+                                        .mark_default_read_if_defined_qname(&resolved_qn);
+                                    if !found && !has_explicit && raw_qn.prefix.is_none() {
+                                        if let Some(tns) =
+                                            crate::expr::eval::schema_target_namespace(
+                                                &ns_clone,
+                                                Some(schema_ref),
+                                            )
+                                        {
+                                            let tns_qn = crate::types::QName::with_namespace(
+                                                tns,
+                                                raw_qn.local_name.as_str(),
+                                                None,
+                                            );
+                                            let _ = this
+                                                .variable_map_mut()
+                                                .mark_default_read_if_defined_qname(&tns_qn);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-            let child_res = self.parse_term(child_id, builder);
-            if let Some((d, t, prev_outer, prev_following)) = saved_bounded_delims {
-                self.in_scope_delimiters = d;
-                self.in_scope_terminators = t;
-                self.outer_bounded_terminators = prev_outer;
-                self.has_following_enclosing_sibling = prev_following;
-            }
-            if expected_bits.is_some() {
-                self.reader.set_bit_limit(prev_bit_limit);
-            }
+                this.parse_term(child_id, builder)
+            });
             if pushed_complex_term {
                 let _ = self.in_scope_terminators.pop();
                 let _ = self.in_scope_delimiters.pop();

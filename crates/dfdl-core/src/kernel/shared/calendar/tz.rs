@@ -3,6 +3,8 @@
 //! Replaces hardcoded zone/offset lookup tables and manual DST transition formulas
 //! with the official IANA TZDB (`chrono_tz::Tz`) while keeping a small alias map
 //! for non-IANA CLDR/ICU/DFDL abbreviations (`EDT`, `EST`, `Eastern Time`, `usnyc`, ...).
+//!
+//! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [IANA Time Zone Database](https://www.iana.org/time-zones).
 
 use chrono::{LocalResult, NaiveDate, TimeZone};
 use chrono_tz::{OffsetComponents, Tz};

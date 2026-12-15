@@ -1,5 +1,7 @@
 //! DFDL §13.5–§13.6: Properties Specific to Number with Text or Binary Representation (§13.5)
 //! and Properties Specific to Number with Text Representation (§13.6).
+//!
+//! Normative reference: [DFDL 1.0 §13.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570164), [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166), [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167).
 
 use alloc::string::{String, ToString};
 

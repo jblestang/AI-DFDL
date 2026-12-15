@@ -4,6 +4,8 @@
 //! Compile-time property validators (`calendarLanguage`, `binaryCalendarEpoch`,
 //! `calendarTimeZone`) use Pest (`calendar_props.pest`), while hot-path runtime
 //! calendar/XPath helpers share zero-allocation Rust parsers in this module.
+//!
+//! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 extern crate alloc;
 

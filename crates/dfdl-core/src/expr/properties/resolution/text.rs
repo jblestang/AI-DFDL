@@ -1,5 +1,7 @@
 //! DFDL §13.2–§13.3: Properties Common to All Simple Types with Text Representation,
 //! `dfdl:escapeScheme` (§13.2.1), and Bidirectional Support (§13.3).
+//!
+//! Normative reference: [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160), [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161), [DFDL 1.0 §13.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570162).
 
 use alloc::vec::Vec;
 

@@ -1,4 +1,6 @@
 //! Core DFDL IR enumeration types, assertions, policies, and prefix descriptors.
+//!
+//! Normative reference: [DFDL 1.0 §6.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570075), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
 extern crate alloc;
 use alloc::boxed::Box;
@@ -272,12 +274,12 @@ define_dfdl_enum! {
 }
 
 define_dfdl_enum! {
-    /// DFDL textNumberRep property defining text representation kind (§13.7.2).
+    /// DFDL textNumberRep property defining text representation kind (§13.6).
     pub enum TextNumberRep {
-        /// Standard numbers formatted with textNumberPattern (§13.7.1).
+        /// Standard numbers formatted with textNumberPattern (§13.6.1).
         #[default]
         Standard => "standard",
-        /// Zoned decimal numbers with overpunched signs (§13.7.2).
+        /// Zoned decimal numbers with overpunched signs (§13.6.2).
         Zoned => "zoned",
     }
 }
@@ -306,7 +308,7 @@ define_dfdl_enum! {
 }
 
 define_dfdl_enum! {
-    /// DFDL textZonedSignStyle property defining overpunch code style (§13.7.3).
+    /// DFDL textZonedSignStyle property defining overpunch code style (§13.6.2).
     pub enum TextZonedSignStyle {
         /// Standard ASCII overpunch characters ('p'..='y').
         #[default]
@@ -662,7 +664,7 @@ impl PrefixLengthDescriptor {
 
     /// Returns whether this prefix descriptor (or any nested prefix) is binary
     /// (`BinaryNumberRep::Binary`) without an explicit `byteOrder` override,
-    /// meaning it inherits `byteOrder` from the enclosing component (§11.2, §12.3.5).
+    /// meaning it inherits `byteOrder` from the enclosing component (§11.3, §12.3.4).
     #[inline]
     #[must_use]
     pub fn inherits_binary_byte_order(&self) -> bool {

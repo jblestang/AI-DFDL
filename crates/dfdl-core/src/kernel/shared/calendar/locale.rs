@@ -3,6 +3,8 @@
 //! Single shared provider for formatting and parsing localized month names (`M`/`L`),
 //! weekday names (`E`/`e`/`c`), eras (`G`), day periods (`a`), and quarter names (`Q`/`q`)
 //! across all BCP-47 locales covered by CLDR.
+//!
+//! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [BCP 47](https://www.rfc-editor.org/info/bcp47), [Unicode LDML Dates](https://unicode.org/reports/tr35/tr35-dates.html).
 
 extern crate alloc;
 

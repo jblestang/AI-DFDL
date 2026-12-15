@@ -1,6 +1,8 @@
 //! DFDL Element state representations: Value, Empty, Nil, NoValue, and Absent.
 //!
 //! Aligned with DFDL 1.0 §4.2 Information Item properties and §9.4 empty/nil semantics.
+//!
+//! Normative reference: [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050), [DFDL 1.0 §9.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570108), [DFDL 1.0 §9.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570109), [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179).
 
 use crate::infoset::value::DfdlValue;
 

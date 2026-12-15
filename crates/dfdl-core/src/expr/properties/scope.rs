@@ -1,6 +1,8 @@
 //! Hierarchical property scoping and delegation.
 //!
 //! Follows DFDL 1.0 Specification §13 for property inheritance along the lexical scope chain.
+//!
+//! Normative reference: [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132).
 
 use super::keys::PropertyKeyName;
 use super::store::PropertyStore;
@@ -51,7 +53,7 @@ impl<'a> PropertyScope<'a> {
         None
     }
 
-    /// Retrieves a property value by [`PropertyKeyName`], [`PropertyKey`], or string key,
+    /// Retrieves a property value by [`PropertyKeyName`], [`crate::expr::properties::PropertyKey`], or string key,
     /// querying local bindings first, then delegating up the parent scope chain if inheritable (§13).
     #[must_use]
     pub fn get_property(&self, key: impl Into<PropertyKeyName>) -> Option<&'a str> {

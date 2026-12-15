@@ -1,4 +1,6 @@
 //! Unordered sequence (`dfdl:sequenceKind="unordered"`) parsing logic (§14.3).
+//!
+//! Normative reference: [DFDL 1.0 §14.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570187), [DFDL 1.0 §14.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570189).
 
 extern crate alloc;
 
@@ -180,14 +182,7 @@ impl<'a> ParserEngine<'a> {
                             continue;
                         }
 
-                        let reader_cp = self.reader.checkpoint();
-                        let builder_cp = builder.checkpoint();
-                        let vmap_cp = self.checkpoint_variable_map();
-                        let val_err_cp = self.validation_errors.len();
-                        let warn_cp = self.warnings.len();
-                        let delims_cp = self.in_scope_delimiters.len();
-                        let terms_cp = self.in_scope_terminators.len();
-                        let enc_cp = self.enclosing_complex_elements.len();
+                        let cp = self.checkpoint_state(builder);
 
                         self.pou_stack.push(crate::kernel::parser::PointOfUncertainty {
                             kind: crate::kernel::parser::PouKind::Occurrence {
@@ -216,7 +211,7 @@ impl<'a> ParserEngine<'a> {
                         match parse_res {
                             Ok(()) => {
                                 let new_reader_cp = self.reader.checkpoint();
-                                let pushed_elem = builder.checkpoint() != builder_cp;
+                                let pushed_elem = builder.checkpoint() != cp.builder_cp;
                                 let last_is_nilled = pushed_elem
                                     && builder
                                         .last_child_element()
@@ -229,7 +224,7 @@ impl<'a> ParserEngine<'a> {
                                         && !last_is_nilled
                                         && member_term.properties.empty_element_parse_policy
                                             == crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
-                                        && (new_reader_cp.bit_position == reader_cp.bit_position
+                                        && (new_reader_cp.bit_position == cp.reader_cp.bit_position
                                             || (pushed_elem
                                                 && builder.last_child_element().is_some_and(|e| {
                                                     e.location.is_none_or(|(_, len)| len == 0)
@@ -249,21 +244,14 @@ impl<'a> ParserEngine<'a> {
                                 });
                                 if empty_treat_as_absent
                                     || (!discriminated
-                                        && new_reader_cp.bit_position == reader_cp.bit_position
+                                        && new_reader_cp.bit_position == cp.reader_cp.bit_position
                                         && cur_count >= elem.min_occurs
                                         && ((!last_is_nilled
                                             && sep_policy
                                                 != crate::schema::ir::SeparatorSuppressionPolicy::Never)
                                             || (cur_count > 0 && !has_next_sep)))
                                 {
-                                    let _ = self.reader.rollback(reader_cp);
-                                    builder.rollback(builder_cp);
-                                    self.rollback_variable_map(vmap_cp);
-                                    self.validation_errors.truncate(val_err_cp);
-                                    self.warnings.truncate(warn_cp);
-                                    self.in_scope_delimiters.truncate(delims_cp);
-                                    self.in_scope_terminators.truncate(terms_cp);
-                                    self.enclosing_complex_elements.truncate(enc_cp);
+                                    let _ = self.rollback_state(builder, &cp);
                                     continue;
                                 }
                                 if let Some(bound) = self.schema.max_occurs_bounds {
@@ -283,14 +271,7 @@ impl<'a> ParserEngine<'a> {
                                 break;
                             }
                             Err(e) => {
-                                let _ = self.reader.rollback(reader_cp);
-                                builder.rollback(builder_cp);
-                                self.rollback_variable_map(vmap_cp);
-                                self.validation_errors.truncate(val_err_cp);
-                                self.warnings.truncate(warn_cp);
-                                self.in_scope_delimiters.truncate(delims_cp);
-                                self.in_scope_terminators.truncate(terms_cp);
-                                self.enclosing_complex_elements.truncate(enc_cp);
+                                let _ = self.rollback_state(builder, &cp);
                                 if e.is_fatal() || discriminated {
                                     return Err(e);
                                 }
@@ -304,14 +285,7 @@ impl<'a> ParserEngine<'a> {
                         {
                             continue;
                         }
-                        let reader_cp = self.reader.checkpoint();
-                        let builder_cp = builder.checkpoint();
-                        let vmap_cp = self.checkpoint_variable_map();
-                        let val_err_cp = self.validation_errors.len();
-                        let warn_cp = self.warnings.len();
-                        let delims_cp = self.in_scope_delimiters.len();
-                        let terms_cp = self.in_scope_terminators.len();
-                        let enc_cp = self.enclosing_complex_elements.len();
+                        let cp = self.checkpoint_state(builder);
                         self.pou_stack.push(crate::kernel::parser::PointOfUncertainty {
                             kind: crate::kernel::parser::PouKind::Occurrence {
                                 initiated_content,
@@ -378,14 +352,7 @@ impl<'a> ParserEngine<'a> {
                                 break;
                             }
                             Err(e) => {
-                                let _ = self.reader.rollback(reader_cp);
-                                builder.rollback(builder_cp);
-                                self.rollback_variable_map(vmap_cp);
-                                self.validation_errors.truncate(val_err_cp);
-                                self.warnings.truncate(warn_cp);
-                                self.in_scope_delimiters.truncate(delims_cp);
-                                self.in_scope_terminators.truncate(terms_cp);
-                                self.enclosing_complex_elements.truncate(enc_cp);
+                                let _ = self.rollback_state(builder, &cp);
                                 if e.is_fatal() || discriminated {
                                     return Err(e);
                                 }
@@ -480,14 +447,7 @@ impl<'a> ParserEngine<'a> {
                         && cur_count >= 1
                         && self.schema.term_has_representation(member_term.id)
                     {
-                        let reader_cp = self.reader.checkpoint();
-                        let builder_cp = builder.checkpoint();
-                        let vmap_cp = self.checkpoint_variable_map();
-                        let val_err_cp = self.validation_errors.len();
-                        let warn_cp = self.warnings.len();
-                        let delims_cp = self.in_scope_delimiters.len();
-                        let terms_cp = self.in_scope_terminators.len();
-                        let enc_cp = self.enclosing_complex_elements.len();
+                        let cp = self.checkpoint_state(builder);
                         let saved_pou_stack = core::mem::replace(
                             &mut self.pou_stack,
                             alloc::vec![crate::kernel::parser::PointOfUncertainty {
@@ -516,15 +476,8 @@ impl<'a> ParserEngine<'a> {
                             .reader
                             .position()
                             .0
-                            .saturating_sub(reader_cp.bit_position.0);
-                        let _ = self.reader.rollback(reader_cp);
-                        builder.rollback(builder_cp);
-                        self.rollback_variable_map(vmap_cp);
-                        self.validation_errors.truncate(val_err_cp);
-                        self.warnings.truncate(warn_cp);
-                        self.in_scope_delimiters.truncate(delims_cp);
-                        self.in_scope_terminators.truncate(terms_cp);
-                        self.enclosing_complex_elements.truncate(enc_cp);
+                            .saturating_sub(cp.reader_cp.bit_position.0);
+                        let _ = self.rollback_state(builder, &cp);
                         if probe_res.is_ok() && consumed_bits > 0 {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::Parse,

@@ -1,4 +1,6 @@
 //! DFDL annotations, format definitions, and escape schemes.
+//!
+//! Normative reference: [DFDL 1.0 §6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570070), [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076).
 
 use alloc::string::String;
 use alloc::vec::Vec;

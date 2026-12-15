@@ -1,4 +1,6 @@
 //! Evaluation of unary, binary, and relational operators.
+//!
+//! Normative reference: [DFDL 1.0 §18.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570216), [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [XPath 2.0](https://www.w3.org/TR/xpath20/), [XPath 2.0 Functions and Operators](https://www.w3.org/TR/xpath-functions/).
 
 extern crate alloc;
 

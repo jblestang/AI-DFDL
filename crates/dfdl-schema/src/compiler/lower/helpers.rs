@@ -1,4 +1,6 @@
 //! Utility and evaluation functions for DFDL property lowering and type coercions.
+//!
+//! Normative reference: [DFDL 1.0 §5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570057), [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095).
 
 use alloc::string::String;
 

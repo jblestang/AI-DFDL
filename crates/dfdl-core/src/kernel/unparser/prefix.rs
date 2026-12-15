@@ -1,4 +1,6 @@
 //! Prefixed-length estimation, alignment convergence, and scratch-writer unparsing (`DFDL §12.3.4`).
+//!
+//! Normative reference: [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154), [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212), [DFDL 1.0 §18.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570228).
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -114,7 +116,9 @@ impl<'a> UnparserEngine<'a> {
             child_cursor: 0,
             active_delimiters: Vec::new(),
             current_namespaces: self.current_namespaces,
-            ovc_values: self.ovc_values.clone(),
+            ovc_values: crate::kernel::unparser::suspensions::UndoMap::from_map(
+                self.ovc_values.clone_map(),
+            ),
             unparsed_start_bits: self.unparsed_start_bits.clone(),
             raw_stop_bytes_override: None,
             content_length_cache: core::cell::RefCell::new(self.content_length_cache.borrow().clone()),
@@ -192,7 +196,7 @@ impl<'a> UnparserEngine<'a> {
             }
 
             let mut sub_vmap = sub_unparser.active_variable_map.take();
-            let sub_ovc = core::mem::take(&mut sub_unparser.ovc_values);
+            let sub_ovc = core::mem::take(&mut sub_unparser.ovc_values).into_map();
             let sub_start_bits = core::mem::take(&mut sub_unparser.unparsed_start_bits);
             let mut sub_val_errors = core::mem::take(&mut sub_unparser.validation_errors);
             let mut sub_warnings = core::mem::take(&mut sub_unparser.warnings);
@@ -254,7 +258,11 @@ impl<'a> UnparserEngine<'a> {
 
             if actual_start_bit == est_start_bit && actual_post_pfx_bo == est_init_bo {
                 self.active_variable_map = sub_vmap;
-                self.ovc_values = sub_ovc;
+                for (k, v) in sub_ovc {
+                    if self.ovc_values.get(&k) != Some(&v) {
+                        self.ovc_values.insert(k, v);
+                    }
+                }
                 for (k, v) in sub_start_bits {
                     self.unparsed_start_bits.insert(k, v);
                 }

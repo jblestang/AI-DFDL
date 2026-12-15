@@ -1,6 +1,8 @@
 //! Bit-addressable transactional reader (`BitReader`) and writer (`BitWriter`).
 //!
 //! Implements MSBF/LSBF bit ordering, big/little endian byte ordering, and transactional state rollback.
+//!
+//! Normative reference: [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140), [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144).
 
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
@@ -22,7 +24,6 @@ pub struct BitReader<S: ByteSource + ?Sized> {
     byte_order: ByteOrder,
     bit_buf: u64,
     bits_in_buf: usize,
-    sequence: u64,
     bit_limit: Option<usize>,
     not_document_eof: bool,
     // Tail DST field enables unsized coercion (`&mut BitReader<S>` -> `&mut BitReader<dyn ByteSource>`).
@@ -36,7 +37,6 @@ impl<S: ByteSource + core::fmt::Debug + ?Sized> core::fmt::Debug for BitReader<S
             .field("byte_order", &self.byte_order)
             .field("bit_buf", &self.bit_buf)
             .field("bits_in_buf", &self.bits_in_buf)
-            .field("sequence", &self.sequence)
             .field("bit_limit", &self.bit_limit)
             .field("not_document_eof", &self.not_document_eof)
             .field("source", &&self.source)
@@ -53,7 +53,6 @@ impl<S: ByteSource> BitReader<S> {
             byte_order,
             bit_buf: 0,
             bits_in_buf: 0,
-            sequence: 0,
             bit_limit: None,
             not_document_eof: false,
             source,
@@ -586,7 +585,6 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             bit_position: self.position(),
-            sequence: self.sequence,
             bit_order: self.bit_order,
             writer_bit_buf: 0,
             writer_bits_in_buf: 0,
@@ -596,7 +594,6 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
     /// Rolls back the reader state to a checkpoint.
     pub fn rollback(&mut self, cp: Checkpoint) -> DFDLResult<()> {
         if cp.bit_position == self.position() && cp.bit_order == self.bit_order {
-            self.sequence = cp.sequence;
             return Ok(());
         }
         let bit_pos = cp.bit_position.0;
@@ -610,7 +607,6 @@ impl<S: ByteSource + ?Sized> BitReader<S> {
         if rem_bits > 0 {
             let _ = self.read_bits(rem_bits)?;
         }
-        self.sequence = cp.sequence;
         Ok(())
     }
 
@@ -951,7 +947,6 @@ impl<W: ByteSink + ?Sized> BitWriter<W> {
     pub fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             bit_position: self.position(),
-            sequence: 0,
             bit_order: self.bit_order,
             writer_bit_buf: self.bit_buf,
             writer_bits_in_buf: self.bits_in_buf.min(7) as u8,

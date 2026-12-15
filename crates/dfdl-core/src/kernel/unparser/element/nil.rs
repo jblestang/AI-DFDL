@@ -1,4 +1,6 @@
 //! Nil payload serialization for simple and complex elements (`DFDL §13.15`).
+//!
+//! Normative reference: [DFDL 1.0 §9.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570109), [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179), [DFDL 1.0 §13.16](https://daffodil.apache.org/docs/dfdl/#_Toc62570180).
 
 extern crate alloc;
 use alloc::string::String;

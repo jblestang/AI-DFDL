@@ -3,6 +3,8 @@
 //! Enforces limits on XML element nesting depth, attribute counts, token lengths,
 //! entity expansion size, and decoded character counts to protect against entity expansion
 //! attacks (e.g. Billion Laughs) and stack overflow.
+//!
+//! Normative reference: [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234), [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/).
 
 /// Resource limits for XML parsing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

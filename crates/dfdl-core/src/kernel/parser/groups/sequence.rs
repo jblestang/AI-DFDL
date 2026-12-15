@@ -1,4 +1,6 @@
 //! `xs:sequence` model group framing, delimiters, and ordered/unordered member loops.
+//!
+//! Normative reference: [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192).
 
 extern crate alloc;
 use alloc::string::String;
@@ -619,14 +621,7 @@ impl<'a> ParserEngine<'a> {
         // Per DFDL v1.0 §14.2.3, if a separator is omitted under a suppression policy
         // (such as trailingEmpty or anyEmpty), the omitted separator is only valid if the
         // component evaluates to an empty representation (consumes zero bits).
-        let pre_term_cp = self.reader.checkpoint();
-        let pre_builder_cp = builder.checkpoint();
-        let pre_vmap_cp = self.checkpoint_variable_map();
-        let pre_val_err_cp = self.validation_errors.len();
-        let pre_warn_cp = self.warnings.len();
-        let pre_delims_cp = self.in_scope_delimiters.len();
-        let pre_terms_cp = self.in_scope_terminators.len();
-        let pre_enc_cp = self.enclosing_complex_elements.len();
+        let pre_cp = self.checkpoint_state(builder);
         let res = self.parse_term_with_initiated_parent(
             member_id,
             builder,
@@ -635,32 +630,23 @@ impl<'a> ParserEngine<'a> {
         if let Err(e) = res {
             // P1-7: Preserve partial infoset/variables for enclosing §9.5.2 on-error
             // discriminators; enclosing Choice / Element / Unordered callers restore checkpoints.
-            self.in_scope_delimiters.truncate(pre_delims_cp);
-            self.in_scope_terminators.truncate(pre_terms_cp);
-            self.enclosing_complex_elements.truncate(pre_enc_cp);
+            self.rollback_scope_stacks(&pre_cp);
             return Err(e);
         }
 
         let post_term_cp = self.reader.checkpoint();
-        let member_consumed_zero = post_term_cp.bit_position == pre_term_cp.bit_position;
+        let member_consumed_zero = post_term_cp.bit_position == pre_cp.reader_cp.bit_position;
         *member_consumed_zero_bits = member_consumed_zero;
         if sep_matched
             && member_consumed_zero
-            && builder.checkpoint() == pre_builder_cp
+            && builder.checkpoint() == pre_cp.builder_cp
             && sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && (self.reader.is_eof()
                 || sep_ctx
                     .sep_opt
                     .is_some_and(|s| self.peek_only_separators_to_group_end(s)))
         {
-            self.reader.rollback(pre_term_cp)?;
-            builder.rollback(pre_builder_cp);
-            self.rollback_variable_map(pre_vmap_cp);
-            self.validation_errors.truncate(pre_val_err_cp);
-            self.warnings.truncate(pre_warn_cp);
-            self.in_scope_delimiters.truncate(pre_delims_cp);
-            self.in_scope_terminators.truncate(pre_terms_cp);
-            self.enclosing_complex_elements.truncate(pre_enc_cp);
+            self.rollback_state(builder, &pre_cp)?;
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Parse,
                 "Parse Error: Trailing separator found with empty group member under trailingEmptyStrict separatorSuppressionPolicy",
@@ -673,14 +659,7 @@ impl<'a> ParserEngine<'a> {
                 || (sep_ctx.sep_pos == SeparatorPosition::Infix
                     && (sep_ctx.total_element_count > 0 || sep_ctx.represented_members_seen > 0)))
         {
-            self.reader.rollback(pre_term_cp)?;
-            builder.rollback(pre_builder_cp);
-            self.rollback_variable_map(pre_vmap_cp);
-            self.validation_errors.truncate(pre_val_err_cp);
-            self.warnings.truncate(pre_warn_cp);
-            self.in_scope_delimiters.truncate(pre_delims_cp);
-            self.in_scope_terminators.truncate(pre_terms_cp);
-            self.enclosing_complex_elements.truncate(pre_enc_cp);
+            self.rollback_state(builder, &pre_cp)?;
             let sep_str = sep_ctx.sep_opt.unwrap_or_default();
             let disp_sep = if sep_str == "%SP;" { " " } else { sep_str };
             return Err(DFDLError::new(

@@ -3,6 +3,8 @@
 //! Provides the core abstraction for DFDL layer extensions (§dfdlx:layer),
 //! allowing external and standard layers to hook into the parsing and unparsing pipelines
 //! without hardcoded knowledge of specific layers in the core engine.
+//!
+//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
 
 extern crate alloc;
 use alloc::sync::Arc;

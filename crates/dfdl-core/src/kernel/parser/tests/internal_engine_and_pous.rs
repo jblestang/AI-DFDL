@@ -2196,4 +2196,166 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
     }
 }
 
+#[test]
+fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
+    let mut b = SchemaBuilder::new();
+    let r = b
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    b.set_root(r);
+    let schema = b.build().unwrap();
+
+    let data = [0x11, 0x22, 0x33];
+    let src = SliceByteSource::new(&data);
+    let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut parser = ParserEngine::new(&schema, &mut reader);
+    let mut builder = InfosetBuilder::new();
+
+    let var_qn = QName::local("pvar");
+    if let Some(ref mut vm) = parser.active_variable_map {
+        vm.define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
+    }
+    parser.dynamic_overrides.encoding = Some(crate::encoding::EncodingKind::Utf8);
+    parser.warnings.push("pre-warn".into());
+
+    let cp = parser.checkpoint_state(&builder);
+
+    // Mutate reader, builder, variable map, warnings, scope stacks, and suppress_own_terminator.
+    assert_eq!(parser.reader.read_bits(8).unwrap(), 0x11);
+    builder
+        .push_simple_value_with_location(QName::local("tmp"), DfdlValue::Int(12), false, None)
+        .unwrap();
+    if let Some(ref mut vm) = parser.active_variable_map {
+        vm.set_variable(&var_qn, DfdlValue::Int(99)).unwrap();
+    }
+    parser.warnings.push("spec-warn".into());
+    parser.validation_errors.push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
+    parser.suppress_own_terminator = true;
+    parser.in_scope_delimiters.push(crate::schema::ir::InScopeDelimiter {
+        text: ",".into(),
+        ignore_case: false,
+        encoding: crate::encoding::EncodingKind::Ascii,
+        compiled: None,
+    });
+    parser.in_scope_terminators.push(crate::schema::ir::InScopeDelimiter {
+        text: ";".into(),
+        ignore_case: false,
+        encoding: crate::encoding::EncodingKind::Ascii,
+        compiled: None,
+    });
+    parser.enclosing_complex_elements.push((
+        "parent".into(),
+        0,
+        LengthUnits::Bytes,
+        crate::encoding::EncodingKind::Ascii,
+    ));
+
+    parser.rollback_state(&mut builder, &cp).unwrap();
+
+    assert_eq!(parser.reader.position(), crate::BitOffset(0));
+    assert!(builder.document().root.is_none());
+    assert_eq!(parser.warnings, vec!["pre-warn".to_string()]);
+    assert!(parser.validation_errors.is_empty());
+    assert!(!parser.suppress_own_terminator);
+    assert!(parser.in_scope_delimiters.is_empty());
+    assert!(parser.in_scope_terminators.is_empty());
+    assert!(parser.enclosing_complex_elements.is_empty());
+    assert_eq!(
+        parser
+            .active_variable_map
+            .as_ref()
+            .and_then(|vm| vm.get_variable_qname(&var_qn)),
+        Some(&DfdlValue::Int(5))
+    );
+    // Parent complex dynamic overrides must survive speculative child rollback.
+    assert_eq!(
+        parser.dynamic_overrides.encoding,
+        Some(crate::encoding::EncodingKind::Utf8)
+    );
+}
+
+#[test]
+fn test_parser_with_bounded_scope_restores_limits_and_outer_delims_on_ok_and_err() {
+    let mut b = SchemaBuilder::new();
+    let r = b
+        .add_term(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+        )
+        .unwrap();
+    b.set_root(r);
+    let schema = b.build().unwrap();
+
+    let data = [0xAA, 0xBB, 0xCC, 0xDD];
+    let src = SliceByteSource::new(&data);
+    let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    reader.set_bit_limit(Some(24));
+    let mut parser = ParserEngine::new(&schema, &mut reader);
+    let mut builder = InfosetBuilder::new();
+
+    let outer_delim = crate::schema::ir::InScopeDelimiter {
+        text: "|".into(),
+        ignore_case: false,
+        encoding: crate::encoding::EncodingKind::Ascii,
+        compiled: None,
+    };
+    let outer_term = crate::schema::ir::InScopeDelimiter {
+        text: ";".into(),
+        ignore_case: false,
+        encoding: crate::encoding::EncodingKind::Ascii,
+        compiled: None,
+    };
+    parser.in_scope_delimiters.push(outer_delim);
+    parser.in_scope_terminators.push(outer_term);
+
+    // 1. On Ok with has_own_terminator = true, inner scope hides outer delimiters & tightens bit_limit,
+    // then restores both upon returning.
+    let ok_res: DFDLResult<()> = parser.with_bounded_scope(&mut builder, Some(16), true, |p, _| {
+        assert_eq!(p.reader.bit_limit(), Some(16));
+        assert!(p.in_scope_delimiters.is_empty());
+        assert!(p.in_scope_terminators.is_empty());
+        assert_eq!(p.outer_bounded_terminators, 1);
+        Ok(())
+    });
+    assert!(ok_res.is_ok());
+    assert_eq!(parser.reader.bit_limit(), Some(24));
+    assert_eq!(parser.in_scope_delimiters.len(), 1);
+    assert_eq!(parser.in_scope_terminators.len(), 1);
+    assert_eq!(parser.outer_bounded_terminators, 0);
+
+    // 2. On Err with empty outer terminators and has_own_terminator = false,
+    // outer_bounded_terminators stays 0 and outer delimiters & limits restore on error.
+    parser.in_scope_terminators.clear();
+    let err_res: DFDLResult<()> = parser.with_bounded_scope(&mut builder, Some(8), false, |p, _| {
+        assert_eq!(p.reader.bit_limit(), Some(8));
+        assert!(p.in_scope_delimiters.is_empty());
+        assert!(p.in_scope_terminators.is_empty());
+        assert_eq!(p.outer_bounded_terminators, 0);
+        Err(DFDLError::new_static(DFDLErrorKind::Parse, "forced failure"))
+    });
+    assert!(err_res.is_err());
+    assert_eq!(parser.reader.bit_limit(), Some(24));
+    assert_eq!(parser.in_scope_delimiters.len(), 1);
+    assert!(parser.in_scope_terminators.is_empty());
+    assert_eq!(parser.outer_bounded_terminators, 0);
+}
+
+
 

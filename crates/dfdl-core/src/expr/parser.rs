@@ -2,6 +2,8 @@
 //!
 //! Conforms to DFDL 1.0 Specification §18. Implements non-panic Pest grammar parsing
 //! to construct [`ExprAst`].
+//!
+//! Normative reference: [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221), [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [XPath 2.0](https://www.w3.org/TR/xpath20/).
 
 extern crate alloc;
 use alloc::boxed::Box;
@@ -959,7 +961,7 @@ mod tests {
         );
     }
 
-    /// Verifies Wave C3 XPath 2.0 / DFDL v1.0 §23 grammar and path restrictions:
+    /// Verifies Wave C3 XPath 2.0 / DFDL v1.0 §18 grammar and path restrictions:
     /// decimal literals without exponents, keyword-prefixed element names,
     /// descendant-or-self rejection, namespace wildcards, chained predicates,
     /// and non-associative comparison operators.

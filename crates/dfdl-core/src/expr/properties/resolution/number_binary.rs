@@ -1,5 +1,7 @@
 //! DFDL §13.7–§13.8: Properties Specific to Number with Binary Representation (§13.7)
 //! and Properties Specific to Float/Double with Binary Representation (§13.8, e.g. `binaryFloatRep`).
+//!
+//! Normative reference: [DFDL 1.0 §13.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570164), [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168), [DFDL 1.0 §13.8](https://daffodil.apache.org/docs/dfdl/#_Toc62570170).
 
 use alloc::string::String;
 

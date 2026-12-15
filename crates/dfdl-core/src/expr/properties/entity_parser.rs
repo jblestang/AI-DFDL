@@ -1,5 +1,7 @@
 //! Canonical Pest-based tokenizer and named-entity lookup for DFDL character/byte entities
-//! and delimiter alternative specifications (DFDL 1.0 §6.3.1, §12.3, §23.4).
+//! and delimiter alternative specifications (DFDL 1.0 §6.3.1, Appendix C, §12.2).
+//!
+//! Normative reference: [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072), [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248).
 
 extern crate alloc;
 
@@ -89,7 +91,7 @@ impl<'a> RawEntityToken<'a> {
 }
 
 /// Looks up the single Unicode scalar character for any of the 37 standard named DFDL
-/// single-character entities (DFDL §6.3.1 / §23.4).
+/// single-character entities (DFDL §6.3.1 / Appendix C).
 ///
 /// Does not match multi-character / empty / character-class entities (`ES`, `NL`, `WSP`, `WSP*`, `WSP+`).
 #[inline]

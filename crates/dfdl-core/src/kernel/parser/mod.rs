@@ -2,6 +2,8 @@
 //!
 //! Aligned with DFDL 1.0 Specification §9, §10, §11, §12.
 //! Operates strictly under `#![no_std]` + `alloc`.
+//!
+//! Normative reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §9.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570104), [DFDL 1.0 §9.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570117), [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130), [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146).
 
 extern crate alloc;
 use alloc::string::String;
@@ -25,7 +27,7 @@ pub(crate) mod text;
 #[cfg(test)]
 mod tests;
 
-/// DFDL Validation Mode (§21).
+/// DFDL Validation Mode (§9.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ValidationMode {
     /// Validation is turned off (default). Facet mismatches do not cause parse errors.
@@ -70,7 +72,7 @@ pub(crate) struct PointOfUncertainty {
 }
 
 /// Sparse per-element runtime property overrides evaluated from DFDL expressions,
-/// avoiding cloning an entire [`ResolvedProperties`] struct on every dynamic element.
+/// avoiding cloning an entire [`crate::schema::ir::ResolvedProperties`] struct on every dynamic element.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DynamicPropOverrides {
     pub(crate) byte_order: Option<crate::io::traits::ByteOrder>,
@@ -81,6 +83,21 @@ pub(crate) struct DynamicPropOverrides {
     pub(crate) calendar_language: Option<String>,
     pub(crate) calendar_time_zone: Option<String>,
     pub(crate) binary_float_rep: Option<crate::schema::ir::BinaryFloatRep>,
+}
+
+/// Allocation-free composite checkpoint capturing parser backtracking state across
+/// bitstream position/bit-order, infoset builder, variables, diagnostics, and delimiter scopes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ParserCheckpoint {
+    pub(crate) reader_cp: crate::io::Checkpoint,
+    pub(crate) builder_cp: crate::infoset::InfosetCheckpoint,
+    pub(crate) vmap_cp: crate::expr::variables::VariableCheckpoint,
+    pub(crate) val_err_cp: usize,
+    pub(crate) warn_cp: usize,
+    pub(crate) delims_cp: usize,
+    pub(crate) terms_cp: usize,
+    pub(crate) enc_cp: usize,
+    pub(crate) suppress_own_terminator: bool,
 }
 
 impl DynamicPropOverrides {
@@ -123,7 +140,7 @@ pub struct ParserEngine<'a> {
     pub(crate) current_props: Option<&'a crate::schema::ir::ResolvedProperties>,
     /// Runtime warnings emitted during parsing (e.g. VariableRead state warnings).
     pub(crate) warnings: Vec<String>,
-    /// True while parsing inside a `dfdl:hiddenGroupRef` subtree (§14.5, §21).
+    /// True while parsing inside a `dfdl:hiddenGroupRef` subtree (§9.6, §14.5).
     pub(crate) in_hidden_group: bool,
     /// Number of enclosing bounded complex elements that cleared outer `in_scope_terminators`.
     pub(crate) outer_bounded_terminators: usize,
@@ -323,19 +340,134 @@ impl<'a> ParserEngine<'a> {
             .get_or_insert_with(|| self.schema.variable_map.fresh_copy())
     }
 
-    /// Returns a checkpoint of the active variable map, or 0 if uninitialized.
+    /// Returns a checkpoint of the active variable map, or default if uninitialized.
     #[inline]
-    pub(crate) fn checkpoint_variable_map(&self) -> usize {
-        self.active_variable_map.as_ref().map_or(0, |m| m.checkpoint())
+    pub(crate) fn checkpoint_variable_map(&self) -> crate::expr::variables::VariableCheckpoint {
+        self.active_variable_map
+            .as_ref()
+            .map_or_else(Default::default, crate::expr::variables::VariableMap::checkpoint)
     }
 
     /// Rolls back the active variable map if initialized.
     #[inline]
-    pub(crate) fn rollback_variable_map(&mut self, cp: usize) {
+    pub(crate) fn rollback_variable_map(&mut self, cp: crate::expr::variables::VariableCheckpoint) {
         if let Some(m) = self.active_variable_map.as_mut() {
             self.cached_var_length = None;
             m.rollback(cp);
         }
+    }
+
+    /// Captures an allocation-free composite checkpoint of parser backtracking state.
+    #[inline]
+    pub(crate) fn checkpoint_state(&self, builder: &InfosetBuilder) -> ParserCheckpoint {
+        ParserCheckpoint {
+            reader_cp: self.reader.checkpoint(),
+            builder_cp: builder.checkpoint(),
+            vmap_cp: self.checkpoint_variable_map(),
+            val_err_cp: self.validation_errors.len(),
+            warn_cp: self.warnings.len(),
+            delims_cp: self.in_scope_delimiters.len(),
+            terms_cp: self.in_scope_terminators.len(),
+            enc_cp: self.enclosing_complex_elements.len(),
+            suppress_own_terminator: self.suppress_own_terminator,
+        }
+    }
+
+    /// Restores full parser backtracking state back to `cp`.
+    ///
+    /// Preserves `dynamic_overrides` so a parent complex element's evaluated overrides
+    /// survive speculative child rollbacks.
+    #[inline]
+    pub(crate) fn rollback_state(
+        &mut self,
+        builder: &mut InfosetBuilder,
+        cp: &ParserCheckpoint,
+    ) -> DFDLResult<()> {
+        self.rollback_state_with_opts(builder, cp, Some(cp.reader_cp), true, false)
+    }
+
+    /// Restores parser backtracking state with fine-grained control over reader position,
+    /// variable-map rollback, and explicit bit-order restoration.
+    pub(crate) fn rollback_state_with_opts(
+        &mut self,
+        builder: &mut InfosetBuilder,
+        cp: &ParserCheckpoint,
+        reader_pos: Option<crate::io::Checkpoint>,
+        rollback_vmap: bool,
+        reset_bit_order: bool,
+    ) -> DFDLResult<()> {
+        if let Some(pos) = reader_pos {
+            self.reader.rollback(pos)?;
+        }
+        if reset_bit_order {
+            self.reader.set_bit_order(cp.reader_cp.bit_order);
+        }
+        builder.rollback(cp.builder_cp);
+        if rollback_vmap {
+            self.rollback_variable_map(cp.vmap_cp);
+        }
+        self.validation_errors.truncate(cp.val_err_cp);
+        self.warnings.truncate(cp.warn_cp);
+        self.rollback_scope_stacks(cp);
+        Ok(())
+    }
+
+    /// Restores non-variable / non-reader state on a fatal PoU failure where partial infoset/variable
+    /// mutations are preserved for enclosing error handlers (§9.5.2).
+    #[inline]
+    pub(crate) fn rollback_fatal_err(
+        &mut self,
+        builder: &mut InfosetBuilder,
+        cp: &ParserCheckpoint,
+    ) {
+        self.reader.set_bit_order(cp.reader_cp.bit_order);
+        builder.rollback(cp.builder_cp);
+        self.rollback_scope_stacks(cp);
+    }
+
+    /// Truncates only the delimiter/terminator/enclosing-complex scope stacks back to `cp`.
+    #[inline]
+    pub(crate) fn rollback_scope_stacks(&mut self, cp: &ParserCheckpoint) {
+        self.in_scope_delimiters.truncate(cp.delims_cp);
+        self.in_scope_terminators.truncate(cp.terms_cp);
+        self.enclosing_complex_elements.truncate(cp.enc_cp);
+        self.suppress_own_terminator = cp.suppress_own_terminator;
+    }
+
+    /// Executes `f` inside an optional explicit bit-length boundary, isolating inner
+    /// delimiter/terminator stacks and restoring `bit_limit` and enclosing stacks on return.
+    pub(crate) fn with_bounded_scope<R>(
+        &mut self,
+        builder: &mut InfosetBuilder,
+        limit_bit: Option<usize>,
+        has_own_terminator: bool,
+        f: impl FnOnce(&mut Self, &mut InfosetBuilder) -> R,
+    ) -> R {
+        let prev_bit_limit = self.reader.bit_limit();
+        let saved = if let Some(limit) = limit_bit {
+            self.reader
+                .set_bit_limit(Some(prev_bit_limit.map_or(limit, |l| l.min(limit))));
+            let prev_outer = self.outer_bounded_terminators;
+            let prev_following = self.has_following_enclosing_sibling;
+            self.has_following_enclosing_sibling = false;
+            let d = core::mem::take(&mut self.in_scope_delimiters);
+            let t = core::mem::take(&mut self.in_scope_terminators);
+            if !t.is_empty() || has_own_terminator {
+                self.outer_bounded_terminators = self.outer_bounded_terminators.saturating_add(1);
+            }
+            Some((d, t, prev_outer, prev_following))
+        } else {
+            None
+        };
+        let res = f(self, builder);
+        if let Some((d, t, prev_outer, prev_following)) = saved {
+            self.in_scope_delimiters = d;
+            self.in_scope_terminators = t;
+            self.outer_bounded_terminators = prev_outer;
+            self.has_following_enclosing_sibling = prev_following;
+            self.reader.set_bit_limit(prev_bit_limit);
+        }
+        res
     }
 
     /// Sets an external variable value on the parser's active variable map (§7.7).
@@ -348,7 +480,7 @@ impl<'a> ParserEngine<'a> {
         self.variable_map_mut().set_external_variable(name, value)
     }
 
-    /// Sets the validation mode for the parser engine (§21).
+    /// Sets the validation mode for the parser engine (§9.6).
     #[inline]
     pub fn set_validation_mode(&mut self, mode: ValidationMode) {
         self.validation_mode = mode;
@@ -366,7 +498,7 @@ impl<'a> ParserEngine<'a> {
         self.allow_expression_result_coercion = allow;
     }
 
-    /// Returns non-fatal validation errors collected during parsing (§21).
+    /// Returns non-fatal validation errors collected during parsing (§9.6).
     #[inline]
     pub fn validation_errors(&self) -> &[DFDLError] {
         &self.validation_errors
@@ -673,7 +805,7 @@ impl<'a> ParserEngine<'a> {
         Ok(())
     }
 
-    /// Enforces Mandatory Text Alignment (§12.1.4): skips fill bits under `Automatic`,
+    /// Enforces Mandatory Text Alignment (§12.1.2): skips fill bits under `Automatic`,
     /// or verifies alignment under `Manual` (raising Parse Error when misaligned).
     pub(crate) fn enforce_mandatory_text_alignment(
         &mut self,
@@ -792,7 +924,7 @@ impl<'a> ParserEngine<'a> {
             }
             let evaluated = if let Some(ref ast) = ast_opt {
                 let current_path = if ast.needs_infoset_doc() {
-                    builder.current_path_for_element(elem_name)
+                    builder.try_current_path_for_element(elem_name)?
                 } else {
                     crate::types::InfosetPath::root()
                 };
@@ -850,7 +982,7 @@ impl<'a> ParserEngine<'a> {
             }
             let eval_res = if let Some(ref ast) = ast_opt {
                 let current_path = if ast.needs_infoset_doc() {
-                    builder.current_path_for_element(elem_name)
+                    builder.try_current_path_for_element(elem_name)?
                 } else {
                     crate::types::InfosetPath::root()
                 };
@@ -1212,7 +1344,7 @@ impl<'a> ParserEngine<'a> {
             && self.outer_bounded_terminators == 0
     }
 
-    /// Validates that the reader is on a byte boundary before switching `dfdl:bitOrder` to `target` (§11.2).
+    /// Validates that the reader is on a byte boundary before switching `dfdl:bitOrder` to `target` (§11.3, §11.4).
     pub(crate) fn ensure_bit_order(
         &mut self,
         target: crate::io::traits::BitOrder,

@@ -1,4 +1,6 @@
 //! Pre-compiled property wrappers (`DfdlProp`) and `ResolvedProperties`.
+//!
+//! Normative reference: [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
 extern crate alloc;
 use alloc::boxed::Box;
@@ -103,7 +105,7 @@ impl<T> DfdlProp<T> {
     /// Parses a raw property string at schema compile time into either a constant or a pre-compiled expression.
     ///
     /// - If `raw` matches `{ expr }` (and is not an escaped `{{`), the expression body is parsed
-    ///   into an [`ExprAst`] immediately using [`crate::expr::parse_expr`].
+    ///   into an [`crate::expr::ast::ExprAst`] immediately using [`crate::expr::parse_expr`].
     /// - If `raw` starts with `{{`, the leading escape is collapsed to `{` without allocating and
     ///   passed to `convert_const`.
     /// - If `raw` starts with an unescaped `{` without a closing `}`, a Schema Definition Error is returned.
@@ -266,7 +268,7 @@ pub struct TextNumberExtras {
     pub text_number_rounding_explicit: bool,
     /// DFDL textNumberRoundingIncrement as a decimal string (only used when rounding is explicit).
     pub text_number_rounding_increment: Option<String>,
-    /// DFDL textZonedSignStyle property (`dfdl:textZonedSignStyle`), default asciiStandard (§13.7.3).
+    /// DFDL textZonedSignStyle property (`dfdl:textZonedSignStyle`), default asciiStandard (§13.6.2).
     pub text_zoned_sign_style: TextZonedSignStyle,
 }
 
@@ -495,13 +497,13 @@ pub struct ResolvedProperties {
     // -------------------------------------------------------------------------
     // §13.5 Properties Specific to Number with Text or Binary Representation
     // -------------------------------------------------------------------------
-    /// DFDL decimalSigned property (`dfdl:decimalSigned`), default true (§13.7.2).
+    /// DFDL decimalSigned property (`dfdl:decimalSigned`), default true (§13.5).
     pub decimal_signed: bool,
 
     // -------------------------------------------------------------------------
     // §13.6 Properties Specific to Number with Text Representation
     // -------------------------------------------------------------------------
-    /// DFDL textNumberRep property (`dfdl:textNumberRep`), default standard (§13.7.2).
+    /// DFDL textNumberRep property (`dfdl:textNumberRep`), default standard (§13.6).
     pub text_number_rep: TextNumberRep,
     /// Text number check policy (Lax or Strict) (`dfdl:textNumberCheckPolicy`).
     pub text_number_check_policy: TextNumberCheckPolicy,
@@ -615,7 +617,7 @@ pub struct ResolvedProperties {
     pub facets: SimpleTypeFacets,
     /// Boxed cold extension and rare framing properties (`dfdlx:layer`, `dfdlx:repType`, `hiddenGroupRef`, etc.).
     pub ext: Option<Box<ColdExtProperties>>,
-    /// In-scope XML namespace prefix-to-URI bindings active for this term (§23.1).
+    /// In-scope XML namespace prefix-to-URI bindings active for this term (§6.1, §18.4).
     pub in_scope_namespaces: Vec<(String, String)>,
     /// Whether this string element represents XML content (`dfdlx:runtimeProperties="stringAsXml=true"`).
     pub string_as_xml: bool,
@@ -1412,12 +1414,7 @@ impl ResolvedProperties {
         let _ = crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg));
     }
 
-    /// Resolves a DFDL property value by name for `dfdl:property($propertyName)` (§23.5.3.2).
-    ///
-    /// Returns raw `{ ... }` expression text when the property is dynamic so the evaluator can
-    /// interpret it in scope, or `SchemaDefinition` when `prop_name` is unknown or undefined.
-    /// Looks up the runtime lexical string (or expression source) of a DFDL property
-    /// by normative name for `dfdl:property('...')` evaluation (§23.5.3).
+    /// Resolves a DFDL property value by name for `dfdl:property($propertyName)` (§18.5.3).
     ///
     /// Returns raw `{ ... }` expression text when the property is dynamic so the evaluator can
     /// interpret it in scope, or `SchemaDefinition` when `prop_name` is unknown or undefined.

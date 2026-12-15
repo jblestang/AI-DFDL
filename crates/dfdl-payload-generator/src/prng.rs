@@ -2,6 +2,8 @@
 //!
 //! Implements a 64-bit SplitMix state initializer and XorShift64* generator conforming to
 //! strict no-panic, saturating integer operations.
+//!
+//! Standard reference: [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234).
 
 /// Deterministic pseudo-random number generator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

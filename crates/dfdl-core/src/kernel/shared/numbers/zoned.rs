@@ -1,4 +1,6 @@
 //! EBCDIC / ASCII zoned overpunch numeric decoding.
+//!
+//! Normative reference: [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [DFDL 1.0 §13.6.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570167).
 
 extern crate alloc;
 use alloc::string::String;
@@ -6,11 +8,7 @@ use alloc::string::String;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use super::pattern::{apply_virtual_decimal_and_scaling_kind, scale_decimal_str_pow10};
 
-/// Decodes an overpunched digit character according to the configured zoned sign style (§13.7.3).
-///
-/// Returns `Ok((digit, sign))` where `digit` is the decoded ASCII digit character `'0'..='9'`,
-/// and `sign` is `Some(true)` if negative, `Some(false)` if explicitly overpunched positive,
-/// or `None` if unsigned (`'0'..='9'`).
+/// Decodes an EBCDIC alternate-negative overpunch character (`0xB0..=0xB9`) to `'0'..='9'` (§13.6.2).
 fn decode_ebcdic_alternate_negative_digit(ch: char) -> Option<char> {
     match ch {
         '^' => Some('0'),
@@ -147,7 +145,7 @@ fn validate_zoned_pattern_tokens(pat: &str) -> DFDLResult<()> {
     crate::schema::ir::validate_zoned_pattern(pat)
 }
 
-/// Validates encoding compatibility for `dfdl:textNumberRep="zoned"` per DFDL §13.7.2.
+/// Validates encoding compatibility for `dfdl:textNumberRep="zoned"` per DFDL §13.6.2.
 pub(crate) fn validate_zoned_encoding(
     enc: &crate::encoding::EncodingKind,
     style: crate::schema::ir::TextZonedSignStyle,
@@ -219,7 +217,7 @@ fn diagnose_invalid_zoned_pattern(pat: &str) -> DFDLError {
     }
 }
 
-/// Decodes a zoned numeric text representation according to DFDL §13.7.2 and §13.7.3.
+/// Decodes a zoned numeric text representation according to DFDL §13.6 and §13.6.2.
 ///
 /// Supports leading overpunch (+pattern), trailing overpunch (pattern+), unsigned zoned numbers,
 /// and virtual decimal point positioning via 'V' in `textNumberPattern`.
@@ -243,7 +241,7 @@ pub(crate) fn parse_zoned_number(
     )
 }
 
-/// Decodes a zoned numeric text representation reusing a schema-compiled [`CompiledNumberPattern`] when available.
+/// Decodes a zoned numeric text representation reusing a schema-compiled [`crate::schema::ir::CompiledNumberPattern`] when available.
 pub(crate) fn parse_zoned_number_with_compiled(
     input: &str,
     compiled_opt: Option<&crate::schema::ir::CompiledNumberPattern>,
@@ -372,7 +370,7 @@ pub(crate) fn parse_zoned_number_with_compiled(
     }
 }
 
-/// Encodes an overpunched digit character according to the configured zoned sign style (§13.7.3).
+/// Encodes an overpunched digit character according to the configured zoned sign style (§13.6.2).
 pub(crate) fn encode_zoned_overpunch_digit(
     digit: char,
     is_negative: bool,
@@ -432,7 +430,7 @@ pub(crate) fn encode_zoned_overpunch_digit(
     }
 }
 
-/// Encodes a numeric `DfdlValue` into zoned decimal text representation per DFDL §13.7.2 & §13.7.3.
+/// Encodes a numeric `DfdlValue` into zoned decimal text representation per DFDL §13.6 & §13.6.2.
 #[cfg(test)]
 pub(crate) fn encode_zoned_number(
     val: &crate::infoset::DfdlValue,
@@ -445,7 +443,7 @@ pub(crate) fn encode_zoned_number(
     encode_zoned_number_with_compiled(val, None, pattern_opt, style, is_ebcdic, decimal_signed, rounding)
 }
 
-/// Encodes a numeric `DfdlValue` into zoned decimal text reusing a schema-compiled [`CompiledNumberPattern`].
+/// Encodes a numeric `DfdlValue` into zoned decimal text reusing a schema-compiled [`crate::schema::ir::CompiledNumberPattern`].
 pub(crate) fn encode_zoned_number_with_compiled(
     val: &crate::infoset::DfdlValue,
     compiled_opt: Option<&crate::schema::ir::CompiledNumberPattern>,

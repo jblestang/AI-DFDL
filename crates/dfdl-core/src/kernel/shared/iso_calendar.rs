@@ -1,6 +1,8 @@
 //! Canonical zero-allocation Gregorian math and ISO-8601 / XSD `xs:date`, `xs:time`,
 //! `xs:dateTime`, and timezone parsers shared across infoset validation, schema facets,
 //! XPath evaluation, and the parser/unparser kernel.
+//!
+//! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [DFDL 1.0 §13.12](https://daffodil.apache.org/docs/dfdl/#_Toc62570176), [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/).
 
 extern crate alloc;
 

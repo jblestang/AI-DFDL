@@ -91,7 +91,7 @@ fn test_active_doc_stack_hierarchy_resolution() {
         .unwrap();
 
     // While root and table are still open on stack, active_doc must reflect full hierarchy
-    let active_doc = builder.active_doc();
+    let active_doc = builder.try_active_doc().unwrap();
     let path = InfosetPath::parse("/root/table/_x");
     let found = active_doc.find_element(&path);
     assert!(found.is_some());
@@ -346,10 +346,10 @@ fn test_infoset_tree_extended_coverage() {
 
     let mut default_builder = InfosetBuilder::default();
     assert!(default_builder.document().root.is_none());
-    assert_eq!(default_builder.active_doc().total_nodes, 0);
+    assert_eq!(default_builder.try_active_doc().unwrap().total_nodes, 0);
 
     default_builder.push_event(InfosetEvent::StartElement { name: QName::local("active_root"), is_nil: false }).unwrap();
-    let active_doc = default_builder.active_doc();
+    let active_doc = default_builder.try_active_doc().unwrap();
     assert!(active_doc.root.is_some());
 
     // 7. current_child_count and reorder_children_from edge branches (lines 618-637)
@@ -414,7 +414,7 @@ fn test_tree_extended_edge_coverage() {
     b_path.push_event(InfosetEvent::StartElement { name: QName::local("root"), is_nil: false }).unwrap();
     b_path.push_event(InfosetEvent::SimpleValue { name: QName::local("item"), value: DfdlValue::Int(1) }).unwrap();
     b_path.push_event(InfosetEvent::StartElement { name: QName::local("item"), is_nil: false }).unwrap();
-    let path = b_path.current_path();
+    let path = b_path.try_current_path().unwrap();
     assert!(path.segments().iter().any(|s| s.contains("item[2]")));
 
     // 3. Ambiguous path errors with namespace and prefix combinations (lines 375-380)
@@ -696,7 +696,7 @@ fn test_wave_c3_clark_paths_strict_axes_and_absent_events() {
             is_nil: false,
         })
         .unwrap();
-    assert_eq!(builder.current_path().segments(), ["{urn:test:ns}root"]);
+    assert_eq!(builder.try_current_path().unwrap().segments(), ["{urn:test:ns}root"]);
     builder
         .push_event(InfosetEvent::SimpleValue {
             name: ns_child,
@@ -781,7 +781,7 @@ fn test_wave_pu25_node_limits_and_path_helper() {
     })
     .unwrap();
     // Recursive same-named child path appends before pushing inner <a>.
-    let rec_path = b.current_path_for_element(Some("a"));
+    let rec_path = b.try_current_path_for_element(Some("a")).unwrap();
     assert_eq!(alloc::format!("{}", rec_path), "/a/a");
     b.push_simple_value_with_location(QName::local("a"), DfdlValue::Int(1), false, None)
         .unwrap();
@@ -789,7 +789,10 @@ fn test_wave_pu25_node_limits_and_path_helper() {
     assert_eq!(exceeded.unwrap_err().kind, crate::error::DFDLErrorKind::ImplementationLimit);
     b.end_element(&QName::local("a")).unwrap();
     assert!(b.is_root_closed());
-    assert_eq!(alloc::format!("{}", b.current_path_for_element(Some("a"))), "/a");
+    assert_eq!(
+        alloc::format!("{}", b.try_current_path_for_element(Some("a")).unwrap()),
+        "/a"
+    );
 }
 
 #[test]
@@ -805,12 +808,12 @@ fn test_wave_pu37_current_path_for_element_clark_and_index() {
     b.push_simple_value_with_location(rec_qn.clone(), DfdlValue::String("one".into()), false, None)
         .unwrap();
     assert_eq!(
-        alloc::format!("{}", b.current_path_for_element(Some("rec"))),
+        alloc::format!("{}", b.try_current_path_for_element(Some("rec")).unwrap()),
         "/{urn:ns}root/{urn:ns}rec"
     );
     b.push_simple_value_with_location(rec_qn, DfdlValue::String("two".into()), false, None)
         .unwrap();
-    let p2 = b.current_path_for_element(Some("rec"));
+    let p2 = b.try_current_path_for_element(Some("rec")).unwrap();
     assert_eq!(alloc::format!("{}", p2), "/{urn:ns}root/{urn:ns}rec[2]");
     assert_eq!(
         p2.last_step().and_then(|s| s.index_predicate),

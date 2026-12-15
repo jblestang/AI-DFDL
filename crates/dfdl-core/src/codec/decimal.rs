@@ -1,4 +1,6 @@
 //! Arbitrary-precision decimal scaling and lexical comparison helpers.
+//!
+//! Normative reference: [DFDL 1.0 §13.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570164), [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169).
 
 extern crate alloc;
 

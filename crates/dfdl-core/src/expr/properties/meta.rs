@@ -1,5 +1,7 @@
 //! Compiler-internal element/type metadata previously smuggled as `"__dfdl_*"` sentinel keys
 //! through [`super::PropertyStore`].
+//!
+//! Normative reference: [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058), [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095).
 
 extern crate alloc;
 use alloc::string::String;

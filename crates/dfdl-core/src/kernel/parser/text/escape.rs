@@ -1,4 +1,6 @@
 //! Escape scheme scanning and unescaping (`escapeBlock` / `escapeCharacter`) for text parsing.
+//!
+//! Normative reference: [DFDL 1.0 §13.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570161), [DFDL 1.0 §11.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570136), [DFDL 1.0 Appendix A](https://daffodil.apache.org/docs/dfdl/#_Toc62570240).
 
 extern crate alloc;
 use alloc::string::String;

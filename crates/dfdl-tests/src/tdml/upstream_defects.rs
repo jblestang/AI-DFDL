@@ -1,4 +1,6 @@
 //! Upstream Apache Daffodil TDML defect registry and diagnostic string matching.
+//!
+//! Normative reference: [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
 
 use alloc::string::{String, ToString};
 

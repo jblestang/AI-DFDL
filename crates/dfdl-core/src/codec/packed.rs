@@ -1,4 +1,6 @@
 //! Packed decimal, BCD, and IBM 4690 packed codecs (DFDL §13.7).
+//!
+//! Normative reference: [DFDL 1.0 §12.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570147), [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169).
 
 extern crate alloc;
 use alloc::vec::Vec;
