@@ -16,6 +16,7 @@ use super::choice::ChoicePlan;
 use super::codec::PhysicalCodecPlan;
 use super::framing::{ContentBoundary, FramingPlan};
 use super::group_ref::{resolve_group_ref, ResolvedGroupRef};
+use super::sequence::{OccurrencePlan, SequencePlan};
 use crate::schema::ir::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledTerm, CompiledType, DfdlProp,
     LengthKind, NodeId, OccursCountKind, ResolvedProperties, SequenceKind, TermKind,
@@ -42,6 +43,8 @@ pub struct SemanticSchema {
     framings: Vec<Option<FramingPlan>>,
     choices: Vec<Option<ChoicePlan>>,
     group_refs: Vec<Option<ResolvedGroupRef>>,
+    occurrences: Vec<Option<OccurrencePlan>>,
+    sequences: Vec<Option<SequencePlan>>,
     needs_unparsed_start_bits: bool,
 }
 
@@ -173,12 +176,34 @@ impl SemanticSchema {
             needs_unparsed_start_bits = true;
         }
 
+        let mut occurrences: Vec<Option<OccurrencePlan>> = vec![None; slot_len];
+        let mut sequences: Vec<Option<SequencePlan>> = vec![None; slot_len];
+        for term in terms {
+            let slot = term.id.0 as usize;
+            match &term.kind {
+                TermKind::Element(elem) => {
+                    let elem_can_be_empty = can_be_empty.get(slot).copied().unwrap_or(false);
+                    if let Some(occ_slot) = occurrences.get_mut(slot) {
+                        *occ_slot = Some(OccurrencePlan::lower(term, elem, elem_can_be_empty));
+                    }
+                }
+                TermKind::Sequence(seq) => {
+                    if let Some(seq_slot) = sequences.get_mut(slot) {
+                        *seq_slot = Some(SequencePlan::lower(terms, &analyses, term, seq));
+                    }
+                }
+                TermKind::Choice(_) | TermKind::GroupRef(_) => {}
+            }
+        }
+
         Self {
             analyses,
             codecs,
             framings,
             choices,
             group_refs,
+            occurrences,
+            sequences,
             needs_unparsed_start_bits,
         }
     }
@@ -216,6 +241,20 @@ impl SemanticSchema {
     #[must_use]
     pub fn group_ref_plan(&self, id: NodeId) -> Option<&ResolvedGroupRef> {
         self.group_refs.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Returns the precomputed [`OccurrencePlan`] for `id`, if `id` is an `Element`.
+    #[inline]
+    #[must_use]
+    pub fn occurrence_plan(&self, id: NodeId) -> Option<&OccurrencePlan> {
+        self.occurrences.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Returns the precomputed [`SequencePlan`] for `id`, if `id` is a `Sequence`.
+    #[inline]
+    #[must_use]
+    pub fn sequence_plan(&self, id: NodeId) -> Option<&SequencePlan> {
+        self.sequences.get(id.0 as usize).and_then(Option::as_ref)
     }
 
     /// Returns `true` when the schema contains suspensions, prefixed lengths, or calculated values

@@ -17,21 +17,14 @@ use crate::kernel::unparser::{suspensions, UnparserEngine};
 fn term_is_empty_statement_sequence(
     schema: &crate::schema::CompiledSchema,
     term_id: NodeId,
-    depth: usize,
+    _depth: usize,
 ) -> bool {
-    if depth >= 16 {
-        return false;
-    }
-    let Some(term) = schema.get_term(term_id) else {
-        return false;
-    };
-    match &term.kind {
-        TermKind::Sequence(seq) => seq.members.is_empty(),
-        TermKind::GroupRef(target_id) => {
-            term_is_empty_statement_sequence(schema, *target_id, depth.saturating_add(1))
-        }
-        _ => false,
-    }
+    let target_id = schema
+        .group_ref_plan(term_id)
+        .map_or(term_id, |g| g.ultimate_target);
+    schema
+        .sequence_plan(target_id)
+        .is_some_and(|p| p.is_empty_statement_sequence)
 }
 
 /// Returns `true` only when an OVC evaluation error reflects an unresolved forward

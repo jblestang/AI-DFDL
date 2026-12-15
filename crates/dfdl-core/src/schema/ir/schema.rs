@@ -293,6 +293,20 @@ impl CompiledSchema {
         self.semantic.group_ref_plan(id)
     }
 
+    /// Returns the precomputed [`OccurrencePlan`](crate::schema::semantic::OccurrencePlan) for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn occurrence_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::OccurrencePlan> {
+        self.semantic.occurrence_plan(id)
+    }
+
+    /// Returns the precomputed [`SequencePlan`](crate::schema::semantic::SequencePlan) for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn sequence_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::SequencePlan> {
+        self.semantic.sequence_plan(id)
+    }
+
     /// Returns `true` when the schema contains suspensions, prefixed lengths, or calculated values
     /// requiring unparsed bit position tracking.
     #[inline]

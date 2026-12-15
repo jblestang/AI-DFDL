@@ -25,7 +25,7 @@ pub(crate) use coercion::{
 #[cfg(test)]
 use checks::validate_string_as_xml;
 
-use super::{ParserEngine, PointOfUncertainty, PouKind, ValidationMode};
+use super::{ParserEngine, PouKind, PouToken, RollbackMode, ValidationMode};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlValue, InfosetBuilder};
 use crate::schema::ir::{CompiledElement, CompiledTerm};
@@ -58,12 +58,7 @@ struct SeparatedLoopState<'b, 'c, 'a> {
     term: &'a CompiledTerm,
     elem: &'c CompiledElement,
     sep_ctx: SeparatorParseContext<'b>,
-    is_array: bool,
-    is_parsed: bool,
-    is_stop_value: bool,
-    is_simple_repr: bool,
-    has_eof_statements: bool,
-    nillable_allows_empty_at_eof: bool,
+    occ: crate::schema::semantic::OccurrencePlan,
     min_occurs: usize,
     max_occurs: usize,
     initial_occurrences: usize,
@@ -76,7 +71,7 @@ struct SeparatedLoopState<'b, 'c, 'a> {
 /// Outcome of a single separated-element occurrence parse attempt.
 struct SeparatedAttemptOutcome {
     res: DFDLResult<()>,
-    is_occurrence_pou: bool,
+    pou_token: Option<PouToken>,
     elem_consumed_zero: bool,
     sep_consumed: bool,
     matched_stop_value: bool,
@@ -232,8 +227,11 @@ impl<'a> ParserEngine<'a> {
         sep_ctx: SeparatorParseContext<'_>,
     ) -> DFDLResult<(usize, usize)> {
         use crate::schema::ir::OccursCountKind;
-        let is_scalar = elem.min_occurs == 1 && elem.max_occurs == Some(1);
-        let is_array = elem.max_occurs != Some(1);
+        let occ = self
+            .schema
+            .occurrence_plan(term.id)
+            .copied()
+            .unwrap_or_else(|| Self::lower_occurrence_fallback(term, elem));
 
         if term.properties.parse_unparse_policy == crate::schema::ir::ParseUnparsePolicy::UnparseOnly
         {
@@ -244,7 +242,20 @@ impl<'a> ParserEngine<'a> {
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
 
-        let max_occurs = self.resolve_element_max_occurs(term, elem, builder, is_scalar)?;
+        if occ.is_scalar
+            && sep_ctx.sep_opt.is_none()
+            && term.properties.input_value_calc_prop.is_none()
+            && self.schema.term_has_representation(term.id)
+        {
+            return self.parse_mandatory_scalar_fast_path(
+                term,
+                elem,
+                builder,
+                sep_ctx.parent_initiated_content,
+            );
+        }
+
+        let max_occurs = self.resolve_element_max_occurs(term, elem, builder, occ.is_scalar)?;
 
         if term.properties.input_value_calc_prop.is_some()
             || !self.schema.term_has_representation(term.id)
@@ -254,7 +265,7 @@ impl<'a> ParserEngine<'a> {
                 elem,
                 builder,
                 max_occurs,
-                is_array,
+                occ.is_array,
             );
         }
 
@@ -262,25 +273,12 @@ impl<'a> ParserEngine<'a> {
         // is determined solely through speculative parsing. There is no reliance on xs:minOccurs
         // to control the parsing loop. minOccurs/maxOccurs are checked as schema validation errors
         // after parsing when validation is enabled.
-        let is_parsed =
-            term.properties.occurs_count_kind == OccursCountKind::Parsed && !is_scalar;
-        let is_stop_value =
-            term.properties.occurs_count_kind == OccursCountKind::StopValue && !is_scalar;
-        let min_occurs = match term.properties.occurs_count_kind {
-            OccursCountKind::Parsed | OccursCountKind::StopValue => usize::from(is_scalar),
+        let min_occurs = match occ.occurs_count_kind {
+            OccursCountKind::Parsed | OccursCountKind::StopValue => usize::from(occ.is_scalar),
             OccursCountKind::Expression | OccursCountKind::Fixed => max_occurs,
-            _ => elem.min_occurs,
+            _ => occ.min_occurs,
         };
-        let has_eof_statements = term.properties.discriminator.is_some()
-            || !term.properties.asserts.is_empty()
-            || !term.properties.new_variable_instances_compiled.is_empty();
-        // Nillable elements with nilValue containing %ES; or %WSP*; can match zero-length EOF data.
-        let nillable_allows_empty_at_eof = elem.is_nillable
-            && term.properties.nil_value_str().is_some_and(|nv| {
-                nv.split_whitespace()
-                    .any(|tok| tok == "%ES;" || tok == "%WSP*;")
-            });
-        let initial_occurrences = if elem.max_occurs == Some(1) {
+        let initial_occurrences = if !occ.is_array {
             0
         } else {
             let is_hidden = self.in_hidden_group || term.properties.is_hidden;
@@ -290,13 +288,7 @@ impl<'a> ParserEngine<'a> {
             term,
             elem,
             sep_ctx,
-            is_array,
-            is_parsed,
-            is_stop_value,
-            is_simple_repr: matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_))
-                && term.properties.input_value_calc_prop.is_none(),
-            has_eof_statements,
-            nillable_allows_empty_at_eof,
+            occ,
             min_occurs,
             max_occurs,
             initial_occurrences,
@@ -309,9 +301,8 @@ impl<'a> ParserEngine<'a> {
         if let Some(res) = self.try_optional_simple_eof_fast_path(&state) {
             return res;
         }
-        if !state.is_stop_value
-            && elem.min_occurs == 1
-            && elem.max_occurs == Some(1)
+        if !state.occ.is_stop_value
+            && state.occ.is_scalar
             && state.max_occurs == 1
             && state.sep_ctx.sep_opt.is_none()
         {
@@ -328,9 +319,9 @@ impl<'a> ParserEngine<'a> {
                 break;
             }
             if let Some(bound) = self.schema.max_occurs_bounds() {
-                if !state.is_stop_value
+                if !state.occ.is_stop_value
                     && matches!(
-                        term.properties.occurs_count_kind,
+                        state.occ.occurs_count_kind,
                         OccursCountKind::Fixed | OccursCountKind::Expression
                     )
                     && state.count >= bound
@@ -506,14 +497,13 @@ impl<'a> ParserEngine<'a> {
                 OccursCountKind::Expression | OccursCountKind::Fixed
             ) && count >= elem.min_occurs;
             let cp = self.checkpoint_state(builder);
-            if is_occurrence_pou {
-                self.pou_stack.push(PointOfUncertainty {
-                    kind: PouKind::Occurrence {
-                        initiated_content: false,
-                    },
-                    is_discriminated: false,
-                });
-            }
+            let pou_token = if is_occurrence_pou {
+                Some(self.begin_pou(PouKind::Occurrence {
+                    initiated_content: false,
+                }))
+            } else {
+                None
+            };
             let ivc_res = self
                 .evaluate_element_pattern_statements(term, elem, builder)
                 .and_then(|()| {
@@ -531,11 +521,7 @@ impl<'a> ParserEngine<'a> {
                         &mut unused_taa,
                     )
                 });
-            let discriminated = if is_occurrence_pou {
-                self.pou_stack.pop().is_some_and(|p| p.is_discriminated)
-            } else {
-                false
-            };
+            let discriminated = pou_token.is_some_and(|tok| self.end_pou(tok));
             match ivc_res {
                 Ok(()) => {
                     let empty_opt_complex = is_occurrence_pou
@@ -552,25 +538,13 @@ impl<'a> ParserEngine<'a> {
                                 && e.children.is_empty()
                         });
                     if empty_opt_complex {
-                        self.rollback_state_with_opts(
-                            builder,
-                            &cp,
-                            Some(cp.reader_cp),
-                            true,
-                            false,
-                        )?;
+                        self.rollback_checkpoint(builder, &cp, RollbackMode::Full)?;
                         break;
                     }
                     count = count.saturating_add(1);
                 }
                 Err(e) => {
-                    self.rollback_state_with_opts(
-                        builder,
-                        &cp,
-                        Some(cp.reader_cp),
-                        true,
-                        false,
-                    )?;
+                    self.rollback_checkpoint(builder, &cp, RollbackMode::Full)?;
                     if is_occurrence_pou && !discriminated && !e.is_fatal() {
                         break;
                     }
@@ -632,16 +606,16 @@ impl<'a> ParserEngine<'a> {
         // Fast-path: Optional simple represented elements at EOF immediately return 0 occurrences
         // without establishing Points of Uncertainty, checkpointing, or counting children
         // (unless the element declares statements, NVI, or empty-matching nilValues at EOF).
-        if state.is_stop_value
+        if state.occ.is_stop_value
             || state.sep_ctx.parent_initiated_content
             || state.min_occurs != 0
-            || state.nillable_allows_empty_at_eof
+            || state.occ.nillable_allows_empty_at_eof
             || !self.reader.is_eof()
         {
             return None;
         }
-        if !state.is_simple_repr
-            || state.has_eof_statements
+        if !state.occ.is_simple_repr
+            || state.occ.has_eof_statements
             || (state.sep_ctx.sep_opt.is_some()
                 && state.sep_ctx.sep_policy
                     == crate::schema::ir::SeparatorSuppressionPolicy::Never)
@@ -662,6 +636,16 @@ impl<'a> ParserEngine<'a> {
         Some(Ok((0, 0)))
     }
 
+    #[cold]
+    #[inline(never)]
+    fn lower_occurrence_fallback(
+        term: &CompiledTerm,
+        elem: &CompiledElement,
+    ) -> crate::schema::semantic::OccurrencePlan {
+        crate::schema::semantic::OccurrencePlan::lower(term, elem, false)
+    }
+
+    #[inline]
     fn parse_mandatory_scalar_fast_path(
         &mut self,
         term: &'a CompiledTerm,
@@ -689,12 +673,7 @@ impl<'a> ParserEngine<'a> {
             )
         })();
         if let Err(e) = fast_res {
-            builder.rollback(cp.builder_cp);
-            self.validation_errors.truncate(cp.val_err_cp);
-            self.warnings.truncate(cp.warn_cp);
-            self.in_scope_delimiters.truncate(cp.delims_cp);
-            self.in_scope_terminators.truncate(cp.terms_cp);
-            self.enclosing_complex_elements.truncate(cp.enc_cp);
+            let _ = self.rollback_checkpoint(builder, &cp, RollbackMode::KeepReaderAndVariables);
             return Err(e);
         }
         Ok((1, 1))
@@ -712,17 +691,18 @@ impl<'a> ParserEngine<'a> {
             false
         } else if state.count > 0 {
             true
-        } else if state.is_simple_repr
-            && (state.has_eof_statements || state.nillable_allows_empty_at_eof)
+        } else if state.occ.is_simple_repr
+            && (state.occ.has_eof_statements || state.occ.nillable_allows_empty_at_eof)
         {
             false
-        } else if state.is_simple_repr || self.schema.term_requires_representation(state.term.id) {
+        } else if state.occ.is_simple_repr || self.schema.term_requires_representation(state.term.id)
+        {
             true
         } else {
             self.schema.term_has_representation(state.term.id)
                 && !self.schema.term_has_required_zero_repr_work(state.term.id)
         };
-        let at_es_stop_eof = state.is_stop_value
+        let at_es_stop_eof = state.occ.is_stop_value
             && !state.found_stop_value
             && self.reader.is_eof()
             && stop_value_allows_es(state.term.properties.occurs_stop_value());
@@ -750,17 +730,16 @@ impl<'a> ParserEngine<'a> {
         cp: &crate::kernel::parser::ParserCheckpoint,
     ) -> SeparatedAttemptOutcome {
         use crate::schema::ir::OccursCountKind;
-        let is_occurrence_pou = !state.is_stop_value && state.count >= state.min_occurs;
-        if is_occurrence_pou {
-            self.pou_stack.push(PointOfUncertainty {
-                kind: PouKind::Occurrence {
-                    initiated_content: state.sep_ctx.parent_initiated_content,
-                },
-                is_discriminated: false,
-            });
-        }
+        let is_occurrence_pou = !state.occ.is_stop_value && state.count >= state.min_occurs;
+        let pou_token = if is_occurrence_pou {
+            Some(self.begin_pou(PouKind::Occurrence {
+                initiated_content: state.sep_ctx.parent_initiated_content,
+            }))
+        } else {
+            None
+        };
         let occurrences = state.initial_occurrences.saturating_add(state.count);
-        if state.is_array {
+        if state.occ.is_array {
             self.current_occurs_index = occurrences.saturating_add(1);
             self.in_array_context = true;
         }
@@ -795,7 +774,7 @@ impl<'a> ParserEngine<'a> {
                     } else if state.sep_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Infix
                         && state.sep_ctx.sep_policy
                             == crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
-                        && !state.is_stop_value
+                        && !state.occ.is_stop_value
                         && !(state.elem.is_nillable
                             && state
                                 .term
@@ -838,16 +817,16 @@ impl<'a> ParserEngine<'a> {
                 is_occurrence_pou,
                 state.sep_ctx.parent_initiated_content,
                 true,
-                state.is_stop_value,
+                state.occ.is_stop_value,
                 &mut matched_stop_value,
                 &mut treat_as_absent,
             );
             let post_elem_cp = self.reader.checkpoint();
             if post_elem_cp == pre_elem_cp
                 || treat_as_absent
-                || (state.is_simple_repr
+                || (state.occ.is_simple_repr
                     && res.is_ok()
-                    && state.term.properties.empty_element_parse_policy
+                    && state.occ.empty_element_parse_policy
                         == crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
                     && builder.checkpoint() != cp.builder_cp
                     && builder.last_child_element().is_some_and(|e| {
@@ -892,7 +871,7 @@ impl<'a> ParserEngine<'a> {
 
         SeparatedAttemptOutcome {
             res,
-            is_occurrence_pou,
+            pou_token,
             elem_consumed_zero,
             sep_consumed,
             matched_stop_value,
@@ -908,13 +887,9 @@ impl<'a> ParserEngine<'a> {
         attempt: &SeparatedAttemptOutcome,
     ) -> DFDLResult<bool> {
         use crate::schema::ir::OccursCountKind;
-        let is_discriminated = if attempt.is_occurrence_pou {
-            self.pou_stack.pop().is_some_and(|p| p.is_discriminated)
-        } else {
-            false
-        };
-        if state.is_stop_value && attempt.matched_stop_value {
-            self.rollback_state_with_opts(builder, cp, None, true, false)?;
+        let is_discriminated = attempt.pou_token.is_some_and(|tok| self.end_pou(tok));
+        if state.occ.is_stop_value && attempt.matched_stop_value {
+            self.rollback_checkpoint(builder, cp, RollbackMode::KeepReaderPos)?;
             state.found_stop_value = true;
             return Ok(false);
         }
@@ -929,7 +904,7 @@ impl<'a> ParserEngine<'a> {
             !Self::is_empty_only_delimiter(sep)
                 && self.peek_delimiter_match_length(sep).is_some_and(|len| len > 0)
         });
-        if !state.is_stop_value
+        if !state.occ.is_stop_value
             && attempt.elem_consumed_zero
             && !last_is_nilled
             && state.count >= state.min_occurs
@@ -943,28 +918,28 @@ impl<'a> ParserEngine<'a> {
                     .sep_opt
                     .is_some_and(|sep| self.peek_only_separators_to_group_end(sep)))
         {
-            self.rollback_fatal_err(builder, cp);
+            self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Parse,
                 "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
             ));
         }
-        if !state.is_stop_value
-            && state.is_simple_repr
+        if !state.occ.is_stop_value
+            && state.occ.is_simple_repr
             && attempt.elem_consumed_zero
             && !last_is_nilled
-            && state.term.properties.empty_element_parse_policy
+            && state.occ.empty_element_parse_policy
                 == crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
         {
             if state.count < state.min_occurs {
-                self.rollback_fatal_err(builder, cp);
+                self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
                 let msg = alloc::format!(
                     "Parse Error: Empty element not allowed in this position for required element '{}'",
                     state.elem.name.local_name
                 );
                 return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
             }
-            self.rollback_state_with_opts(builder, cp, None, true, false)?;
+            self.rollback_checkpoint(builder, cp, RollbackMode::KeepReaderPos)?;
             state.slots_processed = state.slots_processed.saturating_add(1);
             state.sep_ctx.total_element_count = state.sep_ctx.total_element_count.saturating_add(1);
             return Ok(!(state.elem.max_occurs == Some(1)
@@ -976,7 +951,7 @@ impl<'a> ParserEngine<'a> {
         } else {
             None
         };
-        let is_empty_optional_complex = !state.is_simple_repr
+        let is_empty_optional_complex = !state.occ.is_simple_repr
             && state.sep_ctx.sep_policy != crate::schema::ir::SeparatorSuppressionPolicy::Never
             && last_elem.is_some_and(|e| {
                 e.children.is_empty()
@@ -986,14 +961,14 @@ impl<'a> ParserEngine<'a> {
                             | crate::infoset::state::ElementState::Empty
                     )
             });
-        if !state.is_stop_value
+        if !state.occ.is_stop_value
             && attempt.elem_consumed_zero
             && state.count >= state.min_occurs
             && !is_discriminated
-            && (state.is_simple_repr || is_empty_optional_complex)
+            && (state.occ.is_simple_repr || is_empty_optional_complex)
             && !last_is_nilled
         {
-            self.rollback_state_with_opts(builder, cp, None, true, false)?;
+            self.rollback_checkpoint(builder, cp, RollbackMode::KeepReaderPos)?;
             state.slots_processed = state.slots_processed.saturating_add(1);
             state.sep_ctx.total_element_count = state.sep_ctx.total_element_count.saturating_add(1);
             return Ok(!(state.elem.max_occurs == Some(1)
@@ -1013,11 +988,11 @@ impl<'a> ParserEngine<'a> {
         state.count = state.count.saturating_add(1);
         state.slots_processed = state.slots_processed.saturating_add(1);
         state.sep_ctx.total_element_count = state.sep_ctx.total_element_count.saturating_add(1);
-        if (state.is_stop_value && new_reader_cp == cp.reader_cp && !has_next_sep)
-            || (!state.is_stop_value
+        if (state.occ.is_stop_value && new_reader_cp == cp.reader_cp && !has_next_sep)
+            || (!state.occ.is_stop_value
                 && (state.elem.max_occurs.is_none()
-                    || state.term.properties.occurs_count_kind == OccursCountKind::Parsed
-                    || state.term.properties.occurs_count_kind == OccursCountKind::Implicit)
+                    || state.occ.occurs_count_kind == OccursCountKind::Parsed
+                    || state.occ.occurs_count_kind == OccursCountKind::Implicit)
                 && state.count >= state.min_occurs
                 && (self.reader.is_eof() || (new_reader_cp == cp.reader_cp && !has_next_sep)))
         {
@@ -1033,123 +1008,158 @@ impl<'a> ParserEngine<'a> {
         attempt: &SeparatedAttemptOutcome,
         e: DFDLError,
     ) -> DFDLResult<bool> {
-        use crate::schema::ir::OccursCountKind;
-        let is_discriminated = if attempt.is_occurrence_pou {
-            self.pou_stack.pop().is_some_and(|p| p.is_discriminated)
-        } else {
-            false
-        };
+        let is_discriminated = attempt.pou_token.is_some_and(|tok| self.end_pou(tok));
         if e.is_fatal() {
             return Err(e);
         }
         if is_discriminated {
-            self.rollback_state_with_opts(builder, cp, Some(cp.reader_cp), true, true)?;
+            self.rollback_checkpoint(builder, cp, RollbackMode::FullResetBitOrder)?;
             let qname = state.term.properties.format_element_qname(&state.elem.name);
             let msg = alloc::format!("Parse Error: Failed to populate {}: {}", qname, e);
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg).with_populate_context());
         }
-        if state.sep_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Prefix
+        if let Some(cont) = self.handle_prefix_empty_sep_err(state, builder, cp, attempt)? {
+            return Ok(cont);
+        }
+        if let Some(cont) = self.handle_never_empty_array_err(state, builder, cp, attempt)? {
+            return Ok(cont);
+        }
+        if let Some(cont) =
+            self.handle_infix_or_consumed_sep_empty_err(state, builder, cp, attempt)?
+        {
+            return Ok(cont);
+        }
+        self.finalize_separated_attempt_err(state, builder, cp, attempt, e)
+    }
+
+    /// Handles failed prefix-separated optional slots where a separator was consumed and no
+    /// element bits were consumed (DFDL §14.2.3 empty/absent prefix slot recovery).
+    fn handle_prefix_empty_sep_err(
+        &mut self,
+        state: &mut SeparatedLoopState<'_, '_, '_>,
+        builder: &mut InfosetBuilder,
+        cp: &crate::kernel::parser::ParserCheckpoint,
+        attempt: &SeparatedAttemptOutcome,
+    ) -> DFDLResult<Option<bool>> {
+        use crate::schema::ir::{
+            OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
+        };
+        if !(state.sep_ctx.sep_pos == SeparatorPosition::Prefix
             && attempt.sep_consumed
             && attempt.elem_consumed_zero
-            && state.count >= state.min_occurs
+            && state.count >= state.min_occurs)
         {
-            let is_trailing = self.reader.is_eof()
-                || state
-                    .sep_ctx
-                    .sep_opt
-                    .is_some_and(|sep| self.peek_only_separators_to_group_end(sep));
-            if state.sep_ctx.sep_policy
-                == crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
-                && is_trailing
-            {
-                self.rollback_fatal_err(builder, cp);
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
-                    "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
-                ));
-            }
-            if state.sep_ctx.sep_policy == crate::schema::ir::SeparatorSuppressionPolicy::Never {
-                self.rollback_state_with_opts(
-                    builder,
-                    cp,
-                    Some(attempt.pre_elem_cp),
-                    true,
-                    true,
-                )?;
-                state.slots_processed = state.slots_processed.saturating_add(1);
-                return Ok(true);
-            }
-            let continue_prefix_interior = !is_trailing
-                && state.sep_ctx.sep_policy
-                    != crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
-                && state.term.properties.occurs_count_kind == OccursCountKind::Implicit
-                && state
-                    .elem
-                    .max_occurs
-                    .is_some_and(|m| state.slots_processed.saturating_add(1) < m);
-            if continue_prefix_interior {
-                self.rollback_state_with_opts(
-                    builder,
-                    cp,
-                    Some(attempt.pre_elem_cp),
-                    true,
-                    true,
-                )?;
-                state.slots_processed = state.slots_processed.saturating_add(1);
-                return Ok(true);
-            }
-            let pos = if is_trailing
-                || state.sep_ctx.sep_policy
-                    == crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
-            {
-                cp.reader_cp
-            } else {
-                state.slots_processed = state.slots_processed.saturating_add(1);
-                attempt.pre_elem_cp
-            };
-            self.rollback_state_with_opts(builder, cp, Some(pos), true, true)?;
-            return Ok(false);
+            return Ok(None);
         }
+        let is_trailing = self.reader.is_eof()
+            || state
+                .sep_ctx
+                .sep_opt
+                .is_some_and(|sep| self.peek_only_separators_to_group_end(sep));
+        if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict && is_trailing
+        {
+            self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
+            ));
+        }
+        if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never {
+            self.rollback_checkpoint(
+                builder,
+                cp,
+                RollbackMode::ToReaderPosResetBitOrder(attempt.pre_elem_cp),
+            )?;
+            state.slots_processed = state.slots_processed.saturating_add(1);
+            return Ok(Some(true));
+        }
+        let continue_prefix_interior = !is_trailing
+            && state.sep_ctx.sep_policy != SeparatorSuppressionPolicy::AnyEmpty
+            && state.occ.occurs_count_kind == OccursCountKind::Implicit
+            && state
+                .elem
+                .max_occurs
+                .is_some_and(|m| state.slots_processed.saturating_add(1) < m);
+        if continue_prefix_interior {
+            self.rollback_checkpoint(
+                builder,
+                cp,
+                RollbackMode::ToReaderPosResetBitOrder(attempt.pre_elem_cp),
+            )?;
+            state.slots_processed = state.slots_processed.saturating_add(1);
+            return Ok(Some(true));
+        }
+        let pos = if is_trailing || state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::AnyEmpty
+        {
+            cp.reader_cp
+        } else {
+            state.slots_processed = state.slots_processed.saturating_add(1);
+            attempt.pre_elem_cp
+        };
+        self.rollback_checkpoint(builder, cp, RollbackMode::ToReaderPosResetBitOrder(pos))?;
+        Ok(Some(false))
+    }
 
-        if !state.is_stop_value
+    /// Handles empty optional array slots under `separatorSuppressionPolicy="never"` (DFDL §14.2.3).
+    fn handle_never_empty_array_err(
+        &mut self,
+        state: &mut SeparatedLoopState<'_, '_, '_>,
+        builder: &mut InfosetBuilder,
+        cp: &crate::kernel::parser::ParserCheckpoint,
+        attempt: &SeparatedAttemptOutcome,
+    ) -> DFDLResult<Option<bool>> {
+        use crate::schema::ir::{SeparatorPosition, SeparatorSuppressionPolicy};
+        if !(!state.occ.is_stop_value
             && attempt.elem_consumed_zero
             && state.count >= state.min_occurs
-            && state.elem.max_occurs != Some(1)
-            && state.sep_ctx.sep_policy == crate::schema::ir::SeparatorSuppressionPolicy::Never
+            && state.occ.is_array
+            && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never)
         {
-            let has_more_sep = state.sep_ctx.sep_opt.is_some_and(|sep| {
-                !Self::is_empty_only_delimiter(sep)
-                    && self.peek_delimiter_match_length(sep).is_some_and(|l| l > 0)
-            });
-            if state.sep_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Infix {
-                if attempt.sep_consumed || has_more_sep {
-                    self.rollback_state_with_opts(
-                        builder,
-                        cp,
-                        Some(attempt.pre_elem_cp),
-                        true,
-                        true,
-                    )?;
-                    state.slots_processed = state.slots_processed.saturating_add(1);
-                    return Ok(true);
-                }
-            } else if let Some(sep) = state.sep_ctx.sep_opt {
-                if has_more_sep {
-                    self.rollback_state_with_opts(builder, cp, None, true, false)?;
-                    state.slots_processed = state.slots_processed.saturating_add(1);
-                    let _ = self.match_literal_delimiter(sep);
-                    return Ok(true);
-                }
-            }
-            if (attempt.sep_consumed || state.slots_processed > 0) && self.reader.is_eof() {
-                self.rollback_state_with_opts(builder, cp, None, true, false)?;
+            return Ok(None);
+        }
+        let has_more_sep = state.sep_ctx.sep_opt.is_some_and(|sep| {
+            !Self::is_empty_only_delimiter(sep)
+                && self.peek_delimiter_match_length(sep).is_some_and(|l| l > 0)
+        });
+        if state.sep_ctx.sep_pos == SeparatorPosition::Infix {
+            if attempt.sep_consumed || has_more_sep {
+                self.rollback_checkpoint(
+                    builder,
+                    cp,
+                    RollbackMode::ToReaderPosResetBitOrder(attempt.pre_elem_cp),
+                )?;
                 state.slots_processed = state.slots_processed.saturating_add(1);
-                return Ok(false);
+                return Ok(Some(true));
+            }
+        } else if let Some(sep) = state.sep_ctx.sep_opt {
+            if has_more_sep {
+                self.rollback_checkpoint(builder, cp, RollbackMode::KeepReaderPos)?;
+                state.slots_processed = state.slots_processed.saturating_add(1);
+                let _ = self.match_literal_delimiter(sep);
+                return Ok(Some(true));
             }
         }
+        if (attempt.sep_consumed || state.slots_processed > 0) && self.reader.is_eof() {
+            self.rollback_checkpoint(builder, cp, RollbackMode::KeepReaderPos)?;
+            state.slots_processed = state.slots_processed.saturating_add(1);
+            return Ok(Some(false));
+        }
+        Ok(None)
+    }
 
+    /// Handles failed infix or consumed-separator empty optional slots (DFDL §14.2.3).
+    fn handle_infix_or_consumed_sep_empty_err(
+        &mut self,
+        state: &mut SeparatedLoopState<'_, '_, '_>,
+        builder: &mut InfosetBuilder,
+        cp: &crate::kernel::parser::ParserCheckpoint,
+        attempt: &SeparatedAttemptOutcome,
+    ) -> DFDLResult<Option<bool>> {
+        use crate::schema::ir::{
+            OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
+        };
         let leading_infix_empty = !attempt.sep_consumed
-            && state.sep_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Infix
+            && state.sep_ctx.sep_pos == SeparatorPosition::Infix
             && state.sep_ctx.member_idx == 0
             && state.slots_processed == 0
             && state.sep_ctx.total_element_count == 0
@@ -1158,95 +1168,107 @@ impl<'a> ParserEngine<'a> {
                 !Self::is_empty_only_delimiter(sep)
                     && self.peek_delimiter_match_length(sep).is_some_and(|l| l > 0)
             });
-        if !state.is_stop_value
+        if !(!state.occ.is_stop_value
             && (attempt.sep_consumed || leading_infix_empty)
-            && state.count >= state.min_occurs
+            && state.count >= state.min_occurs)
         {
-            let is_trailing = self.reader.is_eof()
-                || state
-                    .sep_ctx
-                    .sep_opt
-                    .is_some_and(|sep| self.peek_only_separators_to_group_end(sep));
-            if state.sep_ctx.sep_policy
-                == crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
-                && is_trailing
-            {
-                self.rollback_fatal_err(builder, cp);
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::Parse,
-                    "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
-                ));
-            }
-
-            if leading_infix_empty
-                && state.sep_ctx.sep_policy
-                    == crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
-                && !state.sep_ctx.is_last_member
-                && state.elem.max_occurs == Some(1)
-                && state.count == 0
-            {
-                self.rollback_state_with_opts(
-                    builder,
-                    cp,
-                    Some(attempt.pre_elem_cp),
-                    true,
-                    true,
-                )?;
-                if let Some(sep) = state.sep_ctx.sep_opt {
-                    let _ = self.match_literal_delimiter(sep);
-                }
-                return Ok(false);
-            }
-
-            let can_skip_interior_empty = attempt.elem_consumed_zero
-                && state.sep_ctx.sep_opt.is_some_and(|sep| {
-                    !Self::is_empty_only_delimiter(sep)
-                        && self.peek_delimiter_match_length(sep).is_some_and(|l| l > 0)
-                })
-                && ((state.term.properties.occurs_count_kind == OccursCountKind::Implicit
-                    && state
-                        .elem
-                        .max_occurs
-                        .is_some_and(|m| state.slots_processed < m))
-                    || (state.sep_ctx.sep_policy
-                        == crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
-                        && !is_trailing
-                        && (state.is_parsed
-                            || (state.term.properties.occurs_count_kind
-                                == OccursCountKind::Implicit
-                                && state.elem.max_occurs.is_none()))));
-            if can_skip_interior_empty {
-                self.rollback_state_with_opts(
-                    builder,
-                    cp,
-                    Some(attempt.pre_elem_cp),
-                    true,
-                    true,
-                )?;
-                state.slots_processed = state.slots_processed.saturating_add(1);
-                return Ok(true);
-            }
-
-            let rollback_pos = if state.count == 0
-                && (state.sep_ctx.sep_policy == crate::schema::ir::SeparatorSuppressionPolicy::Never
-                    || (!is_trailing
-                        && matches!(
-                            state.sep_ctx.sep_policy,
-                            crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
-                                | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                        ))) {
-                state.slots_processed = state.slots_processed.saturating_add(1);
-                attempt.pre_elem_cp
-            } else {
-                cp.reader_cp
-            };
-            self.rollback_state_with_opts(builder, cp, Some(rollback_pos), true, true)?;
-            return Ok(false);
+            return Ok(None);
         }
+        let is_trailing = self.reader.is_eof()
+            || state
+                .sep_ctx
+                .sep_opt
+                .is_some_and(|sep| self.peek_only_separators_to_group_end(sep));
+        if state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict && is_trailing
+        {
+            self.rollback_checkpoint(builder, cp, RollbackMode::FatalPreserveDiagnostics)?;
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Empty trailing optional element with trailingEmptyStrict separatorSuppressionPolicy",
+            ));
+        }
+        if leading_infix_empty
+            && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::AnyEmpty
+            && !state.sep_ctx.is_last_member
+            && !state.occ.is_array
+            && state.count == 0
+        {
+            self.rollback_checkpoint(
+                builder,
+                cp,
+                RollbackMode::ToReaderPosResetBitOrder(attempt.pre_elem_cp),
+            )?;
+            if let Some(sep) = state.sep_ctx.sep_opt {
+                let _ = self.match_literal_delimiter(sep);
+            }
+            return Ok(Some(false));
+        }
+        let can_skip_interior_empty = attempt.elem_consumed_zero
+            && state.sep_ctx.sep_opt.is_some_and(|sep| {
+                !Self::is_empty_only_delimiter(sep)
+                    && self.peek_delimiter_match_length(sep).is_some_and(|l| l > 0)
+            })
+            && ((state.occ.occurs_count_kind == OccursCountKind::Implicit
+                && state
+                    .elem
+                    .max_occurs
+                    .is_some_and(|m| state.slots_processed < m))
+                || (state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::AnyEmpty
+                    && !is_trailing
+                    && (state.occ.is_parsed
+                        || (state.occ.occurs_count_kind == OccursCountKind::Implicit
+                            && state.elem.max_occurs.is_none()))));
+        if can_skip_interior_empty {
+            self.rollback_checkpoint(
+                builder,
+                cp,
+                RollbackMode::ToReaderPosResetBitOrder(attempt.pre_elem_cp),
+            )?;
+            state.slots_processed = state.slots_processed.saturating_add(1);
+            return Ok(Some(true));
+        }
+        let rollback_pos = if state.count == 0
+            && (state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never
+                || (!is_trailing
+                    && matches!(
+                        state.sep_ctx.sep_policy,
+                        SeparatorSuppressionPolicy::TrailingEmptyStrict
+                            | SeparatorSuppressionPolicy::TrailingEmpty
+                    )))
+        {
+            state.slots_processed = state.slots_processed.saturating_add(1);
+            attempt.pre_elem_cp
+        } else {
+            cp.reader_cp
+        };
+        self.rollback_checkpoint(
+            builder,
+            cp,
+            RollbackMode::ToReaderPosResetBitOrder(rollback_pos),
+        )?;
+        Ok(Some(false))
+    }
 
-        let rollback_vmap = attempt.is_occurrence_pou || state.is_stop_value;
-        self.rollback_state_with_opts(builder, cp, Some(cp.reader_cp), rollback_vmap, false)?;
-        if state.is_stop_value {
+    /// Finalizes a non-recoverable attempt error by rolling back state, enforcing required-separator
+    /// checks for `Never` policy, or propagating `populate` context on required array failures.
+    fn finalize_separated_attempt_err(
+        &mut self,
+        state: &mut SeparatedLoopState<'_, '_, '_>,
+        builder: &mut InfosetBuilder,
+        cp: &crate::kernel::parser::ParserCheckpoint,
+        attempt: &SeparatedAttemptOutcome,
+        e: DFDLError,
+    ) -> DFDLResult<bool> {
+        use crate::schema::ir::{
+            OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
+        };
+        let mode = if attempt.pou_token.is_some() || state.occ.is_stop_value {
+            RollbackMode::Full
+        } else {
+            RollbackMode::PreserveVariables
+        };
+        self.rollback_checkpoint(builder, cp, mode)?;
+        if state.occ.is_stop_value {
             if !attempt.sep_consumed
                 && (self.reader.is_eof() || self.peek_any_in_scope_delimiter())
             {
@@ -1255,8 +1277,7 @@ impl<'a> ParserEngine<'a> {
             return Err(e);
         }
         if state.count >= state.min_occurs {
-            if state.count == 0 && state.elem.min_occurs == 0 && state.elem.max_occurs == Some(1)
-            {
+            if state.count == 0 && state.elem.min_occurs == 0 && !state.occ.is_array {
                 if self.slot_requires_sep(state) && !attempt.sep_consumed {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Parse,
@@ -1265,12 +1286,10 @@ impl<'a> ParserEngine<'a> {
                 }
                 if let Some(sep) = state.sep_ctx.sep_opt {
                     if !sep.is_empty()
-                        && state.term.properties.occurs_count_kind == OccursCountKind::Implicit
-                        && state.sep_ctx.sep_policy
-                            == crate::schema::ir::SeparatorSuppressionPolicy::Never
+                        && state.occ.occurs_count_kind == OccursCountKind::Implicit
+                        && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never
                         && !(state.sep_ctx.is_last_member
-                            && state.sep_ctx.sep_pos
-                                == crate::schema::ir::SeparatorPosition::Infix)
+                            && state.sep_ctx.sep_pos == SeparatorPosition::Infix)
                         && !self.peek_literal_delimiter(sep)
                     {
                         return Err(DFDLError::new_static(
@@ -1283,7 +1302,7 @@ impl<'a> ParserEngine<'a> {
             state.last_parse_err = Some(e);
             Ok(false)
         } else {
-            if state.is_array {
+            if state.occ.is_array {
                 let qname = state.term.properties.format_element_qname(&state.elem.name);
                 let occ = state.count.saturating_add(1);
                 let msg =
@@ -1299,7 +1318,7 @@ impl<'a> ParserEngine<'a> {
         state: &SeparatedLoopState<'_, '_, '_>,
     ) -> DFDLResult<(usize, usize)> {
         use crate::schema::ir::OccursCountKind;
-        if state.is_stop_value && !state.found_stop_value {
+        if state.occ.is_stop_value && !state.found_stop_value {
             let msg = alloc::format!(
                 "Parse Error: Stop value not found for element '{}' with dfdl:occursCountKind='stopValue'",
                 state.elem.name.local_name
@@ -1307,9 +1326,9 @@ impl<'a> ParserEngine<'a> {
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
         }
 
-        if !state.is_parsed
-            && !state.is_stop_value
-            && state.term.properties.occurs_count_kind != OccursCountKind::Expression
+        if !state.occ.is_parsed
+            && !state.occ.is_stop_value
+            && state.occ.occurs_count_kind != OccursCountKind::Expression
             && state.count < state.elem.min_occurs
         {
             let msg = if let Some(ref cause) = state.last_parse_err {

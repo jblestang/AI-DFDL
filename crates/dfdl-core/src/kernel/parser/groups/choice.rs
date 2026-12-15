@@ -6,7 +6,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::super::{ParserEngine, PointOfUncertainty, PouKind};
+use super::super::{ParserEngine, PouKind};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlValue, InfosetBuilder};
 use crate::kernel::parser::element;
@@ -238,118 +238,116 @@ impl<'a> ParserEngine<'a> {
             }
         };
         let choice_initiated_content = term.properties.initiated_content;
-        self.pou_stack.push(PointOfUncertainty {
-            kind: PouKind::Choice {
-                initiated_content: choice_initiated_content,
-            },
-            is_discriminated: false,
+        let pou = self.begin_pou(PouKind::Choice {
+            initiated_content: choice_initiated_content,
         });
-        let top_pou_idx = self.pou_stack.len().saturating_sub(1);
 
-        for &branch_id in &choice.branches {
-            let cp = self.checkpoint_state(builder);
+        let loop_res: DFDLResult<()> = (|| {
+            for &branch_id in &choice.branches {
+                let cp = self.checkpoint_state(builder);
 
-            let branch_term = match self.schema.get_term(branch_id) {
-                Some(t) => t,
-                None => continue,
-            };
-            if term.properties.initiated_content
-                && matches!(branch_term.kind, TermKind::Element(_))
-                && branch_term.properties.input_value_calc_prop.is_some()
-            {
-                self.pou_stack.pop();
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: Choice branch with dfdl:inputValueCalc cannot be used inside dfdl:initiatedContent='yes'",
-                ));
-            }
+                let branch_term = match self.schema.get_term(branch_id) {
+                    Some(t) => t,
+                    None => continue,
+                };
+                if term.properties.initiated_content
+                    && matches!(branch_term.kind, TermKind::Element(_))
+                    && branch_term.properties.input_value_calc_prop.is_some()
+                {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: Choice branch with dfdl:inputValueCalc cannot be used inside dfdl:initiatedContent='yes'",
+                    ));
+                }
 
-            let limit_bit = explicit_choice_bits
-                .map(|choice_bits| cp.reader_cp.bit_position.0.saturating_add(choice_bits));
-            let branch_res =
-                self.with_bounded_scope(builder, limit_bit, eval_term.is_some(), |this, builder| {
-                    this.parse_term_with_initiated_parent(
-                        branch_id,
-                        builder,
-                        choice_initiated_content,
-                    )
-                });
-            match branch_res {
-                Ok(()) => {
-                    if let Some(choice_bits) = explicit_choice_bits {
-                        let start_pos = cp.reader_cp.bit_position.0;
-                        let consumed = self.reader.position().0.saturating_sub(start_pos);
-                        if consumed > choice_bits {
-                            if self.pou_stack.get(top_pou_idx).map(|p| p.is_discriminated).unwrap_or(false) {
-                                self.pou_stack.pop();
-                                self.rollback_state(builder, &cp)?;
-                                return Err(DFDLError::new(
-                                    DFDLErrorKind::Parse,
-                                    "Parse Error: All Choice Alternatives Failed: Branch consumed data exceeding explicit choiceLength",
-                                ));
-                            }
-                            self.rollback_state(builder, &cp)?;
-                            push_branch_err(
-                                &mut branch_errors,
-                                String::from("Parse Error: Branch consumed data exceeding explicit choiceLength"),
-                            );
-                            continue;
-                        }
-                        if consumed < choice_bits {
-                            if let Err(e) = self.ensure_bit_order(term.properties.bit_order) {
-                                self.pou_stack.pop();
-                                return Err(e);
-                            }
-                            let pad_bits = choice_bits.saturating_sub(consumed);
-                            // DFDL §15.1.2: ChoiceUnused region must exist in the input stream.
-                            // If skipping padding bits fails (e.g. truncated input), propagate error
-                            // with proper discriminator and backtracking semantics.
-                            if let Err(e) = self.reader.skip_bits(pad_bits) {
-                                if self.pou_stack.get(top_pou_idx).map(|p| p.is_discriminated).unwrap_or(false) {
-                                    self.pou_stack.pop();
+                let limit_bit = explicit_choice_bits
+                    .map(|choice_bits| cp.reader_cp.bit_position.0.saturating_add(choice_bits));
+                let branch_res =
+                    self.with_bounded_scope(builder, limit_bit, eval_term.is_some(), |this, builder| {
+                        this.parse_term_with_initiated_parent(
+                            branch_id,
+                            builder,
+                            choice_initiated_content,
+                        )
+                    });
+                match branch_res {
+                    Ok(()) => {
+                        if let Some(choice_bits) = explicit_choice_bits {
+                            let start_pos = cp.reader_cp.bit_position.0;
+                            let consumed = self.reader.position().0.saturating_sub(start_pos);
+                            if consumed > choice_bits {
+                                if self.is_pou_discriminated(pou) {
                                     self.rollback_state(builder, &cp)?;
-                                    let msg = alloc::format!(
-                                        "Parse Error: All Choice Alternatives Failed: {}",
-                                        e
-                                    );
-                                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::Parse,
+                                        "Parse Error: All Choice Alternatives Failed: Branch consumed data exceeding explicit choiceLength",
+                                    ));
                                 }
+                                self.rollback_state(builder, &cp)?;
                                 push_branch_err(
                                     &mut branch_errors,
-                                    alloc::format!("Alternative failed. Reason(s): List({})", e.message.as_str()),
+                                    String::from("Parse Error: Branch consumed data exceeding explicit choiceLength"),
                                 );
-                                self.rollback_state(builder, &cp)?;
                                 continue;
                             }
+                            if consumed < choice_bits {
+                                self.ensure_bit_order(term.properties.bit_order)?;
+                                let pad_bits = choice_bits.saturating_sub(consumed);
+                                // DFDL §15.1.2: ChoiceUnused region must exist in the input stream.
+                                // If skipping padding bits fails (e.g. truncated input), propagate error
+                                // with proper discriminator and backtracking semantics.
+                                if let Err(e) = self.reader.skip_bits(pad_bits) {
+                                    if self.is_pou_discriminated(pou) {
+                                        self.rollback_state(builder, &cp)?;
+                                        let msg = alloc::format!(
+                                            "Parse Error: All Choice Alternatives Failed: {}",
+                                            e
+                                        );
+                                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                                    }
+                                    push_branch_err(
+                                        &mut branch_errors,
+                                        alloc::format!(
+                                            "Alternative failed. Reason(s): List({})",
+                                            e.message.as_str()
+                                        ),
+                                    );
+                                    self.rollback_state(builder, &cp)?;
+                                    continue;
+                                }
+                            }
                         }
+                        choice_succeeded = true;
+                        break;
                     }
-                    choice_succeeded = true;
-                    break;
-                }
-                Err(e) => {
-                    if e.is_fatal() {
-                        self.pou_stack.pop();
-                        return Err(e);
-                    }
-                    if self.pou_stack.get(top_pou_idx).map(|p| p.is_discriminated).unwrap_or(false) {
-                        self.pou_stack.pop();
-                        self.rollback_state(builder, &cp)?;
-                        let msg = alloc::format!(
-                            "Parse Error: All Choice Alternatives Failed: {}",
-                            e
+                    Err(e) => {
+                        if e.is_fatal() {
+                            return Err(e);
+                        }
+                        if self.is_pou_discriminated(pou) {
+                            self.rollback_state(builder, &cp)?;
+                            let msg = alloc::format!(
+                                "Parse Error: All Choice Alternatives Failed: {}",
+                                e
+                            );
+                            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                        }
+                        push_branch_err(
+                            &mut branch_errors,
+                            alloc::format!(
+                                "Alternative failed. Reason(s): List({})",
+                                e.message.as_str()
+                            ),
                         );
-                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                        self.rollback_state(builder, &cp)?;
                     }
-                    push_branch_err(
-                        &mut branch_errors,
-                        alloc::format!("Alternative failed. Reason(s): List({})", e.message.as_str()),
-                    );
-                    self.rollback_state(builder, &cp)?;
                 }
             }
-        }
+            Ok(())
+        })();
 
-        self.pou_stack.pop();
+        let _ = self.end_pou(pou);
+        loop_res?;
 
         if !choice_succeeded {
             let err_detail = if !branch_errors.is_empty() {

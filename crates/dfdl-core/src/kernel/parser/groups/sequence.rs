@@ -327,6 +327,8 @@ impl<'a> ParserEngine<'a> {
         let mut total_element_count: usize = 0;
         let mut represented_members_seen: usize = 0;
         let mut trailing_empty_slots: Option<usize> = Some(0);
+        let sep_policy = term.properties.separator_suppression_policy;
+        let seq_plan = self.schema.sequence_plan(term.id);
         let prev_following_sibling = self.has_following_enclosing_sibling;
         for (member_idx, &member_id) in seq.members.iter().enumerate() {
             let member_term = self.schema.get_term(member_id).ok_or_else(|| {
@@ -335,49 +337,32 @@ impl<'a> ParserEngine<'a> {
                     "Sequence member NodeId missing from compiled schema graph",
                 )
             })?;
-            let has_rep = self.schema.term_has_representation(member_id);
-            let is_empty_non_hidden_seq = matches!(
-                member_term.kind,
-                TermKind::Sequence(ref s) if s.members.is_empty() && !member_term.properties.is_hidden
-            );
-            let sep_policy = term.properties.separator_suppression_policy;
-            let group_has_sep_slot = has_rep
-                || (is_empty_non_hidden_seq
-                    && sep_policy == crate::schema::ir::SeparatorSuppressionPolicy::Never);
-            let has_following_rep_in_seq = seq
-                .members
-                .get(member_idx.saturating_add(1)..)
-                .is_some_and(|rem| {
-                    rem.iter().any(|&m| {
-                        self.schema.term_has_representation(m)
-                            || (sep_policy
-                                == crate::schema::ir::SeparatorSuppressionPolicy::Never
-                                && self.schema.get_term(m).is_some_and(|mt| {
-                                    matches!(
-                                        mt.kind,
-                                        TermKind::Sequence(ref s)
-                                            if s.members.is_empty() && !mt.properties.is_hidden
-                                    )
-                                }))
-                    })
-                });
+            let (
+                has_rep,
+                is_empty_non_hidden_seq,
+                group_has_sep_slot,
+                has_following_rep_in_seq,
+                drop_trailing_infix_sep,
+            ) = if let Some(mp) = seq_plan.and_then(|sp| sp.members.get(member_idx)) {
+                (
+                    mp.has_representation,
+                    mp.is_empty_non_hidden_seq,
+                    mp.group_has_sep_slot,
+                    mp.has_following_rep_in_seq,
+                    mp.drop_trailing_infix_sep,
+                )
+            } else {
+                self.compute_sequence_member_flags_fallback(
+                    member_term,
+                    member_id,
+                    seq,
+                    member_idx,
+                    sep_policy,
+                )
+            };
             let is_last_member = !has_following_rep_in_seq;
             let member_has_following_rep = prev_following_sibling || has_following_rep_in_seq;
             self.has_following_enclosing_sibling = member_has_following_rep;
-            let drop_trailing_infix_sep = match &member_term.kind {
-                TermKind::Element(e) => {
-                    let ock = member_term.properties.occurs_count_kind;
-                    e.max_occurs == Some(1)
-                        && ock != crate::schema::ir::OccursCountKind::Expression
-                        && (e.min_occurs == 1
-                            || !matches!(
-                                ock,
-                                crate::schema::ir::OccursCountKind::Parsed
-                                    | crate::schema::ir::OccursCountKind::StopValue
-                            ))
-                }
-                _ => false,
-            };
             let mut removed_sep_entry = None;
             // Daffodil TDML parity (Facets.tdml::scalarElementsExtra): 1-member infix sequence
             // keeps `,` in scope for its scalar member; >1-member removes it for the final scalar.
@@ -526,6 +511,59 @@ impl<'a> ParserEngine<'a> {
             trailing_empty_slots
         };
         Ok(max_trailing_seps)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn compute_sequence_member_flags_fallback(
+        &self,
+        member_term: &CompiledTerm,
+        member_id: crate::schema::ir::NodeId,
+        seq: &crate::schema::ir::CompiledSequence,
+        member_idx: usize,
+        sep_policy: SeparatorSuppressionPolicy,
+    ) -> (bool, bool, bool, bool, bool) {
+        let has_rep = self.schema.term_has_representation(member_id);
+        let is_empty_non_hidden_seq = matches!(
+            member_term.kind,
+            TermKind::Sequence(ref s) if s.members.is_empty() && !member_term.properties.is_hidden
+        );
+        let group_has_sep_slot =
+            has_rep || (is_empty_non_hidden_seq && sep_policy == SeparatorSuppressionPolicy::Never);
+        let has_following_rep_in_seq = seq.members.get(member_idx.saturating_add(1)..).is_some_and(|rem| {
+            rem.iter().any(|&m| {
+                self.schema.term_has_representation(m)
+                    || (sep_policy == SeparatorSuppressionPolicy::Never
+                        && self.schema.get_term(m).is_some_and(|mt| {
+                            matches!(
+                                mt.kind,
+                                TermKind::Sequence(ref s)
+                                    if s.members.is_empty() && !mt.properties.is_hidden
+                            )
+                        }))
+            })
+        });
+        let drop_trailing_infix_sep = match &member_term.kind {
+            TermKind::Element(e) => {
+                let ock = member_term.properties.occurs_count_kind;
+                e.max_occurs == Some(1)
+                    && ock != crate::schema::ir::OccursCountKind::Expression
+                    && (e.min_occurs == 1
+                        || !matches!(
+                            ock,
+                            crate::schema::ir::OccursCountKind::Parsed
+                                | crate::schema::ir::OccursCountKind::StopValue
+                        ))
+            }
+            _ => false,
+        };
+        (
+            has_rep,
+            is_empty_non_hidden_seq,
+            group_has_sep_slot,
+            has_following_rep_in_seq,
+            drop_trailing_infix_sep,
+        )
     }
 
     fn parse_non_element_sequence_member(

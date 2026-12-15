@@ -18,6 +18,7 @@ use crate::schema::ir::{CompiledSchema, LengthUnits, NodeId, TermKind};
 
 pub(crate) mod binary;
 pub(crate) mod calendar;
+pub(crate) mod checkpoint;
 pub(crate) mod delimiters;
 pub(crate) mod element;
 pub(crate) mod groups;
@@ -85,20 +86,7 @@ pub(crate) struct DynamicPropOverrides {
     pub(crate) binary_float_rep: Option<crate::schema::ir::BinaryFloatRep>,
 }
 
-/// Allocation-free composite checkpoint capturing parser backtracking state across
-/// bitstream position/bit-order, infoset builder, variables, diagnostics, and delimiter scopes.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ParserCheckpoint {
-    pub(crate) reader_cp: crate::io::Checkpoint,
-    pub(crate) builder_cp: crate::infoset::InfosetCheckpoint,
-    pub(crate) vmap_cp: crate::expr::variables::VariableCheckpoint,
-    pub(crate) val_err_cp: usize,
-    pub(crate) warn_cp: usize,
-    pub(crate) delims_cp: usize,
-    pub(crate) terms_cp: usize,
-    pub(crate) enc_cp: usize,
-    pub(crate) suppress_own_terminator: bool,
-}
+pub(crate) use checkpoint::{ParserCheckpoint, PouToken, RollbackMode};
 
 impl DynamicPropOverrides {
     #[inline]
@@ -355,83 +343,6 @@ impl<'a> ParserEngine<'a> {
             self.cached_var_length = None;
             m.rollback(cp);
         }
-    }
-
-    /// Captures an allocation-free composite checkpoint of parser backtracking state.
-    #[inline]
-    pub(crate) fn checkpoint_state(&self, builder: &InfosetBuilder) -> ParserCheckpoint {
-        ParserCheckpoint {
-            reader_cp: self.reader.checkpoint(),
-            builder_cp: builder.checkpoint(),
-            vmap_cp: self.checkpoint_variable_map(),
-            val_err_cp: self.validation_errors.len(),
-            warn_cp: self.warnings.len(),
-            delims_cp: self.in_scope_delimiters.len(),
-            terms_cp: self.in_scope_terminators.len(),
-            enc_cp: self.enclosing_complex_elements.len(),
-            suppress_own_terminator: self.suppress_own_terminator,
-        }
-    }
-
-    /// Restores full parser backtracking state back to `cp`.
-    ///
-    /// Preserves `dynamic_overrides` so a parent complex element's evaluated overrides
-    /// survive speculative child rollbacks.
-    #[inline]
-    pub(crate) fn rollback_state(
-        &mut self,
-        builder: &mut InfosetBuilder,
-        cp: &ParserCheckpoint,
-    ) -> DFDLResult<()> {
-        self.rollback_state_with_opts(builder, cp, Some(cp.reader_cp), true, false)
-    }
-
-    /// Restores parser backtracking state with fine-grained control over reader position,
-    /// variable-map rollback, and explicit bit-order restoration.
-    pub(crate) fn rollback_state_with_opts(
-        &mut self,
-        builder: &mut InfosetBuilder,
-        cp: &ParserCheckpoint,
-        reader_pos: Option<crate::io::Checkpoint>,
-        rollback_vmap: bool,
-        reset_bit_order: bool,
-    ) -> DFDLResult<()> {
-        if let Some(pos) = reader_pos {
-            self.reader.rollback(pos)?;
-        }
-        if reset_bit_order {
-            self.reader.set_bit_order(cp.reader_cp.bit_order);
-        }
-        builder.rollback(cp.builder_cp);
-        if rollback_vmap {
-            self.rollback_variable_map(cp.vmap_cp);
-        }
-        self.validation_errors.truncate(cp.val_err_cp);
-        self.warnings.truncate(cp.warn_cp);
-        self.rollback_scope_stacks(cp);
-        Ok(())
-    }
-
-    /// Restores non-variable / non-reader state on a fatal PoU failure where partial infoset/variable
-    /// mutations are preserved for enclosing error handlers (§9.5.2).
-    #[inline]
-    pub(crate) fn rollback_fatal_err(
-        &mut self,
-        builder: &mut InfosetBuilder,
-        cp: &ParserCheckpoint,
-    ) {
-        self.reader.set_bit_order(cp.reader_cp.bit_order);
-        builder.rollback(cp.builder_cp);
-        self.rollback_scope_stacks(cp);
-    }
-
-    /// Truncates only the delimiter/terminator/enclosing-complex scope stacks back to `cp`.
-    #[inline]
-    pub(crate) fn rollback_scope_stacks(&mut self, cp: &ParserCheckpoint) {
-        self.in_scope_delimiters.truncate(cp.delims_cp);
-        self.in_scope_terminators.truncate(cp.terms_cp);
-        self.enclosing_complex_elements.truncate(cp.enc_cp);
-        self.suppress_own_terminator = cp.suppress_own_terminator;
     }
 
     /// Executes `f` inside an optional explicit bit-length boundary, isolating inner

@@ -184,11 +184,8 @@ impl<'a> ParserEngine<'a> {
 
                         let cp = self.checkpoint_state(builder);
 
-                        self.pou_stack.push(crate::kernel::parser::PointOfUncertainty {
-                            kind: crate::kernel::parser::PouKind::Occurrence {
-                                initiated_content,
-                            },
-                            is_discriminated: false,
+                        let pou = self.begin_pou(crate::kernel::parser::PouKind::Occurrence {
+                            initiated_content,
                         });
                         let mut treat_as_absent = false;
                         let parse_res = self.parse_single_unordered_element_occurrence(
@@ -204,10 +201,7 @@ impl<'a> ParserEngine<'a> {
                             initiated_content,
                             &mut treat_as_absent,
                         );
-                        let discriminated = self
-                            .pou_stack
-                            .pop()
-                            .is_some_and(|p| p.is_discriminated);
+                        let discriminated = self.end_pou(pou);
                         match parse_res {
                             Ok(()) => {
                                 let new_reader_cp = self.reader.checkpoint();
@@ -286,11 +280,8 @@ impl<'a> ParserEngine<'a> {
                             continue;
                         }
                         let cp = self.checkpoint_state(builder);
-                        self.pou_stack.push(crate::kernel::parser::PointOfUncertainty {
-                            kind: crate::kernel::parser::PouKind::Occurrence {
-                                initiated_content,
-                            },
-                            is_discriminated: false,
+                        let pou = self.begin_pou(crate::kernel::parser::PouKind::Occurrence {
+                            initiated_content,
                         });
                         let group_res = (|| -> DFDLResult<()> {
                             if let Some(sep) = sep_opt {
@@ -338,10 +329,7 @@ impl<'a> ParserEngine<'a> {
                             }
                             Ok(())
                         })();
-                        let discriminated = self
-                            .pou_stack
-                            .pop()
-                            .is_some_and(|p| p.is_discriminated);
+                        let discriminated = self.end_pou(pou);
                         match group_res {
                             Ok(()) => {
                                 if let Some(c) = counts.get_mut(idx) {

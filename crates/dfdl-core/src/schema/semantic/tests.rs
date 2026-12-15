@@ -9,14 +9,16 @@ use super::choice::{ChoiceParseDispatch, ChoiceUnparseMatch};
 use super::codec::PhysicalCodecPlan;
 use super::framing::{ContentBoundary, DelimiterKind, FramingPlan};
 use super::lowering::SemanticSchema;
+use super::sequence::{separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState, SeparatorObligation};
 use crate::encoding::EncodingKind;
 use crate::infoset::{DfdlSimpleType, DfdlValue};
 use crate::io::traits::ByteOrder;
 use crate::schema::ir::{
     AlignmentKind, AlignmentUnits, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep,
     BinaryNumberRep, CompiledChoice, CompiledElement, CompiledSequence, CompiledTerm,
-    CompiledType, DfdlProp, LengthKind, LengthUnits, NodeId, Representation, ResolvedProperties,
-    SequenceKind, TermKind, TextNumberRep, TextTrimKind,
+    CompiledType, DfdlProp, LengthKind, LengthUnits, NodeId, OccursCountKind, Representation,
+    ResolvedProperties, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TermKind,
+    TextNumberRep, TextTrimKind,
 };
 use crate::types::QName;
 
@@ -694,4 +696,163 @@ fn test_gate2_group_ref_normalization_and_extended_codecs() {
             ..
         }
     ));
+}
+
+#[test]
+fn test_separator_obligation_matrix() {
+    use OccurrenceReprState::{Absent, EmptyOptional, EmptyRequired, NonEmpty};
+    use SeparatorObligation::{Emit, Suppress};
+    use SeparatorPosition::{Infix, Postfix, Prefix};
+    use SeparatorSuppressionPolicy::{AnyEmpty, Never, TrailingEmpty, TrailingEmptyStrict};
+
+    for &state in &[Absent, EmptyRequired, EmptyOptional, NonEmpty] {
+        for &pos in &[Prefix, Infix, Postfix] {
+            for &is_complex_empty in &[false, true] {
+                assert_eq!(
+                    separator_obligation(state, Never, pos, is_complex_empty),
+                    Emit
+                );
+                assert_eq!(
+                    separator_obligation(NonEmpty, AnyEmpty, pos, is_complex_empty),
+                    Emit
+                );
+                assert_eq!(
+                    separator_obligation(NonEmpty, TrailingEmpty, pos, is_complex_empty),
+                    Emit
+                );
+                assert_eq!(
+                    separator_obligation(NonEmpty, TrailingEmptyStrict, pos, is_complex_empty),
+                    Emit
+                );
+            }
+        }
+    }
+
+    for &policy in &[AnyEmpty, TrailingEmpty, TrailingEmptyStrict] {
+        for &pos in &[Prefix, Infix, Postfix] {
+            assert_eq!(separator_obligation(Absent, policy, pos, false), Suppress);
+            assert_eq!(separator_obligation(Absent, policy, pos, true), Suppress);
+        }
+    }
+
+    for &pos in &[Prefix, Infix, Postfix] {
+        assert_eq!(separator_obligation(EmptyOptional, AnyEmpty, pos, false), Suppress);
+        assert_eq!(separator_obligation(EmptyOptional, AnyEmpty, pos, true), Suppress);
+        assert_eq!(separator_obligation(EmptyOptional, TrailingEmpty, pos, false), Emit);
+        assert_eq!(
+            separator_obligation(EmptyOptional, TrailingEmptyStrict, pos, false),
+            Emit
+        );
+    }
+
+    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Prefix, false), Emit);
+    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Prefix, true), Emit);
+    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Infix, false), Emit);
+    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Infix, true), Emit);
+    assert_eq!(separator_obligation(EmptyRequired, AnyEmpty, Postfix, false), Emit);
+    assert_eq!(
+        separator_obligation(EmptyRequired, AnyEmpty, Postfix, true),
+        Suppress
+    );
+}
+
+#[test]
+fn test_occurrence_plan_and_sequence_plan_lowering() {
+    let scalar_def_props = ResolvedProperties {
+        nil_value_prop: Some(DfdlProp::Constant(alloc::string::String::from("%ES; %NIL;"))),
+        discriminator: Some(alloc::string::String::from("{fn:true()}")),
+        ..Default::default()
+    };
+
+    let mut parsed_elem = simple_elem_term(
+        0,
+        "dup",
+        DfdlSimpleType::String,
+        0,
+        Some(3),
+        true,
+        scalar_def_props,
+    );
+    if let TermKind::Element(ref mut el) = parsed_elem.kind {
+        el.default_value = Some(DfdlValue::String(alloc::string::String::from("dflt")));
+    }
+    let parsed_props = alloc::sync::Arc::make_mut(&mut parsed_elem.properties);
+    parsed_props.occurs_count_kind = OccursCountKind::Parsed;
+    parsed_props.ext_mut().use_nil_for_default = true;
+
+    let TermKind::Element(ref parsed_elem_ir) = parsed_elem.kind else {
+        panic!("expected element term");
+    };
+    let occ_val = OccurrencePlan::lower(&parsed_elem, parsed_elem_ir, false);
+    assert!(occ_val.is_array);
+    assert!(!occ_val.is_scalar);
+    assert!(occ_val.is_parsed);
+    assert!(!occ_val.is_stop_value);
+    assert!(occ_val.is_simple_repr);
+    assert!(occ_val.has_eof_statements);
+    assert!(occ_val.nillable_allows_empty_at_eof);
+    // Default/fixed takes precedence over useNilForDefault when present.
+    assert_eq!(occ_val.default_synthesis, DefaultSynthesisKind::Value);
+
+    let mut nil_props = ResolvedProperties::default();
+    nil_props.ext_mut().use_nil_for_default = true;
+    let nil_elem = simple_elem_term(1, "opt", DfdlSimpleType::Int, 0, Some(1), true, nil_props);
+
+    let trailing_scalar_props = ResolvedProperties {
+        occurs_count_kind: OccursCountKind::Implicit,
+        ..Default::default()
+    };
+    let trailing_elem = simple_elem_term(
+        2,
+        "dup",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        trailing_scalar_props,
+    );
+
+    let empty_stmt_seq = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("emptyStmt"),
+        kind: TermKind::Sequence(CompiledSequence { members: vec![] }),
+        properties: alloc::sync::Arc::new(ResolvedProperties::default()),
+    };
+
+    let seq_props = ResolvedProperties {
+        separator_prop: Some(DfdlProp::Constant(alloc::string::String::from(","))),
+        separator_position: SeparatorPosition::Infix,
+        separator_suppression_policy: SeparatorSuppressionPolicy::Never,
+        ..Default::default()
+    };
+    let root_seq = CompiledTerm {
+        id: NodeId(4),
+        name: QName::local("seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(0), NodeId(3), NodeId(2)],
+        }),
+        properties: alloc::sync::Arc::new(seq_props),
+    };
+
+    let sem = SemanticSchema::lower(&[parsed_elem, nil_elem, trailing_elem, empty_stmt_seq, root_seq]);
+    assert_eq!(
+        sem.occurrence_plan(NodeId(1)).unwrap().default_synthesis,
+        DefaultSynthesisKind::Nil
+    );
+    let sp = sem.sequence_plan(NodeId(4)).unwrap();
+    assert_eq!(sp.members.len(), 3);
+    assert!(!sp.is_empty_statement_sequence);
+    // First member shares QName "dup" with member 2 (`maxOccurs = 3`).
+    assert_eq!(sp.members[0].sibling_name_cap, Some(3));
+    assert!(sp.members[0].has_following_rep_in_seq);
+    assert!(sp.members[0].group_has_sep_slot);
+    // Empty non-hidden sequence under `never` reserves a separator slot and is classified empty statement seq.
+    assert!(sp.members[1].is_empty_non_hidden_seq);
+    assert!(sp.members[1].is_empty_statement_sequence);
+    assert!(sp.members[1].group_has_sep_slot);
+    assert!(!sp.members[1].is_non_repr_ivc);
+    // Trailing required scalar element drops trailing infix separator.
+    assert!(sp.members[2].drop_trailing_infix_sep);
+    assert!(!sp.members[2].has_following_rep_in_seq);
+    assert!(sem.sequence_plan(NodeId(3)).unwrap().is_empty_statement_sequence);
 }

@@ -3,8 +3,9 @@
 //!
 //! Computes backend-agnostic static term analyses ([`TermAnalysis`]), shared physical codec
 //! plans ([`PhysicalCodecPlan`]), DFDL §12 framing plans ([`FramingPlan`]), precompiled
-//! `xs:choice` dispatch plans ([`ChoicePlan`]), and normalized `GroupRef` metadata
-//! ([`ResolvedGroupRef`]) once during schema lowering so all backends share a single source of truth.
+//! `xs:choice` dispatch plans ([`ChoicePlan`]), normalized `GroupRef` metadata
+//! ([`ResolvedGroupRef`]), and §14.2/§16 sequence & occurrence plans ([`SequencePlan`],
+//! [`OccurrencePlan`]) once during schema lowering so all backends share a single source of truth.
 
 pub mod analysis;
 pub mod choice;
@@ -12,6 +13,7 @@ pub mod codec;
 pub mod framing;
 pub mod group_ref;
 pub mod lowering;
+pub mod sequence;
 
 #[cfg(test)]
 #[allow(
@@ -31,3 +33,7 @@ pub use codec::PhysicalCodecPlan;
 pub use framing::{ContentBoundary, DelimiterKind, FramingPlan};
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::SemanticSchema;
+pub use sequence::{
+    separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState,
+    SeparatorObligation, SequenceMemberPlan, SequencePlan,
+};
