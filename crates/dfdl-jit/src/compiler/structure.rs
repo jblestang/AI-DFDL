@@ -235,8 +235,9 @@ pub fn compile_record_with_options(
                 let disc = bcx.ins().iconst(types::I32, branch.discriminant as i64);
                 bcx.ins().store(unaligned_mem_flags(), disc, dst, 0);
 
-                let plan = JitOptimizer::optimize_fields(
+                let plan = JitOptimizer::optimize_fields_and_arrays(
                     &branch.fields,
+                    &branch.arrays,
                     branch.min_wire_bytes,
                     layout.record_size,
                     opt_level,
@@ -254,9 +255,10 @@ pub fn compile_record_with_options(
             let tag_err = bcx.ins().isub(err_base, tag_ext);
             bcx.ins().return_(&[tag_err]);
         } else {
-            // Decode flat fields via optimizer plan
-            let plan = JitOptimizer::optimize_fields(
+            // Decode flat fields & arrays via optimizer plan
+            let plan = JitOptimizer::optimize_fields_and_arrays(
                 &layout.fields,
+                &layout.arrays,
                 layout.min_wire_bytes,
                 layout.record_size,
                 opt_level,
@@ -439,8 +441,9 @@ pub fn compile_encoder_with_options(
                 let tag_val = bcx.ins().iconst(types::I8, branch.tag_value as i64);
                 bcx.ins().store(unaligned_mem_flags(), tag_val, dst, tag_offset);
 
-                let plan = JitOptimizer::optimize_fields(
+                let plan = JitOptimizer::optimize_fields_and_arrays(
                     &branch.fields,
+                    &branch.arrays,
                     branch.min_wire_bytes,
                     layout.record_size,
                     opt_level,
@@ -465,9 +468,10 @@ pub fn compile_encoder_with_options(
         } else {
             // Pre-fill wire buffer bytes with schema fillByte before encoding flat fields.
             emit_fill_wire_bytes(&mut bcx, ptr_type, dst, layout.min_wire_bytes, layout.fill_byte)?;
-            // Encode flat fields via optimizer plan
-            let plan = JitOptimizer::optimize_fields(
+            // Encode flat fields & arrays via optimizer plan
+            let plan = JitOptimizer::optimize_fields_and_arrays(
                 &layout.fields,
+                &layout.arrays,
                 layout.min_wire_bytes,
                 layout.record_size,
                 opt_level,
@@ -633,6 +637,9 @@ fn emit_decode_op(
                 fields,
             )?;
         }
+        OptimizedOp::ScalarArrayLoop(arr) => {
+            super::binary::emit_decode_array_loop(bcx, ptr_type, src, dst, arr)?;
+        }
     }
     Ok(())
 }
@@ -679,6 +686,9 @@ fn emit_encode_op(
                 *byte_order,
                 fields,
             )?;
+        }
+        OptimizedOp::ScalarArrayLoop(arr) => {
+            super::binary::emit_encode_array_loop(bcx, ptr_type, src, dst, arr)?;
         }
     }
     Ok(())

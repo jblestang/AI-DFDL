@@ -6,7 +6,7 @@ use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::schema::ir::{
     AlignmentKind, BinaryBooleanRep, BinaryFloatRep, CompiledSchema, CompiledType, DfdlProp,
-    NodeId, ParseUnparsePolicy, ResolvedProperties, SequenceKind, TermKind,
+    NodeId, OccursCountKind, ParseUnparsePolicy, ResolvedProperties, SequenceKind, TermKind,
 };
 use dfdl_core::schema::semantic::{
     ContentBoundary, DelimiterKind, EffectFlags, FramingPlan, PhysicalCodecPlan, Presence,
@@ -18,6 +18,11 @@ use crate::error::{JitError, JitResult};
 /// Maximum record or wire size (16 MiB) accepted by the JIT compiler.
 /// Keeps all byte offsets strictly within `i32::MAX` to prevent Cranelift `Offset32` wraparound.
 pub const MAX_JIT_RECORD_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum fixed array occurrence count accepted by the JIT compiler.
+pub const MAX_JIT_ARRAY_ELEMENTS: usize = 65_536;
+/// Maximum fixed complex array occurrence count unrolled in a JIT layout.
+pub const MAX_JIT_COMPLEX_ARRAY_ELEMENTS: usize = 64;
 
 /// Metadata for a single field in the compiled JIT layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +47,44 @@ pub struct JitFieldMeta {
     pub is_float: bool,
 }
 
+/// Metadata for a fixed-count scalar array in a compiled JIT layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JitArrayMeta {
+    /// Element local (or dot-prefixed) name.
+    pub name: String,
+    /// Simple type of each array element.
+    pub simple_type: DfdlSimpleType,
+    /// Fixed occurrence count (`> 1`).
+    pub count: usize,
+    /// Bit offset of element `0` in the wire buffer.
+    pub wire_bit_offset: usize,
+    /// Bit stride between consecutive elements on the wire.
+    pub wire_bit_stride: usize,
+    /// Byte order on the wire.
+    pub byte_order: ByteOrder,
+    /// Base byte offset of element `0` in the destination record buffer.
+    pub dst_base_offset: usize,
+    /// Byte stride between consecutive elements in the destination record buffer.
+    pub dst_elem_stride: usize,
+    /// Whether elements are signed.
+    pub is_signed: bool,
+    /// Whether elements are floating-point.
+    pub is_float: bool,
+}
+
+impl JitArrayMeta {
+    /// Returns `true` when the array qualifies for a compact Cranelift counted loop instead of unrolling.
+    #[inline]
+    #[must_use]
+    pub const fn is_loop_eligible(&self) -> bool {
+        self.count >= 4
+            && self.wire_bit_offset.is_multiple_of(8)
+            && self.wire_bit_stride == self.dst_elem_stride.saturating_mul(8)
+            && matches!(self.dst_elem_stride, 1 | 2 | 4 | 8)
+            && !matches!(self.simple_type, DfdlSimpleType::String | DfdlSimpleType::HexBinary)
+    }
+}
+
 /// A choice branch in a JIT layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JitBranchLayout {
@@ -55,6 +98,8 @@ pub struct JitBranchLayout {
     pub tag_bit_length: usize,
     /// Fields in this branch.
     pub fields: Vec<JitFieldMeta>,
+    /// Fixed-count scalar arrays in this branch.
+    pub arrays: Vec<JitArrayMeta>,
     /// Minimum wire bytes required by this branch.
     pub min_wire_bytes: usize,
 }
@@ -66,6 +111,8 @@ pub struct JitRecordLayout {
     pub root_name: String,
     /// Sequential fields if flat sequence.
     pub fields: Vec<JitFieldMeta>,
+    /// Fixed-count scalar arrays in flat sequence.
+    pub arrays: Vec<JitArrayMeta>,
     /// Choice branches if top-level sequence contains a choice.
     pub choice_branches: Vec<JitBranchLayout>,
     /// Total size in bytes of the destination output buffer.
@@ -104,7 +151,14 @@ impl JitRecordLayout {
         } else {
             schema.root_element_id()
         };
+        Self::from_subtree(schema, root_id)
+    }
 
+    /// Computes a standalone JIT layout rooted at complex element subtree `root_id`.
+    ///
+    /// # Errors
+    /// Returns [`JitError::UnsupportedSchema`] if `root_id` or its descendants are not JIT-eligible.
+    pub fn from_subtree(schema: &CompiledSchema, root_id: NodeId) -> JitResult<Self> {
         let root_term = schema.get_term(root_id).ok_or_else(|| {
             JitError::UnsupportedSchema("root term not found in schema".to_string())
         })?;
@@ -140,6 +194,7 @@ impl JitRecordLayout {
         )?;
 
         let mut fields = Vec::new();
+        let mut arrays = Vec::new();
         let mut branches = Vec::new();
         let mut wire_bit_cursor = 0usize;
         let mut dst_byte_cursor = 4usize; // Reserve 4 bytes for discriminant tag
@@ -152,11 +207,13 @@ impl JitRecordLayout {
             schema,
             child_id,
             &mut fields,
+            &mut arrays,
             &mut branches,
             &mut wire_bit_cursor,
             &mut dst_byte_cursor,
             false,
             &mut record_fill_byte,
+            "",
         )?;
 
         let (min_wire_bytes, record_size) = if branches.is_empty() {
@@ -166,10 +223,16 @@ impl JitRecordLayout {
             )
         } else {
             let min_b = branches.iter().map(|b| b.min_wire_bytes).min().unwrap_or(0);
-            let max_dst = branches
+            let max_field_dst = branches
                 .iter()
                 .flat_map(|b| b.fields.iter())
-                .map(|f| f.dst_offset.saturating_add(f.dst_size))
+                .map(|f| f.dst_offset.saturating_add(f.dst_size));
+            let max_arr_dst = branches.iter().flat_map(|b| b.arrays.iter()).map(|a| {
+                a.dst_base_offset
+                    .saturating_add(a.count.saturating_mul(a.dst_elem_stride))
+            });
+            let max_dst = max_field_dst
+                .chain(max_arr_dst)
                 .max()
                 .unwrap_or(dst_byte_cursor);
             (min_b, (max_dst.saturating_add(7) / 8).saturating_mul(8))
@@ -178,6 +241,7 @@ impl JitRecordLayout {
         let layout = Self {
             root_name: root_elem.name.local_name.clone(),
             fields,
+            arrays,
             choice_branches: branches,
             record_size,
             min_wire_bytes,
@@ -201,9 +265,9 @@ impl JitRecordLayout {
                 "JIT layout exceeds maximum {MAX_JIT_RECORD_BYTES}-byte limit"
             )));
         }
-        if !self.fields.is_empty() && !self.choice_branches.is_empty() {
+        if (!self.fields.is_empty() || !self.arrays.is_empty()) && !self.choice_branches.is_empty() {
             return Err(JitError::UnsupportedSchema(
-                "JIT layout cannot mix top-level fields and choice branches".to_string(),
+                "JIT layout cannot mix top-level fields/arrays and choice branches".to_string(),
             ));
         }
         if !self.choice_branches.is_empty() {
@@ -277,11 +341,76 @@ impl JitRecordLayout {
                 for field in &branch.fields {
                     Self::validate_field(field, branch.min_wire_bytes, self.record_size, 4)?;
                 }
+                for arr in &branch.arrays {
+                    Self::validate_array(arr, branch.min_wire_bytes, self.record_size, 4)?;
+                }
             }
         } else {
             for field in &self.fields {
                 Self::validate_field(field, self.min_wire_bytes, self.record_size, 0)?;
             }
+            for arr in &self.arrays {
+                Self::validate_array(arr, self.min_wire_bytes, self.record_size, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_array(
+        arr: &JitArrayMeta,
+        min_wire_bytes: usize,
+        record_size: usize,
+        min_dst_offset: usize,
+    ) -> JitResult<()> {
+        if arr.count == 0 || arr.count > MAX_JIT_ARRAY_ELEMENTS {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT array '{}' invalid element count {}",
+                arr.name, arr.count
+            )));
+        }
+        if arr.dst_elem_stride == 0 || arr.wire_bit_stride == 0 {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT array '{}' must have non-zero wire/dst strides",
+                arr.name
+            )));
+        }
+        if arr.dst_base_offset < min_dst_offset {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT array '{}' dst_base_offset {} overlaps reserved header",
+                arr.name, arr.dst_base_offset
+            )));
+        }
+        let total_dst = arr
+            .count
+            .checked_mul(arr.dst_elem_stride)
+            .ok_or_else(|| JitError::UnsupportedSchema("JIT array dst size overflow".to_string()))?;
+        let dst_end = arr
+            .dst_base_offset
+            .checked_add(total_dst)
+            .ok_or_else(|| JitError::UnsupportedSchema("JIT array dst end overflow".to_string()))?;
+        if dst_end > record_size || i32::try_from(arr.dst_base_offset).is_err() || i32::try_from(total_dst).is_err() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT array '{}' dst range [{}..{}) exceeds record_size {}",
+                arr.name, arr.dst_base_offset, dst_end, record_size
+            )));
+        }
+        let total_bits = arr
+            .count
+            .checked_mul(arr.wire_bit_stride)
+            .ok_or_else(|| JitError::UnsupportedSchema("JIT array bit length overflow".to_string()))?;
+        let bit_end = arr
+            .wire_bit_offset
+            .checked_add(total_bits)
+            .ok_or_else(|| JitError::UnsupportedSchema("JIT array wire bit end overflow".to_string()))?;
+        let wire_bits_limit = min_wire_bytes
+            .checked_mul(8)
+            .ok_or_else(|| JitError::UnsupportedSchema("wire bit limit overflow".to_string()))?;
+        let start_byte = arr.wire_bit_offset / 8;
+        if bit_end > wire_bits_limit || i32::try_from(start_byte).is_err() {
+            return Err(JitError::UnsupportedSchema(format!(
+                "JIT array '{}' wire bit range [{}..{}) exceeds min_wire_bytes {} ({} bits)",
+                arr.name, arr.wire_bit_offset, bit_end, min_wire_bytes, wire_bits_limit
+            )));
         }
         Ok(())
     }
@@ -596,11 +725,13 @@ impl JitRecordLayout {
         schema: &CompiledSchema,
         node_id: NodeId,
         fields: &mut Vec<JitFieldMeta>,
+        arrays: &mut Vec<JitArrayMeta>,
         branches: &mut Vec<JitBranchLayout>,
         wire_bit_cursor: &mut usize,
         dst_byte_cursor: &mut usize,
         is_choice_branch_root: bool,
         record_fill_byte: &mut Option<u8>,
+        name_prefix: &str,
     ) -> JitResult<()> {
         let term = schema.get_term(node_id).ok_or_else(|| {
             JitError::UnsupportedSchema("node not found in schema graph".to_string())
@@ -640,23 +771,48 @@ impl JitRecordLayout {
                         schema,
                         member_id,
                         fields,
+                        arrays,
                         branches,
                         wire_bit_cursor,
                         dst_byte_cursor,
                         false,
                         record_fill_byte,
+                        name_prefix,
                     )?;
                 }
                 Ok(())
             }
             TermKind::Element(elem) => {
                 Self::check_common_unsupported_props(&elem.name.local_name, &term.properties, analysis, framing, true)?;
-                if analysis.presence != Presence::RequiredSingle {
-                    return Err(JitError::UnsupportedSchema(format!(
-                        "element '{}' requires single non-nillable wired occurrence (requires interpreter)",
+                let occ = schema.occurrence_plan(node_id);
+                let fixed_array_count: Option<usize> = if let Some(occ_plan) = occ {
+                    if elem.is_nillable {
+                        None
+                    } else if occ_plan.min_occurs == 1 && occ_plan.max_occurs == Some(1) {
+                        Some(1)
+                    } else if occ_plan.min_occurs > 1
+                        && occ_plan.max_occurs == Some(occ_plan.min_occurs)
+                        && matches!(
+                            occ_plan.occurs_count_kind,
+                            OccursCountKind::Fixed | OccursCountKind::Implicit
+                        )
+                        && occ_plan.min_occurs <= MAX_JIT_ARRAY_ELEMENTS
+                    {
+                        Some(occ_plan.min_occurs)
+                    } else {
+                        None
+                    }
+                } else if analysis.presence == Presence::RequiredSingle {
+                    Some(1)
+                } else {
+                    None
+                };
+                let count: usize = fixed_array_count.ok_or_else(|| {
+                    JitError::UnsupportedSchema(format!(
+                        "element '{}' requires single or fixed-count non-nillable occurrence (requires interpreter)",
                         elem.name.local_name
-                    )));
-                }
+                    ))
+                })?;
                 if analysis.local_effects.contains(EffectFlags::HAS_OUTPUT_VALUE_CALC) {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' uses calculated values (requires interpreter)",
@@ -683,7 +839,9 @@ impl JitRecordLayout {
                 }
                 let init_ok = match framing.initiator {
                     DelimiterKind::None => true,
-                    DelimiterKind::Static { byte_len } => is_choice_branch_root && byte_len == 1,
+                    DelimiterKind::Static { byte_len } => {
+                        count == 1 && is_choice_branch_root && byte_len == 1
+                    }
                     DelimiterKind::Dynamic => false,
                 };
                 if !init_ok {
@@ -693,7 +851,63 @@ impl JitRecordLayout {
                     )));
                 }
 
-                // DFDL §12.1 framing order: leadingSkip -> alignment -> initiator.
+                let full_name = if name_prefix.is_empty() {
+                    elem.name.local_name.clone()
+                } else {
+                    format!("{name_prefix}{}", elem.name.local_name)
+                };
+
+                if count > 1 {
+                    if is_choice_branch_root {
+                        return Err(JitError::UnsupportedSchema(format!(
+                            "fixed array '{}' directly as choice branch root requires interpreter",
+                            elem.name.local_name
+                        )));
+                    }
+                    if let CompiledType::Complex(cid) = elem.type_ir {
+                        if count > MAX_JIT_COMPLEX_ARRAY_ELEMENTS {
+                            return Err(JitError::UnsupportedSchema(format!(
+                                "complex array '{}' count {} exceeds {} limit (requires interpreter)",
+                                elem.name.local_name, count, MAX_JIT_COMPLEX_ARRAY_ELEMENTS
+                            )));
+                        }
+                        for i in 0..count {
+                            if framing.leading_skip_bits > 0 {
+                                *wire_bit_cursor =
+                                    wire_bit_cursor.saturating_add(framing.leading_skip_bits);
+                                Self::record_fill_byte(record_fill_byte, framing.fill_byte)?;
+                            }
+                            Self::apply_framing_alignment(
+                                wire_bit_cursor,
+                                framing,
+                                &elem.name.local_name,
+                                record_fill_byte,
+                            )?;
+                            let child_prefix = format!("{full_name}[{i}].");
+                            Self::flatten_term(
+                                schema,
+                                cid,
+                                fields,
+                                arrays,
+                                branches,
+                                wire_bit_cursor,
+                                dst_byte_cursor,
+                                false,
+                                record_fill_byte,
+                                &child_prefix,
+                            )?;
+                        }
+                        return Ok(());
+                    }
+                    if framing.leading_skip_bits > 0 {
+                        return Err(JitError::UnsupportedSchema(format!(
+                            "array '{}' with leadingSkip requires interpreter",
+                            elem.name.local_name
+                        )));
+                    }
+                }
+
+                // DFDL §12.1 framing order for scalar / single occurrence: leadingSkip -> alignment -> initiator.
                 if framing.leading_skip_bits > 0 {
                     *wire_bit_cursor = wire_bit_cursor.saturating_add(framing.leading_skip_bits);
                     Self::record_fill_byte(record_fill_byte, framing.fill_byte)?;
@@ -956,31 +1170,79 @@ impl JitRecordLayout {
                         let align_mask = align.saturating_sub(1);
                         *dst_byte_cursor = dst_byte_cursor.saturating_add(align_mask) & !align_mask;
 
-                        fields.push(JitFieldMeta {
-                            name: elem.name.local_name.clone(),
-                            simple_type: *st,
-                            wire_bit_offset: *wire_bit_cursor,
-                            wire_bit_length: bit_len,
-                            byte_order: wire_byte_order,
-                            dst_offset: *dst_byte_cursor,
-                            dst_size,
-                            is_signed,
-                            is_float,
-                        });
+                        if count == 1 {
+                            fields.push(JitFieldMeta {
+                                name: full_name,
+                                simple_type: *st,
+                                wire_bit_offset: *wire_bit_cursor,
+                                wire_bit_length: bit_len,
+                                byte_order: wire_byte_order,
+                                dst_offset: *dst_byte_cursor,
+                                dst_size,
+                                is_signed,
+                                is_float,
+                            });
 
-                        *wire_bit_cursor = wire_bit_cursor.saturating_add(bit_len);
-                        *dst_byte_cursor = dst_byte_cursor.saturating_add(dst_size);
+                            *wire_bit_cursor = wire_bit_cursor.saturating_add(bit_len);
+                            *dst_byte_cursor = dst_byte_cursor.saturating_add(dst_size);
+                        } else {
+                            if framing.alignment_bits > 1
+                                && framing.alignment_kind == AlignmentKind::Automatic
+                                && !bit_len.is_multiple_of(framing.alignment_bits)
+                            {
+                                return Err(JitError::UnsupportedSchema(format!(
+                                    "array '{}' alignment {} incompatible with element bit width {} (requires interpreter)",
+                                    elem.name.local_name, framing.alignment_bits, bit_len
+                                )));
+                            }
+                            let elem0_bit = *wire_bit_cursor;
+                            let dst_base = *dst_byte_cursor;
+                            let arr_meta = JitArrayMeta {
+                                name: full_name.clone(),
+                                simple_type: *st,
+                                count,
+                                wire_bit_offset: elem0_bit,
+                                wire_bit_stride: bit_len,
+                                byte_order: wire_byte_order,
+                                dst_base_offset: dst_base,
+                                dst_elem_stride: dst_size,
+                                is_signed,
+                                is_float,
+                            };
+                            if !arr_meta.is_loop_eligible() {
+                                for i in 0..count {
+                                    fields.push(JitFieldMeta {
+                                        name: format!("{full_name}[{i}]"),
+                                        simple_type: *st,
+                                        wire_bit_offset: elem0_bit.saturating_add(i.saturating_mul(bit_len)),
+                                        wire_bit_length: bit_len,
+                                        byte_order: wire_byte_order,
+                                        dst_offset: dst_base.saturating_add(i.saturating_mul(dst_size)),
+                                        dst_size,
+                                        is_signed,
+                                        is_float,
+                                    });
+                                }
+                            }
+                            arrays.push(arr_meta);
+                            *wire_bit_cursor =
+                                elem0_bit.saturating_add(bit_len.saturating_mul(count));
+                            *dst_byte_cursor =
+                                dst_base.saturating_add(dst_size.saturating_mul(count));
+                        }
                         Ok(())
                     }
                     CompiledType::Complex(cid) => Self::flatten_term(
                         schema,
                         *cid,
                         fields,
+                        arrays,
                         branches,
                         wire_bit_cursor,
                         dst_byte_cursor,
                         false,
                         record_fill_byte,
+                        name_prefix,
                     ),
                 }
             }
@@ -1031,6 +1293,7 @@ impl JitRecordLayout {
                     seen_tags.push(tag_val);
 
                     let mut branch_fields = Vec::new();
+                    let mut branch_arrays = Vec::new();
                     let mut dummy_branches = Vec::new();
                     let mut branch_wire_cursor = *wire_bit_cursor;
                     let mut branch_dst_cursor = *dst_byte_cursor;
@@ -1039,11 +1302,13 @@ impl JitRecordLayout {
                         schema,
                         branch_plan.branch_id,
                         &mut branch_fields,
+                        &mut branch_arrays,
                         &mut dummy_branches,
                         &mut branch_wire_cursor,
                         &mut branch_dst_cursor,
                         true,
                         record_fill_byte,
+                        "",
                     ) {
                         last_err = Some(err);
                         discriminant_counter = discriminant_counter.saturating_add(1);
@@ -1069,6 +1334,7 @@ impl JitRecordLayout {
                         tag_bit_offset: *wire_bit_cursor,
                         tag_bit_length: 8,
                         fields: branch_fields,
+                        arrays: branch_arrays,
                         min_wire_bytes: min_bytes,
                     });
 
@@ -1090,11 +1356,13 @@ impl JitRecordLayout {
                             schema,
                             gref.ultimate_target,
                             fields,
+                            arrays,
                             branches,
                             wire_bit_cursor,
                             dst_byte_cursor,
                             is_choice_branch_root,
                             record_fill_byte,
+                            name_prefix,
                         );
                     }
                 }
@@ -1109,11 +1377,13 @@ impl JitRecordLayout {
                     schema,
                     *target_id,
                     fields,
+                    arrays,
                     branches,
                     wire_bit_cursor,
                     dst_byte_cursor,
                     is_choice_branch_root,
                     record_fill_byte,
+                    name_prefix,
                 )
             }
         }

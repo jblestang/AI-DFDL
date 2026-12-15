@@ -2148,7 +2148,7 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
         sb.set_root(f_el);
         let sch = sb.build().unwrap();
         let _ = BinaryFloatRep::Ieee;
-        assert!(crate::kernel::unparser::groups::term_can_suspend(&sch, f_el, 0));
+        assert!(sch.term_can_suspend(f_el));
     }
 }
 

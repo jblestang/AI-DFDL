@@ -34,18 +34,6 @@ fn is_suspendable_ovc_error(err: &DFDLError) -> bool {
     err.kind != DFDLErrorKind::ImplementationLimit && err.is_suspension_retryable()
 }
 
-/// Returns `true` if `term_id` or any descendant within `depth < 16` declares
-/// `dfdl:outputValueCalc`, `dfdl:setVariable`, `dfdl:newVariableInstance`, or any dynamic
-/// runtime expression property that could suspend on a forward reference (§9.7, §17, §18.6).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(in crate::kernel::unparser) fn term_can_suspend(
-    schema: &crate::schema::CompiledSchema,
-    term_id: NodeId,
-    _depth: usize,
-) -> bool {
-    schema.term_can_suspend(term_id)
-}
-
 /// Dispatch context allowing `emit_missing_element_occurrences` to suspend cleanly in both ordered and unordered sequences (`P2-33`).
 enum MissingSynthSuspCtx<'a, 'b> {
     Ordered {
@@ -557,7 +545,10 @@ out_segs,)?;
         let occ_pred = is_array.then_some(occ_idx_0.saturating_add(1));
         let _ = path.try_push_step(super::path_step_from_stack(
             &name.local_name,
-            &name.namespace,
+            &name
+                .namespace
+                .as_ref()
+                .map(|ns| alloc::borrow::Cow::Borrowed(ns.as_str())),
             occ_pred,
         ));
         self.ovc_values.insert(alloc::format!("{}", path), val.clone());

@@ -283,19 +283,30 @@ out_segs,);
             } else {
                 min_occurs >= 1
             };
+            let has_subseq = self.unordered_has_subsequent_output(eval_ctx, counts);
+            let repr_state = if is_required {
+                crate::schema::semantic::OccurrenceReprState::EmptyRequired
+            } else if !has_subseq
+                && matches!(
+                    term.properties.separator_suppression_policy,
+                    crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
+                        | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
+                )
+            {
+                crate::schema::semantic::OccurrenceReprState::Absent
+            } else {
+                crate::schema::semantic::OccurrenceReprState::EmptyOptional
+            };
             let suppress_empty = sep_opt.is_some()
                 && !is_required
                 && self.is_empty_infoset_element(child_elem, member_id)
-                && matches!(
+                && crate::schema::semantic::separator_obligation(
+                    repr_state,
                     term.properties.separator_suppression_policy,
-                    crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
-                        | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                        | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict
+                    eval_ctx.sep_pos,
+                    false,
                 )
-                && (term.properties.separator_suppression_policy
-                    == crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
-                    || !self.unordered_has_subsequent_output(eval_ctx, counts));
-            let has_subseq = self.unordered_has_subsequent_output(eval_ctx, counts);
+                .is_suppress();
             let can_suspend = self.schema.term_can_suspend_refined(member_id);
             let cp = self.checkpoint_for_suspension();
             let pre_sep_cp = cp.writer_cp;

@@ -5,7 +5,7 @@
 use cranelift::prelude::*;
 
 use crate::error::{JitError, JitResult};
-use crate::layout::JitFieldMeta;
+use crate::layout::{JitArrayMeta, JitFieldMeta};
 use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::ByteOrder;
 
@@ -773,5 +773,193 @@ pub(super) fn emit_encode_field(
             }
         }
     }
+    Ok(())
+}
+
+/// Emits a counted Cranelift loop decoding `arr.count` uniform byte-aligned scalars from `src` to `dst`.
+pub(super) fn emit_decode_array_loop(
+    bcx: &mut FunctionBuilder,
+    ptr_type: types::Type,
+    src: Value,
+    dst: Value,
+    arr: &JitArrayMeta,
+) -> JitResult<()> {
+    let stride = arr.dst_elem_stride;
+    if !arr.is_loop_eligible() {
+        return Err(JitError::CompilationFailed(format!(
+            "array '{}' does not meet loop invariants",
+            arr.name
+        )));
+    }
+    let wire_base = arr.wire_bit_offset / 8;
+    let total_bytes = arr
+        .count
+        .checked_mul(stride)
+        .ok_or_else(|| JitError::CompilationFailed("array byte size overflow".into()))?;
+    let total_i64 = i64::try_from(total_bytes)
+        .map_err(|_| JitError::CompilationFailed("array byte size overflows i64".into()))?;
+    let wire_base_i64 = i64::try_from(wire_base)
+        .map_err(|_| JitError::CompilationFailed("wire base overflows i64".into()))?;
+    let dst_base_i64 = i64::try_from(arr.dst_base_offset)
+        .map_err(|_| JitError::CompilationFailed("dst base overflows i64".into()))?;
+
+    let wire_ptr = bcx.ins().iadd_imm_s(src, wire_base_i64);
+    let dst_ptr = bcx.ins().iadd_imm_s(dst, dst_base_i64);
+    let zero = bcx.ins().iconst(ptr_type, 0);
+    let limit = bcx.ins().iconst(ptr_type, total_i64);
+    let needs_bswap = (arr.byte_order == ByteOrder::BigEndian && cfg!(target_endian = "little"))
+        || (arr.byte_order == ByteOrder::LittleEndian && cfg!(target_endian = "big"));
+
+    let loop_hdr = bcx.create_block();
+    let loop_body = bcx.create_block();
+    let loop_exit = bcx.create_block();
+    bcx.append_block_param(loop_hdr, ptr_type);
+    bcx.ins().jump(loop_hdr, &[zero.into()]);
+
+    bcx.switch_to_block(loop_hdr);
+    let byte_off = bcx
+        .block_params(loop_hdr)
+        .first()
+        .copied()
+        .ok_or_else(|| JitError::CompilationFailed("missing loop induction param".into()))?;
+    let has_more = bcx.ins().icmp(IntCC::UnsignedLessThan, byte_off, limit);
+    bcx.ins().brif(has_more, loop_body, &[], loop_exit, &[]);
+
+    bcx.switch_to_block(loop_body);
+    let w_elem = bcx.ins().iadd(wire_ptr, byte_off);
+    let d_elem = bcx.ins().iadd(dst_ptr, byte_off);
+    match stride {
+        1 => {
+            let mut val = bcx.ins().load(types::I8, unaligned_mem_flags(), w_elem, 0);
+            if arr.simple_type == DfdlSimpleType::Boolean {
+                val = nonzero_to_bool_i8(bcx, val, types::I8);
+            }
+            bcx.ins().store(unaligned_mem_flags(), val, d_elem, 0);
+        }
+        2 => {
+            let mut val = bcx.ins().load(types::I16, unaligned_mem_flags(), w_elem, 0);
+            if needs_bswap {
+                val = bcx.ins().bswap(val);
+            }
+            bcx.ins().store(unaligned_mem_flags(), val, d_elem, 0);
+        }
+        4 => {
+            let mut val = bcx.ins().load(types::I32, unaligned_mem_flags(), w_elem, 0);
+            if needs_bswap {
+                val = bcx.ins().bswap(val);
+            }
+            bcx.ins().store(unaligned_mem_flags(), val, d_elem, 0);
+        }
+        8 => {
+            let mut val = bcx.ins().load(types::I64, unaligned_mem_flags(), w_elem, 0);
+            if needs_bswap {
+                val = bcx.ins().bswap(val);
+            }
+            bcx.ins().store(unaligned_mem_flags(), val, d_elem, 0);
+        }
+        other => {
+            return Err(JitError::CompilationFailed(format!(
+                "unsupported array element stride {other}"
+            )));
+        }
+    }
+    let next_off = bcx.ins().iadd_imm_s(byte_off, stride as i64);
+    bcx.ins().jump(loop_hdr, &[next_off.into()]);
+
+    bcx.switch_to_block(loop_exit);
+    Ok(())
+}
+
+/// Emits a counted Cranelift loop encoding `arr.count` uniform scalars from `src` to `dst`.
+pub(super) fn emit_encode_array_loop(
+    bcx: &mut FunctionBuilder,
+    ptr_type: types::Type,
+    src: Value,
+    dst: Value,
+    arr: &JitArrayMeta,
+) -> JitResult<()> {
+    let stride = arr.dst_elem_stride;
+    if !arr.is_loop_eligible() {
+        return Err(JitError::CompilationFailed(format!(
+            "array '{}' does not meet loop invariants",
+            arr.name
+        )));
+    }
+    let wire_base = arr.wire_bit_offset / 8;
+    let total_bytes = arr
+        .count
+        .checked_mul(stride)
+        .ok_or_else(|| JitError::CompilationFailed("array byte size overflow".into()))?;
+    let total_i64 = i64::try_from(total_bytes)
+        .map_err(|_| JitError::CompilationFailed("array byte size overflows i64".into()))?;
+    let wire_base_i64 = i64::try_from(wire_base)
+        .map_err(|_| JitError::CompilationFailed("wire base overflows i64".into()))?;
+    let src_base_i64 = i64::try_from(arr.dst_base_offset)
+        .map_err(|_| JitError::CompilationFailed("src base overflows i64".into()))?;
+
+    let src_ptr = bcx.ins().iadd_imm_s(src, src_base_i64);
+    let wire_ptr = bcx.ins().iadd_imm_s(dst, wire_base_i64);
+    let zero = bcx.ins().iconst(ptr_type, 0);
+    let limit = bcx.ins().iconst(ptr_type, total_i64);
+    let needs_bswap = (arr.byte_order == ByteOrder::BigEndian && cfg!(target_endian = "little"))
+        || (arr.byte_order == ByteOrder::LittleEndian && cfg!(target_endian = "big"));
+
+    let loop_hdr = bcx.create_block();
+    let loop_body = bcx.create_block();
+    let loop_exit = bcx.create_block();
+    bcx.append_block_param(loop_hdr, ptr_type);
+    bcx.ins().jump(loop_hdr, &[zero.into()]);
+
+    bcx.switch_to_block(loop_hdr);
+    let byte_off = bcx
+        .block_params(loop_hdr)
+        .first()
+        .copied()
+        .ok_or_else(|| JitError::CompilationFailed("missing loop induction param".into()))?;
+    let has_more = bcx.ins().icmp(IntCC::UnsignedLessThan, byte_off, limit);
+    bcx.ins().brif(has_more, loop_body, &[], loop_exit, &[]);
+
+    bcx.switch_to_block(loop_body);
+    let s_elem = bcx.ins().iadd(src_ptr, byte_off);
+    let w_elem = bcx.ins().iadd(wire_ptr, byte_off);
+    match stride {
+        1 => {
+            let mut val = bcx.ins().load(types::I8, unaligned_mem_flags(), s_elem, 0);
+            if arr.simple_type == DfdlSimpleType::Boolean {
+                val = nonzero_to_bool_i8(bcx, val, types::I8);
+            }
+            bcx.ins().store(unaligned_mem_flags(), val, w_elem, 0);
+        }
+        2 => {
+            let mut val = bcx.ins().load(types::I16, unaligned_mem_flags(), s_elem, 0);
+            if needs_bswap {
+                val = bcx.ins().bswap(val);
+            }
+            bcx.ins().store(unaligned_mem_flags(), val, w_elem, 0);
+        }
+        4 => {
+            let mut val = bcx.ins().load(types::I32, unaligned_mem_flags(), s_elem, 0);
+            if needs_bswap {
+                val = bcx.ins().bswap(val);
+            }
+            bcx.ins().store(unaligned_mem_flags(), val, w_elem, 0);
+        }
+        8 => {
+            let mut val = bcx.ins().load(types::I64, unaligned_mem_flags(), s_elem, 0);
+            if needs_bswap {
+                val = bcx.ins().bswap(val);
+            }
+            bcx.ins().store(unaligned_mem_flags(), val, w_elem, 0);
+        }
+        other => {
+            return Err(JitError::CompilationFailed(format!(
+                "unsupported array element stride {other}"
+            )));
+        }
+    }
+    let next_off = bcx.ins().iadd_imm_s(byte_off, stride as i64);
+    bcx.ins().jump(loop_hdr, &[next_off.into()]);
+
+    bcx.switch_to_block(loop_exit);
     Ok(())
 }

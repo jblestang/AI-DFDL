@@ -9,6 +9,7 @@
 
 pub mod compiler;
 pub mod error;
+pub mod hybrid;
 pub mod layout;
 pub mod optimizer;
 
@@ -17,7 +18,8 @@ pub use compiler::{
     JitDecoder, JitEncoder, JitScalar,
 };
 pub use error::{JitError, JitResult};
-pub use layout::{JitBranchLayout, JitFieldMeta, JitRecordLayout};
+pub use hybrid::{HybridRuntime, JitEligibility, SubtreeEligibility};
+pub use layout::{JitArrayMeta, JitBranchLayout, JitFieldMeta, JitRecordLayout};
 pub use optimizer::{JitOptimizationLevel, JitOptimizer, OptimizedOp, OptimizedPlan};
 
 use dfdl_core::schema::ir::CompiledSchema;
@@ -1244,6 +1246,7 @@ mod tests {
                     dst_offset: 1_000_000,
                     ..valid_field.clone()
                 }],
+                arrays: vec![],
                 choice_branches: vec![],
                 record_size: 8,
                 min_wire_bytes: 1,
@@ -1256,6 +1259,7 @@ mod tests {
                     wire_bit_offset: 64,
                     ..valid_field.clone()
                 }],
+                arrays: vec![],
                 choice_branches: vec![],
                 record_size: 8,
                 min_wire_bytes: 1,
@@ -1271,6 +1275,7 @@ mod tests {
                     is_signed: true,
                     ..valid_field.clone()
                 }],
+                arrays: vec![],
                 choice_branches: vec![],
                 record_size: 8,
                 min_wire_bytes: 3,
@@ -1280,12 +1285,14 @@ mod tests {
             JitRecordLayout {
                 root_name: "ChoiceZeroRecord".to_string(),
                 fields: vec![],
+                arrays: vec![],
                 choice_branches: vec![JitBranchLayout {
                     discriminant: 0,
                     tag_value: 1,
                     tag_bit_offset: 0,
                     tag_bit_length: 8,
                     fields: vec![],
+                    arrays: vec![],
                     min_wire_bytes: 1,
                 }],
                 record_size: 0,
@@ -1296,12 +1303,14 @@ mod tests {
             JitRecordLayout {
                 root_name: "ZeroByteBranch".to_string(),
                 fields: vec![],
+                arrays: vec![],
                 choice_branches: vec![JitBranchLayout {
                     discriminant: 0,
                     tag_value: 1,
                     tag_bit_offset: 0,
                     tag_bit_length: 8,
                     fields: vec![],
+                    arrays: vec![],
                     min_wire_bytes: 0,
                 }],
                 record_size: 8,
@@ -1312,6 +1321,7 @@ mod tests {
             JitRecordLayout {
                 root_name: "TooLarge".to_string(),
                 fields: vec![],
+                arrays: vec![],
                 choice_branches: vec![],
                 record_size: layout::MAX_JIT_RECORD_BYTES + 8,
                 min_wire_bytes: 1,
@@ -1657,5 +1667,233 @@ mod tests {
                 "choice reject case {i} must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn test_gate5_fixed_count_arrays_loop_and_unrolled() {
+        use dfdl_core::infoset::DfdlSimpleType;
+        use dfdl_core::io::traits::{BitOrder, ByteOrder};
+        let compiler = dfdl_schema::SchemaCompiler::new();
+        let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <dfdl:format byteOrder="bigEndian" alignment="1" alignmentUnits="bits" representation="binary" lengthKind="implicit"/>
+            <xs:element name="TelemetryArray">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="samples" type="xs:unsignedShort" minOccurs="16" maxOccurs="16" dfdl:occursCountKind="fixed"/>
+                        <xs:element name="readings" type="xs:int" minOccurs="8" maxOccurs="8" dfdl:occursCountKind="fixed" dfdl:byteOrder="littleEndian"/>
+                        <xs:element name="flags" type="xs:unsignedByte" minOccurs="3" maxOccurs="3" dfdl:occursCountKind="fixed"/>
+                        <xs:element name="nibbles" type="xs:unsignedByte" minOccurs="4" maxOccurs="4" dfdl:occursCountKind="fixed" dfdl:lengthKind="explicit" dfdl:length="4" dfdl:lengthUnits="bits"/>
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:schema>"#;
+        let sch = compiler.compile_str(xsd).expect("compile fixed arrays");
+        let dec = JitCompiler::compile(&sch, None).expect("compile array decoder");
+        let enc = JitCompiler::compile_encoder(&sch, None).expect("compile array encoder");
+
+        // `samples` (16x u16) + `readings` (8x i32) use Cranelift loops, so they are NOT unrolled into `fields`.
+        assert_eq!(dec.arrays().len(), 4);
+        assert!(dec.fields().iter().any(|f| f.name == "flags[0]"));
+        assert!(dec.fields().iter().any(|f| f.name == "nibbles[3]"));
+        assert!(!dec.fields().iter().any(|f| f.name == "samples[0]"));
+        assert!(!dec.fields().iter().any(|f| f.name == "readings[0]"));
+        assert_eq!(dec.min_wire_bytes(), 16 * 2 + 8 * 4 + 3 + 2);
+
+        let mut host = vec![0u8; enc.record_size()];
+        for i in 0..16u16 {
+            assert!(enc.set_array_value(&mut host, "samples", i as usize, 1000 + i * 7));
+        }
+        for i in 0..8i32 {
+            assert!(enc.set_array_value(&mut host, "readings", i as usize, -500 * (i + 1)));
+        }
+        for i in 0..3u8 {
+            assert!(enc.set_array_value(&mut host, "flags", i as usize, 0xA0 + i));
+        }
+        for i in 0..4u8 {
+            assert!(enc.set_array_value(&mut host, "nibbles", i as usize, (i + 1) & 0x0F));
+        }
+        assert!(!enc.set_array_value(&mut host, "samples", 16, 0u16));
+
+        let mut wire = vec![0u8; enc.min_wire_bytes()];
+        let encoded_len = enc.encode(&host, &mut wire).expect("encode array record");
+        assert_eq!(encoded_len, enc.min_wire_bytes());
+        assert_eq!(wire.get(..2), Some(&1000u16.to_be_bytes()[..]));
+        assert_eq!(wire.get(32..36), Some(&(-500i32).to_le_bytes()[..]));
+
+        let mut decoded = vec![0u8; dec.record_size()];
+        let decoded_len = dec.decode(&wire, &mut decoded).expect("decode array record");
+        assert_eq!(decoded_len, dec.min_wire_bytes());
+        assert_eq!(dec.get_array_len(&decoded, "samples"), Some(16));
+        for i in 0..16u16 {
+            assert_eq!(
+                dec.get_array_value::<u16>(&decoded, "samples", i as usize),
+                Some(1000 + i * 7)
+            );
+        }
+        for i in 0..8i32 {
+            assert_eq!(
+                dec.get_array_value::<i32>(&decoded, "readings", i as usize),
+                Some(-500 * (i + 1))
+            );
+        }
+        for i in 0..3u8 {
+            assert_eq!(
+                dec.get_array_value::<u8>(&decoded, "flags", i as usize),
+                Some(0xA0 + i)
+            );
+        }
+        for i in 0..4u8 {
+            assert_eq!(
+                dec.get_array_value::<u8>(&decoded, "nibbles", i as usize),
+                Some(i + 1)
+            );
+        }
+
+        // Verify parity against ParserEngine on the exact same wire bytes.
+        let src = dfdl_core::io::source::SliceByteSource::new(&wire);
+        let mut reader = dfdl_core::io::bitstream::BitReader::new(
+            src,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let interp_doc = dfdl_core::kernel::parser::ParserEngine::new(&sch, &mut reader)
+            .parse_document()
+            .expect("interpreter parse");
+        assert_eq!(interp_doc.root.as_ref().unwrap().children.len(), 16 + 8 + 3 + 4);
+
+        // Short wire buffer must be rejected safely.
+        let small_wire = wire.get(..wire.len().saturating_sub(1)).unwrap().to_vec();
+        assert!(matches!(
+            dec.decode(&small_wire, &mut decoded),
+            Err(JitError::BufferTooShort { .. })
+        ));
+
+        // Forged OOB array layout must be rejected during validation.
+        let forged_arr = JitRecordLayout {
+            root_name: "ForgedArr".to_string(),
+            fields: vec![],
+            arrays: vec![JitArrayMeta {
+                name: "bad".to_string(),
+                simple_type: DfdlSimpleType::UnsignedInt,
+                count: 8,
+                wire_bit_offset: 0,
+                wire_bit_stride: 32,
+                byte_order: ByteOrder::BigEndian,
+                dst_base_offset: 0,
+                dst_elem_stride: 4,
+                is_signed: false,
+                is_float: false,
+            }],
+            choice_branches: vec![],
+            record_size: 16, // too small for 8 * 4 = 32 bytes
+            min_wire_bytes: 32,
+            fill_byte: 0,
+        };
+        assert!(compile_record_with_options(forged_arr, JitOptimizationLevel::Aggressive).is_err());
+    }
+
+    #[test]
+    fn test_gate5_hybrid_runtime_subtree_and_document_parity() {
+        use dfdl_core::io::traits::{BitOrder, ByteOrder};
+        let compiler = dfdl_schema::SchemaCompiler::new();
+        // 1. Mixed schema: dynamic OVC outer envelope (InterpreterOnly) + fixed JIT-eligible inner block.
+        let mixed_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+            <xs:element name="Envelope">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="version" type="xs:unsignedByte"/>
+                        <xs:element name="dynLen" type="xs:unsignedShort" dfdl:outputValueCalc="{ dfdl:valueLength(../jitBlock, 'bytes') }"/>
+                        <xs:element name="jitBlock">
+                            <xs:complexType>
+                                <xs:sequence>
+                                    <xs:element name="seqId" type="xs:unsignedInt"/>
+                                    <xs:element name="vals" type="xs:unsignedShort" minOccurs="4" maxOccurs="4" dfdl:occursCountKind="fixed"/>
+                                </xs:sequence>
+                            </xs:complexType>
+                        </xs:element>
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:schema>"#;
+        let mixed_sch = compiler.compile_str(mixed_xsd).expect("compile mixed");
+        let hybrid_mixed = HybridRuntime::new(&mixed_sch);
+        let env_id = mixed_sch.find_term_by_name("Envelope").expect("Envelope id");
+        let blk_id = mixed_sch.find_term_by_name("jitBlock").expect("jitBlock id");
+        assert!(!hybrid_mixed.is_jit_eligible(env_id));
+        assert!(hybrid_mixed.is_jit_eligible(blk_id));
+        assert!(hybrid_mixed
+            .eligibility_report()
+            .iter()
+            .any(|r| r.node_id == blk_id && matches!(r.eligibility, JitEligibility::Eligible { array_count: 1, .. })));
+
+        // Direct subtree decode on `jitBlock`: 4-byte u32 + 4 * 2-byte u16 = 12 bytes
+        let blk_wire = [0x12, 0x34, 0x56, 0x78, 0, 10, 0, 20, 0, 30, 0, 40];
+        let blk_meta = hybrid_mixed
+            .eligibility_report()
+            .iter()
+            .find(|r| r.node_id == blk_id)
+            .expect("blk report");
+        let record_size = if let JitEligibility::Eligible { record_size, .. } = blk_meta.eligibility
+        {
+            record_size
+        } else {
+            0
+        };
+        assert!(record_size > 0, "expected Eligible record_size");
+        let mut blk_host = vec![0u8; record_size];
+        assert_eq!(
+            hybrid_mixed
+                .decode_subtree_raw(blk_id, &blk_wire, &mut blk_host)
+                .expect("compiled")
+                .expect("decode ok"),
+            12
+        );
+        assert!(hybrid_mixed.decode_subtree_raw(env_id, &blk_wire, &mut blk_host).is_none());
+
+        // Document-level parse/unparse falls back to interpreter cleanly for mixed envelope.
+        let env_wire = [1u8, 0, 12, 0x12, 0x34, 0x56, 0x78, 0, 10, 0, 20, 0, 30, 0, 40];
+        let env_doc = hybrid_mixed.parse_document(&env_wire).expect("mixed parse");
+        let env_roundtrip = hybrid_mixed.unparse_document(&env_doc).expect("mixed unparse");
+        assert_eq!(env_roundtrip, env_wire);
+
+        // 2. Flat JIT-eligible document with fixed array roundtrips via HybridRuntime JIT fast path
+        // matching ParserEngine & UnparserEngine 1:1.
+        let flat_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+            <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+            <xs:element name="Packet">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="id" type="xs:unsignedInt"/>
+                        <xs:element name="active" type="xs:boolean" dfdl:lengthKind="explicit" dfdl:length="1" dfdl:lengthUnits="bytes" dfdl:binaryBooleanTrueRep="1" dfdl:binaryBooleanFalseRep="0"/>
+                        <xs:element name="temps" type="xs:short" minOccurs="4" maxOccurs="4" dfdl:occursCountKind="fixed"/>
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:schema>"#;
+        let flat_sch = compiler.compile_str(flat_xsd).expect("compile flat");
+        let hybrid_flat = HybridRuntime::new(&flat_sch);
+        assert!(hybrid_flat.is_jit_eligible(flat_sch.root_element_id()));
+
+        let mut raw_packet = vec![0xAA, 0xBB, 0xCC, 0xDD, 1];
+        for t in [-10i16, 0, 250, -32000] {
+            raw_packet.extend_from_slice(&t.to_be_bytes());
+        }
+        let doc_jit = hybrid_flat.parse_document(&raw_packet).expect("jit parse");
+        let src = dfdl_core::io::source::SliceByteSource::new(&raw_packet);
+        let mut reader = dfdl_core::io::bitstream::BitReader::new(
+            src,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc_interp = dfdl_core::kernel::parser::ParserEngine::new(&flat_sch, &mut reader)
+            .parse_document()
+            .expect("interp parse");
+        assert_eq!(
+            doc_jit.root.as_ref().unwrap().children.len(),
+            doc_interp.root.as_ref().unwrap().children.len()
+        );
+        let unparsed = hybrid_flat.unparse_document(&doc_jit).expect("jit unparse");
+        assert_eq!(unparsed, raw_packet);
     }
 }

@@ -172,10 +172,22 @@ impl JitDecoder {
         self.layout.max_wire_bytes()
     }
 
+    /// Returns the underlying [`JitRecordLayout`].
+    #[must_use]
+    pub const fn layout(&self) -> &JitRecordLayout {
+        &self.layout
+    }
+
     /// Returns the list of parsed fields and their metadata.
     #[must_use]
     pub fn fields(&self) -> &[JitFieldMeta] {
         &self.layout.fields
+    }
+
+    /// Returns the list of fixed-count arrays and their metadata.
+    #[must_use]
+    pub fn arrays(&self) -> &[crate::layout::JitArrayMeta] {
+        &self.layout.arrays
     }
 
     /// Returns the choice branches if the record layout contains a choice.
@@ -228,6 +240,57 @@ impl JitDecoder {
         // Safety: `end <= dst.len()`, `size_of::<T>() == field.dst_size`, and `T: JitScalar` accepts any bit pattern.
         let ptr = unsafe { dst.as_ptr().add(field.dst_offset).cast::<T>() };
         Some(unsafe { core::ptr::read_unaligned(ptr) })
+    }
+
+    /// Retrieves a typed scalar value from a fixed-count decoded array element by name and index.
+    #[must_use]
+    pub fn get_array_value<T: JitScalar>(
+        &self,
+        dst: &[u8],
+        array_name: &str,
+        index: usize,
+    ) -> Option<T> {
+        let arr = if let Some(a) = self.layout.arrays.iter().find(|a| a.name == array_name) {
+            a
+        } else {
+            let disc = self.get_discriminant(dst)?;
+            let branch = self
+                .layout
+                .choice_branches
+                .iter()
+                .find(|b| b.discriminant == disc)?;
+            branch.arrays.iter().find(|a| a.name == array_name)?
+        };
+        if index >= arr.count || core::mem::size_of::<T>() != arr.dst_elem_stride {
+            return None;
+        }
+        let off = arr
+            .dst_base_offset
+            .checked_add(index.checked_mul(arr.dst_elem_stride)?)?;
+        let end = off.checked_add(arr.dst_elem_stride)?;
+        let _ = dst.get(off..end)?;
+        // Safety: `end <= dst.len()`, `size_of::<T>() == arr.dst_elem_stride`, and `T: JitScalar` accepts any bit pattern.
+        let ptr = unsafe { dst.as_ptr().add(off).cast::<T>() };
+        Some(unsafe { core::ptr::read_unaligned(ptr) })
+    }
+
+    /// Retrieves the fixed element count of a decoded array by name.
+    #[must_use]
+    pub fn get_array_len(&self, dst: &[u8], array_name: &str) -> Option<usize> {
+        if let Some(a) = self.layout.arrays.iter().find(|a| a.name == array_name) {
+            return Some(a.count);
+        }
+        let disc = self.get_discriminant(dst)?;
+        let branch = self
+            .layout
+            .choice_branches
+            .iter()
+            .find(|b| b.discriminant == disc)?;
+        branch
+            .arrays
+            .iter()
+            .find(|a| a.name == array_name)
+            .map(|a| a.count)
     }
 
     /// Retrieves a byte slice (e.g. string or raw byte array) from the decoded destination buffer.
@@ -384,6 +447,64 @@ impl JitEncoder {
         false
     }
 
+    /// Sets a typed scalar element into a fixed-count host array by array name and index.
+    pub fn set_array_value<T: JitScalar>(
+        &self,
+        dst: &mut [u8],
+        array_name: &str,
+        index: usize,
+        val: T,
+    ) -> bool {
+        let mut found = self.layout.arrays.iter().find(|a| a.name == array_name);
+        if found.is_none() && !self.layout.choice_branches.is_empty() {
+            if let Some(slice) = dst.get(..4) {
+                if let (Some(&b0), Some(&b1), Some(&b2), Some(&b3)) =
+                    (slice.first(), slice.get(1), slice.get(2), slice.get(3))
+                {
+                    let disc = u32::from_ne_bytes([b0, b1, b2, b3]);
+                    if let Some(branch) = self
+                        .layout
+                        .choice_branches
+                        .iter()
+                        .find(|b| b.discriminant == disc)
+                    {
+                        found = branch.arrays.iter().find(|a| a.name == array_name);
+                    }
+                }
+            }
+        }
+        if found.is_none() {
+            found = self
+                .layout
+                .choice_branches
+                .iter()
+                .flat_map(|b| &b.arrays)
+                .find(|a| a.name == array_name);
+        }
+        let Some(arr) = found else {
+            return false;
+        };
+        if index >= arr.count || core::mem::size_of::<T>() != arr.dst_elem_stride {
+            return false;
+        }
+        let Some(stride_off) = index.checked_mul(arr.dst_elem_stride) else {
+            return false;
+        };
+        let Some(off) = arr.dst_base_offset.checked_add(stride_off) else {
+            return false;
+        };
+        let Some(end) = off.checked_add(arr.dst_elem_stride) else {
+            return false;
+        };
+        if dst.len() < end {
+            return false;
+        }
+        // Safety: `end <= dst.len()`, `size_of::<T>() == arr.dst_elem_stride`, and `write_unaligned` handles alignment.
+        let ptr = unsafe { dst.as_mut_ptr().add(off).cast::<T>() };
+        unsafe { core::ptr::write_unaligned(ptr, val) };
+        true
+    }
+
     /// Sets raw bytes (e.g. fixed byte array or string) into the host record buffer by field name.
     ///
     /// Returns `true` if field was found and bytes were successfully copied.
@@ -437,10 +558,22 @@ impl JitEncoder {
         self.layout.max_wire_bytes()
     }
 
+    /// Returns the underlying [`JitRecordLayout`].
+    #[must_use]
+    pub const fn layout(&self) -> &JitRecordLayout {
+        &self.layout
+    }
+
     /// Returns the list of fields and their metadata.
     #[must_use]
     pub fn fields(&self) -> &[JitFieldMeta] {
         &self.layout.fields
+    }
+
+    /// Returns the list of fixed-count arrays and their metadata.
+    #[must_use]
+    pub fn arrays(&self) -> &[crate::layout::JitArrayMeta] {
+        &self.layout.arrays
     }
 
     /// Returns the choice branches if the record layout contains a choice.

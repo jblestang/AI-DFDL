@@ -7,13 +7,54 @@
 //! Standard reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193).
 
 use std::collections::{BTreeMap, BTreeSet};
+use dfdl_core::expr::ast::ExprAst;
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
 use dfdl_core::schema::ir::{
     CompiledElement, CompiledSchema, CompiledTerm, CompiledType, LengthKind,
     NodeId, TermKind,
 };
+use dfdl_core::schema::semantic::ChoiceParseDispatch;
 
-/// Extracts the target element local name from an XPath or DFDL expression without schema assumptions.
+use dfdl_core::types::StepTarget;
+
+fn walk_expr_ast_target(ast: &ExprAst) -> Option<String> {
+    match ast {
+        ExprAst::Path(path) => path
+            .steps()
+            .iter()
+            .rev()
+            .find_map(|s| match &s.target {
+                StepTarget::Unprefixed(name) => Some(name.as_str()),
+                StepTarget::Prefixed { local, .. } | StepTarget::Clark { local, .. } => {
+                    Some(local.as_str())
+                }
+                StepTarget::Wildcard | StepTarget::SelfNode | StepTarget::ParentNode => None,
+            })
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+            .map(|s| {
+                s.chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+                    .collect()
+            })
+            .filter(|s: &String| !s.is_empty()),
+        ExprAst::FnCall { args, .. } => args.iter().find_map(walk_expr_ast_target),
+        ExprAst::Unary { expr, .. } => walk_expr_ast_target(expr),
+        ExprAst::Binary { left, right, .. } => {
+            walk_expr_ast_target(left).or_else(|| walk_expr_ast_target(right))
+        }
+        ExprAst::IfThenElse {
+            cond,
+            then_expr,
+            else_expr,
+        } => walk_expr_ast_target(then_expr)
+            .or_else(|| walk_expr_ast_target(else_expr))
+            .or_else(|| walk_expr_ast_target(cond)),
+        ExprAst::Literal(_) | ExprAst::Variable(_) => None,
+    }
+}
+
+/// Extracts the target element local name from an XPath or DFDL expression using compiled AST inspection.
 ///
 /// Handles expressions such as:
 /// - `"{ xs:string(../messageType) }"` -> `"messageType"`
@@ -27,25 +68,15 @@ pub fn extract_target_element_from_expr(expr: &str) -> Option<String> {
         dfdl_core::expr::PropertySyntax::UnterminatedExpression(_) => return None,
     };
 
-    let unwrapped = if let Some(open_paren) = inner.find('(') {
-        if let Some(close_paren) = inner.rfind(')') {
-            if close_paren > open_paren {
-                inner
-                    .get(open_paren.saturating_add(1)..close_paren)
-                    .unwrap_or(inner)
-            } else {
-                inner
-            }
-        } else {
-            inner
+    if let Ok(ast) = dfdl_core::expr::parse_expr(inner) {
+        if let Some(found) = walk_expr_ast_target(&ast) {
+            return Some(found);
         }
-    } else {
-        inner
-    };
+    }
 
-    let last_segment = unwrapped
+    let last_segment = inner
         .split('/')
-        .map(|s| s.trim())
+        .map(str::trim)
         .rfind(|s| !s.is_empty() && *s != "." && *s != "..")?;
 
     let ident: String = last_segment
@@ -263,7 +294,7 @@ impl SchemaAnalysis {
 
         match &term.kind {
             TermKind::Element(elem) => {
-                let width = Self::estimate_element_width(term, elem);
+                let width = Self::estimate_element_width(schema, term, elem);
                 let offset = *current_offset;
                 if width > 0 {
                     *current_offset = current_offset.saturating_add(width);
@@ -300,16 +331,41 @@ impl SchemaAnalysis {
                 let disc_name = dispatch_expr
                     .as_deref()
                     .and_then(extract_target_element_from_expr);
+                let choice_plan = schema.choice_plan(term.id);
 
                 for (idx, &branch_id) in choice.branches.iter().enumerate() {
+                    let sir_branch_key = choice_plan.and_then(|cp| {
+                        if let ChoiceParseDispatch::Direct {
+                            ref exact_keys,
+                            ref key_ranges,
+                            ..
+                        } = cp.parse_dispatch
+                        {
+                            exact_keys
+                                .iter()
+                                .find(|(_, bid)| **bid == branch_id)
+                                .map(|(k, _)| k.clone())
+                                .or_else(|| {
+                                    key_ranges
+                                        .iter()
+                                        .find(|r| r.branch_id == branch_id)
+                                        .map(|r| r.min.to_string())
+                                })
+                        } else {
+                            None
+                        }
+                    });
                     let (branch_key, branch_name) = if let Some(b_term) = schema.get_term(branch_id) {
                         let name = match b_term.kind {
                             TermKind::Element(ref e) => e.name.local_name.clone(),
                             _ => format!("branch_{}", idx),
                         };
-                        (b_term.properties.choice_branch_key.clone(), name)
+                        (
+                            sir_branch_key.or_else(|| b_term.properties.choice_branch_key.clone()),
+                            name,
+                        )
                     } else {
-                        (None, format!("branch_{}", idx))
+                        (sir_branch_key, format!("branch_{}", idx))
                     };
 
                     self.choice_branches.push(ChoiceBranchTarget {
@@ -328,15 +384,37 @@ impl SchemaAnalysis {
                 }
             }
             TermKind::GroupRef(target) => {
-                if let Some(target_term) = schema.get_term(*target) {
+                let resolved_target = schema
+                    .group_ref_plan(term.id)
+                    .map_or(*target, |g| g.ultimate_target);
+                if let Some(target_term) = schema.get_term(resolved_target) {
                     self.traverse_term(schema, target_term, visited, current_offset);
                 }
             }
         }
     }
 
-    /// Estimates element byte width from simple type or explicit length.
-    fn estimate_element_width(term: &CompiledTerm, elem: &CompiledElement) -> usize {
+    /// Estimates element byte width using SIR [`TermAnalysis`] and [`FramingPlan`] first,
+    /// falling back to explicit property length or simple-type defaults.
+    fn estimate_element_width(
+        schema: &CompiledSchema,
+        term: &CompiledTerm,
+        elem: &CompiledElement,
+    ) -> usize {
+        if let Some(bits) = schema
+            .term_analysis(term.id)
+            .and_then(|a| a.bit_length.exact())
+            .filter(|&b| b > 0)
+        {
+            return bits.div_ceil(8);
+        }
+        if let Some(bits) = schema
+            .framing_plan(term.id)
+            .and_then(|f| f.explicit_bits())
+            .filter(|&b| b > 0)
+        {
+            return bits.div_ceil(8);
+        }
         if let Some(len) = term.properties.length {
             return len;
         }
@@ -381,5 +459,69 @@ impl SchemaAnalysis {
             estimated_offset,
             estimated_width,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sir_schema_walk_ast_and_choice_ranges() {
+        assert_eq!(
+            extract_target_element_from_expr("{ xs:string(../messageType) }").as_deref(),
+            Some("messageType")
+        );
+        assert_eq!(
+            extract_target_element_from_expr("{ /header/msgKind + 1 }").as_deref(),
+            Some("msgKind")
+        );
+        assert_eq!(
+            extract_target_element_from_expr("{ if (../flag eq 1) then ../armA else ../armB }")
+                .as_deref(),
+            Some("armA")
+        );
+
+        let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+            <dfdl:format byteOrder="bigEndian" alignment="1" representation="binary" lengthKind="implicit"/>
+            <xs:group name="TailGrp">
+                <xs:sequence>
+                    <xs:element name="wide" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="16" dfdl:lengthUnits="bits"/>
+                </xs:sequence>
+            </xs:group>
+            <xs:element name="Msg">
+                <xs:complexType>
+                    <xs:sequence>
+                        <xs:element name="kind" type="xs:unsignedByte"/>
+                        <xs:choice dfdl:choiceDispatchKey="{ xs:string(kind) }">
+                            <xs:element name="opt1" type="xs:unsignedShort" dfdl:choiceBranchKey="1"/>
+                            <xs:element name="optRange" type="xs:unsignedInt" dfdlx:choiceBranchKeyRanges="10 20"/>
+                        </xs:choice>
+                        <xs:group ref="TailGrp"/>
+                    </xs:sequence>
+                </xs:complexType>
+            </xs:element>
+        </xs:schema>"#;
+        let sch = dfdl_schema::SchemaCompiler::new()
+            .compile_str(xsd)
+            .expect("compile schema");
+        let analysis = SchemaAnalysis::analyze(&sch);
+
+        assert_eq!(analysis.choice_branches.len(), 2);
+        assert_eq!(
+            analysis.choice_branches.first().and_then(|b| b.branch_key.as_deref()),
+            Some("1")
+        );
+        assert_eq!(
+            analysis.choice_branches.get(1).and_then(|b| b.branch_key.as_deref()),
+            Some("10")
+        );
+        let wide = analysis
+            .all_elements
+            .iter()
+            .find(|e| e.name == "wide")
+            .expect("wide field from GroupRef");
+        assert_eq!(wide.estimated_width, 2);
     }
 }
