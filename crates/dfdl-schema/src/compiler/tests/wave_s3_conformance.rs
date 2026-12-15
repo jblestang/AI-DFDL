@@ -417,7 +417,7 @@ fn test_wave_s3_p1_1_to_p1_4_xsd_subset_enforcement() {
     );
     assert!(named_union_res.is_ok(), "named xs:union compiles by member base: {:?}", named_union_res.err());
     if let Ok(named_union) = named_union_res {
-        if let Some(nu_term) = named_union.get_term(named_union.root_element_id) {
+        if let Some(nu_term) = named_union.get_term(named_union.root_element_id()) {
             if let TermKind::Element(ref el) = nu_term.kind {
                 assert_eq!(el.type_ir, CompiledType::Simple(DfdlSimpleType::String));
             }
@@ -496,7 +496,7 @@ fn test_wave_s3_p1_18_and_p1_19_facets_and_defaults() {
     );
     assert!(compiled_res.is_ok(), "string default compile: {:?}", compiled_res.err());
     if let Ok(compiled) = compiled_res {
-        if let Some(root) = compiled.get_term(compiled.root_element_id) {
+        if let Some(root) = compiled.get_term(compiled.root_element_id()) {
             if let TermKind::Element(ref el) = root.kind {
                 assert_eq!(el.default_value, Some(DfdlValue::String(String::from("  hi  "))));
             }
@@ -552,7 +552,7 @@ fn test_wave_s3_p1_20_to_p1_22_encoding_hexbinary_and_nil() {
     );
     assert!(hb_res.is_ok(), "hexBinary with text format: {:?}", hb_res.err());
     if let Ok(hb) = hb_res {
-        if let Some(t) = hb.get_term(hb.root_element_id) {
+        if let Some(t) = hb.get_term(hb.root_element_id()) {
             assert_eq!(t.properties.representation, Representation::Binary);
         }
     }
@@ -833,7 +833,7 @@ fn test_wave_s3_p1_24_to_p1_26_groups_subsets_and_reptype() {
     ));
     assert!(rep_res.is_ok(), "valid repType: {:?}", rep_res.err());
     if let Ok(rep_ok) = rep_res {
-        if let Some(t) = rep_ok.get_term(rep_ok.root_element_id) {
+        if let Some(t) = rep_ok.get_term(rep_ok.root_element_id()) {
             let rep_props = &t.properties;
             assert_eq!(rep_props.representation, Representation::Binary);
             assert_eq!(rep_props.byte_order, dfdl_core::io::traits::ByteOrder::LittleEndian);

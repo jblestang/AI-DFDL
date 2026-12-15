@@ -42,6 +42,7 @@ pub(super) fn pad_char_for_type(simple_type: DfdlSimpleType, props: &ResolvedPro
 }
 
 impl<'a> ParserEngine<'a> {
+    #[cfg(test)]
     pub(crate) fn parse_text_value(
         &mut self,
         simple_type: DfdlSimpleType,
@@ -50,9 +51,27 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
+        let plan = crate::schema::semantic::PhysicalCodecPlan::from_text_simple_type(
+            simple_type,
+            props,
+        );
+        self.parse_text_value_with_plan(&plan, simple_type, props, dynamic_len, builder, elem_name)
+    }
+
+    /// Parses a text scalar value using the precomputed [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan).
+    pub(crate) fn parse_text_value_with_plan(
+        &mut self,
+        plan: &crate::schema::semantic::PhysicalCodecPlan,
+        simple_type: DfdlSimpleType,
+        props: &ResolvedProperties,
+        dynamic_len: Option<usize>,
+        builder: &InfosetBuilder,
+        elem_name: Option<&str>,
+    ) -> DFDLResult<DfdlValue> {
         let (raw_val_string, bytes, already_trimmed): (String, Vec<u8>, bool) =
             self.read_text_payload(simple_type, props, dynamic_len, builder, elem_name)?;
-        self.decode_text_scalar_value(
+        self.decode_text_scalar_value_with_plan(
+            plan,
             simple_type,
             props,
             parse_scalar::TextScalarPayload {

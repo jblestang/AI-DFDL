@@ -286,7 +286,7 @@ impl TdmlRunner {
             if outcome_failure.is_none() {
                 outcome_failure = Self::check_roundtrip_warnings(
                     tc,
-                    &schema.warnings,
+                    schema.warnings(),
                     &rt_warnings,
                     ctx.suppressed_warnings,
                 );
@@ -471,7 +471,7 @@ impl TdmlRunner {
             if outcome_failure.is_none() {
                 outcome_failure = Self::check_roundtrip_warnings(
                     tc,
-                    &schema.warnings,
+                    schema.warnings(),
                     &rt_warnings,
                     ctx.suppressed_warnings,
                 );
@@ -684,7 +684,7 @@ impl TdmlRunner {
                 if rt_failure.is_none() {
                     rt_failure = Self::check_roundtrip_warnings(
                         tc,
-                        &schema.warnings,
+                        schema.warnings(),
                         &rt_warnings,
                         ctx.suppressed_warnings,
                     );
@@ -703,7 +703,7 @@ impl TdmlRunner {
             .is_ok_and(|(public_rt_doc, rt_warnings)| {
                 Self::check_roundtrip_warnings(
                     tc,
-                    &schema.warnings,
+                    schema.warnings(),
                     &rt_warnings,
                     ctx.suppressed_warnings,
                 )

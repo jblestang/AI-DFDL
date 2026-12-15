@@ -143,17 +143,67 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         props: &crate::schema::ir::ResolvedProperties,
         is_eff_text: bool,
+        unparse_body: F,
+    ) -> DFDLResult<()>
+    where
+        F: FnMut(&mut UnparserEngine<'_>) -> DFDLResult<()>,
+    {
+        self.unparse_with_prefix_length_exact(props, is_eff_text, None, unparse_body)
+    }
+
+    /// Prefix-length unparse driver that bypasses scratch-buffer convergence when semantic
+    /// [`TermAnalysis`](crate::schema::semantic::TermAnalysis) proves an exact constant binary
+    /// payload bit width (`exact_payload_bits`).
+    pub(crate) fn unparse_with_prefix_length_exact<F>(
+        &mut self,
+        props: &crate::schema::ir::ResolvedProperties,
+        is_eff_text: bool,
+        exact_payload_bits: Option<usize>,
         mut unparse_body: F,
     ) -> DFDLResult<()>
     where
         F: FnMut(&mut UnparserEngine<'_>) -> DFDLResult<()>,
     {
-        let prefix_start_bit = self.writer.position().0;
-        let mut est_start_bit = self.prefixed_content_start_bit(props, is_eff_text);
         let has_nested_prefix = props
             .prefix_length_type
             .as_deref()
             .is_some_and(|d| d.nested.is_some());
+        if let Some(payload_bits) = exact_payload_bits {
+            let can_direct_emit = !is_eff_text
+                && self.raw_stop_bytes_override.is_none()
+                && !has_nested_prefix
+                && match props.length_units {
+                    crate::schema::ir::LengthUnits::Bits => true,
+                    crate::schema::ir::LengthUnits::Bytes => payload_bits.is_multiple_of(8),
+                    crate::schema::ir::LengthUnits::Characters => false,
+                };
+            if can_direct_emit {
+                let val_len = match props.length_units {
+                    crate::schema::ir::LengthUnits::Bits => payload_bits,
+                    crate::schema::ir::LengthUnits::Bytes => {
+                        payload_bits.checked_div(8).unwrap_or(0)
+                    }
+                    crate::schema::ir::LengthUnits::Characters => 0,
+                };
+                self.write_prefix_length(val_len, props)?;
+                if self.schema.needs_unparsed_start_bits() {
+                    let pfx_key = self.current_infoset_path_key();
+                    if !pfx_key.is_empty() && pfx_key != "/" {
+                        self.unparsed_start_bits.insert(pfx_key, self.writer.position().0);
+                    }
+                }
+                let body_start = self.writer.position().0;
+                unparse_body(self)?;
+                debug_assert_eq!(
+                    self.writer.position().0.saturating_sub(body_start),
+                    payload_bits
+                );
+                return Ok(());
+            }
+        }
+
+        let prefix_start_bit = self.writer.position().0;
+        let mut est_start_bit = self.prefixed_content_start_bit(props, is_eff_text);
         let init_bo = self.writer.bit_order();
         let mut est_init_bo = init_bo;
         let eff_bo = self.eff_byte_order(props);
@@ -274,7 +324,7 @@ impl<'a> UnparserEngine<'a> {
                 if is_eff_text {
                     self.align_for_delimiter(props)?;
                 }
-                if self.schema.needs_unparsed_start_bits {
+                if self.schema.needs_unparsed_start_bits() {
                     let pfx_key = self.current_infoset_path_key();
                     if !pfx_key.is_empty() && pfx_key != "/" {
                         self.unparsed_start_bits.insert(pfx_key, self.writer.position().0);
@@ -305,5 +355,169 @@ impl<'a> UnparserEngine<'a> {
             "Unparse Error: Nested prefix length alignment failed to converge",
         ))
     }
+}
 
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod tests {
+    use crate::infoset::{
+        DfdlSimpleType, DfdlValue, ElementState, InfosetDocument, InfosetElement, InfosetNode,
+    };
+    use crate::io::bitstream::{BitReader, BitWriter};
+    use crate::io::sink::VecByteSink;
+    use crate::io::source::SliceByteSource;
+    use crate::io::traits::{BitOrder, ByteOrder};
+    use crate::kernel::parser::ParserEngine;
+    use crate::kernel::unparser::UnparserEngine;
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{
+        AlignmentKind, AlignmentUnits, CompiledElement, CompiledSequence, CompiledType, LengthKind,
+        LengthUnits, PrefixLengthDescriptor, Representation, ResolvedProperties, TermKind,
+    };
+    use crate::types::QName;
+
+    #[test]
+    fn test_prefix_direct_fast_path_matches_scratch_and_roundtrips() {
+        let bin_leaf = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Implicit,
+            alignment: 1,
+            alignment_units: AlignmentUnits::Bits,
+            alignment_kind: AlignmentKind::Automatic,
+            ..Default::default()
+        };
+        let mut pfx_props = bin_leaf.clone();
+        pfx_props.length_kind = LengthKind::Prefixed;
+        pfx_props.length_units = LengthUnits::Bytes;
+        pfx_props.prefix_length_type =
+            Some(alloc::boxed::Box::new(PrefixLengthDescriptor::for_builtin("xs:unsignedShort")));
+
+        let mut sb = SchemaBuilder::new();
+        let a = sb
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Short),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_leaf.clone(),
+            )
+            .unwrap();
+        let b = sb
+            .add_term_with_props(
+                QName::local("b"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("b"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_leaf.clone(),
+            )
+            .unwrap();
+        let seq = sb
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![a, b],
+                }),
+                bin_leaf,
+            )
+            .unwrap();
+        let root = sb
+            .add_term_with_props(
+                QName::local("pkt"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("pkt"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                pfx_props.clone(),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let schema = sb.build().unwrap();
+        assert_eq!(
+            schema
+                .term_analysis(root)
+                .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits),
+            Some(48)
+        );
+
+        let mut root_el = InfosetElement::complex(QName::local("pkt"));
+        root_el
+            .try_add_child(InfosetNode::Element(InfosetElement::simple(
+                QName::local("a"),
+                ElementState::Value(DfdlValue::Short(-7)),
+            )))
+            .unwrap();
+        root_el
+            .try_add_child(InfosetNode::Element(InfosetElement::simple(
+                QName::local("b"),
+                ElementState::Value(DfdlValue::Int(0x1122_3344)),
+            )))
+            .unwrap();
+        let doc = InfosetDocument::with_root(root_el.clone());
+
+        // Direct fast path via unparse_document
+        let mut w_fast = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        UnparserEngine::new(&schema, &mut w_fast)
+            .unparse_document(&doc)
+            .unwrap();
+        w_fast.flush().unwrap();
+        let fast_bytes = w_fast.into_sink().into_vec();
+
+        // Reference scratch-buffer path (`exact_payload_bits = None`)
+        let mut w_ref = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        {
+            let mut u_ref = UnparserEngine::new(&schema, &mut w_ref);
+            u_ref.doc = Some(&doc);
+            u_ref
+                .unparse_with_prefix_length(&pfx_props, false, |sub| {
+                    sub.unparse_term(seq, &root_el)
+                })
+                .unwrap();
+        }
+        w_ref.flush().unwrap();
+        let ref_bytes = w_ref.into_sink().into_vec();
+
+        assert_eq!(fast_bytes, ref_bytes);
+        assert_eq!(fast_bytes, vec![0x00, 0x06, 0xFF, 0xF9, 0x11, 0x22, 0x33, 0x44]);
+
+        let mut reader = BitReader::new(
+            SliceByteSource::new(&fast_bytes),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let reparsed = ParserEngine::new(&schema, &mut reader)
+            .parse_document()
+            .unwrap();
+        assert_eq!(
+            reparsed.root.unwrap().children.len(),
+            2
+        );
+    }
 }

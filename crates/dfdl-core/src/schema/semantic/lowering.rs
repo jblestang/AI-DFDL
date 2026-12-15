@@ -1,0 +1,1115 @@
+//! Schema-IR to Semantic-IR lowering pass ([`SemanticSchema`]).
+//!
+//! Computes cycle-safe [`TermAnalysis`] tables, DFDL §12 [`FramingPlan`]s, precompiled
+//! [`ChoicePlan`]s, normalized [`ResolvedGroupRef`] metadata, and extended
+//! [`PhysicalCodecPlan`] entries for every term in a
+//! [`CompiledSchema`](crate::schema::ir::CompiledSchema) during `SchemaBuilder::build()`.
+
+extern crate alloc;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::analysis::{
+    has_dynamic_expression_props, BitLengthBounds, EffectFlags, Presence, TermAnalysis,
+};
+use super::choice::ChoicePlan;
+use super::codec::PhysicalCodecPlan;
+use super::framing::{ContentBoundary, FramingPlan};
+use super::group_ref::{resolve_group_ref, ResolvedGroupRef};
+use crate::schema::ir::{
+    BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledTerm, CompiledType, DfdlProp,
+    LengthKind, NodeId, OccursCountKind, ResolvedProperties, SequenceKind, TermKind,
+};
+
+/// Effect flags that disqualify O(1) constant length short-circuiting because evaluating the term
+/// may read variables, suspend on OVC, trigger assertions, or invoke dynamic/layer transforms.
+const DISALLOWED_CONST_LEN_EFFECTS: EffectFlags = EffectFlags::NONE
+    .union(EffectFlags::HAS_NEW_VARIABLE_INSTANCE)
+    .union(EffectFlags::HAS_SET_VARIABLE)
+    .union(EffectFlags::HAS_ASSERTS_OR_DISCRIMINATORS)
+    .union(EffectFlags::HAS_INPUT_VALUE_CALC)
+    .union(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+    .union(EffectFlags::HAS_DYNAMIC_EXPRESSION)
+    .union(EffectFlags::HAS_LAYER)
+    .union(EffectFlags::HAS_REP_TYPE);
+
+/// Precomputed semantic analyses, framing plans, choice dispatch tables, normalized group refs,
+/// and physical codec plans aligned by `NodeId` slot.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SemanticSchema {
+    analyses: Vec<TermAnalysis>,
+    codecs: Vec<Option<PhysicalCodecPlan>>,
+    framings: Vec<Option<FramingPlan>>,
+    choices: Vec<Option<ChoicePlan>>,
+    group_refs: Vec<Option<ResolvedGroupRef>>,
+    needs_unparsed_start_bits: bool,
+}
+
+impl SemanticSchema {
+    /// Lowers a slice of compiled IR terms into a validated, read-only [`SemanticSchema`].
+    #[must_use]
+    pub(crate) fn lower(terms: &[CompiledTerm]) -> Self {
+        let max_id = terms.iter().map(|t| t.id.0 as usize).max().unwrap_or(0);
+        let slot_len = if terms.is_empty() {
+            0
+        } else {
+            max_id.saturating_add(1)
+        };
+
+        let mut codecs: Vec<Option<PhysicalCodecPlan>> = vec![None; slot_len];
+        let mut framings: Vec<Option<FramingPlan>> = vec![None; slot_len];
+        let mut local_effects: Vec<EffectFlags> = vec![EffectFlags::NONE; slot_len];
+
+        for term in terms {
+            let slot = term.id.0 as usize;
+            if let Some(slot_eff) = local_effects.get_mut(slot) {
+                *slot_eff = EffectFlags::from_properties(&term.properties);
+            }
+            if let Some(framing_slot) = framings.get_mut(slot) {
+                *framing_slot = Some(FramingPlan::from_term(term));
+            }
+            if let TermKind::Element(ref elem) = term.kind {
+                if let CompiledType::Simple(st) = elem.type_ir {
+                    if let Some(codec_slot) = codecs.get_mut(slot) {
+                        *codec_slot = Some(PhysicalCodecPlan::from_simple_type(st, &term.properties));
+                    }
+                }
+            }
+        }
+
+        let mut group_refs: Vec<Option<ResolvedGroupRef>> = vec![None; slot_len];
+        for term in terms {
+            if let TermKind::GroupRef(target_id) = term.kind {
+                let slot = term.id.0 as usize;
+                if let Some(gref_slot) = group_refs.get_mut(slot) {
+                    *gref_slot = Some(resolve_group_ref(
+                        terms,
+                        &framings,
+                        &local_effects,
+                        term.id,
+                        target_id,
+                    ));
+                }
+            }
+        }
+
+        let mut can_be_empty: Vec<bool> = vec![false; slot_len];
+        let mut can_be_empty_done: Vec<bool> = vec![false; slot_len];
+        let mut skippable: Vec<bool> = vec![false; slot_len];
+        let mut skippable_done: Vec<bool> = vec![false; slot_len];
+        let mut visited: Vec<NodeId> = Vec::new();
+        for term in terms {
+            let slot = term.id.0 as usize;
+            if !can_be_empty_done.get(slot).copied().unwrap_or(false) {
+                let _ = compute_can_be_empty(
+                    terms,
+                    term.id,
+                    &mut visited,
+                    &mut can_be_empty_done,
+                    &mut can_be_empty,
+                );
+            }
+            if !skippable_done.get(slot).copied().unwrap_or(false) {
+                let _ = compute_skippable_for_choice_match(
+                    terms,
+                    term.id,
+                    &mut visited,
+                    &mut skippable_done,
+                    &mut skippable,
+                );
+            }
+        }
+
+        let mut choices: Vec<Option<ChoicePlan>> = vec![None; slot_len];
+        for term in terms {
+            if let TermKind::Choice(ref ch) = term.kind {
+                let slot = term.id.0 as usize;
+                if let Some(choice_slot) = choices.get_mut(slot) {
+                    *choice_slot = Some(ChoicePlan::lower(
+                        terms,
+                        term,
+                        ch,
+                        &can_be_empty,
+                        &skippable,
+                    ));
+                }
+            }
+        }
+
+        let default_analysis = TermAnalysis::new(
+            false,
+            false,
+            Presence::RequiredSingle,
+            BitLengthBounds::Range { min: 0, max: None },
+            EffectFlags::NONE,
+            EffectFlags::NONE,
+            false,
+            None,
+        );
+        let mut analyses: Vec<TermAnalysis> = vec![default_analysis; slot_len];
+        let mut computed: Vec<bool> = vec![false; slot_len];
+        let mut visiting: Vec<bool> = vec![false; slot_len];
+
+        let mut needs_unparsed_start_bits = false;
+        for term in terms {
+            lower_term_recursive(
+                terms,
+                term.id,
+                &codecs,
+                &framings,
+                &local_effects,
+                &can_be_empty,
+                &mut visiting,
+                &mut computed,
+                &mut analyses,
+            );
+            if term.properties.length_kind == LengthKind::Prefixed
+                || term.properties.input_value_calc_prop.is_some()
+            {
+                needs_unparsed_start_bits = true;
+            }
+        }
+        if analyses.iter().any(|a| a.can_suspend) {
+            needs_unparsed_start_bits = true;
+        }
+
+        Self {
+            analyses,
+            codecs,
+            framings,
+            choices,
+            group_refs,
+            needs_unparsed_start_bits,
+        }
+    }
+
+    /// Returns the precomputed [`TermAnalysis`] for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn term_analysis(&self, id: NodeId) -> Option<&TermAnalysis> {
+        self.analyses.get(id.0 as usize)
+    }
+
+    /// Returns the precomputed [`PhysicalCodecPlan`] for `id` (present for simple elements).
+    #[inline]
+    #[must_use]
+    pub fn codec_plan(&self, id: NodeId) -> Option<&PhysicalCodecPlan> {
+        self.codecs.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Returns the precomputed [`FramingPlan`] for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn framing_plan(&self, id: NodeId) -> Option<&FramingPlan> {
+        self.framings.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Returns the precomputed [`ChoicePlan`] for `id`, if `id` is a `Choice`.
+    #[inline]
+    #[must_use]
+    pub fn choice_plan(&self, id: NodeId) -> Option<&ChoicePlan> {
+        self.choices.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Returns the precomputed [`ResolvedGroupRef`] for `id`, if `id` is a `GroupRef`.
+    #[inline]
+    #[must_use]
+    pub fn group_ref_plan(&self, id: NodeId) -> Option<&ResolvedGroupRef> {
+        self.group_refs.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Returns `true` when the schema contains suspensions, prefixed lengths, or calculated values
+    /// that require tracking unparsed start bit offsets.
+    #[inline]
+    #[must_use]
+    pub const fn needs_unparsed_start_bits(&self) -> bool {
+        self.needs_unparsed_start_bits
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn branch_matches_qname_for_test(
+        &self,
+        terms: &[CompiledTerm],
+        branch_id: NodeId,
+        target: &crate::types::QName,
+    ) -> bool {
+        super::choice::branch_matches_qname_for_test(terms, &self.analyses, branch_id, target)
+    }
+}
+
+/// Resolves a term by `NodeId`, using O(1) index fast-path when IDs match indices.
+#[inline]
+fn find_term(terms: &[CompiledTerm], id: NodeId) -> Option<&CompiledTerm> {
+    if let Some(t) = terms.get(id.0 as usize) {
+        if t.id == id {
+            return Some(t);
+        }
+    }
+    terms.iter().find(|t| t.id == id)
+}
+
+/// Returns `true` when a term's own properties may trigger unparse suspension.
+fn has_local_suspension_props(props: &ResolvedProperties) -> bool {
+    // Match historical unparser suspension rules: `nil_value_prop` expressions do not trigger
+    // separate unparse suspension entries unless another suspension-inducing property is present.
+    let is_expr_str = |raw_opt: Option<&str>| -> bool {
+        raw_opt.is_some_and(|s| {
+            matches!(
+                crate::expr::PropertySyntax::parse(s),
+                crate::expr::PropertySyntax::Expression(_)
+            )
+        })
+    };
+    props.output_value_calc_prop.is_some()
+        || !props.set_variables_compiled.is_empty()
+        || !props.new_variable_instances_compiled.is_empty()
+        || props.encoding_prop.is_expression()
+        || props.byte_order_prop.is_expression()
+        || props.length_prop.as_ref().is_some_and(DfdlProp::is_expression)
+        || props.occurs_count_prop.as_ref().is_some_and(DfdlProp::is_expression)
+        || props.initiator_prop.as_ref().is_some_and(DfdlProp::is_expression)
+        || props.terminator_prop.as_ref().is_some_and(DfdlProp::is_expression)
+        || props.separator_prop.as_ref().is_some_and(DfdlProp::is_expression)
+        || props.output_new_line_prop().is_some_and(DfdlProp::is_expression)
+        || props
+            .text_standard_decimal_separator_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .text_standard_grouping_separator_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .text_standard_exponent_rep_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .text_boolean_true_rep_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .text_boolean_false_rep_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props.calendar_pattern_prop().is_some_and(DfdlProp::is_expression)
+        || props.calendar_language_prop().is_some_and(DfdlProp::is_expression)
+        || props.calendar_time_zone_prop().is_some_and(DfdlProp::is_expression)
+        || props.binary_float_rep_prop().is_some_and(DfdlProp::is_expression)
+        || props.escape_scheme.as_ref().is_some_and(|es| {
+            is_expr_str(es.escape_character.as_deref())
+                || is_expr_str(es.escape_escape_character.as_deref())
+        })
+}
+
+/// Checks whether a term can legally produce zero infoset events during unparsing (§9.4.2, §15.1.3).
+fn compute_can_be_empty(
+    terms: &[CompiledTerm],
+    term_id: NodeId,
+    visited: &mut Vec<NodeId>,
+    done: &mut [bool],
+    out: &mut [bool],
+) -> (bool, bool) {
+    let slot = term_id.0 as usize;
+    if done.get(slot).copied().unwrap_or(false) {
+        return (out.get(slot).copied().unwrap_or(false), false);
+    }
+    if visited.contains(&term_id) {
+        return (false, true);
+    }
+    let Some(term) = find_term(terms, term_id) else {
+        return (false, false);
+    };
+    visited.push(term_id);
+    let mut hit_cycle = false;
+    let empty_ok = match &term.kind {
+        TermKind::Element(el) => {
+            if el.min_occurs == 0 {
+                true
+            } else if term.properties.input_value_calc_prop.is_some() {
+                false
+            } else if term.properties.output_value_calc_prop.is_some() {
+                true
+            } else if term.properties.occurs_count_kind == OccursCountKind::Expression {
+                false
+            } else {
+                let eff_def = el
+                    .default_value
+                    .as_ref()
+                    .or_else(|| term.properties.fixed_value());
+                if (el.is_nillable && term.properties.use_nil_for_default()) || eff_def.is_some() {
+                    true
+                } else {
+                    match el.type_ir {
+                        CompiledType::Complex(complex_id) => {
+                            let (res, cyc) =
+                                compute_can_be_empty(terms, complex_id, visited, done, out);
+                            hit_cycle |= cyc;
+                            res
+                        }
+                        CompiledType::Simple(_) => false,
+                    }
+                }
+            }
+        }
+        TermKind::Sequence(seq) => {
+            let mut all = true;
+            for &m_id in &seq.members {
+                let (res, cyc) = compute_can_be_empty(terms, m_id, visited, done, out);
+                hit_cycle |= cyc;
+                if !res {
+                    all = false;
+                    break;
+                }
+            }
+            all
+        }
+        TermKind::Choice(ch) => {
+            let mut any = false;
+            for &b_id in &ch.branches {
+                let (res, cyc) = compute_can_be_empty(terms, b_id, visited, done, out);
+                hit_cycle |= cyc;
+                if res {
+                    any = true;
+                    break;
+                }
+            }
+            any
+        }
+        TermKind::GroupRef(target_id) => {
+            let (res, cyc) = compute_can_be_empty(terms, *target_id, visited, done, out);
+            hit_cycle |= cyc;
+            res
+        }
+    };
+    let _ = visited.pop();
+    if !hit_cycle {
+        if let Some(d) = done.get_mut(slot) {
+            *d = true;
+        }
+        if let Some(o) = out.get_mut(slot) {
+            *o = empty_ok;
+        }
+    }
+    (empty_ok, hit_cycle)
+}
+
+/// Checks whether a term has zero visible infoset footprint when matching choice branch starts.
+fn compute_skippable_for_choice_match(
+    terms: &[CompiledTerm],
+    term_id: NodeId,
+    visited: &mut Vec<NodeId>,
+    done: &mut [bool],
+    out: &mut [bool],
+) -> (bool, bool) {
+    let slot = term_id.0 as usize;
+    if done.get(slot).copied().unwrap_or(false) {
+        return (out.get(slot).copied().unwrap_or(false), false);
+    }
+    if visited.contains(&term_id) {
+        return (false, true);
+    }
+    let Some(term) = find_term(terms, term_id) else {
+        return (false, false);
+    };
+    if term.properties.is_hidden {
+        if let Some(d) = done.get_mut(slot) {
+            *d = true;
+        }
+        if let Some(o) = out.get_mut(slot) {
+            *o = true;
+        }
+        return (true, false);
+    }
+    visited.push(term_id);
+    let mut hit_cycle = false;
+    let skip = match &term.kind {
+        TermKind::Element(_) => false,
+        TermKind::Sequence(seq) => {
+            let mut all = true;
+            for &m_id in &seq.members {
+                let (res, cyc) =
+                    compute_skippable_for_choice_match(terms, m_id, visited, done, out);
+                hit_cycle |= cyc;
+                if !res {
+                    all = false;
+                    break;
+                }
+            }
+            all
+        }
+        TermKind::Choice(ch) => {
+            let mut any = false;
+            for &b_id in &ch.branches {
+                let (res, cyc) =
+                    compute_skippable_for_choice_match(terms, b_id, visited, done, out);
+                hit_cycle |= cyc;
+                if res {
+                    any = true;
+                    break;
+                }
+            }
+            any
+        }
+        TermKind::GroupRef(g_id) => {
+            let (res, cyc) =
+                compute_skippable_for_choice_match(terms, *g_id, visited, done, out);
+            hit_cycle |= cyc;
+            res
+        }
+    };
+    let _ = visited.pop();
+    if !hit_cycle {
+        if let Some(d) = done.get_mut(slot) {
+            *d = true;
+        }
+        if let Some(o) = out.get_mut(slot) {
+            *o = skip;
+        }
+    }
+    (skip, hit_cycle)
+}
+
+/// Checks if every `BinaryBoolean` rep value fits in `bits` and does not collide (avoiding hidden SDEs).
+fn boolean_reps_valid_for_bits(
+    true_rep: BinaryBooleanRep,
+    false_rep: BinaryBooleanRep,
+    bits: usize,
+) -> bool {
+    let fits = |rep: BinaryBooleanRep| -> Option<Option<u64>> {
+        match rep {
+            BinaryBooleanRep::Value(v) => {
+                if v < 0 || v > i64::from(u32::MAX) {
+                    return None;
+                }
+                let u = v as u64;
+                if bits < 32 {
+                    let limit = 1u64.checked_shl(bits as u32)?;
+                    if u >= limit {
+                        return None;
+                    }
+                }
+                Some(Some(u))
+            }
+            BinaryBooleanRep::NotSpecified | BinaryBooleanRep::Empty => Some(None),
+        }
+    };
+    let (Some(t), Some(f)) = (fits(true_rep), fits(false_rep)) else {
+        return false;
+    };
+    !matches!((t, f), (Some(tv), Some(fv)) if tv == fv)
+}
+
+/// Cycle-safe memoized lowering for `term_id` and its descendants.
+#[allow(clippy::too_many_arguments)]
+fn lower_term_recursive(
+    terms: &[CompiledTerm],
+    term_id: NodeId,
+    codecs: &[Option<PhysicalCodecPlan>],
+    framings: &[Option<FramingPlan>],
+    local_effects: &[EffectFlags],
+    can_be_empty: &[bool],
+    visiting: &mut [bool],
+    computed: &mut [bool],
+    analyses: &mut [TermAnalysis],
+) -> TermAnalysis {
+    let slot = term_id.0 as usize;
+    if computed.get(slot).copied().unwrap_or(false) {
+        if let Some(a) = analyses.get(slot) {
+            return a.clone();
+        }
+    }
+    if visiting.get(slot).copied().unwrap_or(false) {
+        // Recursive schema cycle (only possible in malformed/manually mutated graphs): fail closed.
+        return TermAnalysis::new(
+            false,
+            false,
+            Presence::VariableOrNillable,
+            BitLengthBounds::Range { min: 0, max: None },
+            EffectFlags::NONE,
+            EffectFlags::NONE,
+            false,
+            None,
+        );
+    }
+    let Some(term) = find_term(terms, term_id) else {
+        return TermAnalysis::new(
+            false,
+            false,
+            Presence::VariableOrNillable,
+            BitLengthBounds::Range { min: 0, max: None },
+            EffectFlags::NONE,
+            EffectFlags::NONE,
+            false,
+            None,
+        );
+    };
+
+    if let Some(v) = visiting.get_mut(slot) {
+        *v = true;
+    }
+
+    let props = &term.properties;
+    let default_framing = FramingPlan::from_term(term);
+    let framing = framings
+        .get(slot)
+        .and_then(Option::as_ref)
+        .unwrap_or(&default_framing);
+    let local_eff = local_effects.get(slot).copied().unwrap_or(EffectFlags::NONE);
+    let can_be_empty_flag = can_be_empty.get(slot).copied().unwrap_or(false);
+    let presence = if props.input_value_calc_prop.is_some() {
+        Presence::Calculated
+    } else if let TermKind::Element(ref elem) = term.kind {
+        if elem.min_occurs == 1 && elem.max_occurs == Some(1) && !elem.is_nillable {
+            Presence::RequiredSingle
+        } else {
+            Presence::VariableOrNillable
+        }
+    } else {
+        Presence::RequiredSingle
+    };
+
+    let framing_implies_rep = framing.implies_representation();
+    let local_suspends = has_local_suspension_props(props);
+    let mut subtree_eff = local_eff;
+    let mut child_has_rep = false;
+    let mut child_suspends = false;
+
+    let (bit_length, constant_bits) = match &term.kind {
+        TermKind::Element(elem) => match elem.type_ir {
+            CompiledType::Simple(_) => {
+                child_has_rep = true;
+                let codec_opt = codecs.get(slot).and_then(Option::as_ref);
+                compute_simple_bounds_and_constant(props, framing, local_eff, codec_opt)
+            }
+            CompiledType::Complex(child_id) => {
+                let child = lower_term_recursive(
+                    terms,
+                    child_id,
+                    codecs,
+                    framings,
+                    local_effects,
+                    can_be_empty,
+                    visiting,
+                    computed,
+                    analyses,
+                );
+                subtree_eff = subtree_eff.union(child.subtree_effects);
+                child_suspends = child.can_suspend;
+                child_has_rep = matches!(
+                    framing.content_boundary,
+                    ContentBoundary::ExplicitExpr(_)
+                        | ContentBoundary::ExplicitUnspecified
+                        | ContentBoundary::FixedBits(_)
+                        | ContentBoundary::FixedChars(_)
+                        | ContentBoundary::Prefixed
+                        | ContentBoundary::Pattern
+                ) || child.has_representation;
+
+                compute_complex_element_bounds(
+                    terms,
+                    props,
+                    framing,
+                    framings,
+                    elem.is_nillable,
+                    child_id,
+                    &child,
+                    local_eff,
+                    subtree_eff,
+                )
+            }
+        },
+        TermKind::Sequence(seq) => {
+            let mut sum_min = 0usize;
+            let mut sum_max: Option<usize> = Some(0);
+            let mut const_sum: Option<usize> = if props.sequence_kind == SequenceKind::Ordered
+                && framing.has_no_delimiter_or_skip_framing()
+                && !local_eff.intersects(DISALLOWED_CONST_LEN_EFFECTS)
+                && framing.content_boundary == ContentBoundary::Implicit
+            {
+                Some(0)
+            } else {
+                None
+            };
+
+            for &member_id in &seq.members {
+                let member = lower_term_recursive(
+                    terms,
+                    member_id,
+                    codecs,
+                    framings,
+                    local_effects,
+                    can_be_empty,
+                    visiting,
+                    computed,
+                    analyses,
+                );
+                subtree_eff = subtree_eff.union(member.subtree_effects);
+                child_has_rep |= member.has_representation;
+                child_suspends |= member.can_suspend;
+
+                let member_term = find_term(terms, member_id);
+                let member_framing = framings.get(member_id.0 as usize).and_then(Option::as_ref);
+                let (min_mult, max_mult, member_offset_ok) = if let Some(mt) = member_term {
+                    let ok = member_framing.is_some_and(|mf| {
+                        mf.is_offset_invariant_aligned() && mf.has_no_delimiter_or_skip_framing()
+                    });
+                    match mt.kind {
+                        TermKind::Element(ref me) => (me.min_occurs, me.max_occurs, ok),
+                        _ => (1, Some(1), ok),
+                    }
+                } else {
+                    (0, None, false)
+                };
+
+                sum_min = sum_min.saturating_add(member.bit_length.min_bits().saturating_mul(min_mult));
+                sum_max = match (sum_max, member.bit_length.max_bits(), max_mult) {
+                    (Some(cur), Some(m_max), Some(mult)) => {
+                        m_max.checked_mul(mult).and_then(|v| cur.checked_add(v))
+                    }
+                    _ => None,
+                };
+
+                const_sum = if let (Some(acc), Some(m_const), true) = (
+                    const_sum,
+                    member.constant_content_and_value_bits(),
+                    member.presence == Presence::RequiredSingle
+                        && member_offset_ok
+                        && !member.can_suspend,
+                ) {
+                    acc.checked_add(m_const)
+                } else {
+                    None
+                };
+            }
+
+            if !framing.has_no_delimiter_or_skip_framing()
+                || !framing.is_offset_invariant_aligned()
+                || has_dynamic_expression_props(props)
+            {
+                const_sum = None;
+                sum_max = None;
+            }
+            if subtree_eff.intersects(DISALLOWED_CONST_LEN_EFFECTS) {
+                const_sum = None;
+            }
+            let bounds = match (const_sum, sum_max) {
+                (Some(exact), _) => BitLengthBounds::Exact(exact),
+                (None, Some(max))
+                    if min_eq_max_static(props, framing, &seq.members, framings, analyses)
+                        && sum_min == max =>
+                {
+                    BitLengthBounds::Exact(max)
+                }
+                (None, max) => BitLengthBounds::Range { min: sum_min, max },
+            };
+            (bounds, const_sum)
+        }
+        TermKind::Choice(choice) => {
+            let mut min_bits = usize::MAX;
+            let mut max_bits: Option<usize> = Some(0);
+            let mut common_exact: Option<usize> = None;
+            let mut all_exact_same = !choice.branches.is_empty();
+
+            for (idx, &branch_id) in choice.branches.iter().enumerate() {
+                let br = lower_term_recursive(
+                    terms,
+                    branch_id,
+                    codecs,
+                    framings,
+                    local_effects,
+                    can_be_empty,
+                    visiting,
+                    computed,
+                    analyses,
+                );
+                subtree_eff = subtree_eff.union(br.subtree_effects);
+                child_has_rep |= br.has_representation;
+                child_suspends |= br.can_suspend;
+
+                min_bits = min_bits.min(br.bit_length.min_bits());
+                max_bits = match (max_bits, br.bit_length.max_bits()) {
+                    (Some(cur), Some(bmax)) => Some(cur.max(bmax)),
+                    _ => None,
+                };
+                match (idx, br.bit_length.exact(), common_exact) {
+                    (0, Some(b), _) => common_exact = Some(b),
+                    (_, Some(b), Some(prev)) if b == prev => {}
+                    _ => all_exact_same = false,
+                }
+            }
+            if choice.branches.is_empty() {
+                min_bits = 0;
+            }
+            let bounds = if all_exact_same
+                && framing.has_no_delimiter_or_skip_framing()
+                && framing.content_boundary == ContentBoundary::Implicit
+            {
+                if let Some(exact) = common_exact {
+                    BitLengthBounds::Exact(exact)
+                } else {
+                    BitLengthBounds::Range {
+                        min: min_bits,
+                        max: max_bits,
+                    }
+                }
+            } else {
+                BitLengthBounds::Range {
+                    min: min_bits,
+                    max: max_bits,
+                }
+            };
+            (bounds, None)
+        }
+        TermKind::GroupRef(target_id) => {
+            let target = lower_term_recursive(
+                terms,
+                *target_id,
+                codecs,
+                framings,
+                local_effects,
+                can_be_empty,
+                visiting,
+                computed,
+                analyses,
+            );
+            subtree_eff = subtree_eff.union(target.subtree_effects);
+            child_has_rep = target.has_representation;
+            child_suspends = target.can_suspend;
+
+            let framing_clean =
+                framing.has_no_delimiter_or_skip_framing() && framing.is_offset_invariant_aligned();
+            let target_offset_ok = framings
+                .get(target_id.0 as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(FramingPlan::is_offset_invariant_aligned);
+            let const_bits = if framing_clean
+                && target_offset_ok
+                && !local_suspends
+                && !subtree_eff.intersects(DISALLOWED_CONST_LEN_EFFECTS)
+                && target.presence == Presence::RequiredSingle
+            {
+                target.constant_content_and_value_bits()
+            } else {
+                None
+            };
+            let bounds = if framing_clean {
+                target.bit_length
+            } else {
+                BitLengthBounds::Range {
+                    min: target.bit_length.min_bits(),
+                    max: None,
+                }
+            };
+            (bounds, const_bits)
+        }
+    };
+
+    let has_representation = if props.input_value_calc_prop.is_some() {
+        false
+    } else if framing_implies_rep {
+        true
+    } else {
+        child_has_rep
+    };
+
+    let can_suspend = local_suspends || child_suspends;
+
+    let final_bounds = if props.input_value_calc_prop.is_some() {
+        BitLengthBounds::Exact(0)
+    } else {
+        bit_length
+    };
+    let final_const = if props.input_value_calc_prop.is_some() {
+        None
+    } else {
+        constant_bits
+    };
+
+    let analysis = TermAnalysis::new(
+        has_representation,
+        can_suspend,
+        presence,
+        final_bounds,
+        local_eff,
+        subtree_eff,
+        can_be_empty_flag,
+        final_const,
+    );
+
+    if let Some(v) = visiting.get_mut(slot) {
+        *v = false;
+    }
+    if let Some(c) = computed.get_mut(slot) {
+        *c = true;
+    }
+    if let Some(dst) = analyses.get_mut(slot) {
+        *dst = analysis.clone();
+    }
+    analysis
+}
+
+/// Checks if every sequence member is `RequiredSingle` with no delimiters or dynamic expressions.
+fn min_eq_max_static(
+    seq_props: &ResolvedProperties,
+    seq_framing: &FramingPlan,
+    members: &[NodeId],
+    framings: &[Option<FramingPlan>],
+    analyses: &[TermAnalysis],
+) -> bool {
+    seq_props.sequence_kind == SequenceKind::Ordered
+        && seq_framing.has_no_delimiter_or_skip_framing()
+        && seq_framing.is_offset_invariant_aligned()
+        && members.iter().all(|&mid| {
+            analyses
+                .get(mid.0 as usize)
+                .is_some_and(|a| a.presence == Presence::RequiredSingle)
+                && framings
+                    .get(mid.0 as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|mf| {
+                        mf.has_no_delimiter_or_skip_framing() && mf.is_offset_invariant_aligned()
+                    })
+        })
+}
+
+/// Computes bit-length bounds from a wire [`PhysicalCodecPlan`] and element [`FramingPlan`].
+fn compute_wire_codec_bounds(
+    codec: &PhysicalCodecPlan,
+    framing: &FramingPlan,
+) -> BitLengthBounds {
+    match codec {
+        PhysicalCodecPlan::BinaryStandardInt {
+            implicit_bits,
+            explicit_bits,
+            dynamic_length,
+            ..
+        } => {
+            if *dynamic_length {
+                BitLengthBounds::Range {
+                    min: 0,
+                    max: Some(*implicit_bits as usize),
+                }
+            } else {
+                BitLengthBounds::Exact(explicit_bits.unwrap_or(*implicit_bits as usize))
+            }
+        }
+        PhysicalCodecPlan::BinaryFloat {
+            is_double,
+            explicit_bits,
+            dynamic_length,
+            ..
+        } => {
+            let natural = if *is_double { 64 } else { 32 };
+            if *dynamic_length {
+                BitLengthBounds::Range {
+                    min: 0,
+                    max: Some(natural),
+                }
+            } else {
+                BitLengthBounds::Exact(explicit_bits.unwrap_or(natural))
+            }
+        }
+        PhysicalCodecPlan::BinaryBoolean {
+            explicit_bits,
+            dynamic_length,
+            ..
+        } => {
+            if *dynamic_length {
+                BitLengthBounds::Range {
+                    min: 0,
+                    max: Some(32),
+                }
+            } else {
+                BitLengthBounds::Exact(explicit_bits.unwrap_or(32))
+            }
+        }
+        PhysicalCodecPlan::BinaryHex {
+            explicit_bits,
+            dynamic_length,
+        }
+        | PhysicalCodecPlan::BinaryDecimalOrBigInt {
+            explicit_bits,
+            dynamic_length,
+            ..
+        } => {
+            if !*dynamic_length {
+                if let Some(bits) = explicit_bits {
+                    BitLengthBounds::Exact(*bits)
+                } else {
+                    BitLengthBounds::Range { min: 0, max: None }
+                }
+            } else {
+                BitLengthBounds::Range { min: 0, max: None }
+            }
+        }
+        PhysicalCodecPlan::BinaryCalendar { rep, .. } => {
+            if let Some(bits) = framing.explicit_bits() {
+                BitLengthBounds::Exact(bits)
+            } else if framing.content_boundary == ContentBoundary::Implicit {
+                match rep {
+                    BinaryCalendarRep::BinarySeconds => BitLengthBounds::Exact(32),
+                    BinaryCalendarRep::BinaryMilliseconds => BitLengthBounds::Exact(64),
+                    BinaryCalendarRep::Packed
+                    | BinaryCalendarRep::Bcd
+                    | BinaryCalendarRep::Ibm4690Packed => BitLengthBounds::Range { min: 0, max: None },
+                }
+            } else {
+                BitLengthBounds::Range { min: 0, max: None }
+            }
+        }
+        PhysicalCodecPlan::BinaryPacked { .. } | PhysicalCodecPlan::BinaryBcd { .. } => {
+            if let Some(bits) = framing.explicit_bits() {
+                BitLengthBounds::Exact(bits)
+            } else {
+                BitLengthBounds::Range { min: 0, max: None }
+            }
+        }
+        PhysicalCodecPlan::BinaryString { explicit_bits } => {
+            if let Some(bits) = explicit_bits {
+                BitLengthBounds::Exact(*bits)
+            } else {
+                BitLengthBounds::Range { min: 0, max: None }
+            }
+        }
+        PhysicalCodecPlan::TextString {
+            fixed_bit_length, ..
+        } => {
+            if let Some(bits) = fixed_bit_length {
+                BitLengthBounds::Exact(*bits)
+            } else {
+                BitLengthBounds::Range { min: 0, max: None }
+            }
+        }
+        PhysicalCodecPlan::TextNumber { .. }
+        | PhysicalCodecPlan::TextBoolean { .. }
+        | PhysicalCodecPlan::TextCalendar { .. }
+        | PhysicalCodecPlan::TextHexBinary { .. } => BitLengthBounds::Range { min: 0, max: None },
+        PhysicalCodecPlan::RepType { wire_plan, .. } => {
+            compute_wire_codec_bounds(wire_plan, framing)
+        }
+    }
+}
+
+/// Computes static bounds and sound `constant_content_and_value_bits` for a simple element.
+fn compute_simple_bounds_and_constant(
+    props: &ResolvedProperties,
+    framing: &FramingPlan,
+    local_effects: EffectFlags,
+    codec_opt: Option<&PhysicalCodecPlan>,
+) -> (BitLengthBounds, Option<usize>) {
+    if props.input_value_calc_prop.is_some() {
+        return (BitLengthBounds::Exact(0), None);
+    }
+    let Some(codec) = codec_opt else {
+        return (BitLengthBounds::Range { min: 0, max: None }, None);
+    };
+
+    let bounds = compute_wire_codec_bounds(codec, framing);
+
+    // Only binary fixed-width scalar codecs where `valueLength == contentLength` without padding,
+    // delimiters, effects, or suppressed range checks qualify for O(1) constant measurement.
+    let effects_ok = !local_effects.intersects(DISALLOWED_CONST_LEN_EFFECTS)
+        && framing.has_no_delimiter_or_skip_framing()
+        && matches!(
+            framing.content_boundary,
+            ContentBoundary::FixedBits(_) | ContentBoundary::Implicit
+        );
+
+    let constant_bits = if effects_ok {
+        match codec {
+            PhysicalCodecPlan::BinaryStandardInt {
+                signed,
+                implicit_bits,
+                explicit_bits,
+                dynamic_length: false,
+                ..
+            } => {
+                let n = explicit_bits.unwrap_or(*implicit_bits as usize);
+                if n > 0 && n <= (*implicit_bits as usize) && !(*signed && n == 1) {
+                    Some(n)
+                } else {
+                    None
+                }
+            }
+            PhysicalCodecPlan::BinaryFloat {
+                is_double,
+                float_rep: DfdlProp::Constant(BinaryFloatRep::Ieee),
+                explicit_bits,
+                dynamic_length: false,
+                ..
+            } => {
+                let natural = if *is_double { 64 } else { 32 };
+                let n = explicit_bits.unwrap_or(natural);
+                (n == natural).then_some(n)
+            }
+            PhysicalCodecPlan::BinaryBoolean {
+                true_rep,
+                false_rep,
+                explicit_bits,
+                dynamic_length: false,
+                ..
+            } => {
+                let n = explicit_bits.unwrap_or(32);
+                ((1..=32).contains(&n) && boolean_reps_valid_for_bits(*true_rep, *false_rep, n))
+                    .then_some(n)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    (bounds, constant_bits)
+}
+
+/// Computes static bounds and sound `constant_content_and_value_bits` for a complex element.
+#[allow(clippy::too_many_arguments)]
+fn compute_complex_element_bounds(
+    _terms: &[CompiledTerm],
+    _props: &ResolvedProperties,
+    framing: &FramingPlan,
+    framings: &[Option<FramingPlan>],
+    is_nillable: bool,
+    child_id: NodeId,
+    child: &TermAnalysis,
+    local_effects: EffectFlags,
+    subtree_effects: EffectFlags,
+) -> (BitLengthBounds, Option<usize>) {
+    if let Some(bits) = framing.explicit_bits() {
+        return (BitLengthBounds::Exact(bits), None);
+    }
+
+    let bounds = if framing.has_no_delimiter_or_skip_framing()
+        && framing.is_offset_invariant_aligned()
+        && matches!(
+            framing.content_boundary,
+            ContentBoundary::Implicit | ContentBoundary::Prefixed
+        ) {
+        child.bit_length
+    } else {
+        BitLengthBounds::Range {
+            min: child.bit_length.min_bits(),
+            max: None,
+        }
+    };
+
+    let child_offset_ok = framings
+        .get(child_id.0 as usize)
+        .and_then(Option::as_ref)
+        .is_some_and(FramingPlan::is_offset_invariant_aligned);
+    let can_const_prefix = !is_nillable
+        && !child.can_suspend
+        && !local_effects.intersects(DISALLOWED_CONST_LEN_EFFECTS)
+        && !subtree_effects.intersects(DISALLOWED_CONST_LEN_EFFECTS)
+        && framing.has_no_delimiter_or_skip_framing()
+        && child_offset_ok
+        && matches!(
+            framing.content_boundary,
+            ContentBoundary::Implicit | ContentBoundary::Prefixed
+        )
+        && child.presence == Presence::RequiredSingle;
+
+    let const_bits = if can_const_prefix {
+        child.constant_content_and_value_bits()
+    } else {
+        None
+    };
+
+    (bounds, const_bits)
+}

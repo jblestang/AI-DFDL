@@ -1181,7 +1181,7 @@ fn test_schema_compiler_tunables_and_builder_methods() {
         <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
     let compiled = explicit_no_ns_compiler.compile_str(schema_xml).unwrap();
-    assert_eq!(compiled.unqualified_path_step_policy, UnqualifiedPathStepPolicy::NoNamespace);
+    assert_eq!(compiled.unqualified_path_step_policy(), UnqualifiedPathStepPolicy::NoNamespace);
 }
 
 #[test]
@@ -1197,11 +1197,11 @@ fn test_define_variable_unescapes_leading_double_brace() {
     </xs:schema>"#;
     let compiled = SchemaCompiler::new().compile_str(schema_xml).unwrap();
     assert_eq!(
-        compiled.variable_map.get_variable("v1"),
+        compiled.variable_map().get_variable("v1"),
         Some(&dfdl_core::infoset::DfdlValue::String(String::from("{")))
     );
     assert_eq!(
-        compiled.variable_map.get_variable("v2"),
+        compiled.variable_map().get_variable("v2"),
         Some(&dfdl_core::infoset::DfdlValue::String(String::from("{}")))
     );
 }
@@ -1219,7 +1219,7 @@ fn test_top_level_dfdl_format_parses_child_property_elements() {
         </xs:sequence></xs:complexType></xs:element>
     </xs:schema>"#;
     let compiled = SchemaCompiler::new().compile_str(schema_xml).unwrap();
-    let root_term = compiled.get_term(compiled.root_element_id).unwrap();
+    let root_term = compiled.get_term(compiled.root_element_id()).unwrap();
     let seq_id = match &root_term.kind {
         TermKind::Element(el) => match el.type_ir {
             CompiledType::Complex(id) => Some(id),
@@ -1251,7 +1251,7 @@ fn test_deeply_nested_complex_lowering_above_32_levels() {
     xml.push_str("</xs:schema>");
 
     let compiled = SchemaCompiler::new().compile_str(&xml).unwrap();
-    let mut cur_id = compiled.root_element_id;
+    let mut cur_id = compiled.root_element_id();
     for _ in 0..20 {
         let term = compiled.get_term(cur_id).unwrap();
         let seq_id = match &term.kind {
@@ -1305,8 +1305,8 @@ fn test_schema_warnings_emission_and_suppression() {
         <xs:element name="root" type="xs:int" dfdl:binaryNumberRep="binary"/>
     </xs:schema>"#;
     let compiled = SchemaCompiler::new().compile_str(schema_xml).unwrap();
-    assert!(compiled.warnings.iter().any(|w| w.contains("attributeFormDefault")));
-    assert!(compiled.warnings.iter().any(|w| w.contains("binaryNumberRep") && w.contains("ignored")));
+    assert!(compiled.warnings().iter().any(|w| w.contains("attributeFormDefault")));
+    assert!(compiled.warnings().iter().any(|w| w.contains("binaryNumberRep") && w.contains("ignored")));
 
     // Suppressing by ID or "all" drops warnings and prevents escalation.
     let suppressed = SchemaCompiler::new()
@@ -1314,7 +1314,7 @@ fn test_schema_warnings_emission_and_suppression() {
         .with_escalate_warnings(true)
         .compile_str(schema_xml)
         .unwrap();
-    assert!(suppressed.warnings.is_empty());
+    assert!(suppressed.warnings().is_empty());
 }
 
 #[test]
@@ -1343,27 +1343,27 @@ fn test_facets_contradict_and_duplicate_sequence_member_warnings() {
     let compiled = SchemaCompiler::new().compile_str(schema_xml).unwrap();
     assert!(
         compiled
-            .warnings
+            .warnings()
             .iter()
             .any(|w| w.contains("FacetsContradict") && w.contains("'a'") && w.contains("minLength")),
         "warnings: {:?}",
-        compiled.warnings
+        compiled.warnings()
     );
     assert!(
         compiled
-            .warnings
+            .warnings()
             .iter()
             .any(|w| w.contains("FacetsContradict") && w.contains("'abcd'") && w.contains("maxLength")),
         "warnings: {:?}",
-        compiled.warnings
+        compiled.warnings()
     );
     assert!(
         compiled
-            .warnings
+            .warnings()
             .iter()
             .any(|w| w.contains("Two or more members") && w.contains("same name") && w.contains("dup")),
         "warnings: {:?}",
-        compiled.warnings
+        compiled.warnings()
     );
 }
 
@@ -1426,7 +1426,7 @@ fn test_missing_explicit_root_returns_schema_definition_error() {
     let beta_res = SchemaCompiler::new().compile_str_with_root(schema_xml, Some("beta"));
     assert!(beta_res.is_ok(), "beta should compile: {:?}", beta_res.err());
     if let Ok(compiled_beta) = beta_res {
-        let beta_root = compiled_beta.get_term(compiled_beta.root_element_id);
+        let beta_root = compiled_beta.get_term(compiled_beta.root_element_id());
         assert!(matches!(
             beta_root.map(|t| &t.kind),
             Some(dfdl_core::schema::ir::TermKind::Element(el)) if el.name.local_name == "beta"
@@ -1441,7 +1441,7 @@ fn test_missing_explicit_root_returns_schema_definition_error() {
         default_res.err()
     );
     if let Ok(compiled_default) = default_res {
-        let default_root = compiled_default.get_term(compiled_default.root_element_id);
+        let default_root = compiled_default.get_term(compiled_default.root_element_id());
         assert!(matches!(
             default_root.map(|t| &t.kind),
             Some(dfdl_core::schema::ir::TermKind::Element(el)) if el.name.local_name == "alpha"

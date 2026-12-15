@@ -18,6 +18,8 @@ use crate::io::traits::ByteOrder;
 use crate::schema::ir::{Representation, ResolvedProperties};
 
 impl<'a> ParserEngine<'a> {
+    /// Parses a simple scalar value without a precomputed term plan (used in standalone unit tests).
+    #[cfg(test)]
     pub(crate) fn parse_simple_value_with_content_start(
         &mut self,
         simple_type: DfdlSimpleType,
@@ -25,18 +27,57 @@ impl<'a> ParserEngine<'a> {
         props: &ResolvedProperties,
         builder: &InfosetBuilder,
     ) -> DFDLResult<(DfdlValue, usize)> {
+        self.parse_simple_value_with_plan(None, simple_type, elem_name, props, builder)
+    }
+
+    /// Parses a simple scalar value using the precomputed [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan)
+    /// when `term_id` is supplied, eliminating duplicate representation classification.
+    pub(crate) fn parse_simple_value_with_plan(
+        &mut self,
+        term_id: Option<crate::schema::ir::NodeId>,
+        simple_type: DfdlSimpleType,
+        elem_name: Option<&str>,
+        props: &ResolvedProperties,
+        builder: &InfosetBuilder,
+    ) -> DFDLResult<(DfdlValue, usize)> {
+        let owned_plan;
+        let plan: &crate::schema::semantic::PhysicalCodecPlan =
+            match term_id.and_then(|id| self.schema.codec_plan(id)) {
+                Some(p) => match p {
+                    crate::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
+                        wire_plan.as_ref()
+                    }
+                    other => other,
+                },
+                None => {
+                    owned_plan = crate::schema::semantic::PhysicalCodecPlan::from_wire_simple_type(
+                        simple_type,
+                        props,
+                    );
+                    &owned_plan
+                }
+            };
+        self.parse_simple_value_with_resolved_plan(plan, simple_type, elem_name, props, builder)
+    }
+
+    /// Parses a simple scalar value directly against a pre-resolved [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan).
+    pub(crate) fn parse_simple_value_with_resolved_plan(
+        &mut self,
+        plan: &crate::schema::semantic::PhysicalCodecPlan,
+        simple_type: DfdlSimpleType,
+        elem_name: Option<&str>,
+        props: &ResolvedProperties,
+        builder: &InfosetBuilder,
+    ) -> DFDLResult<(DfdlValue, usize)> {
+        let wire_plan = match plan {
+            crate::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
+                wire_plan.as_ref()
+            }
+            other => other,
+        };
         let overrides =
             self.resolve_simple_dynamic_overrides(simple_type, elem_name, props, builder)?;
-
-        let rep = if simple_type == DfdlSimpleType::String {
-            Representation::Text
-        } else if simple_type == DfdlSimpleType::HexBinary {
-            // DFDL 1.0 §12.3 & §13.7: xs:hexBinary is raw binary data and must always
-            // use binary representation even if representation="text" is inherited.
-            Representation::Binary
-        } else {
-            props.representation
-        };
+        let rep = wire_plan.effective_representation();
 
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
         self.dynamic_overrides = overrides;
@@ -72,7 +113,7 @@ impl<'a> ParserEngine<'a> {
                 Representation::Binary => {
                     // Attach element name context to runtime binary Schema Definition Errors
                     // (e.g. dynamic bit-length bounds violations) so schema authors can locate the element.
-                    self.parse_binary_value(simple_type, props, dynamic_len)
+                    self.parse_binary_value_with_plan(wire_plan, simple_type, props, dynamic_len)
                         .map_err(|err| match elem_name {
                             Some(name)
                                 if err.kind == DFDLErrorKind::SchemaDefinition
@@ -84,14 +125,25 @@ impl<'a> ParserEngine<'a> {
                             _ => err,
                         })
                 }
-                Representation::Text => {
-                    self.parse_text_value(simple_type, props, dynamic_len, builder, elem_name)
-                }
+                Representation::Text => self.parse_text_value_with_plan(
+                    wire_plan,
+                    simple_type,
+                    props,
+                    dynamic_len,
+                    builder,
+                    elem_name,
+                ),
             }
         })();
         self.dynamic_overrides = prev_overrides;
         let val = val_res?;
-        if props.string_as_xml {
+        let check_xml = match wire_plan {
+            crate::schema::semantic::PhysicalCodecPlan::TextString { string_as_xml, .. } => {
+                *string_as_xml
+            }
+            _ => props.string_as_xml,
+        };
+        if check_xml {
             if let DfdlValue::String(ref s) = val {
                 validate_string_as_xml(s)?;
             }

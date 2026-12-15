@@ -870,7 +870,7 @@ pub(crate) fn schema_target_namespace<'a>(
         .filter(|uri| !uri.is_empty())
         .or_else(|| {
             schema
-                .and_then(|s| s.get_term(s.root_element_id))
+                .and_then(|s| s.get_term(s.root_element_id()))
                 .and_then(|r| r.name.namespace.as_deref())
                 .filter(|uri| !uri.is_empty())
         })

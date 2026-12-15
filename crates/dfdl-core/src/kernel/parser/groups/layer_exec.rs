@@ -92,7 +92,7 @@ impl<'a> ParserEngine<'a> {
         let active_vmap = self
             .active_variable_map
             .as_ref()
-            .unwrap_or(&self.schema.variable_map);
+            .unwrap_or_else(|| self.schema.variable_map());
         if let Some(max_b) = layer.max_input_bytes(active_vmap) {
             rem_bytes = rem_bytes.min(max_b);
         }
@@ -128,7 +128,7 @@ impl<'a> ParserEngine<'a> {
                 self.schema,
                 &mut *self.reader,
             );
-            let vmap = vmap_opt.get_or_insert_with(|| schema.variable_map.fresh_copy());
+            let vmap = vmap_opt.get_or_insert_with(|| schema.variable_map().fresh_copy());
             let mut ctx = crate::kernel::layer::LayerParseContext {
                 variable_map: vmap,
                 bit_limit,

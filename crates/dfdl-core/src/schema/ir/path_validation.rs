@@ -46,11 +46,11 @@ impl CompiledSchema {
     /// Computes for each term ID in `self.terms` the stack of enclosing `Element` `NodeId`s
     /// (from root down to the element itself, or innermost enclosing element for groups).
     fn build_element_ancestor_stacks(&self) -> Vec<Vec<NodeId>> {
-        let mut stacks: Vec<Vec<NodeId>> = alloc::vec![Vec::new(); self.terms.len()];
-        let mut visited: Vec<bool> = alloc::vec![false; self.terms.len()];
+        let mut stacks: Vec<Vec<NodeId>> = alloc::vec![Vec::new(); self.terms().len()];
+        let mut visited: Vec<bool> = alloc::vec![false; self.terms().len()];
         let mut elem_stack: Vec<NodeId> = Vec::new();
         self.collect_ancestor_stacks_dfs(
-            self.root_element_id,
+            self.root_element_id(),
             &mut elem_stack,
             &mut visited,
             &mut stacks,
@@ -118,7 +118,7 @@ impl CompiledSchema {
         let ancestor_stacks = self.build_element_ancestor_stacks();
         let ambig_counts = self.collect_ambiguous_count_targets(&ancestor_stacks);
         let mut path_warnings: Vec<String> = Vec::new();
-        for term in &self.terms {
+        for term in self.terms() {
             if !term.properties.in_scope_namespaces.is_empty() {
                 let ns = &term.properties.in_scope_namespaces;
                 let with_elem_ctx = |err: DFDLError| -> DFDLError {
@@ -232,8 +232,8 @@ impl CompiledSchema {
             self.validate_term_exprs(term, ctx_stack, &ambig_counts, &mut path_warnings)?;
         }
         for w in path_warnings {
-            if !self.warnings.contains(&w) {
-                self.warnings.push(w);
+            if !self.warnings().contains(&w) {
+                self.push_warning(w);
             }
         }
         Ok(())
@@ -748,7 +748,7 @@ impl CompiledSchema {
     ) -> alloc::collections::BTreeMap<(String, String), (bool, bool, bool)> {
         let mut seen: alloc::collections::BTreeMap<(String, String), (bool, bool, bool)> =
             alloc::collections::BTreeMap::new();
-        for term in &self.terms {
+        for term in self.terms() {
             let ctx_stack = ancestor_stacks
                 .get(term.id.0 as usize)
                 .filter(|v| !v.is_empty())

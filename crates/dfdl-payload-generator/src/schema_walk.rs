@@ -138,7 +138,7 @@ impl SchemaAnalysis {
         let mut visited = BTreeSet::new();
         let mut current_offset = 0usize;
 
-        if let Some(root_term) = schema.get_term(schema.root_element_id) {
+        if let Some(root_term) = schema.get_term(schema.root_element_id()) {
             analysis.traverse_term(schema, root_term, &mut visited, &mut current_offset);
         }
 

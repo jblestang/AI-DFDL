@@ -368,7 +368,7 @@ pub fn parse_bytes_to_xml_with_options(
     let doc = if allow_leftover_data {
         let mut builder = InfosetBuilder::new();
         builder.push_event(InfosetEvent::StartDocument)?;
-        let root_id = schema.root_element_id;
+        let root_id = schema.root_element_id();
         parser.parse_term(root_id, &mut builder)?;
         builder.push_event(InfosetEvent::EndDocument)?;
 

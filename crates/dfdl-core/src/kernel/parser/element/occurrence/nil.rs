@@ -200,7 +200,8 @@ impl<'a> ParserEngine<'a> {
         if !expect_terminator {
             self.suppress_own_terminator = true;
         }
-        let parse_attempt = self.parse_simple_value_with_content_start(
+        let parse_attempt = self.parse_simple_value_with_plan(
+            Some(term.id),
             st,
             Some(&elem.name.local_name),
             &term.properties,

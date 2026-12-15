@@ -610,7 +610,7 @@ fn measure_element_content_core(
                         meas_ctx.occurs_index = occurs_index;
                         meas_ctx.in_array_context = in_array_context;
                         meas_ctx.in_scope_namespaces = unparser.current_namespaces;
-                        meas_ctx.unqualified_path_step_policy = schema.unqualified_path_step_policy;
+                        meas_ctx.unqualified_path_step_policy = schema.unqualified_path_step_policy();
                         meas_ctx.ovc_values = ovc_values;
                         meas_ctx.variable_map = unparser.active_variable_map.as_ref().or(vmap);
                         meas_ctx.function_registry = function_registry;
@@ -896,6 +896,28 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
             )
         })?;
 
+    if let ElementState::Value(ref val) = elem.state {
+        if let TermKind::Element(ref el) = term.kind {
+            if let crate::schema::ir::CompiledType::Simple(st) = el.type_ir {
+                if let Some(exact_bits) = schema
+                    .term_analysis(term.id)
+                    .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits)
+                {
+                    let coerced = st.coerce_value(val).unwrap_or_else(|| val.clone());
+                    if crate::kernel::unparser::element::binary_value_fits_exact_bits(
+                        &coerced,
+                        st,
+                        exact_bits,
+                        &term.properties,
+                        schema.disallow_signed_integer_length_1bit(),
+                    ) {
+                        return Ok(exact_bits);
+                    }
+                }
+            }
+        }
+    }
+
     let cache_key = crate::expr::eval::context::ContentLengthCacheKey {
         elem_ptr: elem as *const InfosetElement as usize,
         term_id: term.id.0,
@@ -936,6 +958,7 @@ pub(crate) fn measure_element_content_chars_ex(req: &MeasurementRequest<'_>) -> 
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::{fnv_mix_dfdl_value, FNV_OFFSET};
     use crate::infoset::value::DfdlValue;
@@ -966,5 +989,87 @@ mod tests {
             hash_val(&DfdlValue::HexBinary(alloc::vec![0xAA])),
             hash_val(&DfdlValue::HexBinary(alloc::vec![0xAB]))
         );
+    }
+
+    #[test]
+    fn test_measure_constant_binary_fast_path_soundness() {
+        use super::{measure_element_content_bits_ex, measure_element_content_core, MeasurementRequest};
+        use crate::infoset::{DfdlSimpleType, ElementState, InfosetDocument, InfosetElement};
+        use crate::schema::builder::SchemaBuilder;
+        use crate::schema::ir::{
+            AlignmentKind, AlignmentUnits, CompiledElement, CompiledType, LengthKind, LengthUnits,
+            Representation, ResolvedProperties, TermKind,
+        };
+        use crate::types::{InfosetPath, QName};
+
+        let mut sb = SchemaBuilder::new();
+        let bin_int_props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(4),
+            length_units: LengthUnits::Bits,
+            alignment: 1,
+            alignment_units: AlignmentUnits::Bits,
+            alignment_kind: AlignmentKind::Automatic,
+            ..Default::default()
+        };
+        let int4 = sb
+            .add_term_with_props(
+                QName::local("nibble"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("nibble"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                bin_int_props,
+            )
+            .unwrap();
+        sb.set_root(int4);
+        let schema = sb.build().unwrap();
+        assert_eq!(
+            schema
+                .term_analysis(int4)
+                .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits),
+            Some(4)
+        );
+
+        let path = InfosetPath::parse("/nibble");
+
+        // In-range value hits O(1) constant fast path and matches full core measurement even at bit offset 3.
+        let elem_ok = InfosetElement::simple(QName::local("nibble"), ElementState::Value(DfdlValue::UnsignedInt(9)));
+        let doc_ok = InfosetDocument::with_root(elem_ok.clone());
+        let req_ok = MeasurementRequest {
+            schema: &schema,
+            doc: Some(&doc_ok),
+            elem: &elem_ok,
+            path: &path,
+            vmap: None,
+            cache: None,
+            include_element_unused: true,
+            start_bit_offset: 3,
+            occurs_index: 1,
+            in_array_context: false,
+            ovc_values: None,
+            unparsed_start_bits: None,
+            in_scope_namespaces: &[],
+            function_registry: None,
+            layer_registry: None,
+        };
+        assert_eq!(measure_element_content_bits_ex(&req_ok).unwrap(), 4);
+        assert_eq!(measure_element_content_core(&req_ok, false).unwrap().0, 4);
+
+        // Out-of-range value does NOT bypass range checking: falls through and errors cleanly.
+        let elem_oob =
+            InfosetElement::simple(QName::local("nibble"), ElementState::Value(DfdlValue::UnsignedInt(99)));
+        let doc_oob = InfosetDocument::with_root(elem_oob.clone());
+        let req_oob = MeasurementRequest {
+            doc: Some(&doc_oob),
+            elem: &elem_oob,
+            ..req_ok
+        };
+        assert!(measure_element_content_bits_ex(&req_oob).is_err());
     }
 }

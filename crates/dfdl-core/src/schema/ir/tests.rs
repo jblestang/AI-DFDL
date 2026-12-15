@@ -25,22 +25,11 @@ use crate::types::QName;
             properties: Arc::new(ResolvedProperties::default()),
         };
 
-        let schema = CompiledSchema {
-            root_element_id: NodeId(0),
-            terms: Vec::from([term]),
-            variable_map: Default::default(),
-            disallow_signed_integer_length_1bit: false,
-            max_occurs_bounds: None,
-            unqualified_path_step_policy: Default::default(),
-            max_hex_binary_length_in_bytes: None,
-            max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
-            disallow_expression_result_coercion: false,
-            term_representation: Vec::new(),
-            term_can_suspend: Vec::new(),
-            needs_unparsed_start_bits: false,
-            warnings: Vec::new(),
-            source_name: None,
-        };
+        let schema = CompiledSchema::new_for_test(
+            NodeId(0),
+            Vec::from([term]),
+            Default::default(),
+        );
 
         let root = schema.root_term().unwrap();
         assert_eq!(root.id, NodeId(0));
@@ -344,22 +333,20 @@ use crate::types::QName;
             s.members.push(NodeId(7));
         }
 
-        let schema = CompiledSchema {
-            root_element_id: NodeId(0),
-            terms: alloc::vec![root_term, root_seq_term, child_term, seq_child_term, grand_term, choice_term, branch_term, grp_term],
-            variable_map: Default::default(),
-            disallow_signed_integer_length_1bit: false,
-            max_occurs_bounds: None,
-            unqualified_path_step_policy: Default::default(),
-            max_hex_binary_length_in_bytes: None,
-            max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
-            disallow_expression_result_coercion: false,
-            term_representation: Vec::new(),
-            term_can_suspend: Vec::new(),
-            needs_unparsed_start_bits: false,
-            warnings: Vec::new(),
-            source_name: None,
-        };
+        let mut schema = CompiledSchema::new_for_test(
+            NodeId(0),
+            alloc::vec![
+                root_term.clone(),
+                root_seq_term.clone(),
+                child_term.clone(),
+                seq_child_term.clone(),
+                grand_term.clone(),
+                choice_term.clone(),
+                branch_term.clone(),
+                grp_term.clone(),
+            ],
+            Default::default(),
+        );
 
         // Find path through nested complex elements
         let p1 = InfosetPath::parse("/root/child/grand");
@@ -374,7 +361,6 @@ use crate::types::QName;
         assert_eq!(schema.find_term_by_path(&p_choice).map(|t| t.id), Some(NodeId(6)));
 
         // Validate query style paths
-        let mut schema = schema;
         assert!(schema.validate_query_style_paths().is_ok());
 
         // Check query style path with array without predicate
@@ -392,11 +378,25 @@ use crate::types::QName;
             kind: TermKind::Element(array_elem),
             properties: Arc::new(ResolvedProperties::default()),
         };
-        let mut schema_with_arr = schema;
-        schema_with_arr.terms.push(array_term);
-        if let TermKind::Sequence(ref mut s) = schema_with_arr.terms[1].kind {
+        let mut root_seq_with_arr = root_seq_term.clone();
+        if let TermKind::Sequence(ref mut s) = root_seq_with_arr.kind {
             s.members.push(NodeId(4));
         }
+        let schema_with_arr = CompiledSchema::new_for_test(
+            NodeId(0),
+            alloc::vec![
+                root_term.clone(),
+                root_seq_with_arr,
+                child_term.clone(),
+                seq_child_term.clone(),
+                grand_term.clone(),
+                choice_term.clone(),
+                branch_term.clone(),
+                grp_term.clone(),
+                array_term.clone(),
+            ],
+            Default::default(),
+        );
         let bad_path = InfosetPath::parse("/root/arr");
         assert!(schema_with_arr.check_path_for_query_style(&bad_path).is_err());
         let good_path = InfosetPath::parse("/root/arr[1]");
@@ -436,10 +436,27 @@ use crate::types::QName;
             }),
             properties: Arc::new(ResolvedProperties::default()),
         };
-        schema_with_arr.terms.push(opt_term);
-        if let TermKind::Sequence(ref mut s) = schema_with_arr.terms[1].kind {
+        let mut root_seq_with_opt = root_seq_term;
+        if let TermKind::Sequence(ref mut s) = root_seq_with_opt.kind {
+            s.members.push(NodeId(4));
             s.members.push(NodeId(8));
         }
+        let schema_with_arr = CompiledSchema::new_for_test(
+            NodeId(0),
+            alloc::vec![
+                root_term,
+                root_seq_with_opt,
+                child_term,
+                seq_child_term,
+                grand_term,
+                choice_term,
+                branch_term,
+                grp_term,
+                array_term,
+                opt_term,
+            ],
+            Default::default(),
+        );
         let opt_idx_path = InfosetPath::parse("/root/opt[1]");
         assert!(schema_with_arr.check_path_for_query_style(&opt_idx_path).is_ok());
 
@@ -688,11 +705,11 @@ use crate::types::QName;
         let mut schema = b.build().unwrap();
         assert!(schema.validate_query_style_paths().is_ok());
         assert!(schema
-            .warnings
+            .warnings()
             .iter()
             .any(|w| w.contains("deprecatedLastUpStepToResolveToArray")));
         assert!(schema
-            .warnings
+            .warnings()
             .iter()
             .any(|w| w.contains("query-style") && w.contains("dup")));
     }

@@ -1307,7 +1307,7 @@ Some(MissingSynthSuspCtx::Ordered {
         term: &crate::schema::CompiledTerm,
         seq: &crate::schema::ir::CompiledSequence,
     ) -> DFDLResult<()> {
-        use crate::schema::ir::{AlignmentKind, AlignmentUnits, CompiledType, LengthKind, LengthUnits, Representation, SequenceKind};
+        use crate::schema::ir::{CompiledType, LengthKind, LengthUnits, Representation, SequenceKind};
         if seq.members.len() < 2
             || term.properties.sequence_kind != SequenceKind::Ordered
             || !term.properties.separator_str().is_none_or(str::is_empty)
@@ -1340,39 +1340,29 @@ Some(MissingSynthSuspCtx::Ordered {
             {
                 break;
             }
+            let framing = self
+                .schema
+                .framing_plan(mid)
+                .copied()
+                .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(mterm));
             let saved_member_bit_order = known_bit_order;
-            if props.bit_order != known_bit_order && known_bit_pos.is_multiple_of(8) {
-                known_bit_order = props.bit_order;
+            if framing.bit_order != known_bit_order && known_bit_pos.is_multiple_of(8) {
+                known_bit_order = framing.bit_order;
             }
-            let lead_bits = match props.alignment_units {
-                AlignmentUnits::Bits => props.leading_skip,
-                AlignmentUnits::Bytes => props.leading_skip.saturating_mul(8),
-            };
-            known_bit_pos = known_bit_pos.saturating_add(lead_bits);
-            let align_bits = if props.alignment_kind == AlignmentKind::Manual {
-                1
-            } else {
-                props.alignment_in_bits()
-            };
-            if align_bits > 1 {
-                let rem = known_bit_pos.checked_rem(align_bits).unwrap_or(0);
-                if rem > 0 {
-                    known_bit_pos = known_bit_pos.saturating_add(align_bits.saturating_sub(rem));
-                }
-            }
-            if props.bit_order != known_bit_order {
+            known_bit_pos = known_bit_pos.saturating_add(framing.leading_skip_bits);
+            known_bit_pos =
+                known_bit_pos.saturating_add(framing.alignment_pad_bits(known_bit_pos));
+            if framing.bit_order != known_bit_order {
                 crate::kernel::shared::framing::check_bit_order_byte_boundary(known_bit_pos)?;
-                known_bit_order = props.bit_order;
+                known_bit_order = framing.bit_order;
             }
             let len_bits = match props.length_units {
                 LengthUnits::Bits => explicit_len,
                 LengthUnits::Bytes | LengthUnits::Characters => explicit_len.saturating_mul(8),
             };
-            let trail_bits = match props.alignment_units {
-                AlignmentUnits::Bits => props.trailing_skip,
-                AlignmentUnits::Bytes => props.trailing_skip.saturating_mul(8),
-            };
-            known_bit_pos = known_bit_pos.saturating_add(len_bits).saturating_add(trail_bits);
+            known_bit_pos = known_bit_pos
+                .saturating_add(len_bits)
+                .saturating_add(framing.trailing_skip_bits);
             if known_bit_order != saved_member_bit_order && known_bit_pos.is_multiple_of(8) {
                 known_bit_order = saved_member_bit_order;
             }

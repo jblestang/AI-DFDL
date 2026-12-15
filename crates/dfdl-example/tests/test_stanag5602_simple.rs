@@ -94,14 +94,14 @@ fn test_compile_simple_schema_all_roots() {
     for root in roots {
         let schema = compile_simple_schema(Some(root))
             .unwrap_or_else(|e| panic!("Failed to compile root '{}': {:?}", root, e));
-        assert!(schema.root_element_id.0 > 0);
+        assert!(schema.root_element_id().0 > 0);
     }
 }
 
 #[test]
 fn test_compile_and_parse_standalone_link16_schema() {
     let schema = compile_link16_schema(Some("Link16Message")).expect("compile standalone link16 schema");
-    assert!(schema.root_element_id.0 > 0);
+    assert!(schema.root_element_id().0 > 0);
 
     let doc = parse_simple_packet(&schema, dfdl_benchmark::data::TEST_MSG_01_DAT).expect("parse pure link16");
     let xml = infoset_to_xml(&doc);
@@ -115,7 +115,7 @@ fn test_compile_and_parse_standalone_link16_schema() {
 fn test_compile_and_parse_standalone_control_schema() {
     let schema = compile_control_schema(Some("SimpleTerminalStatus"))
         .expect("compile standalone control schema");
-    assert!(schema.root_element_id.0 > 0);
+    assert!(schema.root_element_id().0 > 0);
 
     let payload = create_sample_status_payload();
     let doc = parse_simple_packet(&schema, &payload).expect("parse pure status");
@@ -314,7 +314,7 @@ fn test_stanag5602_simple_facet_restrictions() {
     let schema = compile_simple_schema(Some("SimplePacket")).expect("compile schema");
 
     let mut checked_fields = 0;
-    for term in &schema.terms {
+    for term in schema.terms() {
         match term.name.local_name.as_str() {
             "sync1" => {
                 assert_eq!(term.properties.facets.enumeration, vec!["73"]);

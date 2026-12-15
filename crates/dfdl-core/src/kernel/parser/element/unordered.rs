@@ -254,7 +254,7 @@ impl<'a> ParserEngine<'a> {
                                     let _ = self.rollback_state(builder, &cp);
                                     continue;
                                 }
-                                if let Some(bound) = self.schema.max_occurs_bounds {
+                                if let Some(bound) = self.schema.max_occurs_bounds() {
                                     if cur_count >= bound {
                                         let msg = alloc::format!(
                                             "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",

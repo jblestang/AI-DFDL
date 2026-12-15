@@ -26,7 +26,7 @@ fn assert_sde(schema: &str, expected: &str, label: &str) {
 
 /// Returns the root element IR of a compiled schema after asserting presence.
 fn unwrap_root_element<'a>(compiled: &'a CompiledSchema, label: &str) -> Option<&'a CompiledElement> {
-    let root_term = compiled.get_term(compiled.root_element_id);
+    let root_term = compiled.get_term(compiled.root_element_id());
     assert!(root_term.is_some(), "{label}: root term missing");
     if let Some(term) = root_term {
         if let TermKind::Element(ref elem_ir) = term.kind {
@@ -317,7 +317,7 @@ fn test_wave_s4_p2_4_property_whitespace_and_define_format_integrity() {
     );
     assert!(res.is_ok(), "P2-4 newline property failed: {res:?}");
     if let Ok(compiled) = res {
-        let root_term = compiled.get_term(compiled.root_element_id);
+        let root_term = compiled.get_term(compiled.root_element_id());
         assert!(root_term.is_some(), "P2-4 root missing");
         if let Some(rt) = root_term {
             assert_eq!(
@@ -400,12 +400,12 @@ fn test_wave_s4_p2_5_resolved_global_format_flags_and_unseparated_separator() {
     assert!(res.is_ok(), "P2-5 failed to compile: {res:?}");
     if let Ok(compiled) = res {
         assert_eq!(
-            compiled.unqualified_path_step_policy,
+            compiled.unqualified_path_step_policy(),
             dfdl_core::types::UnqualifiedPathStepPolicy::DefaultNamespace,
             "P2-5 expected resolved global format unqualifiedPathStepPolicy to apply"
         );
         assert!(
-            compiled.disallow_expression_result_coercion,
+            compiled.disallow_expression_result_coercion(),
             "P2-5 expected resolved global format allowExpressionResultCoercion='false' to apply"
         );
 

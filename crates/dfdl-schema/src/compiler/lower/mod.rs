@@ -542,6 +542,14 @@ impl SchemaCompiler<'_> {
         builder.unqualified_path_step_policy = policy;
         builder.max_hex_binary_length_in_bytes = self.max_hex_binary_length_in_bytes;
         builder.max_skip_length_in_bytes = self.max_skip_length_in_bytes;
+        let disallow_coercion = self.disallow_expression_result_coercion
+            || resolved_schema_global_format
+                .get_property("allowExpressionResultCoercion")
+                .is_some_and(|v| v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"));
+        builder.set_disallow_expression_result_coercion(disallow_coercion);
+        builder.set_disallow_signed_integer_length_1bit(self.disallow_signed_integer_length_1bit);
+        builder.set_max_occurs_bounds(self.max_occurs_bounds);
+        builder.set_source_name(self.source_name.clone());
         for w in &schema.warnings {
             builder.add_warning(w.clone());
         }
@@ -555,23 +563,15 @@ impl SchemaCompiler<'_> {
             );
         }
 
-        let mut compiled = core::mem::take(builder).build()?;
-        let disallow_coercion = self.disallow_expression_result_coercion
-            || resolved_schema_global_format
-                .get_property("allowExpressionResultCoercion")
-                .is_some_and(|v| v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"));
-        compiled.disallow_expression_result_coercion = disallow_coercion;
-        compiled.disallow_signed_integer_length_1bit = self.disallow_signed_integer_length_1bit;
-        compiled.max_occurs_bounds = self.max_occurs_bounds;
-        compiled.unqualified_path_step_policy = policy;
-        compiled.max_hex_binary_length_in_bytes = self.max_hex_binary_length_in_bytes;
-        compiled.max_skip_length_in_bytes = self.max_skip_length_in_bytes;
-        if let Err(err) = compiled.validate_query_style_paths() {
-            for w in compiled.warnings {
-                builder.add_warning(w);
+        let compiled = match core::mem::take(builder).build_with_path_validation() {
+            Ok(c) => c,
+            Err((err, warns)) => {
+                for w in warns {
+                    builder.add_warning(w);
+                }
+                return Err(err);
             }
-            return Err(err);
-        }
+        };
         // DFDL §14.2: Reject dfdl:inputValueCalc on direct element members of unordered sequences
         // after expression path validation so invalid-path diagnostics take precedence.
         fn find_unordered_parent_step(ast: &dfdl_core::expr::ExprAst) -> Option<String> {
@@ -606,11 +606,11 @@ impl SchemaCompiler<'_> {
                 _ => None,
             }
         }
-        for term in compiled.terms.iter() {
+        for term in compiled.terms().iter() {
             if term.properties.sequence_kind == dfdl_core::schema::ir::SequenceKind::Unordered {
                 if let dfdl_core::schema::ir::TermKind::Sequence(ref seq) = term.kind {
                     for &mid in &seq.members {
-                        if let Some(mterm) = compiled.terms.get(mid.0 as usize) {
+                        if let Some(mterm) = compiled.terms().get(mid.0 as usize) {
                             if let Some(ivc_raw) = mterm.properties.input_value_calc_str() {
                                 let trimmed = ivc_raw.trim();
                                 let inner = trimmed

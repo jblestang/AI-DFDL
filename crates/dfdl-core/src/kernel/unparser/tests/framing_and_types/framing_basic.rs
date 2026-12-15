@@ -567,8 +567,11 @@ use alloc::vec;
         assert!(err_bo_seq.message.as_str().contains("Can only change bitOrder on a byte boundary"));
 
         // 5. Missing root Term NodeId from compiled schema graph in unparse_document (lines 140-145)
-        let mut schema_missing_root = schema_skip.clone();
-        schema_missing_root.root_element_id = NodeId(999999);
+        let schema_missing_root = CompiledSchema::new_for_test(
+            NodeId(999999),
+            schema_skip.terms().to_vec(),
+            schema_skip.variable_map().clone(),
+        );
         let mut writer_miss = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser_miss = UnparserEngine::new(&schema_missing_root, &mut writer_miss);
         let doc_dummy = InfosetDocument::with_root(elem_dummy.clone());

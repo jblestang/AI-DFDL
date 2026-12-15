@@ -887,15 +887,44 @@ impl<'a> TextNumberEvalCtx<'a> {
 }
 
 impl<'a> ParserEngine<'a> {
-    pub(super) fn decode_text_scalar_value(
+    pub(super) fn decode_text_scalar_value_with_plan(
         &mut self,
+        plan: &crate::schema::semantic::PhysicalCodecPlan,
         simple_type: DfdlSimpleType,
         props: &ResolvedProperties,
         payload: TextScalarPayload,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
-        let trim_kind = props.effective_trim_kind(simple_type);
+        use crate::schema::semantic::PhysicalCodecPlan;
+
+        let owned_text_plan;
+        let wire_plan = match plan {
+            PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
+            other => other,
+        };
+        let text_plan = if matches!(
+            wire_plan,
+            PhysicalCodecPlan::TextString { .. }
+                | PhysicalCodecPlan::TextNumber { .. }
+                | PhysicalCodecPlan::TextBoolean { .. }
+                | PhysicalCodecPlan::TextCalendar { .. }
+                | PhysicalCodecPlan::TextHexBinary { .. }
+        ) {
+            wire_plan
+        } else {
+            owned_text_plan = PhysicalCodecPlan::from_text_simple_type(simple_type, props);
+            &owned_text_plan
+        };
+
+        let trim_kind = match text_plan {
+            PhysicalCodecPlan::TextString { trim_kind, .. }
+            | PhysicalCodecPlan::TextNumber { trim_kind, .. }
+            | PhysicalCodecPlan::TextBoolean { trim_kind, .. }
+            | PhysicalCodecPlan::TextCalendar { trim_kind, .. }
+            | PhysicalCodecPlan::TextHexBinary { trim_kind, .. } => *trim_kind,
+            _ => props.effective_trim_kind(simple_type),
+        };
         let raw_val_str = payload.raw_val_string.as_str();
         let val_str = trim_scalar_text(
             raw_val_str,
@@ -905,26 +934,33 @@ impl<'a> ParserEngine<'a> {
             trim_kind,
         );
 
-        match simple_type {
-            DfdlSimpleType::String => {
+        match text_plan {
+            PhysicalCodecPlan::TextString { .. } => {
                 if val_str.len() == payload.raw_val_string.len() {
                     Ok(DfdlValue::String(payload.raw_val_string))
                 } else {
                     Ok(DfdlValue::String(alloc::string::ToString::to_string(val_str)))
                 }
             }
-            DfdlSimpleType::HexBinary => Ok(self.decode_text_hex_binary(props, payload.bytes)),
-            DfdlSimpleType::Boolean => {
+            PhysicalCodecPlan::TextHexBinary { .. } => {
+                Ok(self.decode_text_hex_binary(props, payload.bytes))
+            }
+            PhysicalCodecPlan::TextBoolean { .. } => {
                 self.decode_text_boolean(props, val_str, builder, elem_name)
             }
-            DfdlSimpleType::DateTime | DfdlSimpleType::Date | DfdlSimpleType::Time => {
-                self.decode_text_calendar(simple_type, props, val_str, trim_kind, builder, elem_name)
-            }
-            _ => {
-                if props.text_number_rep == crate::schema::ir::TextNumberRep::Zoned {
+            PhysicalCodecPlan::TextCalendar {
+                simple_type: cal_st,
+                ..
+            } => self.decode_text_calendar(*cal_st, props, val_str, trim_kind, builder, elem_name),
+            PhysicalCodecPlan::TextNumber {
+                simple_type: num_st,
+                rep,
+                ..
+            } => {
+                if *rep == crate::schema::ir::TextNumberRep::Zoned {
                     let eff_enc = self.eff_encoding(props);
                     return parse_zoned_text_scalar(
-                        simple_type,
+                        *num_st,
                         val_str,
                         props.text_number_pattern(),
                         props,
@@ -932,7 +968,7 @@ impl<'a> ParserEngine<'a> {
                     );
                 }
                 self.decode_text_numeric(
-                    simple_type,
+                    *num_st,
                     props,
                     (val_str, raw_val_str),
                     trim_kind,
@@ -940,6 +976,14 @@ impl<'a> ParserEngine<'a> {
                     elem_name,
                 )
             }
+            _ => self.decode_text_numeric(
+                simple_type,
+                props,
+                (val_str, raw_val_str),
+                trim_kind,
+                builder,
+                elem_name,
+            ),
         }
     }
 

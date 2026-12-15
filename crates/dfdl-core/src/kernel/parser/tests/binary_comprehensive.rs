@@ -178,8 +178,7 @@ use super::*;
         assert_eq!(val_u8, DfdlValue::String("Aé".into()));
 
         // 11. HexBinary max length limit
-        let mut schema_hex_lim = dummy_schema();
-        schema_hex_lim.max_hex_binary_length_in_bytes = Some(2);
+        let schema_hex_lim = dummy_schema_with_max_hex(Some(2));
         let raw_hex = [0x11, 0x22, 0x33];
         let src_hl = SliceByteSource::new(&raw_hex);
         let mut reader_hl = BitReader::new(src_hl, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -699,8 +698,7 @@ use super::*;
         assert!(err_cal_neg.message.as_str().contains("Unable to parse xs:date from negative packed number"));
 
         // 45. HexBinary exceeding max allowed length in bytes via parse_binary_value (lines 523-531)
-        let mut schema_hb_max = dummy_schema();
-        schema_hb_max.max_hex_binary_length_in_bytes = Some(1);
+        let schema_hb_max = dummy_schema_with_max_hex(Some(1));
         let src_hb_max = SliceByteSource::new(&[0x11, 0x22]);
         let mut r_hb_max = BitReader::new(src_hb_max, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_hb_max = ParserEngine::new(&schema_hb_max, &mut r_hb_max);

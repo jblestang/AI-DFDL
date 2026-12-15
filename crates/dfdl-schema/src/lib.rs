@@ -195,9 +195,9 @@ mod tests {
 </xs:schema>"#;
 
         let schema = compiler.compile_str(xml).unwrap();
-        assert!(schema.variable_map.get_variable("intVar").is_some());
+        assert!(schema.variable_map().get_variable("intVar").is_some());
         assert_eq!(
-            schema.variable_map.get_variable("intVar"),
+            schema.variable_map().get_variable("intVar"),
             Some(&dfdl_core::infoset::value::DfdlValue::Int(42))
         );
     }

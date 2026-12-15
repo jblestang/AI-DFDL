@@ -373,22 +373,11 @@ use super::*;
             properties: alloc::sync::Arc::new(props),
         };
 
-        let schema = crate::schema::ir::CompiledSchema {
-            root_element_id: crate::schema::NodeId(0),
-            terms: alloc::vec![term],
-            variable_map: Default::default(),
-            disallow_signed_integer_length_1bit: false,
-            max_occurs_bounds: None,
-            unqualified_path_step_policy: Default::default(),
-            max_hex_binary_length_in_bytes: None,
-            max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
-            disallow_expression_result_coercion: false,
-            term_representation: Vec::new(),
-            term_can_suspend: Vec::new(),
-            needs_unparsed_start_bits: false,
-            warnings: Vec::new(),
-            source_name: None,
-        };
+        let schema = crate::schema::ir::CompiledSchema::new_for_test(
+            crate::schema::NodeId(0),
+            alloc::vec![term],
+            Default::default(),
+        );
 
         let path = InfosetPath::parse("/z");
         let len = calc_elem_value_length(&elem, Some(&schema), &path, None);

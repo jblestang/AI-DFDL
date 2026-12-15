@@ -6,10 +6,14 @@
 
 pub mod builder;
 pub mod ir;
+pub mod semantic;
 
 pub use builder::{validate_schema_ir, SchemaBuilder};
 pub use ir::{
     CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledTerm, CompiledType,
     EmptyElementParsePolicy, LengthKind, NodeId, Representation, ResolvedProperties, TermKind,
     AlignmentKind,
+};
+pub use semantic::{
+    BitLengthBounds, EffectFlags, PhysicalCodecPlan, Presence, SemanticSchema, TermAnalysis,
 };

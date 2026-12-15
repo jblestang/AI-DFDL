@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("[1/5] Compiling STANAG 5602 SIMPLE DFDL schema...");
     let schema = compile_simple_schema(Some("SimplePacket"))
         .map_err(|e| format!("{:?}", e))?;
-    println!("      Schema compiled successfully (root element ID: {:?})", schema.root_element_id);
+    println!("      Schema compiled successfully (root element ID: {:?})", schema.root_element_id());
 
     // 2. Initialize generator
     let seed = 42;

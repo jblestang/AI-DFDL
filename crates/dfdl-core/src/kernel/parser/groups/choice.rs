@@ -11,6 +11,7 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlValue, InfosetBuilder};
 use crate::kernel::parser::element;
 use crate::schema::ir::{CompiledChoice, CompiledTerm, LengthKind, TermKind};
+use crate::schema::semantic::FramingPlan;
 
 impl<'a> ParserEngine<'a> {
     /// Parses a `TermKind::Choice` term via `choiceDispatchKey` or backtracking branch exploration.
@@ -83,16 +84,21 @@ impl<'a> ParserEngine<'a> {
     }
 
     let mut inner_choice_res = (|| -> DFDLResult<()> {
+        let framing = self
+            .schema
+            .framing_plan(term.id)
+            .copied()
+            .unwrap_or_else(|| FramingPlan::from_term(term));
         // DFDL §15.1.2: dfdl:choiceLength is always specified in bytes,
         // regardless of any in-scope dfdl:lengthUnits.
         let explicit_choice_bits = if term.properties.choice_length_kind == LengthKind::Explicit {
-            let len_bytes = term.properties.choice_length.ok_or_else(|| {
+            let bits = framing.explicit_bits().ok_or_else(|| {
                 DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
                     "Schema Definition Error: choiceLength must be specified when choiceLengthKind is 'explicit'",
                 )
             })?;
-            Some(len_bytes.saturating_mul(8))
+            Some(bits)
         } else {
             None
         };
@@ -165,45 +171,11 @@ impl<'a> ParserEngine<'a> {
                 ));
             }
 
-            let mut matched_branch_id = None;
-            let key_int_opt = key_str.parse::<i128>().ok();
-
-            for &b_id in &choice.branches {
-                if let Some(branch_term) = self.schema.get_term(b_id) {
-                    if let Some(ref bk) = branch_term.properties.choice_branch_key {
-                        if bk.split_whitespace().any(|k| {
-                            crate::expr::properties::decode_dfdl_character_entities(k) == key_str
-                        }) {
-                            matched_branch_id = Some(b_id);
-                            break;
-                        }
-                    }
-                    if let Some(ref br) =
-                        branch_term.properties.choice_branch_key_ranges
-                    {
-                        if let Some(key_num) = key_int_opt {
-                            let tokens: Vec<&str> = br.split_whitespace().collect();
-                            for chunk in tokens.chunks(2) {
-                                if let (Some(c0), Some(c1)) =
-                                    (chunk.first(), chunk.get(1))
-                                {
-                                    if let (Ok(r_min), Ok(r_max)) =
-                                        (c0.parse::<i128>(), c1.parse::<i128>())
-                                    {
-                                        if key_num >= r_min && key_num <= r_max {
-                                            matched_branch_id = Some(b_id);
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if matched_branch_id.is_some() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
+            let matched_branch_id = if let Some(choice_plan) = self.schema.choice_plan(term.id) {
+                choice_plan.lookup_dispatch_key(&key_str)
+            } else {
+                None
+            };
 
             let branch_id = match matched_branch_id {
                 Some(id) => id,

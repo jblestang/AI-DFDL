@@ -107,7 +107,7 @@ impl<'a> ValidPayloadBuilder<'a> {
 
     /// Generates a valid Infoset DOM document for the schema root element.
     pub fn build_infoset(&mut self) -> DFDLResult<InfosetDocument> {
-        let root_id = self.schema.root_element_id;
+        let root_id = self.schema.root_element_id();
         let root_term = self
             .schema
             .get_term(root_id)

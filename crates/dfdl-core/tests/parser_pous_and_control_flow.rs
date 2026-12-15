@@ -1185,8 +1185,8 @@ fn test_wave_pu37_domain2_parser() {
             )
             .unwrap();
         sb.set_root(root);
-        let mut sch = sb.build().unwrap();
-        sch.max_occurs_bounds = Some(3);
+        sb.set_max_occurs_bounds(Some(3));
+        let sch = sb.build().unwrap();
         let mut rd3 = BitReader::new(
             SliceByteSource::new(b"1,2,3,STOP"),
             BitOrder::MostSignificantBitFirst,

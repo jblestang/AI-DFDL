@@ -532,20 +532,18 @@ impl<'a> SchemaCompiler<'a> {
             Ok(c) => c,
             Err(e) => return (Err(e), early_warnings),
         };
-        compiled.source_name = self.source_name.clone();
         if !self.suppressed_warnings.is_empty() {
-            compiled
-                .warnings
-                .retain(|w| !self.is_warning_suppressed(w));
+            compiled = compiled.with_filtered_warnings(|w| !self.is_warning_suppressed(w));
         }
-        if self.escalate_warnings && !compiled.warnings.is_empty() {
-            let first_warn = compiled.warnings.remove(0);
-            return (
-                Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &first_warn)),
-                compiled.warnings,
-            );
+        if self.escalate_warnings {
+            if let Some((first_warn, rest)) = compiled.warnings().split_first() {
+                return (
+                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, first_warn)),
+                    rest.to_vec(),
+                );
+            }
         }
-        let warnings = compiled.warnings.clone();
+        let warnings = compiled.warnings().to_vec();
         (Ok(compiled), warnings)
     }
 

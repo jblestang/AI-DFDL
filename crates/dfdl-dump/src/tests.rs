@@ -479,7 +479,7 @@ fn test_benchmark_decode_speed() {
             let t1 = Instant::now();
             let mut builder = InfosetBuilder::new();
             builder.push_event(InfosetEvent::StartDocument).unwrap();
-            parser.parse_term(schema.root_element_id, &mut builder).unwrap();
+            parser.parse_term(schema.root_element_id(), &mut builder).unwrap();
             builder.push_event(InfosetEvent::EndDocument).unwrap();
             let t2 = Instant::now();
 
@@ -719,7 +719,7 @@ fn test_benchmark_pure_parse_unparse() {
 
             let mut builder = InfosetBuilder::new();
             builder.push_event(InfosetEvent::StartDocument).unwrap();
-            parser.parse_term(schema.root_element_id, &mut builder).unwrap();
+            parser.parse_term(schema.root_element_id(), &mut builder).unwrap();
             builder.push_event(InfosetEvent::EndDocument).unwrap();
             let t_engine = Instant::now();
 

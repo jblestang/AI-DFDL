@@ -15,7 +15,7 @@ mod facets;
 mod number_pattern;
 mod path_validation;
 mod properties;
-mod schema;
+pub(crate) mod schema;
 
 #[cfg(test)]
 #[allow(
@@ -33,4 +33,7 @@ pub use escape::*;
 pub use facets::*;
 pub use number_pattern::*;
 pub use properties::*;
-pub use schema::*;
+pub use schema::{
+    CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledTerm, CompiledType,
+    TermKind,
+};

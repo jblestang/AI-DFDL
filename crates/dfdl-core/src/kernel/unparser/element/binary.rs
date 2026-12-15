@@ -11,6 +11,38 @@ use crate::infoset::value::DfdlValue;
 use crate::io::traits::{BitOrder, ByteOrder};
 use crate::schema::ir::ResolvedProperties;
 
+/// Returns `true` when an already-coerced scalar value fits cleanly inside a fixed `bits` binary slot
+/// without triggering range-overflow or 1-bit signed integer errors.
+pub(crate) fn binary_value_fits_exact_bits(
+    val: &DfdlValue,
+    simple_type: crate::infoset::DfdlSimpleType,
+    bits: usize,
+    props: &ResolvedProperties,
+    disallow_1bit_signed: bool,
+) -> bool {
+    use crate::infoset::DfdlSimpleType;
+    match simple_type {
+        DfdlSimpleType::Float => matches!(val, DfdlValue::Float(_)) && bits == 32,
+        DfdlSimpleType::Double => matches!(val, DfdlValue::Double(_)) && bits == 64,
+        DfdlSimpleType::Boolean => matches!(val, DfdlValue::Boolean(_)) && (1..=32).contains(&bits),
+        DfdlSimpleType::Byte
+        | DfdlSimpleType::Short
+        | DfdlSimpleType::Int
+        | DfdlSimpleType::Long
+        | DfdlSimpleType::UnsignedByte
+        | DfdlSimpleType::UnsignedShort
+        | DfdlSimpleType::UnsignedInt
+        | DfdlSimpleType::UnsignedLong => check_binary_int_fits_bits(
+            val,
+            bits,
+            !disallow_1bit_signed,
+            props.output_value_calc_prop.is_some(),
+        )
+        .is_ok(),
+        _ => false,
+    }
+}
+
 /// Verifies that a binary integer `val` fits in an explicit `bits`-bit two's-complement or
 /// unsigned field when `bits < 64` (DFDL §12.3.7 / §13.7.1).
 fn check_binary_int_fits_bits(
@@ -117,13 +149,27 @@ impl<'a> UnparserEngine<'a> {
         }
     }
 
-    /// Validating constraints and dispatching binary representation unparsing for scalar values.
+    /// Validates constraints and dispatches binary representation unparsing for scalar values.
     pub(crate) fn unparse_binary_value_for_type(
         &mut self,
         val: &DfdlValue,
         props: &ResolvedProperties,
         simple_type: Option<crate::infoset::DfdlSimpleType>,
     ) -> DFDLResult<()> {
+        self.unparse_binary_value_with_plan(None, val, props, simple_type)
+    }
+
+    /// Validates constraints and dispatches binary unparsing guided by [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan)
+    /// when a simple type or precomputed plan is available.
+    pub(crate) fn unparse_binary_value_with_plan(
+        &mut self,
+        precomputed_plan: Option<&crate::schema::semantic::PhysicalCodecPlan>,
+        val: &DfdlValue,
+        props: &ResolvedProperties,
+        simple_type: Option<crate::infoset::DfdlSimpleType>,
+    ) -> DFDLResult<()> {
+        use crate::schema::semantic::PhysicalCodecPlan;
+
         let is_string_type = simple_type == Some(crate::infoset::DfdlSimpleType::String)
             || (simple_type.is_none() && matches!(val, DfdlValue::String(_)));
         let requested_bits_opt = self.resolve_explicit_length(props)?.map(|len| match props.length_units {
@@ -176,33 +222,52 @@ impl<'a> UnparserEngine<'a> {
             rt_len_prefix,
         )?;
 
-        let is_binary_number = simple_type.map_or_else(
-            || {
-                matches!(
-                    val,
-                    DfdlValue::Byte(_)
-                        | DfdlValue::Short(_)
-                        | DfdlValue::Int(_)
-                        | DfdlValue::Long(_)
-                        | DfdlValue::UnsignedByte(_)
-                        | DfdlValue::UnsignedShort(_)
-                        | DfdlValue::UnsignedInt(_)
-                        | DfdlValue::UnsignedLong(_)
-                        | DfdlValue::Decimal(_)
-                )
+        let owned_plan;
+        let plan_opt: Option<&PhysicalCodecPlan> = match precomputed_plan {
+            Some(p) => Some(p),
+            None => match simple_type {
+                Some(st) => {
+                    owned_plan = PhysicalCodecPlan::from_binary_simple_type(st, props);
+                    Some(&owned_plan)
+                }
+                None => None,
             },
-            crate::util::is_binary_number_type,
-        );
-        if is_binary_number
-            && self.try_unparse_binary_nibble_packed(
-                val,
-                props,
-                requested_bits_opt,
-                eff_vp,
-                eff_signed,
-                rt_len_err_kind,
-            )?
-        {
+        };
+
+        if let Some(plan) = plan_opt {
+            if matches!(
+                plan,
+                PhysicalCodecPlan::BinaryPacked { .. } | PhysicalCodecPlan::BinaryBcd { .. }
+            ) {
+                let _ = self.try_unparse_binary_nibble_packed(
+                    val,
+                    props,
+                    requested_bits_opt,
+                    eff_vp,
+                    eff_signed,
+                    rt_len_err_kind,
+                )?;
+                return Ok(());
+            }
+        } else if matches!(
+            val,
+            DfdlValue::Byte(_)
+                | DfdlValue::Short(_)
+                | DfdlValue::Int(_)
+                | DfdlValue::Long(_)
+                | DfdlValue::UnsignedByte(_)
+                | DfdlValue::UnsignedShort(_)
+                | DfdlValue::UnsignedInt(_)
+                | DfdlValue::UnsignedLong(_)
+                | DfdlValue::Decimal(_)
+        ) && self.try_unparse_binary_nibble_packed(
+            val,
+            props,
+            requested_bits_opt,
+            eff_vp,
+            eff_signed,
+            rt_len_err_kind,
+        )? {
             return Ok(());
         }
 
@@ -395,7 +460,7 @@ impl<'a> UnparserEngine<'a> {
 
                 if is_signed_int
                     && bits < 2
-                    && (bits == 0 || self.schema.disallow_signed_integer_length_1bit)
+                    && (bits == 0 || self.schema.disallow_signed_integer_length_1bit())
                 {
                     let msg = alloc::format!(
                         "{}: signed binary number: minimum length is 2 bit(s), but {} out of range",
@@ -424,7 +489,7 @@ impl<'a> UnparserEngine<'a> {
                 check_binary_int_fits_bits(
                     val,
                     bits,
-                    !self.schema.disallow_signed_integer_length_1bit,
+                    !self.schema.disallow_signed_integer_length_1bit(),
                     props.output_value_calc_prop.is_some(),
                 )?;
             }

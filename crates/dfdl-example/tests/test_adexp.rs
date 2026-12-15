@@ -369,7 +369,7 @@ fn test_compile_adexp_schema_all_roots() {
     for root in roots {
         let schema = compile_adexp_schema(Some(root))
             .unwrap_or_else(|e| panic!("Failed to compile root '{}': {:?}", root, e));
-        assert!(schema.root_element_id.0 > 0);
+        assert!(schema.root_element_id().0 > 0);
     }
 }
 

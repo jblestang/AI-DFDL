@@ -720,8 +720,21 @@ use super::*;
         assert!(err1.message.as_str().contains("unsigned binary number: minimum length is 1 bit(s), but 0 out of range"));
 
         // 2. Signed binary decimal with 1 bit when disallow_signed_integer_length_1bit is true -> error
-        let mut schema_disallow = schema.clone();
-        schema_disallow.disallow_signed_integer_length_1bit = true;
+        let mut sb_disallow = SchemaBuilder::new();
+        sb_disallow.set_disallow_signed_integer_length_1bit(true);
+        let dummy_el = crate::schema::ir::CompiledElement {
+            name: crate::types::QName::local("dummy"),
+            type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::Int),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        };
+        let d_id = sb_disallow
+            .add_term(crate::types::QName::local("dummy"), TermKind::Element(dummy_el))
+            .unwrap();
+        sb_disallow.set_root(d_id);
+        let schema_disallow = sb_disallow.build().unwrap();
         let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser2 = UnparserEngine::new(&schema_disallow, &mut writer2);
         let props_s = ResolvedProperties {

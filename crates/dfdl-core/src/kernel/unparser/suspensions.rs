@@ -323,7 +323,7 @@ impl<'a> UnparserEngine<'a> {
         let vmap = self
             .active_variable_map
             .as_ref()
-            .unwrap_or(&self.schema.variable_map);
+            .unwrap_or_else(|| self.schema.variable_map());
         let mut ctx = crate::expr::ExprContext::with_variable_map(
             self.doc,
             &self.current_path,

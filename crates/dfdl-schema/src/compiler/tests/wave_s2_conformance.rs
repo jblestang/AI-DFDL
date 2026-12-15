@@ -195,7 +195,7 @@ fn test_wave_s2_p0_5_chameleon_include_full_adoption() {
     );
     let compiled = res.unwrap();
     let leaf = compiled
-        .terms
+        .terms()
         .iter()
         .find(|t| t.name.local_name == "innerLeaf")
         .unwrap();
@@ -207,7 +207,7 @@ fn test_wave_s2_p0_5_chameleon_include_full_adoption() {
     // Included doc's own encoding (US-ASCII) should govern chameleonElem rather than leaking UTF-8.
     assert_eq!(leaf.properties.encoding, dfdl_core::encoding::EncodingKind::Ascii);
     let form_elem = compiled
-        .terms
+        .terms()
         .iter()
         .find(|t| t.name.local_name == "localWithForm")
         .unwrap();
@@ -275,7 +275,7 @@ fn test_wave_s2_p0_7_element_ref_propagates_nillable() {
     </xs:schema>"#;
     let compiled = SchemaCompiler::new().compile_str_with_root(ok_schema, Some("root")).unwrap();
     let item_term = compiled
-        .terms
+        .terms()
         .iter()
         .find(|t| t.name.local_name == "nilItem")
         .unwrap();
@@ -490,7 +490,7 @@ fn test_wave_s2_p0_19_root_format_does_not_leak_to_imports() {
         .compile_str_with_resolver_and_root(importer, resolver, Some("root"))
         .unwrap();
     let imp_term = compiled
-        .terms
+        .terms()
         .iter()
         .find(|t| t.name.local_name == "impLeaf")
         .unwrap();
@@ -609,7 +609,7 @@ fn test_wave_s2_p0_21_group_ref_full_overlap_and_ref_preservation() {
         </xs:element>
     </xs:schema>"#;
     let compiled = SchemaCompiler::new().compile_str(grp_with_ref).unwrap();
-    let seq_sep = compiled.terms.iter().find_map(|t| match t.kind {
+    let seq_sep = compiled.terms().iter().find_map(|t| match t.kind {
         TermKind::Sequence(_) => t.properties.separator_str(),
         _ => None,
     });
@@ -865,7 +865,7 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
         Some("p:root"),
     );
     let compiled_shadow = compiled_shadow.unwrap();
-    let root_term = compiled_shadow.terms.first().unwrap();
+    let root_term = compiled_shadow.terms().first().unwrap();
     assert!(matches!(
         root_term.kind,
         TermKind::Element(ref e) if e.type_ir == CompiledType::Simple(DfdlSimpleType::Int)
@@ -923,7 +923,7 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
     let compiled_var = SchemaCompiler::new().compile_str(default_xsd_var).unwrap();
     assert!(
         compiled_var
-            .variable_map
+            .variable_map()
             .variables
             .iter()
             .any(|v| v.name.namespace.as_deref() == Some("urn:varhost")
@@ -1078,7 +1078,7 @@ fn test_wave_s2_p1_17_global_doc_format_precedence_and_calc_rejection() {
         .compile_str_with_resolver_and_root(referencing, resolver, Some("root"))
         .unwrap();
     let global_ref_term = compiled
-        .terms
+        .terms()
         .iter()
         .find(|t| t.name.local_name == "globalStr")
         .unwrap();

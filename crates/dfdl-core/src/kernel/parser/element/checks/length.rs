@@ -85,8 +85,10 @@ impl<'a> ParserEngine<'a> {
                                 return Ok(Some(cached_len));
                             }
                         }
-                        let variable_map =
-                            self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map);
+                        let variable_map = self
+                            .active_variable_map
+                            .as_ref()
+                            .unwrap_or_else(|| self.schema.variable_map());
                         let (resolved_qn, has_explicit) = crate::expr::eval::resolve_var_qname_in_scope(
                             qname,
                             &props.in_scope_namespaces,

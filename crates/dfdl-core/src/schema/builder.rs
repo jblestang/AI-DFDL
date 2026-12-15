@@ -31,6 +31,14 @@ pub struct SchemaBuilder {
     pub max_hex_binary_length_in_bytes: Option<usize>,
     /// Tunable maxSkipLengthInBytes limit.
     pub max_skip_length_in_bytes: usize,
+    /// Inverse of `allowSignedIntegerLength1Bit` tunable.
+    disallow_signed_integer_length_1bit: bool,
+    /// `maxOccursBounds` tunable (`None` means unlimited).
+    max_occurs_bounds: Option<usize>,
+    /// Inverse of `allowExpressionResultCoercion` tunable.
+    disallow_expression_result_coercion: bool,
+    /// Optional source file or model identifier associated with the schema.
+    source_name: Option<alloc::string::String>,
     /// Schema Definition Warnings collected during compilation.
     pub warnings: Vec<alloc::string::String>,
 }
@@ -49,8 +57,36 @@ impl SchemaBuilder {
             unqualified_path_step_policy: Default::default(),
             max_hex_binary_length_in_bytes: None,
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            disallow_signed_integer_length_1bit: false,
+            max_occurs_bounds: None,
+            disallow_expression_result_coercion: false,
+            source_name: None,
             warnings: Vec::new(),
         }
+    }
+
+    /// Configures whether 1-bit signed binary integers are disallowed (`allowSignedIntegerLength1Bit=false`).
+    #[inline]
+    pub fn set_disallow_signed_integer_length_1bit(&mut self, disallow: bool) {
+        self.disallow_signed_integer_length_1bit = disallow;
+    }
+
+    /// Configures the `maxOccursBounds` tunable (`None` means unlimited).
+    #[inline]
+    pub fn set_max_occurs_bounds(&mut self, bounds: Option<usize>) {
+        self.max_occurs_bounds = bounds;
+    }
+
+    /// Configures whether automatic expression result coercion is disallowed.
+    #[inline]
+    pub fn set_disallow_expression_result_coercion(&mut self, disallow: bool) {
+        self.disallow_expression_result_coercion = disallow;
+    }
+
+    /// Configures the optional source file or model identifier attached to the compiled schema.
+    #[inline]
+    pub fn set_source_name(&mut self, source_name: Option<alloc::string::String>) {
+        self.source_name = source_name;
     }
 
     /// Records a non-fatal Schema Definition Warning message.
@@ -472,8 +508,8 @@ impl SchemaBuilder {
         self.root_id = Some(root_id);
     }
 
-    /// Builds and validates the [`CompiledSchema`].
-    pub fn build(self) -> DFDLResult<CompiledSchema> {
+    /// Builds and validates the immutable [`CompiledSchema`] (lowering its Semantic IR in the process).
+    pub fn build(mut self) -> DFDLResult<CompiledSchema> {
         let root_element_id = self.root_id.ok_or_else(|| {
             DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
@@ -481,24 +517,8 @@ impl SchemaBuilder {
             )
         })?;
 
-        let mut schema = CompiledSchema {
-            root_element_id,
-            terms: self.terms,
-            variable_map: self.variable_map,
-            disallow_signed_integer_length_1bit: false,
-            max_occurs_bounds: None,
-            unqualified_path_step_policy: self.unqualified_path_step_policy,
-            max_hex_binary_length_in_bytes: self.max_hex_binary_length_in_bytes,
-            max_skip_length_in_bytes: self.max_skip_length_in_bytes,
-            disallow_expression_result_coercion: false,
-            term_representation: Vec::new(),
-            term_can_suspend: Vec::new(),
-            needs_unparsed_start_bits: false,
-            warnings: self.warnings,
-            source_name: None,
-        };
         // Pass 1: resolve non-complex terms (simple elements, sequences, choices, group refs).
-        for term in &mut schema.terms {
+        for term in &mut self.terms {
             if term.properties.is_alignment_implicit()
                 && !matches!(
                     term.kind,
@@ -517,7 +537,16 @@ impl SchemaBuilder {
             }
         }
         // Pass 2: DFDL §12.1.1 — complex element with `alignment="implicit"` inherits its model group's alignment.
-        let complex_aligns: Vec<(usize, usize)> = schema
+        let find_term_ref = |id: NodeId| -> Option<&CompiledTerm> {
+            let idx = id.0 as usize;
+            if let Some(t) = self.terms.get(idx) {
+                if t.id == id {
+                    return Some(t);
+                }
+            }
+            self.terms.iter().find(|t| t.id == id)
+        };
+        let complex_aligns: Vec<(usize, usize)> = self
             .terms
             .iter()
             .enumerate()
@@ -534,11 +563,11 @@ impl SchemaBuilder {
                 let mut cur_id = mg_id;
                 let mut steps = 0usize;
                 let mg_align = loop {
-                    if steps >= schema.terms.len() {
+                    if steps >= self.terms.len() {
                         break 1usize;
                     }
                     steps = steps.saturating_add(1);
-                    let Some(mg_term) = schema.get_term(cur_id) else {
+                    let Some(mg_term) = find_term_ref(cur_id) else {
                         break 1usize;
                     };
                     if let TermKind::GroupRef(target_id) = mg_term.kind {
@@ -553,7 +582,7 @@ impl SchemaBuilder {
             })
             .collect();
         for (idx, mg_align) in complex_aligns {
-            if let Some(term) = schema.terms.get_mut(idx) {
+            if let Some(term) = self.terms.get_mut(idx) {
                 let props_mut = alloc::sync::Arc::make_mut(&mut term.properties);
                 props_mut.ext_mut().implicit_alignment_bits = mg_align;
                 props_mut.alignment = match props_mut.alignment_units {
@@ -562,10 +591,34 @@ impl SchemaBuilder {
                 };
             }
         }
-        schema.precompute_term_representations();
-        schema.precompute_term_can_suspend();
+
+        let schema = CompiledSchema::from_builder_parts(crate::schema::ir::schema::CompiledSchemaParts {
+            root_element_id,
+            terms: self.terms,
+            variable_map: self.variable_map,
+            disallow_signed_integer_length_1bit: self.disallow_signed_integer_length_1bit,
+            max_occurs_bounds: self.max_occurs_bounds,
+            unqualified_path_step_policy: self.unqualified_path_step_policy,
+            max_hex_binary_length_in_bytes: self.max_hex_binary_length_in_bytes,
+            max_skip_length_in_bytes: self.max_skip_length_in_bytes,
+            disallow_expression_result_coercion: self.disallow_expression_result_coercion,
+            warnings: self.warnings,
+            source_name: self.source_name,
+        });
 
         validate_schema_ir(&schema)?;
+        Ok(schema)
+    }
+
+    /// Builds the [`CompiledSchema`], runs query-style path & expression signature validation,
+    /// and returns `(error, warnings)` if path validation fails so callers retain diagnostics.
+    pub fn build_with_path_validation(
+        self,
+    ) -> Result<CompiledSchema, (DFDLError, Vec<alloc::string::String>)> {
+        let mut schema = self.build().map_err(|err| (err, Vec::new()))?;
+        if let Err(err) = schema.validate_query_style_paths() {
+            return Err((err, schema.into_warnings()));
+        }
         Ok(schema)
     }
 }
@@ -771,7 +824,7 @@ fn validate_initiated_content_child(
 
 /// Validates a [`CompiledSchema`] graph for missing references, invalid property sets, and cycle loops.
 pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
-    let Some(root_term) = schema.get_term(schema.root_element_id) else {
+    let Some(root_term) = schema.get_term(schema.root_element_id()) else {
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
             "Schema root_element_id refers to missing term in IR graph",
@@ -784,7 +837,7 @@ pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
         ));
     }
 
-    for term in &schema.terms {
+    for term in schema.terms() {
         validate_term_skip_bounds(schema, term)?;
         match term.kind {
             TermKind::Element(ref elem) => validate_element_term(schema, term, elem)?,
@@ -803,23 +856,20 @@ pub fn validate_schema_ir(schema: &CompiledSchema) -> DFDLResult<()> {
 
     let mut visited = Vec::new();
     let mut completed = alloc::collections::BTreeSet::new();
-    detect_reference_cycles(schema, schema.root_element_id, &mut visited, &mut completed)?;
+    detect_reference_cycles(schema, schema.root_element_id(), &mut visited, &mut completed)?;
 
     Ok(())
 }
 
 fn validate_term_skip_bounds(schema: &CompiledSchema, term: &CompiledTerm) -> DFDLResult<()> {
-    let (lead_bytes, trail_bytes) = match term.properties.alignment_units {
-        crate::schema::ir::AlignmentUnits::Bits => (
-            term.properties.leading_skip.div_ceil(8),
-            term.properties.trailing_skip.div_ceil(8),
-        ),
-        crate::schema::ir::AlignmentUnits::Bytes => {
-            (term.properties.leading_skip, term.properties.trailing_skip)
-        }
-    };
-    if lead_bytes > schema.max_skip_length_in_bytes
-        || trail_bytes > schema.max_skip_length_in_bytes
+    let framing = schema
+        .framing_plan(term.id)
+        .copied()
+        .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+    let lead_bytes = framing.leading_skip_bits.div_ceil(8);
+    let trail_bytes = framing.trailing_skip_bits.div_ceil(8);
+    if lead_bytes > schema.max_skip_length_in_bytes()
+        || trail_bytes > schema.max_skip_length_in_bytes()
     {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
@@ -834,24 +884,51 @@ fn validate_element_term(
     term: &CompiledTerm,
     elem: &CompiledElement,
 ) -> DFDLResult<()> {
-    if let crate::schema::ir::CompiledType::Simple(st) = elem.type_ir {
-        let is_eff_text = st == crate::infoset::DfdlSimpleType::String
-            || (st != crate::infoset::DfdlSimpleType::HexBinary
-                && term.properties.representation == crate::schema::ir::Representation::Text);
+    let codec_opt = schema.codec_plan(term.id);
+    let framing = schema
+        .framing_plan(term.id)
+        .copied()
+        .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+    if matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_)) {
+        let is_eff_text = codec_opt.is_some_and(|c| {
+            c.effective_representation() == crate::schema::ir::Representation::Text
+        });
         if is_eff_text
             && !term.properties.is_alignment_implicit()
             && term.properties.input_value_calc_prop.is_none()
+            && !matches!(
+                codec_opt,
+                Some(crate::schema::semantic::PhysicalCodecPlan::RepType { .. })
+            )
             && term.properties.rep_type().is_none()
-            && term.properties.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
+            && framing.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
             && term.properties.alignment_units == crate::schema::ir::AlignmentUnits::Bits
         {
             let mta = crate::encoding::encoding_mandatory_alignment_bits(&term.properties.encoding);
-            if !term.properties.alignment.is_multiple_of(mta) {
+            if !framing.alignment_bits.is_multiple_of(mta) {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
                         "Schema Definition Error: The given alignment ({} bits) must be a multiple of the encoding specified alignment ({} bits)",
-                        term.properties.alignment, mta
+                        framing.alignment_bits, mta
+                    ),
+                ));
+            }
+        }
+        if term.properties.input_value_calc_prop.is_none() {
+            if let Some(crate::schema::semantic::PhysicalCodecPlan::TextNumber {
+                simple_type:
+                    st @ (crate::infoset::DfdlSimpleType::Float
+                    | crate::infoset::DfdlSimpleType::Double),
+                rep: crate::schema::ir::TextNumberRep::Zoned,
+                ..
+            }) = codec_opt
+            {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &alloc::format!(
+                        "Schema Definition Error: textNumberRep=\"zoned\" is not allowed for {:?}",
+                        st
                     ),
                 ));
             }
@@ -1364,7 +1441,7 @@ fn detect_reference_cycles(
             "Recursive cycle detected in schema graph references",
         ));
     }
-    if visited.len() > schema.terms.len() {
+    if visited.len() > schema.terms().len() {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema graph traversal depth exceeded term count",
@@ -1493,7 +1570,7 @@ mod tests {
         builder.set_root(id);
 
         let schema = builder.build().unwrap();
-        assert_eq!(schema.root_element_id, id);
+        assert_eq!(schema.root_element_id(), id);
     }
 
     #[test]

@@ -11,7 +11,7 @@ mod validation;
 
 pub(crate) use super::measure::collect_enclosing_group_chain;
 
-pub(crate) use binary::decimal_digits_to_twos_complement_bytes;
+pub(crate) use binary::{binary_value_fits_exact_bits, decimal_digits_to_twos_complement_bytes};
 pub(crate) use text::{
     check_unmappable_text, convert_big_dec_to_radix, encode_pad_bytes_for_unparse,
     pad_char_for_value,
@@ -27,7 +27,8 @@ pub(crate) use validation::validate_text_number_rounding;
 use super::UnparserEngine;
 use crate::error::DFDLResult;
 use crate::infoset::value::DfdlValue;
-use crate::schema::ir::{Representation, ResolvedProperties};
+use crate::schema::ir::{NodeId, Representation, ResolvedProperties};
+use crate::schema::semantic::PhysicalCodecPlan;
 
 impl<'a> UnparserEngine<'a> {
     #[cfg(test)]
@@ -45,14 +46,72 @@ impl<'a> UnparserEngine<'a> {
         props: &ResolvedProperties,
         simple_type: Option<crate::infoset::DfdlSimpleType>,
     ) -> DFDLResult<()> {
+        self.unparse_simple_value_for_term(None, val, props, simple_type)
+    }
+
+    /// Serializes a simple scalar element using precomputed semantic/codec metadata when
+    /// `term_id` is provided.
+    pub(crate) fn unparse_simple_value_for_term(
+        &mut self,
+        term_id: Option<NodeId>,
+        val: &DfdlValue,
+        props: &ResolvedProperties,
+        simple_type: Option<crate::infoset::DfdlSimpleType>,
+    ) -> DFDLResult<()> {
+        let plan_opt = term_id.and_then(|id| self.schema.codec_plan(id)).map(|p| match p {
+            PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
+            other => other,
+        });
+        let exact_bits = term_id
+            .and_then(|id| self.schema.term_analysis(id))
+            .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits);
+        self.unparse_simple_value_with_resolved_plan_and_exact(
+            plan_opt,
+            exact_bits,
+            val,
+            props,
+            simple_type,
+        )
+    }
+
+    /// Serializes a simple scalar element against a pre-resolved wire [`PhysicalCodecPlan`].
+    pub(crate) fn unparse_simple_value_with_resolved_plan(
+        &mut self,
+        plan_opt: Option<&PhysicalCodecPlan>,
+        val: &DfdlValue,
+        props: &ResolvedProperties,
+        simple_type: Option<crate::infoset::DfdlSimpleType>,
+    ) -> DFDLResult<()> {
+        self.unparse_simple_value_with_resolved_plan_and_exact(
+            plan_opt,
+            None,
+            val,
+            props,
+            simple_type,
+        )
+    }
+
+    fn unparse_simple_value_with_resolved_plan_and_exact(
+        &mut self,
+        plan_opt: Option<&PhysicalCodecPlan>,
+        exact_bits: Option<usize>,
+        val: &DfdlValue,
+        props: &ResolvedProperties,
+        simple_type: Option<crate::infoset::DfdlSimpleType>,
+    ) -> DFDLResult<()> {
         if props.length_kind == crate::schema::ir::LengthKind::Prefixed {
-            let is_eff_text = super::is_effective_text_simple(val, simple_type, props);
-            return self.unparse_with_prefix_length(props, is_eff_text, |sub| {
-                sub.unparse_simple_payload(val, props, simple_type)
+            let is_eff_text = plan_opt
+                .filter(|_| simple_type.is_some())
+                .map_or_else(
+                    || super::is_effective_text_simple(val, simple_type, props),
+                    |p| p.effective_representation() == Representation::Text,
+                );
+            return self.unparse_with_prefix_length_exact(props, is_eff_text, exact_bits, |sub| {
+                sub.unparse_simple_payload_with_plan(plan_opt, val, props, simple_type, true)
             });
         }
 
-        self.unparse_simple_payload(val, props, simple_type)
+        self.unparse_simple_payload_with_plan(plan_opt, val, props, simple_type, true)
     }
 
     pub(crate) fn unparse_simple_payload(
@@ -71,6 +130,17 @@ impl<'a> UnparserEngine<'a> {
         simple_type: Option<crate::infoset::DfdlSimpleType>,
         allow_truncate: bool,
     ) -> DFDLResult<()> {
+        self.unparse_simple_payload_with_plan(None, val, props, simple_type, allow_truncate)
+    }
+
+    pub(crate) fn unparse_simple_payload_with_plan(
+        &mut self,
+        codec_plan: Option<&PhysicalCodecPlan>,
+        val: &DfdlValue,
+        props: &ResolvedProperties,
+        simple_type: Option<crate::infoset::DfdlSimpleType>,
+        allow_truncate: bool,
+    ) -> DFDLResult<()> {
         if let Some(raw_bytes) = self.raw_stop_bytes_override.take() {
             let dummy = DfdlValue::String(alloc::string::String::new());
             return self.unparse_bounded_nil_bytes(
@@ -81,32 +151,24 @@ impl<'a> UnparserEngine<'a> {
                 props,
             );
         }
-        if simple_type == Some(crate::infoset::DfdlSimpleType::String)
-            || (simple_type.is_none() && matches!(val, DfdlValue::String(_)))
-        {
-            return self.unparse_text_value_for_type_with_trunc(
+        let eff_rep = match (codec_plan, simple_type, val) {
+            (Some(plan), Some(_), _) => plan.effective_representation(),
+            (_, Some(crate::infoset::DfdlSimpleType::String), _) => Representation::Text,
+            (_, None, DfdlValue::String(_)) => Representation::Text,
+            (_, _, DfdlValue::HexBinary(_)) => Representation::Binary,
+            (Some(plan), _, _) => plan.effective_representation(),
+            (None, _, _) => props.representation,
+        };
+        match eff_rep {
+            Representation::Binary => {
+                self.unparse_binary_value_with_plan(codec_plan, val, props, simple_type)
+            }
+            Representation::Text => self.unparse_text_value_for_type_with_trunc(
                 val,
                 props,
                 simple_type,
                 allow_truncate,
-            );
-        }
-        match props.representation {
-            Representation::Binary => self.unparse_binary_value_for_type(val, props, simple_type),
-            Representation::Text => {
-                // DFDL 1.0 §13.7: Raw binary data (xs:hexBinary or blob bytes) must always
-                // be unparsed using binary byte output even if representation defaulted to text.
-                if let DfdlValue::HexBinary(_) = val {
-                    self.unparse_binary_value_for_type(val, props, simple_type)
-                } else {
-                    self.unparse_text_value_for_type_with_trunc(
-                        val,
-                        props,
-                        simple_type,
-                        allow_truncate,
-                    )
-                }
-            }
+            ),
         }
     }
 

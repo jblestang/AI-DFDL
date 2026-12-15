@@ -132,44 +132,18 @@ impl<'a> ParserEngine<'a> {
             let body_res = (|| -> DFDLResult<()> {
                 let saved_bit_order = self.reader.bit_order();
                 if apply_framing {
-                    if term.properties.bit_order != saved_bit_order
+                    let framing = self
+                        .schema
+                        .framing_plan(term.id)
+                        .copied()
+                        .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+                    if framing.bit_order != saved_bit_order
                         && self.alignment_bit_position().is_multiple_of(8)
                     {
-                        self.reader.set_bit_order(term.properties.bit_order);
+                        self.reader.set_bit_order(framing.bit_order);
                     }
                     // Left framing per DFDL §12 grammar: LeadingAlignment = LeadingSkip AlignmentFill.
-                    let left_framing_res: DFDLResult<()> = (|| {
-                        if term.properties.leading_skip > 0 {
-                            let skip_bits = match term.properties.alignment_units {
-                                crate::schema::ir::AlignmentUnits::Bytes => {
-                                    term.properties.leading_skip.saturating_mul(8)
-                                }
-                                crate::schema::ir::AlignmentUnits::Bits => {
-                                    term.properties.leading_skip
-                                }
-                            };
-                            if skip_bits > 0 {
-                                self.reader.skip_bits(skip_bits)?;
-                            }
-                        }
-
-                        let align_bits = term.properties.alignment_in_bits();
-                        if term.properties.alignment_kind
-                            == crate::schema::ir::AlignmentKind::Automatic
-                            && align_bits > 1
-                        {
-                            let current_pos = self.alignment_bit_position();
-                            let rem = current_pos.checked_rem(align_bits).unwrap_or(0);
-                            if rem > 0 {
-                                let skip = align_bits.saturating_sub(rem);
-                                self.reader.skip_bits(skip)?;
-                            }
-                        }
-
-                        // Enforce bitOrder change only on byte boundary (§11.2).
-                        self.ensure_bit_order(term.properties.bit_order)?;
-                        Ok(())
-                    })();
+                    let left_framing_res = self.apply_term_left_framing(&framing);
                     if let Err(ref orig_err) = left_framing_res {
                         self.run_on_error_expr_discriminator(
                             term,

@@ -191,7 +191,7 @@ impl TdmlRunner {
                 let check_namespaces =
                     expected_root_ns.is_some() || Self::infoset_has_any_namespace(expected_root);
                 let root_cands = schema
-                    .map(|s| alloc::vec![s.root_element_id])
+                    .map(|s| alloc::vec![s.root_element_id()])
                     .unwrap_or_default();
                 return Self::compare_infoset_elements_inner(
                     actual_root,

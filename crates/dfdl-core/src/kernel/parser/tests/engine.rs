@@ -645,8 +645,7 @@ fn wrap_term_root(
         assert!(eng_bcd.parse_binary_value(DfdlSimpleType::Date, &props_bcd_inv, Some(4)).is_err());
 
         // 8. HexBinary exceeding schema max_hex_binary_length_in_bytes (lines 528-536)
-        let mut max_hex_schema = dummy_schema();
-        max_hex_schema.max_hex_binary_length_in_bytes = Some(2);
+        let max_hex_schema = dummy_schema_with_max_hex(Some(2));
 
         let hex_too_long = [0xAA, 0xBB, 0xCC];
         let src_hex_tl = SliceByteSource::new(&hex_too_long);

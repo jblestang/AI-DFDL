@@ -300,7 +300,7 @@ impl<'a> ExprContext<'a> {
     /// Attaches an active compiled schema for element property lookups and inherits its policy.
     #[must_use]
     pub fn with_schema(mut self, schema: &'a crate::schema::ir::CompiledSchema) -> Self {
-        self.unqualified_path_step_policy = schema.unqualified_path_step_policy;
+        self.unqualified_path_step_policy = schema.unqualified_path_step_policy();
         self.schema = Some(schema);
         self
     }

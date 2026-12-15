@@ -94,14 +94,14 @@ impl<'a> UnparserEngine<'a> {
                 }
                 c
             }
-            TermKind::Choice(ch) => {
+            TermKind::Choice(_) => {
                 if let Some(InfosetNode::Element(ref elem)) = parent.children.get(cursor) {
-                    if let Some(&b_id) = ch
-                        .branches
-                        .iter()
-                        .find(|&&b_id| self.branch_matches_element(b_id, &elem.name))
+                    if let Some(m) = self
+                        .schema
+                        .choice_plan(term_id)
+                        .and_then(|cp| cp.select_unparse_branch(&elem.name))
                     {
-                        self.skip_term_children_visited(b_id, parent, cursor, visited)
+                        self.skip_term_children_visited(m.first_branch(), parent, cursor, visited)
                     } else {
                         cursor
                     }
@@ -171,7 +171,7 @@ impl<'a> UnparserEngine<'a> {
                             val_ref.as_ref(),
                             st,
                             &term.properties,
-                            self.schema.max_hex_binary_length_in_bytes,
+                            self.schema.max_hex_binary_length_in_bytes(),
                         )?;
                     }
                     let is_nil = elem.nil_attribute == Some(true) || elem.state.is_nil();
@@ -487,12 +487,13 @@ impl<'a> UnparserEngine<'a> {
                     any
                 }
             }
-            TermKind::Choice(ch) => {
+            TermKind::Choice(_) => {
                 if let Some(InfosetNode::Element(ref elem)) = parent.children.get(*sim_cursor) {
-                    if let Some(&b_id) = ch
-                        .branches
-                        .iter()
-                        .find(|&&b_id| self.branch_matches_element(b_id, &elem.name))
+                    if let Some(b_id) = self
+                        .schema
+                        .choice_plan(member_id)
+                        .and_then(|cp| cp.select_unparse_branch(&elem.name))
+                        .map(|m| m.first_branch())
                     {
                         self.member_has_output_and_advance(
                             parent,
@@ -505,8 +506,10 @@ impl<'a> UnparserEngine<'a> {
                     } else {
                         false
                     }
-                } else if let Some(&b_id) =
-                    ch.branches.iter().find(|&&b_id| self.branch_can_be_empty(b_id))
+                } else if let Some(b_id) = self
+                    .schema
+                    .choice_plan(member_id)
+                    .and_then(|cp| cp.default_empty_branch)
                 {
                     self.member_has_output_and_advance(
                         parent,
@@ -743,21 +746,22 @@ impl<'a> UnparserEngine<'a> {
                     })
                 }
             }
-            TermKind::Choice(ch) => {
+            TermKind::Choice(_) => {
                 if let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
-                    if let Some(&b_id) = ch
-                        .branches
-                        .iter()
-                        .find(|&&b_id| self.branch_matches_element(b_id, &c.name))
+                    if let Some(b_id) = self
+                        .schema
+                        .choice_plan(group_id)
+                        .and_then(|cp| cp.select_unparse_branch(&c.name))
+                        .map(|m| m.first_branch())
                     {
                         self.group_children_are_empty(parent, b_id, cursor, visited)
                     } else {
                         false
                     }
                 } else {
-                    ch.branches
-                        .iter()
-                        .any(|&b_id| self.branch_can_be_empty(b_id))
+                    self.schema
+                        .choice_plan(group_id)
+                        .is_some_and(|cp| cp.default_empty_branch.is_some())
                 }
             }
             TermKind::GroupRef(tid) => {

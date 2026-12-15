@@ -102,7 +102,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
     // 1. Valid simple element with xs:fixed sets default_value in compiled IR.
     let fixed_ok = wrap_ogf_schema(r#"<xs:element name="f" type="xs:int" fixed="42"/>"#);
     let compiled = compiler.compile_str(&fixed_ok).unwrap();
-    let root_term = compiled.get_term(compiled.root_element_id).unwrap();
+    let root_term = compiled.get_term(compiled.root_element_id()).unwrap();
     let is_fixed_42 = matches!(
         &root_term.kind,
         TermKind::Element(el) if el.default_value == Some(DfdlValue::Int(42))
@@ -194,7 +194,7 @@ fn test_wave_s1_p0_3_type_namespace_and_qname_resolution() {
         r#"<xs:element name="n" xmlns:p="http://www.w3.org/2001/XMLSchema" type="p:int"/>"#,
     );
     let compiled = compiler.compile_str(&local_xsd_ns).unwrap();
-    let root_kind = &compiled.get_term(compiled.root_element_id).unwrap().kind;
+    let root_kind = &compiled.get_term(compiled.root_element_id()).unwrap().kind;
     let is_int = matches!(
         root_kind,
         TermKind::Element(el) if el.type_ir == CompiledType::Simple(DfdlSimpleType::Int)
@@ -249,7 +249,7 @@ fn test_wave_s1_p0_11_and_p1_7_documentation_and_appinfo_source() {
     </xs:schema>"#;
 
     let compiled = compiler.compile_str(schema).unwrap();
-    let root_props = &compiled.get_term(compiled.root_element_id).unwrap().properties;
+    let root_props = &compiled.get_term(compiled.root_element_id()).unwrap().properties;
     // The binary representation from the non-DFDL appinfo source must NOT apply.
     assert_eq!(root_props.representation, Representation::Text);
 }
@@ -297,7 +297,7 @@ fn test_wave_s1_p0_13_and_p0_14_escape_property_and_define_variable_type() {
     );
     let compiled = compiler.compile_str(&es_prop_schema).unwrap();
     let es_opt = compiled
-        .get_term(compiled.root_element_id)
+        .get_term(compiled.root_element_id())
         .unwrap()
         .properties
         .escape_scheme
@@ -349,7 +349,7 @@ fn test_wave_s1_p0_16_to_p0_18_structure_boundaries() {
         </xs:element>"#,
     );
     let compiled = compiler.compile_str(&named_restriction).unwrap();
-    let term = compiled.get_term(compiled.root_element_id).unwrap();
+    let term = compiled.get_term(compiled.root_element_id()).unwrap();
     assert_eq!(term.name.local_name, "restriction");
 
     // P0-18: Unnamed top-level definitions and direct model group under xs:element rejected.

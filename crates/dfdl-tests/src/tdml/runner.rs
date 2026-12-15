@@ -502,7 +502,7 @@ impl TdmlRunner {
         if matches_error_strings(&err_msg, &tc.expected_errors, tc.errors_match, tc.ignore_case) {
             Self::finalize_diagnostic_outcome(
                 tc,
-                &schema.warnings,
+                schema.warnings(),
                 &[],
                 suppressed_warnings,
                 &[],
@@ -596,7 +596,7 @@ impl TdmlRunner {
                     if outcome_failure.is_none() {
                         let (warn_fail, warn_xf) = Self::check_test_warnings(
                             tc,
-                            &schema.warnings,
+                            schema.warnings(),
                             parser.warnings(),
                             &cfg.suppressed_warnings,
                         );
@@ -650,7 +650,7 @@ impl TdmlRunner {
                         ) {
                             CaseOutcome::from_pair(Self::check_test_warnings(
                                 tc,
-                                &schema.warnings,
+                                schema.warnings(),
                                 parser.warnings(),
                                 &cfg.suppressed_warnings,
                             ))
@@ -731,7 +731,7 @@ impl TdmlRunner {
                     };
                     Self::finalize_diagnostic_outcome(
                         tc,
-                        &schema.warnings,
+                        schema.warnings(),
                         parser.warnings(),
                         &cfg.suppressed_warnings,
                         parser.validation_errors(),
@@ -796,7 +796,7 @@ impl TdmlRunner {
                 ) {
                     return Self::finalize_diagnostic_outcome(
                         tc,
-                        &schema.warnings,
+                        schema.warnings(),
                         &[],
                         &cfg.suppressed_warnings,
                         &[],
@@ -833,7 +833,7 @@ impl TdmlRunner {
         unparser.set_escalate_warnings(cfg.escalate_warnings);
 
         let root_ns_sde = input_doc.root.as_ref().and_then(|root_elem| {
-            let root_term = schema.get_term(schema.root_element_id)?;
+            let root_term = schema.get_term(schema.root_element_id())?;
             match (&root_elem.name.namespace, &root_term.name.namespace) {
                 (Some(actual_ns), expected_ns) if expected_ns.as_ref() != Some(actual_ns) => {
                     Some(DFDLError::new(
@@ -864,7 +864,7 @@ impl TdmlRunner {
                     if unp_failure.is_none() {
                         let (warn_fail, warn_xf) = Self::check_test_warnings(
                             tc,
-                            &schema.warnings,
+                            schema.warnings(),
                             &unparser_warnings,
                             &cfg.suppressed_warnings,
                         );
@@ -918,7 +918,7 @@ impl TdmlRunner {
             };
             Self::finalize_diagnostic_outcome(
                 tc,
-                &schema.warnings,
+                schema.warnings(),
                 unparser.warnings(),
                 &cfg.suppressed_warnings,
                 unparser.validation_errors(),
@@ -957,7 +957,7 @@ impl TdmlRunner {
                 ) {
                     return Self::finalize_diagnostic_outcome(
                         tc,
-                        &schema.warnings,
+                        schema.warnings(),
                         &unparser_warnings,
                         &cfg.suppressed_warnings,
                         val_errs,

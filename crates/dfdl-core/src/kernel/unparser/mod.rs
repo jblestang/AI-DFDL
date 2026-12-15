@@ -28,7 +28,6 @@ use crate::io::bitstream::BitWriter;
 use crate::io::traits::ByteSink;
 use crate::io::VecByteSink;
 use crate::schema::ir::{CompiledSchema, NodeId, TermKind};
-use crate::util::try_push;
 
 pub use element::measure_element_content_bits;
 pub use framing::decode_unparse_delimiter;
@@ -167,7 +166,7 @@ impl<'a> UnparserEngine<'a> {
         writer: &'a mut BitWriter<S>,
     ) -> Self {
         Self {
-            active_variable_map: Some(schema.variable_map.fresh_copy()),
+            active_variable_map: Some(schema.variable_map().fresh_copy()),
             schema,
             writer,
             doc: None,
@@ -460,14 +459,14 @@ impl<'a> UnparserEngine<'a> {
     pub fn variable_map(&self) -> &crate::expr::variables::VariableMap {
         self.active_variable_map
             .as_ref()
-            .unwrap_or(&self.schema.variable_map)
+            .unwrap_or(self.schema.variable_map())
     }
 
     /// Returns a mutable reference to the active variable map, lazily copying from schema if needed.
     #[inline]
     pub fn variable_map_mut(&mut self) -> &mut crate::expr::variables::VariableMap {
         self.active_variable_map
-            .get_or_insert_with(|| self.schema.variable_map.fresh_copy())
+            .get_or_insert_with(|| self.schema.variable_map().fresh_copy())
     }
 
     /// Sets the validation mode for the unparser (§9.6).
@@ -546,7 +545,7 @@ impl<'a> UnparserEngine<'a> {
         self.current_path = crate::types::InfosetPath::root();
         self.path_stack.clear();
         self.child_cursor = 0;
-        let root_term_id = self.schema.root_element_id;
+        let root_term_id = self.schema.root_element_id();
         let root_elem = doc.root.as_ref().ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::Unparse,
@@ -638,17 +637,23 @@ impl<'a> UnparserEngine<'a> {
             self.execute_new_variable_instances(term)?;
         }
 
+        let framing = self
+            .schema
+            .framing_plan(term_id)
+            .copied()
+            .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+
         let outer_res: DFDLResult<()> = (|| {
             let outer_saved_bit_order = self.writer.bit_order();
             if !is_element {
                 self.execute_set_variables(term)?;
                 self.evaluate_unparse_dynamic_bo_enc(&term.properties, false)?;
-                if term.properties.bit_order != outer_saved_bit_order
+                if framing.bit_order != outer_saved_bit_order
                     && self.writer.position().0.checked_rem(8) == Some(0)
                 {
-                    self.writer.set_bit_order(term.properties.bit_order);
+                    self.writer.set_bit_order(framing.bit_order);
                 }
-                self.apply_left_framing(&term.properties)?;
+                self.apply_left_framing(&framing, &term.properties)?;
                 if let Some(init) = term.properties.initiator_str() {
                     if !self.resolve_delimiter_string(init, &term.properties)?.is_empty() {
                         self.align_for_delimiter(&term.properties)?;
@@ -677,7 +682,7 @@ impl<'a> UnparserEngine<'a> {
             };
 
             if res.is_ok() && !is_element {
-                self.apply_right_framing(&term.properties, true, outer_saved_bit_order)?;
+                self.apply_right_framing(&framing, &term.properties, true, outer_saved_bit_order)?;
             }
             res
         })();
@@ -689,53 +694,43 @@ impl<'a> UnparserEngine<'a> {
         outer_res
     }
 
-    fn apply_left_framing(&mut self, props: &crate::schema::ir::ResolvedProperties) -> DFDLResult<()> {
-        if props.leading_skip > 0 {
-            let skip_bits = match props.alignment_units {
-                crate::schema::ir::AlignmentUnits::Bytes => props.leading_skip.saturating_mul(8),
-                crate::schema::ir::AlignmentUnits::Bits => props.leading_skip,
-            };
+    fn apply_left_framing(
+        &mut self,
+        framing: &crate::schema::semantic::FramingPlan,
+        props: &crate::schema::ir::ResolvedProperties,
+    ) -> DFDLResult<()> {
+        if framing.leading_skip_bits > 0 {
             let fill = self.eff_fill_byte_value(props)?;
-            write_fill_padding(self.writer, fill, skip_bits)?;
+            write_fill_padding(self.writer, fill, framing.leading_skip_bits)?;
         }
-        let align_bits = props.alignment_in_bits();
-        if props.alignment_kind == crate::schema::ir::AlignmentKind::Automatic && align_bits > 1 {
-            let current_pos = self.writer.position().0;
-            let rem = current_pos.checked_rem(align_bits).unwrap_or(0);
-            if rem > 0 {
-                let pad = align_bits.saturating_sub(rem);
-                let fill = self.eff_fill_byte_value(props)?;
-                write_fill_padding(self.writer, fill, pad)?;
-            }
+        let pad = framing.alignment_pad_bits(self.writer.position().0);
+        if pad > 0 {
+            let fill = self.eff_fill_byte_value(props)?;
+            write_fill_padding(self.writer, fill, pad)?;
         }
-        self.ensure_bit_order(props.bit_order)
+        self.ensure_bit_order(framing.bit_order)
     }
 
     fn apply_right_framing(
         &mut self,
+        framing: &crate::schema::semantic::FramingPlan,
         props: &crate::schema::ir::ResolvedProperties,
         emit_terminator: bool,
         saved_bit_order: crate::io::traits::BitOrder,
     ) -> DFDLResult<()> {
-        if emit_terminator {
+        if emit_terminator && !framing.terminator.is_none() {
             if let Some(term_str) = props.terminator_str() {
                 if !self.resolve_delimiter_string(term_str, props)?.is_empty() {
                     self.align_for_delimiter(props)?;
-                    self.ensure_bit_order(props.bit_order)?;
+                    self.ensure_bit_order(framing.bit_order)?;
                     self.write_evaluated_delimiter(term_str, props)?;
                 }
             }
         }
-        if props.trailing_skip > 0 {
-            let skip_bits = match props.alignment_units {
-                crate::schema::ir::AlignmentUnits::Bytes => props.trailing_skip.saturating_mul(8),
-                crate::schema::ir::AlignmentUnits::Bits => props.trailing_skip,
-            };
-            if skip_bits > 0 {
-                self.ensure_bit_order(props.bit_order)?;
-                let fill = self.eff_fill_byte_value(props)?;
-                write_fill_padding(self.writer, fill, skip_bits)?;
-            }
+        if framing.trailing_skip_bits > 0 {
+            self.ensure_bit_order(framing.bit_order)?;
+            let fill = self.eff_fill_byte_value(props)?;
+            write_fill_padding(self.writer, fill, framing.trailing_skip_bits)?;
         }
         if self.writer.bit_order() != saved_bit_order
             && self.writer.position().0.checked_rem(8) == Some(0)
@@ -1095,7 +1090,7 @@ impl<'a> UnparserEngine<'a> {
         sub_unparser.suppress_stop_value_side_effects = self.suppress_stop_value_side_effects;
         sub_unparser.active_variable_map = self.active_variable_map.clone();
         sub_unparser.ovc_values.replace_map(self.ovc_values.clone_map());
-        if self.schema.needs_unparsed_start_bits {
+        if self.schema.needs_unparsed_start_bits() {
             sub_unparser.unparsed_start_bits = self.unparsed_start_bits.clone();
         }
         sub_unparser.child_cursor = self.child_cursor;
@@ -1117,7 +1112,7 @@ impl<'a> UnparserEngine<'a> {
         for (k, v) in sub_unparser.ovc_values.into_map() {
             self.ovc_values.insert(k, v);
         }
-        if self.schema.needs_unparsed_start_bits {
+        if self.schema.needs_unparsed_start_bits() {
             for (k, v) in sub_unparser.unparsed_start_bits {
                 self.unparsed_start_bits.insert(k, v);
             }
@@ -1143,21 +1138,15 @@ impl<'a> UnparserEngine<'a> {
         choice: &crate::schema::ir::CompiledChoice,
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
-        if let Some(ref cdk) = term.properties.choice_dispatch_key {
-            let trimmed = cdk.trim();
-            let is_const = trimmed
-                .strip_prefix('{')
-                .and_then(|s| s.strip_suffix('}'))
-                .map(str::trim)
-                .is_some_and(|inner| {
-                    !inner.is_empty()
-                        && !inner.contains('/')
-                        && !inner.contains('$')
-                        && ((inner.starts_with('\'') && inner.ends_with('\''))
-                            || (inner.starts_with('"') && inner.ends_with('"'))
-                            || inner.chars().all(|c| c.is_ascii_digit() || c == '-'))
-                });
-            if is_const {
+        let choice_plan = self.schema.choice_plan(term.id);
+        let framing = self
+            .schema
+            .framing_plan(term.id)
+            .copied()
+            .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+
+        if choice_plan.is_some_and(crate::schema::semantic::ChoicePlan::has_constant_dispatch_key) {
+            if let Some(ref cdk) = term.properties.choice_dispatch_key {
                 let w = alloc::format!(
                     "Schema Definition Warning: DFDL property was ignored: choiceDispatchKey=\"{}\"",
                     cdk
@@ -1167,64 +1156,73 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
         }
-        if let Some(InfosetNode::Element(current_child)) = parent_elem.children.get(self.child_cursor)
-        {
-            let match_count = choice
-                .branches
-                .iter()
-                .filter(|&&b_id| self.branch_matches_element(b_id, &current_child.name))
-                .count();
-            if match_count > 1 {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: UPA Violation: element '{}' is ambiguous across multiple choice branches",
-                        current_child.name.local_name
-                    ),
-                ));
-            }
-        }
+
+        let current_child_opt = match parent_elem.children.get(self.child_cursor) {
+            Some(InfosetNode::Element(current_child)) => Some(current_child),
+            _ => None,
+        };
         let chosen_branch_opt = if choice.branches.is_empty() {
             None
-        } else if let Some(&branch_id) = choice
-            .branches
-            .iter()
-            .find(|&&b_id| self.branch_matches_current_element(b_id, parent_elem))
-        {
-            Some(branch_id)
-        } else if let Some(&branch_id) = choice
-            .branches
-            .iter()
-            .find(|&&b_id| self.branch_can_be_empty(b_id))
-        {
-            Some(branch_id)
         } else {
-            let mut branch_names = Vec::new();
-            for &b_id in &choice.branches {
-                if let Some(b_term) = self.schema.get_term(b_id) {
-                    let _ = try_push(&mut branch_names, b_term.name.clark_notation());
+            let plan = choice_plan.ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: ChoicePlan missing for choice term",
+                )
+            })?;
+            if let Some(current_child) = current_child_opt {
+                match plan.select_unparse_branch(&current_child.name) {
+                    Some(crate::schema::semantic::ChoiceUnparseMatch::Ambiguous { .. }) => {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::SchemaDefinition,
+                            &alloc::format!(
+                                "Schema Definition Error: UPA Violation: element '{}' is ambiguous across multiple choice branches",
+                                current_child.name.local_name
+                            ),
+                        ));
+                    }
+                    Some(crate::schema::semantic::ChoiceUnparseMatch::Unique(b_id)) => Some(b_id),
+                    None => match plan.default_empty_branch {
+                        Some(b_id) => Some(b_id),
+                        None => {
+                            let branch_list = choice
+                                .branches
+                                .iter()
+                                .filter_map(|&b_id| {
+                                    self.schema.get_term(b_id).map(|t| t.name.clark_notation())
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            return Err(DFDLError::new(
+                                DFDLErrorKind::Unparse,
+                                &alloc::format!(
+                                    "Unparse Error: Found next element '{}', expected one of branches: {}",
+                                    current_child.name.clark_notation(),
+                                    branch_list
+                                ),
+                            ));
+                        }
+                    },
                 }
-            }
-            let branch_list = branch_names.join(", ");
-            if let Some(child_node) = parent_elem.children.get(self.child_cursor) {
-                let child_name = match child_node {
-                    InfosetNode::Element(e) => e.name.clark_notation(),
-                };
+            } else if let Some(b_id) = plan.default_empty_branch {
+                Some(b_id)
+            } else {
+                let branch_list = choice
+                    .branches
+                    .iter()
+                    .filter_map(|&b_id| {
+                        self.schema.get_term(b_id).map(|t| t.name.clark_notation())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return Err(DFDLError::new(
                     DFDLErrorKind::Unparse,
                     &alloc::format!(
-                        "Unparse Error: Found next element '{}', expected one of branches: {}",
-                        child_name, branch_list
+                        "Unparse Error: Expected one of branches: {}, received element end event",
+                        branch_list
                     ),
                 ));
             }
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
-                &alloc::format!(
-                    "Unparse Error: Expected one of branches: {}, received element end event",
-                    branch_list
-                ),
-            ));
         };
 
         let start_pos = self.writer.position().0;
@@ -1271,23 +1269,20 @@ impl<'a> UnparserEngine<'a> {
             branch_res?;
         }
         let bits_written = self.writer.position().0.saturating_sub(start_pos);
-        if term.properties.choice_length_kind == crate::schema::ir::LengthKind::Explicit {
-            if let Some(target_len) = term.properties.choice_length {
-                let target_bits = target_len.saturating_mul(8);
-                if bits_written < target_bits {
-                    self.ensure_bit_order(term.properties.bit_order)?;
-                    let pad_bits = target_bits.saturating_sub(bits_written);
-                    let fill = self.eff_fill_byte_value(&term.properties)?;
-                    write_fill_padding(self.writer, fill, pad_bits)?;
-                } else if bits_written > target_bits {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Unparse,
-                        &alloc::format!(
-                            "Unparse Error: Choice branch data exceeded choiceLength (wrote {} bits, choiceLength is {} bits)",
-                            bits_written, target_bits
-                        ),
-                    ));
-                }
+        if let Some(target_bits) = framing.explicit_bits() {
+            if bits_written < target_bits {
+                self.ensure_bit_order(framing.bit_order)?;
+                let pad_bits = target_bits.saturating_sub(bits_written);
+                let fill = self.eff_fill_byte_value(&term.properties)?;
+                write_fill_padding(self.writer, fill, pad_bits)?;
+            } else if bits_written > target_bits {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Unparse,
+                    &alloc::format!(
+                        "Unparse Error: Choice branch data exceeded choiceLength (wrote {} bits, choiceLength is {} bits)",
+                        bits_written, target_bits
+                    ),
+                ));
             }
         }
         Ok(())
@@ -1517,7 +1512,7 @@ impl<'a> UnparserEngine<'a> {
 
         self.path_stack
             .push((term.name.local_name.as_str(), elem.name.namespace.clone(), occurs_index));
-        let start_path_key = if self.schema.needs_unparsed_start_bits {
+        let start_path_key = if self.schema.needs_unparsed_start_bits() {
             let mut start_path = self.base_path.clone();
             for (seg, ns, idx) in &self.path_stack {
                 let _ = start_path.try_push_step(path_step_from_stack(seg, ns, *idx));
@@ -1543,13 +1538,18 @@ impl<'a> UnparserEngine<'a> {
             let props = &term.properties;
             self.prepare_element_framing_and_delims(term, props, elem)?;
 
+            let framing = self
+                .schema
+                .framing_plan(term_id)
+                .copied()
+                .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
             let saved_elem_bit_order = self.writer.bit_order();
-            if props.bit_order != saved_elem_bit_order
+            if framing.bit_order != saved_elem_bit_order
                 && self.writer.position().0.checked_rem(8) == Some(0)
             {
-                self.writer.set_bit_order(props.bit_order);
+                self.writer.set_bit_order(framing.bit_order);
             }
-            self.apply_left_framing(props)?;
+            self.apply_left_framing(&framing, props)?;
 
             if let TermKind::Element(ref el) = term.kind {
                 if elem.nil_attribute.is_some() && !el.is_nillable {
@@ -1598,7 +1598,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
             }
-            if self.schema.needs_unparsed_start_bits {
+            if self.schema.needs_unparsed_start_bits() {
                 self.unparsed_start_bits
                     .insert(start_path_key, self.writer.position().0);
             }
@@ -1637,7 +1637,7 @@ impl<'a> UnparserEngine<'a> {
             } else {
                 true
             };
-            self.apply_right_framing(props, emit_terminator, saved_elem_bit_order)?;
+            self.apply_right_framing(&framing, props, emit_terminator, saved_elem_bit_order)?;
 
             if props.output_value_calc_prop.is_none() && !self.suppress_stop_value_side_effects {
                 self.execute_set_variables(term)?;
@@ -1707,7 +1707,7 @@ impl<'a> UnparserEngine<'a> {
                             &coerced,
                             st,
                             &term.properties,
-                            self.schema.max_hex_binary_length_in_bytes,
+                            self.schema.max_hex_binary_length_in_bytes(),
                         )?;
                     }
                 }
@@ -1943,7 +1943,7 @@ impl<'a> UnparserEngine<'a> {
                             &coerced,
                             st,
                             props,
-                            self.schema.max_hex_binary_length_in_bytes,
+                            self.schema.max_hex_binary_length_in_bytes(),
                         )
                         .map_err(|e| {
                             let msg_str = e.message.as_str();
@@ -1990,7 +1990,7 @@ impl<'a> UnparserEngine<'a> {
             },
             _ => None,
         };
-        self.unparse_simple_value_for_type(&val, props, st_opt)
+        self.unparse_simple_value_for_term(Some(term.id), &val, props, st_opt)
     }
 
     fn unparse_nilled_element_content(
@@ -2073,7 +2073,7 @@ impl<'a> UnparserEngine<'a> {
                     &coerced,
                     st,
                     props,
-                    self.schema.max_hex_binary_length_in_bytes,
+                    self.schema.max_hex_binary_length_in_bytes(),
                 )
                 .map_err(|e| {
                     let msg_str = e.message.as_str();
@@ -2099,8 +2099,11 @@ impl<'a> UnparserEngine<'a> {
             val
         };
 
-        if (props.rep_type().is_some() || props.rep_simple_type().is_some())
-            && !props.facets.rep_values.is_empty()
+        if let Some(crate::schema::semantic::PhysicalCodecPlan::RepType {
+            rep_simple_type,
+            wire_plan,
+            ..
+        }) = self.schema.codec_plan(term.id)
         {
             self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, false);
             let val_str = match val_ref {
@@ -2128,16 +2131,23 @@ impl<'a> UnparserEngine<'a> {
                     return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
                 }
             };
-            let rep_st = props
-                .rep_simple_type()
-                .unwrap_or(crate::infoset::DfdlSimpleType::UnsignedInt);
+            let rep_st = rep_simple_type.unwrap_or(crate::infoset::DfdlSimpleType::UnsignedInt);
             let rep_val = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
                 &DfdlValue::String(String::from(rep_str)),
                 &rep_st,
                 props,
             )
             .unwrap_or_else(|_| DfdlValue::String(String::from(rep_str)));
-            return self.unparse_simple_value_for_type(&rep_val, props, Some(rep_st));
+            return if rep_simple_type.is_some() {
+                self.unparse_simple_value_with_resolved_plan(
+                    Some(wire_plan.as_ref()),
+                    &rep_val,
+                    props,
+                    Some(rep_st),
+                )
+            } else {
+                self.unparse_simple_value_for_type(&rep_val, props, Some(rep_st))
+            };
         }
 
         self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, true);
@@ -2148,10 +2158,10 @@ impl<'a> UnparserEngine<'a> {
             },
             _ => None,
         };
-        self.unparse_simple_value_for_type(val_ref, props, st_opt).map_err(|e| {
+        self.unparse_simple_value_for_term(Some(term.id), val_ref, props, st_opt).map_err(|e| {
             if !e.has_schema_context() {
                 let qname = props.format_element_qname(&elem.name);
-                let loc_ctx = self.schema.source_name.as_deref().map_or_else(
+                let loc_ctx = self.schema.source_name().map_or_else(
                     String::new,
                     |s| alloc::format!(" Location in {}", s),
                 );
@@ -2224,7 +2234,7 @@ impl<'a> UnparserEngine<'a> {
                 val,
                 st,
                 props,
-                self.schema.max_hex_binary_length_in_bytes,
+                self.schema.max_hex_binary_length_in_bytes(),
             )?;
         }
         self.validate_unparse_facets_and_fixed(term, props, val, &elem.name, false);
@@ -2232,7 +2242,7 @@ impl<'a> UnparserEngine<'a> {
             crate::schema::ir::CompiledType::Simple(st) => Some(st),
             _ => None,
         };
-        self.unparse_simple_value_for_type(val, props, st_opt)
+        self.unparse_simple_value_for_term(Some(term.id), val, props, st_opt)
     }
 
     /// Serializes a complex element's model-group content, handling `lengthKind="prefixed"` and
@@ -2244,7 +2254,11 @@ impl<'a> UnparserEngine<'a> {
         elem: &InfosetElement,
     ) -> DFDLResult<()> {
         if term.properties.length_kind == crate::schema::ir::LengthKind::Prefixed {
-            return self.unparse_with_prefix_length(&term.properties, false, |sub| {
+            let exact_bits = self
+                .schema
+                .term_analysis(term.id)
+                .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits);
+            return self.unparse_with_prefix_length_exact(&term.properties, false, exact_bits, |sub| {
                 sub.unparse_term(child_id, elem)?;
                 if let Some(unconsumed) = elem.children.get(sub.child_cursor) {
                     let unconsumed_name = match unconsumed {

@@ -1107,7 +1107,7 @@ fn test_long_form_hidden_group_ref_and_custom_dfdl_prefix() {
         </xs:element>
     </xs:schema>"#;
     let compiled = compiler.compile_str(long_form_ok).unwrap();
-    let root_id = compiled.root_element_id;
+    let root_id = compiled.root_element_id();
     let root_term = compiled.get_term(root_id).unwrap();
     if let dfdl_core::schema::ir::TermKind::Element(e) = &root_term.kind {
         if let dfdl_core::schema::ir::CompiledType::Complex(seq_id) = e.type_ir {
@@ -1192,7 +1192,7 @@ fn test_long_form_hidden_group_ref_and_custom_dfdl_prefix() {
         <xs:element name="root" type="xs:string" d:length="4"/>
     </xs:schema>"#;
     let compiled_custom = compiler.compile_str(custom_prefix_xml).unwrap();
-    let custom_root = compiled_custom.get_term(compiled_custom.root_element_id).unwrap();
+    let custom_root = compiled_custom.get_term(compiled_custom.root_element_id()).unwrap();
     assert_eq!(custom_root.properties.length, Some(4));
     assert_eq!(
         custom_root.properties.representation,
@@ -1226,7 +1226,7 @@ fn test_p1_group_annotation_and_ref_overlap_and_choice_branch_key() {
     </xs:schema>"#;
     let compiled = compiler.compile_str(group_ann_ok).unwrap();
     assert!(matches!(
-        &compiled.get_term(compiled.root_element_id).unwrap().kind,
+        &compiled.get_term(compiled.root_element_id()).unwrap().kind,
         dfdl_core::schema::ir::TermKind::Element(e)
             if matches!(e.type_ir, dfdl_core::schema::ir::CompiledType::Complex(_))
     ));

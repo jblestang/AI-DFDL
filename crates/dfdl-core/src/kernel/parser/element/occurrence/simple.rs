@@ -31,12 +31,15 @@ impl<'a> ParserEngine<'a> {
         }
         let elem_local_name = elem.name.local_name.as_str();
         let pre_simple_pos = self.reader.position().0;
-        let simple_val_res = if (term.properties.rep_type().is_some()
-            || term.properties.rep_simple_type().is_some())
-            && !term.properties.facets.rep_values.is_empty()
+        let simple_val_res = if let Some(crate::schema::semantic::PhysicalCodecPlan::RepType {
+            rep_simple_type,
+            wire_plan,
+            ..
+        }) = self.schema.codec_plan(term.id)
         {
-            let rep_st = term.properties.rep_simple_type().unwrap_or(*st);
-            let (wire_res, content_start_bit) = self.parse_simple_value_with_content_start(
+            let rep_st = rep_simple_type.unwrap_or(*st);
+            let (wire_res, content_start_bit) = self.parse_simple_value_with_resolved_plan(
+                wire_plan,
                 rep_st,
                 Some(elem_local_name),
                 &term.properties,
@@ -163,7 +166,8 @@ impl<'a> ParserEngine<'a> {
             };
             mapped.map(|v| (v, content_start_bit))
         } else {
-            self.parse_simple_value_with_content_start(
+            self.parse_simple_value_with_plan(
+                Some(term.id),
                 *st,
                 Some(elem_local_name),
                 &term.properties,

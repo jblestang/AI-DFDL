@@ -394,12 +394,31 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
+    /// Parses a binary scalar value without a precomputed term plan (used by standalone unit tests).
+    #[cfg(test)]
     pub(crate) fn parse_binary_value(
         &mut self,
         simple_type: DfdlSimpleType,
         props: &ResolvedProperties,
         dynamic_len: Option<usize>,
     ) -> DFDLResult<DfdlValue> {
+        let plan = crate::schema::semantic::PhysicalCodecPlan::from_binary_simple_type(
+            simple_type,
+            props,
+        );
+        self.parse_binary_value_with_plan(&plan, simple_type, props, dynamic_len)
+    }
+
+    /// Parses a binary scalar value using a single exhaustive [`PhysicalCodecPlan`] dispatch.
+    pub(crate) fn parse_binary_value_with_plan(
+        &mut self,
+        plan: &crate::schema::semantic::PhysicalCodecPlan,
+        simple_type: DfdlSimpleType,
+        props: &ResolvedProperties,
+        dynamic_len: Option<usize>,
+    ) -> DFDLResult<DfdlValue> {
+        use crate::schema::semantic::PhysicalCodecPlan;
+
         let eff_units = if props.length_kind == crate::schema::ir::LengthKind::EndOfParent {
             crate::schema::ir::LengthUnits::Bits
         } else {
@@ -427,26 +446,6 @@ impl<'a> ParserEngine<'a> {
             rt_len_err_kind,
         )?;
 
-        match (
-            crate::util::is_binary_number_type(simple_type),
-            props.binary_number_rep,
-        ) {
-            (true, crate::schema::ir::BinaryNumberRep::Packed)
-            | (true, crate::schema::ir::BinaryNumberRep::Ibm4690Packed) => {
-                return self.parse_binary_packed_number(
-                    simple_type,
-                    props,
-                    dynamic_len,
-                    eff_units,
-                    rt_len_err_kind,
-                );
-            }
-            (true, crate::schema::ir::BinaryNumberRep::Bcd) => {
-                return self.parse_binary_bcd_number(simple_type, props, dynamic_len);
-            }
-            (true, crate::schema::ir::BinaryNumberRep::Binary) | (false, _) => {}
-        }
-
         let eff_byte_order = self.eff_byte_order(props);
         let int_byte_order = if eff_byte_order == ByteOrder::LittleEndian
             && self.reader.bit_order() == BitOrder::LeastSignificantBitFirst
@@ -456,48 +455,62 @@ impl<'a> ParserEngine<'a> {
         } else {
             eff_byte_order
         };
-        match simple_type {
-            DfdlSimpleType::Int
-            | DfdlSimpleType::Long
-            | DfdlSimpleType::Short
-            | DfdlSimpleType::Byte
-            | DfdlSimpleType::UnsignedInt
-            | DfdlSimpleType::UnsignedLong
-            | DfdlSimpleType::UnsignedShort
-            | DfdlSimpleType::UnsignedByte => {
-                self.parse_binary_standard_int(simple_type, requested_bits_opt, int_byte_order)
+
+        let wire_plan = match plan {
+            PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
+            other => other,
+        };
+        match wire_plan {
+            PhysicalCodecPlan::BinaryPacked { simple_type: st, .. } => {
+                self.parse_binary_packed_number(*st, props, dynamic_len, eff_units, rt_len_err_kind)
             }
-            DfdlSimpleType::Boolean => {
+            PhysicalCodecPlan::BinaryBcd { simple_type: st, .. } => {
+                self.parse_binary_bcd_number(*st, props, dynamic_len)
+            }
+            PhysicalCodecPlan::BinaryStandardInt { simple_type: st, .. } => {
+                self.parse_binary_standard_int(*st, requested_bits_opt, int_byte_order)
+            }
+            PhysicalCodecPlan::BinaryBoolean { .. } => {
                 self.parse_binary_boolean(props, requested_bits_opt, int_byte_order, rt_len_err_kind)
             }
-            DfdlSimpleType::Float | DfdlSimpleType::Double => self.parse_binary_float_or_double(
+            PhysicalCodecPlan::BinaryFloat { .. } => self.parse_binary_float_or_double(
                 simple_type,
                 props,
                 requested_bits_opt,
                 int_byte_order,
                 runtime_or_prefixed_len,
             ),
-            DfdlSimpleType::HexBinary => {
+            PhysicalCodecPlan::BinaryHex { .. } => {
                 self.parse_binary_hex_binary(props, dynamic_len, eff_units)
             }
-            DfdlSimpleType::String => self.parse_binary_string(props, dynamic_len),
-            DfdlSimpleType::Decimal
-            | DfdlSimpleType::Integer
-            | DfdlSimpleType::NonNegativeInteger => self.parse_binary_decimal_or_integer(
-                simple_type,
-                props,
-                dynamic_len,
-                requested_bits_opt,
-                (eff_byte_order, int_byte_order),
-            ),
-            DfdlSimpleType::DateTime | DfdlSimpleType::Date | DfdlSimpleType::Time => self
+            PhysicalCodecPlan::BinaryString { .. }
+            | PhysicalCodecPlan::TextString { .. }
+            | PhysicalCodecPlan::TextNumber { .. }
+            | PhysicalCodecPlan::TextBoolean { .. }
+            | PhysicalCodecPlan::TextCalendar { .. }
+            | PhysicalCodecPlan::TextHexBinary { .. } => {
+                self.parse_binary_string(props, dynamic_len)
+            }
+            PhysicalCodecPlan::BinaryDecimalOrBigInt { simple_type: st, .. } => self
+                .parse_binary_decimal_or_integer(
+                    *st,
+                    props,
+                    dynamic_len,
+                    requested_bits_opt,
+                    (eff_byte_order, int_byte_order),
+                ),
+            PhysicalCodecPlan::BinaryCalendar { simple_type: st, .. } => self
                 .parse_binary_calendar(
-                    simple_type,
+                    *st,
                     props,
                     dynamic_len,
                     eff_units,
                     runtime_or_prefixed_len,
                 ),
+            PhysicalCodecPlan::RepType { .. } => {
+                // Already unwrapped to `wire_plan` above.
+                self.parse_binary_string(props, dynamic_len)
+            }
         }
     }
 
@@ -600,7 +613,7 @@ impl<'a> ParserEngine<'a> {
                 }
                 if is_signed_int
                     && bits < 2
-                    && (bits == 0 || self.schema.disallow_signed_integer_length_1bit)
+                    && (bits == 0 || self.schema.disallow_signed_integer_length_1bit())
                 {
                     let msg = alloc::format!(
                         "{}: signed binary integer: minimum length is 2 bit(s), but {} out of range",
@@ -633,7 +646,7 @@ impl<'a> ParserEngine<'a> {
                     }
                     if eff_signed
                         && bits < 2
-                        && (bits == 0 || self.schema.disallow_signed_integer_length_1bit)
+                        && (bits == 0 || self.schema.disallow_signed_integer_length_1bit())
                     {
                         let msg = alloc::format!(
                             "{}: signed binary number: minimum length is 2 bit(s), but {} out of range",
@@ -997,7 +1010,7 @@ impl<'a> ParserEngine<'a> {
         } else {
             None
         };
-        if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes {
+        if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes() {
             let expected_bytes = if let Some(l) = imp_byte_len {
                 Some(l)
             } else if eff_units == crate::schema::ir::LengthUnits::Bits {
@@ -1095,7 +1108,7 @@ impl<'a> ParserEngine<'a> {
                 try_push(&mut bytes, b)?;
             }
         }
-        if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes {
+        if let Some(max_len) = self.schema.max_hex_binary_length_in_bytes() {
             if bytes.len() > max_len {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,

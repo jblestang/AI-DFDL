@@ -163,7 +163,7 @@ impl<'a> ParserEngine<'a> {
         reader: &'a mut BitReader<S>,
     ) -> Self {
         Self {
-            active_variable_map: Some(schema.variable_map.fresh_copy()),
+            active_variable_map: Some(schema.variable_map().fresh_copy()),
             schema,
             reader,
             current_occurs_index: 1,
@@ -175,7 +175,7 @@ impl<'a> ParserEngine<'a> {
             validation_mode: ValidationMode::Off,
             delim_encoding: crate::encoding::EncodingKind::Utf8,
             delim_ignore_case: false,
-            allow_expression_result_coercion: !schema.disallow_expression_result_coercion,
+            allow_expression_result_coercion: !schema.disallow_expression_result_coercion(),
             enclosing_complex_elements: Vec::new(),
             validation_errors: Vec::new(),
             cached_var_length: None,
@@ -329,7 +329,7 @@ impl<'a> ParserEngine<'a> {
     pub fn variable_map(&self) -> &crate::expr::variables::VariableMap {
         self.active_variable_map
             .as_ref()
-            .unwrap_or(&self.schema.variable_map)
+            .unwrap_or_else(|| self.schema.variable_map())
     }
 
     /// Returns a mutable reference to the active variable map, lazily copying from schema if needed.
@@ -337,7 +337,7 @@ impl<'a> ParserEngine<'a> {
     pub fn variable_map_mut(&mut self) -> &mut crate::expr::variables::VariableMap {
         self.cached_var_length = None;
         self.active_variable_map
-            .get_or_insert_with(|| self.schema.variable_map.fresh_copy())
+            .get_or_insert_with(|| self.schema.variable_map().fresh_copy())
     }
 
     /// Returns a checkpoint of the active variable map, or default if uninitialized.
@@ -519,7 +519,7 @@ impl<'a> ParserEngine<'a> {
         let mut builder = InfosetBuilder::new();
         builder.push_event(InfosetEvent::StartDocument)?;
 
-        let root_id = self.schema.root_element_id;
+        let root_id = self.schema.root_element_id();
         self.parse_term(root_id, &mut builder)?;
 
         builder.push_event(InfosetEvent::EndDocument)?;
@@ -840,7 +840,7 @@ impl<'a> ParserEngine<'a> {
         ) = (
             self.active_variable_map
                 .as_ref()
-                .unwrap_or(&self.schema.variable_map),
+                .unwrap_or_else(|| self.schema.variable_map()),
             self.schema,
             &self.enclosing_complex_elements,
             self.current_props,
@@ -882,7 +882,7 @@ impl<'a> ParserEngine<'a> {
         stmt_name: &str,
     ) -> DFDLError {
         let msg = alloc::format!("{}", e);
-        let src_opt = self.schema.source_name.as_deref();
+        let src_opt = self.schema.source_name();
         match (line_opt, src_opt) {
             (Some(line), Some(src)) => DFDLError::new(
                 e.kind,
@@ -912,7 +912,7 @@ impl<'a> ParserEngine<'a> {
         }
         self.cached_var_length = None;
         for (idx, (var_name, ast_opt, raw_str)) in term.properties.set_variables_compiled.iter().enumerate() {
-            let vmap = self.active_variable_map.as_ref().unwrap_or(&self.schema.variable_map);
+            let vmap = self.active_variable_map.as_ref().unwrap_or_else(|| self.schema.variable_map());
             let is_unparse_only = vmap
                 .find_var_index_by_qname(var_name)
                 .and_then(|v_idx| vmap.variables.get(v_idx))
@@ -972,7 +972,7 @@ impl<'a> ParserEngine<'a> {
             let vmap = self
                 .active_variable_map
                 .as_ref()
-                .unwrap_or(&self.schema.variable_map);
+                .unwrap_or_else(|| self.schema.variable_map());
             let is_unparse_only = vmap
                 .find_var_index_by_qname(var_name)
                 .and_then(|v_idx| vmap.variables.get(v_idx))
@@ -1105,22 +1105,35 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
+    /// Applies precomputed DFDL §12 left framing (`leadingSkip`, automatic alignment fill,
+    /// and post-alignment `bitOrder` boundary check).
+    pub(crate) fn apply_term_left_framing(
+        &mut self,
+        framing: &crate::schema::semantic::FramingPlan,
+    ) -> DFDLResult<()> {
+        if framing.leading_skip_bits > 0 {
+            self.reader.skip_bits(framing.leading_skip_bits)?;
+        }
+        let pad = framing.alignment_pad_bits(self.alignment_bit_position());
+        if pad > 0 {
+            self.reader.skip_bits(pad)?;
+        }
+        self.ensure_bit_order(framing.bit_order)
+    }
+
     /// Skips `trailingSkip` bits after a term's own terminator and before post-parse statements.
     pub(crate) fn apply_term_trailing_skip(
         &mut self,
         term: &crate::schema::ir::CompiledTerm,
     ) -> DFDLResult<()> {
-        if term.properties.trailing_skip > 0 {
-            let skip_bits = match term.properties.alignment_units {
-                crate::schema::ir::AlignmentUnits::Bytes => {
-                    term.properties.trailing_skip.saturating_mul(8)
-                }
-                crate::schema::ir::AlignmentUnits::Bits => term.properties.trailing_skip,
-            };
-            if skip_bits > 0 {
-                self.ensure_bit_order(term.properties.bit_order)?;
-                self.reader.skip_bits(skip_bits)?;
-            }
+        let framing = self
+            .schema
+            .framing_plan(term.id)
+            .copied()
+            .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+        if framing.trailing_skip_bits > 0 {
+            self.ensure_bit_order(framing.bit_order)?;
+            self.reader.skip_bits(framing.trailing_skip_bits)?;
         }
         Ok(())
     }
@@ -1185,39 +1198,18 @@ impl<'a> ParserEngine<'a> {
                 }
                 self.execute_set_variables(term, builder, None)?;
                 self.evaluate_dynamic_bo_enc(&term.properties, builder, None, false)?;
-                if term.properties.bit_order != outer_saved_bit_order
+                let framing = self
+                    .schema
+                    .framing_plan(id)
+                    .copied()
+                    .unwrap_or_else(|| crate::schema::semantic::FramingPlan::from_term(term));
+                if framing.bit_order != outer_saved_bit_order
                     && self.alignment_bit_position().is_multiple_of(8)
                 {
-                    self.reader.set_bit_order(term.properties.bit_order);
+                    self.reader.set_bit_order(framing.bit_order);
                 }
                 // Left framing per DFDL §12 grammar: LeadingAlignment = LeadingSkip AlignmentFill.
-                if term.properties.leading_skip > 0 {
-                    let skip_bits = match term.properties.alignment_units {
-                        crate::schema::ir::AlignmentUnits::Bytes => {
-                            term.properties.leading_skip.saturating_mul(8)
-                        }
-                        crate::schema::ir::AlignmentUnits::Bits => term.properties.leading_skip,
-                    };
-                    if skip_bits > 0 {
-                        self.reader.skip_bits(skip_bits)?;
-                    }
-                }
-
-                let align_bits = term.properties.alignment_in_bits();
-                if term.properties.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
-                    && align_bits > 1
-                {
-                    let current_pos = self.alignment_bit_position();
-                    let rem = current_pos.checked_rem(align_bits).unwrap_or(0);
-                    if rem > 0 {
-                        let skip = align_bits.saturating_sub(rem);
-                        self.reader.skip_bits(skip)?;
-                    }
-                }
-                // Enforce bitOrder change only on byte boundary (§11.2)
-                // Left framing (leadingSkip / alignment) precedes bitOrder change per DFDL §11.2;
-                // element terms check bitOrder after their own left framing in parser/element.
-                self.ensure_bit_order(term.properties.bit_order)?;
+                self.apply_term_left_framing(&framing)?;
                 Ok(())
             })();
             if let Err(ref orig_err) = pre_body_res {

@@ -327,7 +327,7 @@ impl<'a> ParserEngine<'a> {
             if self.should_skip_slot_at_eof(&mut state) {
                 break;
             }
-            if let Some(bound) = self.schema.max_occurs_bounds {
+            if let Some(bound) = self.schema.max_occurs_bounds() {
                 if !state.is_stop_value
                     && matches!(
                         term.properties.occurs_count_kind,
@@ -1000,7 +1000,7 @@ impl<'a> ParserEngine<'a> {
                 || self.reader.is_eof()
                 || (new_reader_cp == cp.reader_cp && !has_next_sep)));
         }
-        if let Some(bound) = self.schema.max_occurs_bounds {
+        if let Some(bound) = self.schema.max_occurs_bounds() {
             if state.count >= bound {
                 let msg = alloc::format!(
                     "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
@@ -1414,7 +1414,7 @@ fn collect_enclosing_choice_expected_elements(
         schema: &crate::schema::ir::CompiledSchema,
         child: crate::schema::ir::NodeId,
     ) -> Option<&crate::schema::ir::CompiledTerm> {
-        schema.terms.iter().find(|t| match &t.kind {
+        schema.terms().iter().find(|t| match &t.kind {
             TermKind::Sequence(seq) => seq.members.contains(&child),
             TermKind::Choice(ch) => ch.branches.contains(&child),
             TermKind::GroupRef(id) => *id == child,
@@ -1470,7 +1470,7 @@ fn collect_enclosing_choice_expected_elements(
         }
         curr = parent.id;
         steps = steps.saturating_add(1);
-        if steps > schema.terms.len() {
+        if steps > schema.terms().len() {
             break;
         }
     }

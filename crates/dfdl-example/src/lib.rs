@@ -335,7 +335,7 @@ mod tests {
         for name in root_names {
             let schema = compile_asterix_schema(Some(name))
                 .unwrap_or_else(|e| panic!("Failed to compile root '{}': {:?}", name, e));
-            assert!(schema.root_element_id.0 > 0);
+            assert!(schema.root_element_id().0 > 0);
         }
     }
 
@@ -343,7 +343,7 @@ mod tests {
     fn test_asterix_numerical_facets() {
         let schema = compile_asterix_schema(Some("Cat034Record")).unwrap();
         let mut checked_fields = 0;
-        for term in &schema.terms {
+        for term in schema.terms() {
             match term.name.local_name.as_str() {
                 "category" => {
                     assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
@@ -414,7 +414,7 @@ mod tests {
         // 2. Compile Cat048Record schema and verify new simpleTypes and facets
         let schema48 = compile_asterix_schema(Some("Cat048Record")).unwrap();
         let mut checked_cat48_facets = 0;
-        for term in &schema48.terms {
+        for term in schema48.terms() {
             match term.name.local_name.as_str() {
                 "rho" => {
                     assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));

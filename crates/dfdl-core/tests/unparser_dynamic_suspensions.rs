@@ -2609,6 +2609,7 @@ fn test_wave2_stopvalue_implicit_min1_and_omitted_dyn_sep_suspensions() {
     // 3. P1-30: Omitted implicit slots suspending on dynamic separator must not drop next sibling's leading sep.
     let mut sb_om = SchemaBuilder::new();
     let sep_var = QName::local("sep");
+    sb_om.define_variable(sep_var.clone(), DfdlSimpleType::String, None);
     let a_om = sb_om
         .add_term_with_props(
             QName::local("a"),
@@ -2701,8 +2702,7 @@ fn test_wave2_stopvalue_implicit_min1_and_omitted_dyn_sep_suspensions() {
         )
         .unwrap();
     sb_om.set_root(root_om);
-    let mut sch_om = sb_om.build().unwrap();
-    sch_om.variable_map.define_variable(sep_var, DfdlSimpleType::String, None);
+    let sch_om = sb_om.build().unwrap();
     let mut r_om = InfosetElement::complex(QName::local("r"));
     r_om.try_add_child(InfosetNode::Element(InfosetElement::simple(QName::local("a"), ElementState::Value(DfdlValue::String("A".into()))))).unwrap();
     r_om.try_add_child(InfosetNode::Element(InfosetElement::simple(QName::local("c"), ElementState::Value(DfdlValue::String("C".into()))))).unwrap();

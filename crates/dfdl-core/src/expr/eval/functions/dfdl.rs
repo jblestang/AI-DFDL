@@ -359,7 +359,7 @@ pub(super) fn eval(
                         .last_step()
                         .map(|s| s.local_name())
                         .and_then(|last_name| {
-                            sch.terms
+                            sch.terms()
                                 .iter()
                                 .find(|t| t.name.local_name.as_str() == last_name)
                         })

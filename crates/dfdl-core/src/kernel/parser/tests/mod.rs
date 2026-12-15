@@ -28,7 +28,12 @@
     pub(super) use alloc::vec;
 
     pub(super) fn dummy_schema() -> CompiledSchema {
+        dummy_schema_with_max_hex(None)
+    }
+
+    pub(super) fn dummy_schema_with_max_hex(max_hex: Option<usize>) -> CompiledSchema {
         let mut builder = SchemaBuilder::new();
+        builder.max_hex_binary_length_in_bytes = max_hex;
         let elem = CompiledElement {
             name: crate::types::QName::local("root"),
             type_ir: crate::schema::ir::CompiledType::Simple(DfdlSimpleType::Int),
@@ -37,9 +42,10 @@
             is_nillable: false,
             default_value: None,
         };
-        let _ = builder
+        let root = builder
             .add_term(crate::types::QName::local("root"), TermKind::Element(elem))
             .unwrap();
+        builder.set_root(root);
         builder.build().unwrap()
     }
 

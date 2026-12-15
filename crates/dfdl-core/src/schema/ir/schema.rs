@@ -78,169 +78,256 @@ pub struct CompiledTerm {
 }
 
 /// Immutable, fully validated compiled DFDL schema intermediate representation.
+///
+/// All fields are encapsulated behind read-only accessors and constructed through
+/// [`SchemaBuilder`](crate::schema::builder::SchemaBuilder) so HIR structure and precomputed
+/// [`SemanticSchema`](crate::schema::semantic::SemanticSchema) analyses remain consistent by construction.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CompiledSchema {
     /// Root entry element `NodeId`.
-    pub root_element_id: NodeId,
+    root_element_id: NodeId,
     /// Immutable graph arena storing compiled terms by `NodeId`.
-    pub terms: Vec<CompiledTerm>,
+    terms: Vec<CompiledTerm>,
     /// Table of DFDL variables defined in schema (§7).
-    pub variable_map: crate::expr::variables::VariableMap,
+    variable_map: crate::expr::variables::VariableMap,
     /// Inverse of the `allowSignedIntegerLength1Bit` tunable. Defaults to `false`, i.e. 1-bit
     /// signed binary integers are allowed (they behave as unsigned); when `true` they are an error.
-    pub disallow_signed_integer_length_1bit: bool,
+    disallow_signed_integer_length_1bit: bool,
     /// `maxOccursBounds` tunable: upper bound on array occurrences parsed; `None` means unlimited.
-    pub max_occurs_bounds: Option<usize>,
+    max_occurs_bounds: Option<usize>,
     /// Policy for resolving unqualified path steps in expressions (§18.4).
-    pub unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
+    unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
     /// `maxHexBinaryLengthInBytes` tunable: maximum allowed byte length for xs:hexBinary values.
-    pub max_hex_binary_length_in_bytes: Option<usize>,
+    max_hex_binary_length_in_bytes: Option<usize>,
     /// `maxSkipLengthInBytes` tunable: maximum allowed byte length for leadingSkip and trailingSkip.
-    pub max_skip_length_in_bytes: usize,
+    max_skip_length_in_bytes: usize,
     /// Inverse of the `allowExpressionResultCoercion` tunable. Defaults to `false`, i.e.
     /// expression result automatic coercion is allowed.
-    pub disallow_expression_result_coercion: bool,
-    /// Precomputed cache of whether each term has physical representation in the data stream.
-    /// Indexed by NodeId.0 as usize for O(1) zero-allocation lookup.
-    pub term_representation: Vec<bool>,
-    /// Precomputed cache of whether each term (or any descendant) can suspend during unparsing.
-    /// Indexed by NodeId.0 as usize for O(1) lookup without runtime recursion.
-    pub term_can_suspend: Vec<bool>,
-    /// True when the schema contains dynamic expressions or prefixed lengths that may query
-    /// unparsed bit positions (`dfdl:contentLength` / `dfdl:valueLength` / forward suspensions).
-    pub needs_unparsed_start_bits: bool,
+    disallow_expression_result_coercion: bool,
+    /// Precomputed Semantic IR (SIR) containing per-term analyses and physical codec plans.
+    semantic: crate::schema::semantic::SemanticSchema,
     /// Schema Definition Warnings emitted during schema compilation (not escalated to errors).
-    pub warnings: Vec<alloc::string::String>,
+    warnings: Vec<alloc::string::String>,
     /// Optional source file or model identifier associated with this compiled schema.
+    source_name: Option<alloc::string::String>,
+}
+
+/// Configuration arguments used internally by [`SchemaBuilder`](crate::schema::builder::SchemaBuilder)
+/// when finalizing an immutable [`CompiledSchema`].
+pub(crate) struct CompiledSchemaParts {
+    pub root_element_id: NodeId,
+    pub terms: Vec<CompiledTerm>,
+    pub variable_map: crate::expr::variables::VariableMap,
+    pub disallow_signed_integer_length_1bit: bool,
+    pub max_occurs_bounds: Option<usize>,
+    pub unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
+    pub max_hex_binary_length_in_bytes: Option<usize>,
+    pub max_skip_length_in_bytes: usize,
+    pub disallow_expression_result_coercion: bool,
+    pub warnings: Vec<alloc::string::String>,
     pub source_name: Option<alloc::string::String>,
 }
 
 impl CompiledSchema {
-    /// Precomputes the representation table for all registered terms.
-    pub fn precompute_term_representations(&mut self) {
-        let max_id = self.terms.iter().map(|t| t.id.0 as usize).max().unwrap_or(0);
-        let mut rep = alloc::vec![false; max_id.saturating_add(1)];
-        let mut visited = alloc::vec::Vec::new();
-        for term in &self.terms {
-            visited.clear();
-            let has_rep = self.term_has_representation_impl(term.id, &mut visited);
-            if let Some(slot) = rep.get_mut(term.id.0 as usize) {
-                *slot = has_rep;
-            }
+    /// Constructs a [`CompiledSchema`] from validated builder parts and lowers its [`SemanticSchema`](crate::schema::semantic::SemanticSchema).
+    #[must_use]
+    pub(crate) fn from_builder_parts(parts: CompiledSchemaParts) -> Self {
+        let semantic = crate::schema::semantic::SemanticSchema::lower(&parts.terms);
+        Self {
+            root_element_id: parts.root_element_id,
+            terms: parts.terms,
+            variable_map: parts.variable_map,
+            disallow_signed_integer_length_1bit: parts.disallow_signed_integer_length_1bit,
+            max_occurs_bounds: parts.max_occurs_bounds,
+            unqualified_path_step_policy: parts.unqualified_path_step_policy,
+            max_hex_binary_length_in_bytes: parts.max_hex_binary_length_in_bytes,
+            max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
+            disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
+            semantic,
+            warnings: parts.warnings,
+            source_name: parts.source_name,
         }
-        self.term_representation = rep;
     }
 
-    /// Precomputes `term_can_suspend` per term and `needs_unparsed_start_bits` for the schema.
-    pub fn precompute_term_can_suspend(&mut self) {
-        let max_id = self.terms.iter().map(|t| t.id.0 as usize).max().unwrap_or(0);
-        let mut table = alloc::vec![false; max_id.saturating_add(1)];
-        for term in &self.terms {
-            let can = self.term_has_dynamic_suspension_impl(term.id, 0);
-            if let Some(slot) = table.get_mut(term.id.0 as usize) {
-                *slot = can;
-            }
-        }
-        self.term_can_suspend = table;
-        self.needs_unparsed_start_bits = self.term_can_suspend.iter().any(|&b| b)
-            || self.terms.iter().any(|t| {
-                t.properties.length_kind == super::enums::LengthKind::Prefixed
-                    || t.properties.input_value_calc_prop.is_some()
-            });
+    /// Test-only constructor allowing unit tests inside `dfdl-core` to build synthetic schemas
+    /// (including negative cases such as dangling root IDs) while still lowering [`SemanticSchema`](crate::schema::semantic::SemanticSchema).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn new_for_test(
+        root_element_id: NodeId,
+        terms: Vec<CompiledTerm>,
+        variable_map: crate::expr::variables::VariableMap,
+    ) -> Self {
+        Self::from_builder_parts(CompiledSchemaParts {
+            root_element_id,
+            terms,
+            variable_map,
+            disallow_signed_integer_length_1bit: false,
+            max_occurs_bounds: None,
+            unqualified_path_step_policy: Default::default(),
+            max_hex_binary_length_in_bytes: None,
+            max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            disallow_expression_result_coercion: false,
+            warnings: Vec::new(),
+            source_name: None,
+        })
+    }
+
+    /// Returns the root entry element [`NodeId`].
+    #[inline]
+    #[must_use]
+    pub const fn root_element_id(&self) -> NodeId {
+        self.root_element_id
+    }
+
+    /// Returns the immutable slice of all compiled terms in the schema graph arena.
+    #[inline]
+    #[must_use]
+    pub fn terms(&self) -> &[CompiledTerm] {
+        &self.terms
+    }
+
+    /// Returns the read-only schema-level [`VariableMap`](crate::expr::variables::VariableMap) (§7).
+    #[inline]
+    #[must_use]
+    pub fn variable_map(&self) -> &crate::expr::variables::VariableMap {
+        &self.variable_map
+    }
+
+    /// Returns Schema Definition Warnings emitted during schema compilation.
+    #[inline]
+    #[must_use]
+    pub fn warnings(&self) -> &[alloc::string::String] {
+        &self.warnings
+    }
+
+    /// Returns the optional source file or model identifier associated with this schema.
+    #[inline]
+    #[must_use]
+    pub fn source_name(&self) -> Option<&str> {
+        self.source_name.as_deref()
+    }
+
+    /// Returns `true` when 1-bit signed binary integers are disallowed (`allowSignedIntegerLength1Bit=false`).
+    #[inline]
+    #[must_use]
+    pub const fn disallow_signed_integer_length_1bit(&self) -> bool {
+        self.disallow_signed_integer_length_1bit
+    }
+
+    /// Returns the configured `maxOccursBounds` tunable (`None` means unlimited).
+    #[inline]
+    #[must_use]
+    pub const fn max_occurs_bounds(&self) -> Option<usize> {
+        self.max_occurs_bounds
+    }
+
+    /// Returns the policy for resolving unqualified path steps in expressions (§18.4).
+    #[inline]
+    #[must_use]
+    pub const fn unqualified_path_step_policy(&self) -> crate::types::UnqualifiedPathStepPolicy {
+        self.unqualified_path_step_policy
+    }
+
+    /// Returns the configured `maxHexBinaryLengthInBytes` tunable (`None` means unlimited).
+    #[inline]
+    #[must_use]
+    pub const fn max_hex_binary_length_in_bytes(&self) -> Option<usize> {
+        self.max_hex_binary_length_in_bytes
+    }
+
+    /// Returns the configured `maxSkipLengthInBytes` tunable.
+    #[inline]
+    #[must_use]
+    pub const fn max_skip_length_in_bytes(&self) -> usize {
+        self.max_skip_length_in_bytes
+    }
+
+    /// Returns `true` when automatic expression result coercion is disallowed.
+    #[inline]
+    #[must_use]
+    pub const fn disallow_expression_result_coercion(&self) -> bool {
+        self.disallow_expression_result_coercion
+    }
+
+    /// Returns the precomputed Semantic IR ([`SemanticSchema`](crate::schema::semantic::SemanticSchema)).
+    #[inline]
+    #[must_use]
+    pub const fn semantic(&self) -> &crate::schema::semantic::SemanticSchema {
+        &self.semantic
+    }
+
+    /// Returns the precomputed [`TermAnalysis`](crate::schema::semantic::TermAnalysis) for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn term_analysis(&self, id: NodeId) -> Option<&crate::schema::semantic::TermAnalysis> {
+        self.semantic.term_analysis(id)
+    }
+
+    /// Returns the precomputed [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan) for `id`, if `id` is a simple element.
+    #[inline]
+    #[must_use]
+    pub fn codec_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::PhysicalCodecPlan> {
+        self.semantic.codec_plan(id)
+    }
+
+    /// Returns the precomputed DFDL §12 [`FramingPlan`](crate::schema::semantic::FramingPlan) for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn framing_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::FramingPlan> {
+        self.semantic.framing_plan(id)
+    }
+
+    /// Returns the precomputed [`ChoicePlan`](crate::schema::semantic::ChoicePlan) for `id`, if `id` is a choice.
+    #[inline]
+    #[must_use]
+    pub fn choice_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::ChoicePlan> {
+        self.semantic.choice_plan(id)
+    }
+
+    /// Returns the precomputed normalized [`ResolvedGroupRef`](crate::schema::semantic::ResolvedGroupRef) for `id`,
+    /// if `id` is a `GroupRef`.
+    #[inline]
+    #[must_use]
+    pub fn group_ref_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::ResolvedGroupRef> {
+        self.semantic.group_ref_plan(id)
+    }
+
+    /// Returns `true` when the schema contains suspensions, prefixed lengths, or calculated values
+    /// requiring unparsed bit position tracking.
+    #[inline]
+    #[must_use]
+    pub const fn needs_unparsed_start_bits(&self) -> bool {
+        self.semantic.needs_unparsed_start_bits()
+    }
+
+    /// Consumes this schema and returns it with diagnostic warnings filtered by `keep`.
+    ///
+    /// Filtering warnings affects only diagnostic metadata and preserves all structural HIR/SIR invariants.
+    #[must_use]
+    pub fn with_filtered_warnings(mut self, mut keep: impl FnMut(&str) -> bool) -> Self {
+        self.warnings.retain(|w| keep(w.as_str()));
+        self
+    }
+
+    /// Consumes the schema and yields its collected compilation warnings.
+    #[must_use]
+    pub(crate) fn into_warnings(self) -> Vec<alloc::string::String> {
+        self.warnings
+    }
+
+    /// Appends a diagnostic warning during compile-time path validation.
+    pub(super) fn push_warning(&mut self, msg: alloc::string::String) {
+        self.warnings.push(msg);
     }
 
     /// Returns whether `term_id` (or any nested descendant) may suspend during unparsing (§9.7, §17, §18.6).
     #[inline]
     #[must_use]
     pub fn term_can_suspend(&self, term_id: NodeId) -> bool {
-        if let Some(&can) = self.term_can_suspend.get(term_id.0 as usize) {
-            can
-        } else {
-            self.term_has_dynamic_suspension_impl(term_id, 0)
-        }
-    }
-
-    fn term_has_dynamic_suspension_impl(&self, term_id: NodeId, depth: usize) -> bool {
-        if depth >= 16 {
-            return false;
-        }
-        let Some(term) = self.get_term(term_id) else {
-            return false;
-        };
-        let props = &term.properties;
-        let is_expr_str = |raw_opt: Option<&str>| -> bool {
-            raw_opt.is_some_and(|s| {
-                matches!(
-                    crate::expr::PropertySyntax::parse(s),
-                    crate::expr::PropertySyntax::Expression(_)
-                )
-            })
-        };
-        let has_dynamic_prop = props.output_value_calc_prop.is_some()
-            || !props.set_variables_compiled.is_empty()
-            || !props.new_variable_instances_compiled.is_empty()
-            || props.encoding_prop.is_expression()
-            || props.byte_order_prop.is_expression()
-            || props.length_prop.as_ref().is_some_and(super::properties::DfdlProp::is_expression)
-            || props.occurs_count_prop.as_ref().is_some_and(super::properties::DfdlProp::is_expression)
-            || props.initiator_prop.as_ref().is_some_and(super::properties::DfdlProp::is_expression)
-            || props.terminator_prop.as_ref().is_some_and(super::properties::DfdlProp::is_expression)
-            || props.separator_prop.as_ref().is_some_and(super::properties::DfdlProp::is_expression)
-            || props.output_new_line_prop().is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .text_standard_decimal_separator_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .text_standard_grouping_separator_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .text_standard_exponent_rep_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .text_boolean_true_rep_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .text_boolean_false_rep_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .calendar_pattern_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .calendar_language_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .calendar_time_zone_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props
-                .binary_float_rep_prop()
-                .is_some_and(super::properties::DfdlProp::is_expression)
-            || props.escape_scheme.as_ref().is_some_and(|es| {
-                is_expr_str(es.escape_character.as_deref())
-                    || is_expr_str(es.escape_escape_character.as_deref())
-            });
-        if has_dynamic_prop {
-            return true;
-        }
-        let next = depth.saturating_add(1);
-        match &term.kind {
-            TermKind::Element(el) => match el.type_ir {
-                super::CompiledType::Complex(cid) => {
-                    self.term_has_dynamic_suspension_impl(cid, next)
-                }
-                super::CompiledType::Simple(_) => false,
-            },
-            TermKind::Sequence(seq) => seq
-                .members
-                .iter()
-                .any(|&m| self.term_has_dynamic_suspension_impl(m, next)),
-            TermKind::Choice(ch) => ch
-                .branches
-                .iter()
-                .any(|&b| self.term_has_dynamic_suspension_impl(b, next)),
-            TermKind::GroupRef(target_id) => {
-                self.term_has_dynamic_suspension_impl(*target_id, next)
-            }
-        }
+        self.semantic
+            .term_analysis(term_id)
+            .is_some_and(|a| a.can_suspend)
     }
 
     /// Resolves a term by `NodeId` from the schema graph arena.
@@ -282,81 +369,9 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub fn term_has_representation(&self, term_id: NodeId) -> bool {
-        if let Some(&has_rep) = self.term_representation.get(term_id.0 as usize) {
-            has_rep
-        } else {
-            let mut visited = alloc::vec::Vec::new();
-            self.term_has_representation_impl(term_id, &mut visited)
-        }
-    }
-
-    fn term_has_representation_impl(
-        &self,
-        term_id: NodeId,
-        visited: &mut alloc::vec::Vec<NodeId>,
-    ) -> bool {
-        if visited.contains(&term_id) {
-            return false;
-        }
-        visited.push(term_id);
-
-        let res = 'eval: {
-            let term = match self.get_term(term_id) {
-                Some(t) => t,
-                None => break 'eval false,
-            };
-
-            // If the element has inputValueCalc, it NEVER has representation in the data stream (§11.3)
-            if term.properties.input_value_calc_prop.is_some() {
-                break 'eval false;
-            }
-
-            // Alignment skips and non-empty initiator/terminator imply representation (§9.2, §12.1).
-            // A separator alone on a sequence with zero represented children has no wire representation.
-            if term.properties.leading_skip > 0
-                || term.properties.trailing_skip > 0
-                || (term.properties.alignment > 1
-                    && term.properties.alignment_kind == super::enums::AlignmentKind::Automatic)
-                || term
-                    .properties
-                    .initiator_str()
-                    .is_some_and(|s| !s.is_empty())
-                || term
-                    .properties
-                    .terminator_str()
-                    .is_some_and(|s| !s.is_empty())
-            {
-                break 'eval true;
-            }
-
-            match &term.kind {
-                TermKind::Element(elem) => match &elem.type_ir {
-                    CompiledType::Simple(_) => true,
-                    CompiledType::Complex(child_id) => {
-                        if matches!(
-                            term.properties.length_kind,
-                            LengthKind::Explicit | LengthKind::Prefixed | LengthKind::Pattern
-                        ) {
-                            true
-                        } else {
-                            self.term_has_representation_impl(*child_id, visited)
-                        }
-                    }
-                },
-                TermKind::Sequence(seq) => seq
-                    .members
-                    .iter()
-                    .any(|&member_id| self.term_has_representation_impl(member_id, visited)),
-                TermKind::Choice(choice) => choice
-                    .branches
-                    .iter()
-                    .any(|&branch_id| self.term_has_representation_impl(branch_id, visited)),
-                TermKind::GroupRef(ref_id) => self.term_has_representation_impl(*ref_id, visited),
-            }
-        };
-
-        visited.pop();
-        res
+        self.semantic
+            .term_analysis(term_id)
+            .is_some_and(|a| a.has_representation)
     }
 
     /// Returns `true` if `term_id` strictly requires reading or consuming non-empty

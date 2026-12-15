@@ -679,20 +679,17 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
     assert_eq!(&payload.bytes[16..], b"42.0");
     let _ = xsd;
 
-    // 2. Cyclic schema graph terminates cleanly without stack overflow.
+    // 2. Deeply nested schema graph (beyond depth cap) terminates cleanly without stack overflow,
+    //    and SchemaBuilder rejects cyclic/dangling schema references by construction.
     let mut csb = SchemaBuilder::new();
-    let cycle_seq = csb
+    let leaf = csb
         .add_term(
-            QName::local("cseq"),
-            TermKind::Sequence(CompiledSequence { members: vec![] }),
-        )
-        .unwrap();
-    let cycle_elem = csb
-        .add_term(
-            QName::local("node"),
+            QName::local("leaf"),
             TermKind::Element(CompiledElement {
-                name: QName::local("node"),
-                type_ir: dfdl_core::schema::ir::CompiledType::Complex(cycle_seq),
+                name: QName::local("leaf"),
+                type_ir: dfdl_core::schema::ir::CompiledType::Simple(
+                    dfdl_core::infoset::DfdlSimpleType::Int,
+                ),
                 min_occurs: 1,
                 max_occurs: Some(1),
                 is_nillable: false,
@@ -700,21 +697,40 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
             }),
         )
         .unwrap();
-    csb.set_root(cycle_elem);
-    let mut cyclic_schema = csb.build().unwrap();
-    if let Some(t) = cyclic_schema.terms.get_mut(cycle_seq.0 as usize) {
-        if let TermKind::Sequence(ref mut s) = t.kind {
-            s.members.push(cycle_elem);
-        }
+    let mut cur_child = leaf;
+    for i in 0..40 {
+        let s = csb
+            .add_term(
+                QName::local(&format!("s{i}")),
+                TermKind::Sequence(CompiledSequence {
+                    members: vec![cur_child],
+                }),
+            )
+            .unwrap();
+        cur_child = csb
+            .add_term(
+                QName::local(&format!("n{i}")),
+                TermKind::Element(CompiledElement {
+                    name: QName::local(&format!("n{i}")),
+                    type_ir: dfdl_core::schema::ir::CompiledType::Complex(s),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
     }
-    let analysis = dfdl_payload_generator::SchemaAnalysis::analyze(&cyclic_schema);
+    csb.set_root(cur_child);
+    let deep_schema = csb.build().unwrap();
+    let analysis = dfdl_payload_generator::SchemaAnalysis::analyze(&deep_schema);
     let mut builder = dfdl_payload_generator::ValidPayloadBuilder::new(
-        &cyclic_schema,
+        &deep_schema,
         &analysis,
         dfdl_payload_generator::FastPrng::new(1),
         dfdl_payload_generator::GenerationConfig::default(),
     );
     let doc: DFDLResult<_> = builder.build_infoset();
-    assert!(doc.is_ok(), "cyclic schema infoset build must terminate cleanly");
+    assert!(doc.is_ok(), "deep schema infoset build must terminate cleanly");
 }
 
