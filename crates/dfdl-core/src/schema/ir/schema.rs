@@ -132,7 +132,11 @@ impl CompiledSchema {
     /// Constructs a [`CompiledSchema`] from validated builder parts and lowers its [`SemanticSchema`](crate::schema::semantic::SemanticSchema).
     #[must_use]
     pub(crate) fn from_builder_parts(parts: CompiledSchemaParts) -> Self {
-        let semantic = crate::schema::semantic::SemanticSchema::lower(&parts.terms);
+        let semantic = crate::schema::semantic::SemanticSchema::lower_with_context(
+            parts.root_element_id,
+            &parts.terms,
+            &parts.variable_map,
+        );
         Self {
             root_element_id: parts.root_element_id,
             terms: parts.terms,
@@ -342,6 +346,34 @@ impl CompiledSchema {
         self.semantic
             .term_analysis(term_id)
             .is_some_and(|a| a.can_suspend)
+    }
+
+    /// Returns the precomputed [`TermExprPlan`](crate::schema::semantic::TermExprPlan) for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn expr_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::TermExprPlan> {
+        self.semantic.expr_plan(id)
+    }
+
+    /// Returns the precomputed [`SuspensionPlan`](crate::schema::semantic::SuspensionPlan) for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn suspension_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::SuspensionPlan> {
+        self.semantic.suspension_plan(id)
+    }
+
+    /// Returns refined dependency-aware suspension reachability for `term_id`.
+    #[inline]
+    #[must_use]
+    pub fn term_can_suspend_refined(&self, term_id: NodeId) -> bool {
+        self.semantic.term_can_suspend_refined(term_id)
+    }
+
+    /// Returns whether `term_id` or its descendants depend on start bit offset for length measurement.
+    #[inline]
+    #[must_use]
+    pub fn term_content_depends_on_bit_offset(&self, term_id: NodeId) -> bool {
+        self.semantic.term_content_depends_on_bit_offset(term_id)
     }
 
     /// Resolves a term by `NodeId` from the schema graph arena.

@@ -37,6 +37,7 @@ fn is_suspendable_ovc_error(err: &DFDLError) -> bool {
 /// Returns `true` if `term_id` or any descendant within `depth < 16` declares
 /// `dfdl:outputValueCalc`, `dfdl:setVariable`, `dfdl:newVariableInstance`, or any dynamic
 /// runtime expression property that could suspend on a forward reference (§9.7, §17, §18.6).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::kernel::unparser) fn term_can_suspend(
     schema: &crate::schema::CompiledSchema,
     term_id: NodeId,
@@ -143,7 +144,7 @@ pub(super) struct SegmentEvalEnv<'a> {
     pub active_vmap: Option<&'a crate::expr::variables::VariableMap>,
     pub ovc_values: &'a alloc::collections::BTreeMap<alloc::string::String, DfdlValue>,
     pub unparsed_start_bits: &'a alloc::collections::BTreeMap<alloc::string::String, usize>,
-    pub clen_cache: &'a crate::expr::eval::context::ContentLengthCache,
+    pub clen_cache: Option<&'a crate::expr::eval::context::ContentLengthCache>,
     pub reset_var_qnames: &'a [crate::types::QName],
     pub allow_empty_parent_fallback: bool,
 }
@@ -181,6 +182,8 @@ mod choice;
 mod emptiness;
 mod ordered;
 mod suspension_replay;
+#[cfg(test)]
+pub(in crate::kernel::unparser) use suspension_replay::order_ready_segments;
 mod unordered;
 
 impl<'a> UnparserEngine<'a> {
@@ -203,7 +206,7 @@ impl<'a> UnparserEngine<'a> {
             is_hidden,
             synth_state_opt,
         } = req;
-        let can_suspend = term_can_suspend(self.schema, member_id, 0);
+        let can_suspend = self.schema.term_can_suspend_refined(member_id);
         let sep_is_dyn = seq_term
             .properties
             .separator_prop

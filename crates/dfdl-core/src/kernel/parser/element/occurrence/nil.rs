@@ -382,7 +382,12 @@ impl<'a> ParserEngine<'a> {
         {
             term.properties.implicit_string_length()
         } else {
-            self.evaluate_length_property(&term.properties, Some(&elem.name.local_name), builder)?
+            self.evaluate_length_property_for_term(
+                term.id,
+                &term.properties,
+                Some(&elem.name.local_name),
+                builder,
+            )?
         };
         if term.properties.length_kind == crate::schema::ir::LengthKind::Prefixed {
             *text_start_cp = self.reader.checkpoint();
@@ -532,7 +537,12 @@ impl<'a> ParserEngine<'a> {
         let bounded_len = if term.properties.length_kind == crate::schema::ir::LengthKind::Implicit {
             term.properties.implicit_string_length()
         } else {
-            self.evaluate_length_property(&term.properties, Some(&elem.name.local_name), builder)?
+            self.evaluate_length_property_for_term(
+                term.id,
+                &term.properties,
+                Some(&elem.name.local_name),
+                builder,
+            )?
         };
         let Some(len) = bounded_len else {
             return Ok(text_bytes);
@@ -995,7 +1005,8 @@ impl<'a> ParserEngine<'a> {
                 | crate::schema::ir::LengthKind::Pattern
                 | crate::schema::ir::LengthKind::EndOfParent
         ) {
-            self.evaluate_length_property(
+            self.evaluate_length_property_for_term(
+                term.id,
                 &term.properties,
                 Some(&elem.name.local_name),
                 builder,

@@ -14,9 +14,11 @@ use super::analysis::{
 };
 use super::choice::ChoicePlan;
 use super::codec::PhysicalCodecPlan;
+use super::expr_plan::{lower_expr_and_suspension_plans, SuspensionPlan, TermExprPlan};
 use super::framing::{ContentBoundary, FramingPlan};
 use super::group_ref::{resolve_group_ref, ResolvedGroupRef};
 use super::sequence::{OccurrencePlan, SequencePlan};
+use crate::expr::variables::VariableMap;
 use crate::schema::ir::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledTerm, CompiledType, DfdlProp,
     LengthKind, NodeId, OccursCountKind, ResolvedProperties, SequenceKind, TermKind,
@@ -45,13 +47,27 @@ pub struct SemanticSchema {
     group_refs: Vec<Option<ResolvedGroupRef>>,
     occurrences: Vec<Option<OccurrencePlan>>,
     sequences: Vec<Option<SequencePlan>>,
+    expr_plans: Vec<TermExprPlan>,
+    suspensions: Vec<SuspensionPlan>,
     needs_unparsed_start_bits: bool,
 }
 
 impl SemanticSchema {
-    /// Lowers a slice of compiled IR terms into a validated, read-only [`SemanticSchema`].
+    /// Lowers a slice of compiled IR terms into a validated, read-only [`SemanticSchema`]
+    /// using an empty variable map and default root element `NodeId(0)`.
+    #[cfg_attr(not(test), allow(dead_code))]
     #[must_use]
     pub(crate) fn lower(terms: &[CompiledTerm]) -> Self {
+        Self::lower_with_context(NodeId(0), terms, &VariableMap::new())
+    }
+
+    /// Lowers compiled IR terms with full root and [`VariableMap`] context into [`SemanticSchema`].
+    #[must_use]
+    pub(crate) fn lower_with_context(
+        root_element_id: NodeId,
+        terms: &[CompiledTerm],
+        variable_map: &VariableMap,
+    ) -> Self {
         let max_id = terms.iter().map(|t| t.id.0 as usize).max().unwrap_or(0);
         let slot_len = if terms.is_empty() {
             0
@@ -176,6 +192,9 @@ impl SemanticSchema {
             needs_unparsed_start_bits = true;
         }
 
+        let (expr_plans, suspensions) =
+            lower_expr_and_suspension_plans(root_element_id, terms, variable_map, slot_len);
+
         let mut occurrences: Vec<Option<OccurrencePlan>> = vec![None; slot_len];
         let mut sequences: Vec<Option<SequencePlan>> = vec![None; slot_len];
         for term in terms {
@@ -189,7 +208,13 @@ impl SemanticSchema {
                 }
                 TermKind::Sequence(seq) => {
                     if let Some(seq_slot) = sequences.get_mut(slot) {
-                        *seq_slot = Some(SequencePlan::lower(terms, &analyses, term, seq));
+                        *seq_slot = Some(SequencePlan::lower(
+                            terms,
+                            &analyses,
+                            &suspensions,
+                            term,
+                            seq,
+                        ));
                     }
                 }
                 TermKind::Choice(_) | TermKind::GroupRef(_) => {}
@@ -204,6 +229,8 @@ impl SemanticSchema {
             group_refs,
             occurrences,
             sequences,
+            expr_plans,
+            suspensions,
             needs_unparsed_start_bits,
         }
     }
@@ -255,6 +282,40 @@ impl SemanticSchema {
     #[must_use]
     pub fn sequence_plan(&self, id: NodeId) -> Option<&SequencePlan> {
         self.sequences.get(id.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Returns the precomputed [`TermExprPlan`] for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn expr_plan(&self, id: NodeId) -> Option<&TermExprPlan> {
+        self.expr_plans.get(id.0 as usize)
+    }
+
+    /// Returns the precomputed [`SuspensionPlan`] for `id`, if present.
+    #[inline]
+    #[must_use]
+    pub fn suspension_plan(&self, id: NodeId) -> Option<&SuspensionPlan> {
+        self.suspensions.get(id.0 as usize)
+    }
+
+    /// Returns the refined suspension reachability for `id` from [`SuspensionPlan`],
+    /// falling back to [`TermAnalysis::can_suspend`] if no suspension plan slot exists.
+    #[inline]
+    #[must_use]
+    pub fn term_can_suspend_refined(&self, id: NodeId) -> bool {
+        self.suspension_plan(id).map_or_else(
+            || self.term_analysis(id).is_some_and(|a| a.can_suspend),
+            |p| p.can_suspend_refined,
+        )
+    }
+
+    /// Returns `true` when `id` or any descendant depends on the start bit offset for
+    /// `dfdl:contentLength` / `dfdl:valueLength` measurement.
+    #[inline]
+    #[must_use]
+    pub fn term_content_depends_on_bit_offset(&self, id: NodeId) -> bool {
+        self.suspension_plan(id)
+            .is_some_and(|p| p.content_depends_on_bit_offset)
     }
 
     /// Returns `true` when the schema contains suspensions, prefixed lengths, or calculated values

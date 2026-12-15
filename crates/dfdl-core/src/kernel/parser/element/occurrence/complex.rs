@@ -25,7 +25,8 @@ impl<'a> ParserEngine<'a> {
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<()> {
         let inner_res = (|| -> DFDLResult<()> {
-        let complex_len = self.evaluate_length_property(
+        let complex_len = self.evaluate_length_property_for_term(
+            term.id,
             &term.properties,
             Some(&elem.name.local_name),
             builder,

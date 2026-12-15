@@ -11,8 +11,8 @@ use crate::infoset::tree::{InfosetElement, InfosetNode};
 use crate::schema::ir::TermKind;
 
 use super::{
-    is_suspendable_ovc_error, term_can_suspend, ReplayMode, SequenceUnparseArgs,
-    TailCaptureOrigin, UnorderedTailContinuation,
+    is_suspendable_ovc_error, ReplayMode, SequenceUnparseArgs, TailCaptureOrigin,
+    UnorderedTailContinuation,
 };
 use crate::kernel::unparser::{suspensions, UnparserEngine};
 
@@ -234,7 +234,7 @@ impl<'a> UnparserEngine<'a> {
                     || !self.schema.term_has_representation(member_id)
             });
             if is_non_repr {
-                let can_susp_nr = term_can_suspend(self.schema, member_id, 0);
+                let can_susp_nr = self.schema.term_can_suspend_refined(member_id);
                 let cp = self.checkpoint_for_suspension();
                 let r = self.unparse_element_with_index(member_id, child_elem, occ_idx);
                 self.current_occurs_index = prev_idx;
@@ -296,7 +296,7 @@ out_segs,);
                     == crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty
                     || !self.unordered_has_subsequent_output(eval_ctx, counts));
             let has_subseq = self.unordered_has_subsequent_output(eval_ctx, counts);
-            let can_suspend = term_can_suspend(self.schema, member_id, 0);
+            let can_suspend = self.schema.term_can_suspend_refined(member_id);
             let cp = self.checkpoint_for_suspension();
             let pre_sep_cp = cp.writer_cp;
             if suppress_empty {
@@ -548,7 +548,7 @@ out_segs,);
                     if let Some(state_opt) = synth_opt {
                         let is_arr =
                             el.max_occurs.is_none() || el.max_occurs.is_some_and(|m| m > 1);
-                        let can_suspend = term_can_suspend(self.schema, member_id, 0);
+                        let can_suspend = self.schema.term_can_suspend_refined(member_id);
                         for occ in cnt..target_min {
                             let cp = self.checkpoint_for_suspension();
                             let dummy = match state_opt {

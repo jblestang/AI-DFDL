@@ -40,6 +40,7 @@ impl<'a> ParserEngine<'a> {
             let rep_st = rep_simple_type.unwrap_or(*st);
             let (wire_res, content_start_bit) = self.parse_simple_value_with_resolved_plan(
                 wire_plan,
+                Some(term.id),
                 rep_st,
                 Some(elem_local_name),
                 &term.properties,

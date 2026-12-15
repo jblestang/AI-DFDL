@@ -14,18 +14,78 @@ use crate::util::try_push;
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates the length expression / implicit length for an element under `props.representation`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn evaluate_length_property(
         &mut self,
         props: &ResolvedProperties,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<Option<usize>> {
-        self.evaluate_length_property_for_rep(props, elem_name, builder, props.representation)
+        self.evaluate_length_property_for_term_rep(
+            None,
+            props,
+            elem_name,
+            builder,
+            props.representation,
+        )
     }
 
-    /// Evaluates the length expression / implicit length for an element under effective `rep`.
-    pub(crate) fn evaluate_length_property_for_rep(
+    /// Evaluates the length expression / implicit length for compiled term `term_id` under `props.representation`.
+    pub(crate) fn evaluate_length_property_for_term(
         &mut self,
+        term_id: crate::schema::ir::NodeId,
+        props: &ResolvedProperties,
+        elem_name: Option<&str>,
+        builder: &InfosetBuilder,
+    ) -> DFDLResult<Option<usize>> {
+        self.evaluate_length_property_for_term_rep(
+            Some(term_id),
+            props,
+            elem_name,
+            builder,
+            props.representation,
+        )
+    }
+
+    /// Evaluates the length expression / implicit length with optional compiled `term_id` for O(1) [`VarSlot`] lookup.
+    #[inline]
+    pub(crate) fn evaluate_length_property_for_term_rep(
+        &mut self,
+        term_id: Option<crate::schema::ir::NodeId>,
+        props: &ResolvedProperties,
+        elem_name: Option<&str>,
+        builder: &InfosetBuilder,
+        rep: crate::schema::ir::Representation,
+    ) -> DFDLResult<Option<usize>> {
+        match props.length_kind {
+            crate::schema::ir::LengthKind::Explicit => match props.length_prop {
+                Some(crate::schema::ir::DfdlProp::Constant(l)) => Ok(Some(l)),
+                None => Ok(props.length),
+                Some(crate::schema::ir::DfdlProp::Expression(_)) => self
+                    .evaluate_length_property_slow(term_id, props, elem_name, builder, rep),
+            },
+            crate::schema::ir::LengthKind::Implicit => {
+                if rep == crate::schema::ir::Representation::Text {
+                    Ok(props.implicit_string_length())
+                } else {
+                    Ok(None)
+                }
+            }
+            crate::schema::ir::LengthKind::Delimited
+            | crate::schema::ir::LengthKind::Expression => Ok(None),
+            crate::schema::ir::LengthKind::Prefixed
+            | crate::schema::ir::LengthKind::Pattern
+            | crate::schema::ir::LengthKind::EndOfParent => {
+                self.evaluate_length_property_slow(term_id, props, elem_name, builder, rep)
+            }
+        }
+    }
+
+    /// Outlined slow path for prefixed, pattern, endOfParent, and expression length properties.
+    #[cold]
+    fn evaluate_length_property_slow(
+        &mut self,
+        term_id: Option<crate::schema::ir::NodeId>,
         props: &ResolvedProperties,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
@@ -89,33 +149,40 @@ impl<'a> ParserEngine<'a> {
                             .active_variable_map
                             .as_ref()
                             .unwrap_or_else(|| self.schema.variable_map());
-                        let (resolved_qn, has_explicit) = crate::expr::eval::resolve_var_qname_in_scope(
-                            qname,
-                            &props.in_scope_namespaces,
-                        )?;
-                        let val = match variable_map.get_variable_validated_qname(&resolved_qn, true)
+                        let val = if let Some(slot) = term_id
+                            .and_then(|id| self.schema.expr_plan(id))
+                            .and_then(|p| p.direct_length_var)
                         {
-                            Ok(v) => v,
-                            Err(e)
-                                if e.code == Some(crate::error::DFDLErrorCode::UndefinedVariable)
-                                    && !has_explicit
-                                    && qname.prefix.is_none() =>
-                            {
-                                if let Some(tns) = crate::expr::eval::schema_target_namespace(
+                            variable_map.get_variable_validated_slot(slot, true)?
+                        } else {
+                            let (resolved_qn, has_explicit) =
+                                crate::expr::eval::resolve_var_qname_in_scope(
+                                    qname,
                                     &props.in_scope_namespaces,
-                                    Some(self.schema),
-                                ) {
-                                    let tns_qn = crate::types::QName::with_namespace(
-                                        tns,
-                                        qname.local_name.as_str(),
-                                        None,
-                                    );
-                                    variable_map.get_variable_validated_qname(&tns_qn, true)?
-                                } else {
-                                    return Err(e);
+                                )?;
+                            match variable_map.get_variable_validated_qname(&resolved_qn, true) {
+                                Ok(v) => v,
+                                Err(e)
+                                    if e.code == Some(crate::error::DFDLErrorCode::UndefinedVariable)
+                                        && !has_explicit
+                                        && qname.prefix.is_none() =>
+                                {
+                                    if let Some(tns) = crate::expr::eval::schema_target_namespace(
+                                        &props.in_scope_namespaces,
+                                        Some(self.schema),
+                                    ) {
+                                        let tns_qn = crate::types::QName::with_namespace(
+                                            tns,
+                                            qname.local_name.as_str(),
+                                            None,
+                                        );
+                                        variable_map.get_variable_validated_qname(&tns_qn, true)?
+                                    } else {
+                                        return Err(e);
+                                    }
                                 }
+                                Err(e) => return Err(e),
                             }
-                            Err(e) => return Err(e),
                         };
                         let len = super::super::coerce_length_expr_value(&val)?;
                         self.cached_var_length = Some((ptr, len));

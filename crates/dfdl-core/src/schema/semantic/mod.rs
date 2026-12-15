@@ -14,6 +14,7 @@ pub mod framing;
 pub mod group_ref;
 pub mod lowering;
 pub mod sequence;
+pub mod expr_plan;
 
 #[cfg(test)]
 #[allow(
@@ -36,4 +37,8 @@ pub use lowering::SemanticSchema;
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState,
     SeparatorObligation, SequenceMemberPlan, SequencePlan,
+};
+pub use expr_plan::{
+    DependencyDirection, ExprDependencies, PathDependencyKind, ResolvedPathRef, StaticExprType,
+    SuspensionPlan, TermExprPlan, VarSlot,
 };

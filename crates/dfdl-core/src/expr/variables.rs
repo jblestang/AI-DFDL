@@ -15,6 +15,13 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::{DfdlSimpleType, DfdlValue};
 use crate::types::QName;
 
+/// Pre-resolved O(1) index into [`VariableMap::variables`] produced by Semantic IR lowering.
+///
+/// Eliminates runtime `QName` normalization and linear symbol-table scans when executing
+/// `dfdl:setVariable`, `dfdl:newVariableInstance`, and direct variable property expressions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VarSlot(pub u32);
+
 /// DFDL Variable Direction (§7.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VariableDirection {
@@ -461,91 +468,125 @@ impl VariableMap {
     ) -> DFDLResult<()> {
         let clean = name.local_name.trim_start_matches('$');
         let local = clean.split(':').next_back().unwrap_or(clean);
-        let var_idx = self.find_var_index_by_qname(name);
-        if let Some(var) = var_idx.and_then(|idx| self.variables.get_mut(idx)) {
-            let var_idx = var_idx.unwrap_or(0);
-            if is_parsing && var.direction == VariableDirection::UnparseOnly {
-                return Ok(());
-            }
-            if !is_parsing && var.direction == VariableDirection::ParseOnly {
-                return Ok(());
-            }
-            let value = var.var_type.coerce_value(&value).ok_or_else(|| {
-                DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &format!(
-                        "Schema Definition Error: Cannot coerce value '{}' to type '{}' for variable '{}'",
-                        value,
-                        var.var_type.name(),
-                        local
-                    ),
-                )
-            })?;
-
-            let state = var.state.get();
-            match state {
-                VariableState::Read => {
-                    let msg = format!(
-                        "Schema Definition Error: Cannot set variable '{}' after reading the default value (or after it has been read). State was: VariableRead",
-                        local
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                VariableState::Evaluating => {
-                    let msg = format!(
-                        "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
-                        local
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                VariableState::ReadDefault => {
-                    if self.escalate_warnings {
-                        let msg = format!(
-                            "Schema Definition Warning Escalated Error: variableSet: Cannot set variable '{}' after reading the default value (or after it has been read). State was: VariableRead",
-                            local
-                        );
-                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                    }
-                    self.warnings.push(format!(
-                        "Runtime Schema Definition Warning: Cannot set variable '{}' after reading the default value. State was: VariableRead",
-                        local
-                    ));
-                    self.undo_log.borrow_mut().push(VariableUndo::SetValue {
-                        var_idx,
-                        prev_val: var.current_value.clone(),
-                        prev_state: state,
-                    });
-                    var.current_value = Some(value.clone());
-                    var.state.set(VariableState::Set);
-                    if let Some((top_val, top_state)) = var.instance_stack.last_mut() {
-                        *top_val = Some(value);
-                        top_state.set(VariableState::Set);
-                    }
-                }
-                VariableState::Set => {
-                    let msg = format!(
-                        "Schema Definition Error: Cannot set variable '{}' twice. State was: VariableSet",
-                        local
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                VariableState::Undefined | VariableState::Defined => {
-                    self.undo_log.borrow_mut().push(VariableUndo::SetValue {
-                        var_idx,
-                        prev_val: var.current_value.clone(),
-                        prev_state: state,
-                    });
-                    var.current_value = Some(value.clone());
-                    var.state.set(VariableState::Set);
-                    if let Some((top_val, top_state)) = var.instance_stack.last_mut() {
-                        *top_val = Some(value);
-                        top_state.set(VariableState::Set);
-                    }
-                }
-            }
-        } else {
+        let Some(var_idx) = self.find_var_index_by_qname(name) else {
             let msg = format!("Schema Definition Error: Cannot set undefined variable '${}'", local);
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        };
+        self.set_variable_at_index(var_idx, local, value, is_parsing)
+    }
+
+    /// Sets the runtime value of a pre-resolved [`VarSlot`] in O(1) time (§7.7).
+    pub fn set_variable_validated_slot(
+        &mut self,
+        slot: VarSlot,
+        value: DfdlValue,
+        is_parsing: bool,
+    ) -> DFDLResult<()> {
+        let var_idx = slot.0 as usize;
+        let Some(local) = self
+            .variables
+            .get(var_idx)
+            .map(|v| v.name.local_name.clone())
+        else {
+            let msg = format!(
+                "Schema Definition Error: Invalid variable slot {}",
+                slot.0
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_code(crate::error::DFDLErrorCode::UndefinedVariable));
+        };
+        self.set_variable_at_index(var_idx, &local, value, is_parsing)
+    }
+
+    fn set_variable_at_index(
+        &mut self,
+        var_idx: usize,
+        local: &str,
+        value: DfdlValue,
+        is_parsing: bool,
+    ) -> DFDLResult<()> {
+        let Some(var) = self.variables.get_mut(var_idx) else {
+            let msg = format!("Schema Definition Error: Cannot set undefined variable '${}'", local);
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        };
+        if is_parsing && var.direction == VariableDirection::UnparseOnly {
+            return Ok(());
+        }
+        if !is_parsing && var.direction == VariableDirection::ParseOnly {
+            return Ok(());
+        }
+        let value = var.var_type.coerce_value(&value).ok_or_else(|| {
+            DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                &format!(
+                    "Schema Definition Error: Cannot coerce value '{}' to type '{}' for variable '{}'",
+                    value,
+                    var.var_type.name(),
+                    local
+                ),
+            )
+        })?;
+
+        let state = var.state.get();
+        match state {
+            VariableState::Read => {
+                let msg = format!(
+                    "Schema Definition Error: Cannot set variable '{}' after reading the default value (or after it has been read). State was: VariableRead",
+                    local
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+            VariableState::Evaluating => {
+                let msg = format!(
+                    "Runtime Schema Definition Error: Variable ${} is part of a circular definition.",
+                    local
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+            VariableState::ReadDefault => {
+                if self.escalate_warnings {
+                    let msg = format!(
+                        "Schema Definition Warning Escalated Error: variableSet: Cannot set variable '{}' after reading the default value (or after it has been read). State was: VariableRead",
+                        local
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+                self.warnings.push(format!(
+                    "Runtime Schema Definition Warning: Cannot set variable '{}' after reading the default value. State was: VariableRead",
+                    local
+                ));
+                self.undo_log.borrow_mut().push(VariableUndo::SetValue {
+                    var_idx,
+                    prev_val: var.current_value.clone(),
+                    prev_state: state,
+                });
+                var.current_value = Some(value.clone());
+                var.state.set(VariableState::Set);
+                if let Some((top_val, top_state)) = var.instance_stack.last_mut() {
+                    *top_val = Some(value);
+                    top_state.set(VariableState::Set);
+                }
+            }
+            VariableState::Set => {
+                let msg = format!(
+                    "Schema Definition Error: Cannot set variable '{}' twice. State was: VariableSet",
+                    local
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+            VariableState::Undefined | VariableState::Defined => {
+                self.undo_log.borrow_mut().push(VariableUndo::SetValue {
+                    var_idx,
+                    prev_val: var.current_value.clone(),
+                    prev_state: state,
+                });
+                var.current_value = Some(value.clone());
+                var.state.set(VariableState::Set);
+                if let Some((top_val, top_state)) = var.instance_stack.last_mut() {
+                    *top_val = Some(value);
+                    top_state.set(VariableState::Set);
+                }
+            }
         }
         Ok(())
     }
@@ -645,74 +686,129 @@ impl VariableMap {
         name: &QName,
         value: Option<DfdlValue>,
     ) -> DFDLResult<()> {
-        if let Some(var_idx) = self.find_var_index_by_qname(name) {
-            let Some(var) = self.variables.get_mut(var_idx) else {
-                return Ok(());
-            };
-            let coerced_value = match value {
-                Some(v) => Some(var.var_type.coerce_value(&v).ok_or_else(|| {
-                    DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        &format!(
-                            "Schema Definition Error: Cannot coerce value '{}' to type '{}' for variable '{}'",
-                            v,
-                            var.var_type.name(),
-                            name.local_name
-                        ),
-                    )
-                })?),
-                None => None,
-            };
-            let prev_curr = var.current_value.clone();
-            let prev_state = var.state.get();
-            self.undo_log.borrow_mut().push(VariableUndo::PushInstance {
-                var_idx,
-                prev_curr,
-                prev_state,
-            });
-            let (effective, st) = if let Some(v) = coerced_value {
-                (Some(v), VariableState::Defined)
-            } else if let Some(ref d) = var.default_value {
-                (Some(d.clone()), VariableState::Defined)
-            } else {
-                (None, VariableState::Undefined)
-            };
-            var.current_value = effective.clone();
-            var.state.set(st);
-            var.instance_stack.push((effective, Cell::new(st)));
-            Ok(())
-        } else {
+        let Some(var_idx) = self.find_var_index_by_qname(name) else {
             let msg = format!(
                 "Schema Definition Error: Variable '{}' in dfdl:newVariableInstance is not defined",
                 name.local_name
             );
-            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg))
-        }
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+        };
+        self.new_variable_instance_at(var_idx, &name.local_name, value)
+    }
+
+    /// Pushes a new scoped variable instance for a pre-resolved [`VarSlot`] in O(1) time (§7.7).
+    pub fn new_variable_instance_slot(
+        &mut self,
+        slot: VarSlot,
+        default_value: Option<DfdlValue>,
+    ) -> DFDLResult<()> {
+        let var_idx = slot.0 as usize;
+        let Some(local) = self
+            .variables
+            .get(var_idx)
+            .map(|v| v.name.local_name.clone())
+        else {
+            let msg = format!(
+                "Schema Definition Error: Invalid variable slot {} in dfdl:newVariableInstance",
+                slot.0
+            );
+            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_code(crate::error::DFDLErrorCode::UndefinedVariable));
+        };
+        self.new_variable_instance_at(var_idx, &local, default_value)
+    }
+
+    fn new_variable_instance_at(
+        &mut self,
+        var_idx: usize,
+        local: &str,
+        value: Option<DfdlValue>,
+    ) -> DFDLResult<()> {
+        let Some(var) = self.variables.get_mut(var_idx) else {
+            return Ok(());
+        };
+        let coerced_value = match value {
+            Some(v) => Some(var.var_type.coerce_value(&v).ok_or_else(|| {
+                DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    &format!(
+                        "Schema Definition Error: Cannot coerce value '{}' to type '{}' for variable '{}'",
+                        v,
+                        var.var_type.name(),
+                        local
+                    ),
+                )
+            })?),
+            None => None,
+        };
+        let prev_curr = var.current_value.clone();
+        let prev_state = var.state.get();
+        self.undo_log.borrow_mut().push(VariableUndo::PushInstance {
+            var_idx,
+            prev_curr,
+            prev_state,
+        });
+        let (effective, st) = if let Some(v) = coerced_value {
+            (Some(v), VariableState::Defined)
+        } else if let Some(ref d) = var.default_value {
+            (Some(d.clone()), VariableState::Defined)
+        } else {
+            (None, VariableState::Undefined)
+        };
+        var.current_value = effective.clone();
+        var.state.set(st);
+        var.instance_stack.push((effective, Cell::new(st)));
+        Ok(())
     }
 
     /// Pops the active variable instance for `dfdl:newVariableInstance` (§7.7).
     pub fn pop_variable_instance(&mut self, name: &QName) {
         if let Some(var_idx) = self.find_var_index_by_qname(name) {
-            if let Some(var) = self.variables.get_mut(var_idx) {
-                if var.instance_stack.len() > 1 {
-                    if let Some((popped_val, popped_state_cell)) = var.instance_stack.pop() {
-                        let prev_curr = var.current_value.clone();
-                        let prev_state = var.state.get();
-                        self.undo_log.borrow_mut().push(VariableUndo::PopInstance {
-                            var_idx,
-                            popped_val,
-                            popped_state: popped_state_cell.get(),
-                            prev_curr,
-                            prev_state,
-                        });
-                    }
-                }
-                if let Some((top_val, top_state)) = var.instance_stack.last() {
-                    var.current_value = top_val.clone();
-                    var.state.set(top_state.get());
+            self.pop_variable_instance_at(var_idx);
+        }
+    }
+
+    /// Pops the active variable instance for a pre-resolved [`VarSlot`] in O(1) time (§7.7).
+    pub fn pop_variable_instance_slot(&mut self, slot: VarSlot) {
+        self.pop_variable_instance_at(slot.0 as usize);
+    }
+
+    fn pop_variable_instance_at(&mut self, var_idx: usize) {
+        if let Some(var) = self.variables.get_mut(var_idx) {
+            if var.instance_stack.len() > 1 {
+                if let Some((popped_val, popped_state_cell)) = var.instance_stack.pop() {
+                    let prev_curr = var.current_value.clone();
+                    let prev_state = var.state.get();
+                    self.undo_log.borrow_mut().push(VariableUndo::PopInstance {
+                        var_idx,
+                        popped_val,
+                        popped_state: popped_state_cell.get(),
+                        prev_curr,
+                        prev_state,
+                    });
                 }
             }
+            if let Some((top_val, top_state)) = var.instance_stack.last() {
+                var.current_value = top_val.clone();
+                var.state.set(top_state.get());
+            }
         }
+    }
+
+    /// Resolves `name` to an O(1) [`VarSlot`] index in this variable table.
+    #[inline]
+    #[must_use]
+    pub fn resolve_slot(&self, name: &QName) -> Option<VarSlot> {
+        self.find_var_index_by_qname(name)
+            .and_then(|idx| u32::try_from(idx).ok())
+            .map(VarSlot)
+    }
+
+    /// Returns the variable metadata entry at `slot`, if in bounds.
+    #[inline]
+    #[must_use]
+    pub fn get_var_by_slot(&self, slot: VarSlot) -> Option<&DfdlVariable> {
+        self.variables.get(slot.0 as usize)
     }
 
     /// Look up current or default value of a variable by QName (matching namespace when present).
@@ -879,6 +975,22 @@ impl VariableMap {
             self.validate_var_at(var_idx, local, is_parsing)
         } else {
             let msg = format!("Undefined DFDL variable: '${}'", local);
+            Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
+        }
+    }
+
+    /// Look up variable value with direction and state validation (§7.7) using a pre-resolved [`VarSlot`] in O(1).
+    pub fn get_variable_validated_slot(
+        &self,
+        slot: VarSlot,
+        is_parsing: bool,
+    ) -> DFDLResult<DfdlValue> {
+        let var_idx = slot.0 as usize;
+        if let Some(var) = self.variables.get(var_idx) {
+            self.validate_var_at(var_idx, &var.name.local_name, is_parsing)
+        } else {
+            let msg = format!("Undefined DFDL variable slot: {}", slot.0);
             Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
                 .with_code(crate::error::DFDLErrorCode::UndefinedVariable))
         }
@@ -1327,5 +1439,78 @@ mod tests {
         let cp_after_clear = map.checkpoint();
         assert_eq!(cp_after_clear.undo_len, 0);
         assert_eq!(cp_after_clear.warnings_len, map.warnings.len());
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    fn test_var_slot_o1_operations() {
+        let mut map = VariableMap::new();
+        let qn = QName::with_namespace("urn:test", "slotVar", Some("tns"));
+        let ro_unparse = QName::with_namespace("urn:test", "unparseOnlyVar", Some("tns"));
+        map.define_variable(qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(7)));
+        map.define_variable_with_direction(
+            ro_unparse.clone(),
+            DfdlSimpleType::Int,
+            Some(DfdlValue::Int(11)),
+            VariableDirection::UnparseOnly,
+        );
+
+        let slot = map.resolve_slot(&qn).expect("slot must resolve");
+        let ro_slot = map.resolve_slot(&ro_unparse).expect("unparse slot resolves");
+        assert!(map.resolve_slot(&QName::local("missing")).is_none());
+        assert_eq!(map.get_var_by_slot(slot).unwrap().name, qn);
+
+        // Direction enforcement during parse vs unparse.
+        assert!(map.get_variable_validated_slot(ro_slot, true).is_err());
+        assert_eq!(
+            map.get_variable_validated_slot(ro_slot, false).unwrap(),
+            DfdlValue::Int(11)
+        );
+
+        // Set + read lifecycle + NVI push/pop via VarSlot.
+        map.set_variable_validated_slot(slot, DfdlValue::Int(21), true)
+            .unwrap();
+        assert_eq!(
+            map.get_variable_validated_slot(slot, true).unwrap(),
+            DfdlValue::Int(21)
+        );
+        // Setting again after Read raises SDE.
+        assert!(map
+            .set_variable_validated_slot(slot, DfdlValue::Int(22), true)
+            .is_err());
+
+        map.new_variable_instance_slot(slot, Some(DfdlValue::Int(99)))
+            .unwrap();
+        assert_eq!(
+            map.get_variable_validated_slot(slot, false).unwrap(),
+            DfdlValue::Int(99)
+        );
+        map.pop_variable_instance_slot(slot);
+        assert_eq!(
+            map.get_variable_validated_slot(slot, false).unwrap(),
+            DfdlValue::Int(21)
+        );
+
+        // Out-of-range slot returns UndefinedVariable error.
+        let bad_slot = VarSlot(9999);
+        assert!(map.get_var_by_slot(bad_slot).is_none());
+        assert_eq!(
+            map.get_variable_validated_slot(bad_slot, true)
+                .unwrap_err()
+                .code,
+            Some(crate::error::DFDLErrorCode::UndefinedVariable)
+        );
+        assert_eq!(
+            map.set_variable_validated_slot(bad_slot, DfdlValue::Int(1), true)
+                .unwrap_err()
+                .code,
+            Some(crate::error::DFDLErrorCode::UndefinedVariable)
+        );
+        assert_eq!(
+            map.new_variable_instance_slot(bad_slot, None)
+                .unwrap_err()
+                .code,
+            Some(crate::error::DFDLErrorCode::UndefinedVariable)
+        );
     }
 }

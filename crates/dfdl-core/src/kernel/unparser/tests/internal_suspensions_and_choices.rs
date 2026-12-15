@@ -2152,3 +2152,300 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
     }
 }
 
+#[test]
+fn test_gate4_zero_suspension_backward_ovc_and_dependency_guided_chain() {
+    use crate::infoset::{DfdlSimpleType, DfdlValue};
+    use crate::schema::ir::{
+        AlignmentKind, CompiledElement, CompiledSequence, CompiledType, DfdlProp, LengthKind,
+        LengthUnits, Representation,
+    };
+    use crate::types::QName;
+
+    // Case 1: Backward OVC has `can_suspend_refined == false` (zero suspension overhead).
+    {
+        let mut sb = SchemaBuilder::new();
+        let a_el = sb
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Explicit,
+                    length: Some(8),
+                    length_units: LengthUnits::Bits,
+                    alignment_kind: AlignmentKind::Manual,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let b_el = sb
+            .add_term_with_props(
+                QName::local("b"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("b"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Binary,
+                    length_kind: LengthKind::Explicit,
+                    length: Some(8),
+                    length_units: LengthUnits::Bits,
+                    alignment_kind: AlignmentKind::Manual,
+                    output_value_calc_prop: Some(DfdlProp::parse_str("{ ../a + 5 }").unwrap()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq = sb
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![a_el, b_el],
+                }),
+            )
+            .unwrap();
+        let root = sb
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let sch = sb.build().unwrap();
+        assert!(!sch.term_can_suspend_refined(b_el));
+
+        use crate::infoset::tree::InfosetNode;
+        let mut root_el = InfosetElement::complex(QName::local("root"));
+        root_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("a"),
+            ElementState::Value(DfdlValue::UnsignedByte(10)),
+        )))
+        .unwrap();
+        root_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("b"),
+            ElementState::NoValue,
+        )))
+        .unwrap();
+        let doc = InfosetDocument::with_root(root_el);
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        UnparserEngine::new(&sch, &mut w).unparse_document(&doc).unwrap();
+        assert_eq!(w.into_sink().into_vec(), vec![10, 15]);
+    }
+
+    // Case 2: Chained forward dependencies (`ovc_a -> ovc_b -> contentLength(../tail_box)`) and dependency-guided ordering.
+    {
+        let mut sb = SchemaBuilder::new();
+        let bin8 = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(8),
+            length_units: LengthUnits::Bits,
+            alignment_kind: AlignmentKind::Manual,
+            ..Default::default()
+        };
+        let mut ovc_a_props = bin8.clone();
+        ovc_a_props.output_value_calc_prop = Some(DfdlProp::parse_str("{ ../ovc_b + 1 }").unwrap());
+        let ovc_a = sb
+            .add_term_with_props(
+                QName::local("ovc_a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("ovc_a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ovc_a_props,
+            )
+            .unwrap();
+        let mut ovc_b_props = bin8;
+        ovc_b_props.output_value_calc_prop =
+            Some(DfdlProp::parse_str("{ dfdl:contentLength(../tail_box, 'bytes') }").unwrap());
+        let ovc_b = sb
+            .add_term_with_props(
+                QName::local("ovc_b"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("ovc_b"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ovc_b_props,
+            )
+            .unwrap();
+        let tail_text = sb
+            .add_term_with_props(
+                QName::local("tail_text"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("tail_text"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    representation: Representation::Text,
+                    length_kind: LengthKind::Explicit,
+                    length: Some(5),
+                    length_units: LengthUnits::Bytes,
+                    alignment_kind: AlignmentKind::Manual,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let tail_box_seq = sb
+            .add_term(
+                QName::local("tail_box_seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![tail_text],
+                }),
+            )
+            .unwrap();
+        let tail_box = sb
+            .add_term_with_props(
+                QName::local("tail_box"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("tail_box"),
+                    type_ir: CompiledType::Complex(tail_box_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties {
+                    alignment_kind: AlignmentKind::Manual,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let seq = sb
+            .add_term(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![ovc_a, ovc_b, tail_box],
+                }),
+            )
+            .unwrap();
+        let root = sb
+            .add_term(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let sch = sb.build().unwrap();
+        assert!(sch.term_can_suspend_refined(ovc_a));
+        assert!(sch.term_can_suspend_refined(ovc_b));
+
+        // Verify `order_ready_segments` prioritizes ready producer `ovc_b` (idx 1) ahead of consumer `ovc_a` (idx 0).
+        let mk_seg = |term_id| crate::kernel::unparser::suspensions::DeferredSegment {
+            suspended: crate::kernel::unparser::suspensions::SuspendedOvc {
+                term_id,
+                base_path: crate::types::InfosetPath::root(),
+                namespaces: alloc::vec![],
+                occurs_index: None,
+                context_occurs_index: 1,
+                in_array_context: false,
+                bit_order: BitOrder::MostSignificantBitFirst,
+                byte_order: ByteOrder::BigEndian,
+                start_bit_pos: 0,
+                child_elem: None,
+                parent_child_cursor: 0,
+            },
+            trailing_bytes: alloc::vec![],
+            trailing_bits: 0,
+            trailing_start_pad: 0,
+            trailing_init_bit_order: BitOrder::MostSignificantBitFirst,
+            trailing_bit_order: BitOrder::MostSignificantBitFirst,
+            assumed_ovc_bits: 8,
+            next_m_idx: 0,
+            tail_start_cursor: 0,
+            tail_start_total_count: 0,
+            pre_sep_cp: None,
+            pre_sep_total_count: 0,
+            write_leading_prefix_infix: false,
+            write_leading_postfix: false,
+            write_only_postfix: false,
+            leading_postfix_has_subsequent: false,
+            remaining_member_children: None,
+            remaining_synth: None,
+            remaining_omitted_slots: None,
+            tail_start_vmap: None,
+            tail_start_unparsed_start_bits: alloc::collections::BTreeMap::new(),
+            tail_start_ovc_values: alloc::collections::BTreeMap::new(),
+            unordered_tail_counts: None,
+            unordered_missing_m_idx: None,
+            pre_tail_val_err_len: 0,
+            pre_tail_warn_len: 0,
+        };
+        let order = crate::kernel::unparser::groups::order_ready_segments(
+            &sch,
+            &[mk_seg(ovc_a), mk_seg(ovc_b)],
+            &[false, false],
+        );
+        assert_eq!(order, vec![1, 0]);
+
+        use crate::infoset::tree::InfosetNode;
+        let mut box_el = InfosetElement::complex(QName::local("tail_box"));
+        box_el
+            .try_add_child(InfosetNode::Element(InfosetElement::simple(
+                QName::local("tail_text"),
+                ElementState::Value(DfdlValue::String(alloc::string::String::from("hello"))),
+            )))
+            .unwrap();
+        let mut root_el = InfosetElement::complex(QName::local("root"));
+        root_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("ovc_a"),
+            ElementState::NoValue,
+        )))
+        .unwrap();
+        root_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
+            QName::local("ovc_b"),
+            ElementState::NoValue,
+        )))
+        .unwrap();
+        root_el.try_add_child(InfosetNode::Element(box_el)).unwrap();
+        let doc = InfosetDocument::with_root(root_el);
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        UnparserEngine::new(&sch, &mut w).unparse_document(&doc).unwrap();
+        assert_eq!(w.into_sink().into_vec(), b"\x06\x05hello");
+    }
+}
+

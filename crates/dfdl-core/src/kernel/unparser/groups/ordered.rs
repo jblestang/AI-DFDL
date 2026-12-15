@@ -286,9 +286,10 @@ impl<'a> UnparserEngine<'a> {
         total_element_count: &mut usize,
         out_segments: &mut Vec<suspensions::DeferredSegment>,
     ) -> DFDLResult<bool> {
-        let can_suspend = member
-            .member_plan
-            .map_or_else(|| self.schema.term_can_suspend(member.member_id), |mp| mp.can_suspend);
+        let can_suspend = member.member_plan.map_or_else(
+            || self.schema.term_can_suspend_refined(member.member_id),
+            |mp| mp.can_suspend,
+        );
         let children_count = c_end.saturating_sub(c_start);
         if self
             .schema
@@ -484,9 +485,10 @@ impl<'a> UnparserEngine<'a> {
             return Ok(did_susp);
         }
 
-        let can_suspend = member
-            .member_plan
-            .map_or_else(|| self.schema.term_can_suspend(member.member_id), |mp| mp.can_suspend);
+        let can_suspend = member.member_plan.map_or_else(
+            || self.schema.term_can_suspend_refined(member.member_id),
+            |mp| mp.can_suspend,
+        );
         let start_child_cursor = self.child_cursor;
         let cp = self.checkpoint_for_suspension();
         let pre_sep_cp = cp.writer_cp;
@@ -939,7 +941,7 @@ impl<'a> UnparserEngine<'a> {
             },
             |sp| matches!(sp.separator, DelimiterKind::Dynamic),
         );
-        let can_suspend = self.schema.term_can_suspend(member_id);
+        let can_suspend = self.schema.term_can_suspend_refined(member_id);
         let occ_plan = self.schema.occurrence_plan(member_id);
         let ock = occ_plan.map_or_else(
             || {

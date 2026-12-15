@@ -303,7 +303,8 @@ impl<'a> ParserEngine<'a> {
                                 return Ok(false);
                             }
                             let check_cp = this.reader.checkpoint();
-                            let res = this.evaluate_length_property(
+                            let res = this.evaluate_length_property_for_term(
+                                term.id,
                                 &term.properties,
                                 Some(&elem.name.local_name),
                                 builder,

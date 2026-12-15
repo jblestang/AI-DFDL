@@ -12,8 +12,6 @@ pub mod navigation;
 pub mod operators;
 mod value_length;
 #[cfg(test)]
-use value_length::term_content_depends_on_bit_offset;
-#[cfg(test)]
 mod tests;
 
 extern crate alloc;

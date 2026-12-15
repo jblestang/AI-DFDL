@@ -7,6 +7,7 @@ use alloc::vec;
 use super::analysis::{BitLengthBounds, EffectFlags, Presence};
 use super::choice::{ChoiceParseDispatch, ChoiceUnparseMatch};
 use super::codec::PhysicalCodecPlan;
+use super::expr_plan::{DependencyDirection, PathDependencyKind, StaticExprType};
 use super::framing::{ContentBoundary, DelimiterKind, FramingPlan};
 use super::lowering::SemanticSchema;
 use super::sequence::{separator_obligation, DefaultSynthesisKind, OccurrencePlan, OccurrenceReprState, SeparatorObligation};
@@ -855,4 +856,250 @@ fn test_occurrence_plan_and_sequence_plan_lowering() {
     assert!(sp.members[2].drop_trailing_infix_sep);
     assert!(!sp.members[2].has_following_rep_in_seq);
     assert!(sem.sequence_plan(NodeId(3)).unwrap().is_empty_statement_sequence);
+}
+
+#[test]
+fn test_gate4_expr_plan_var_slots_and_suspension_plan() {
+    use crate::expr::variables::VariableMap;
+    use crate::infoset::DfdlValue;
+
+    let mut vmap = VariableMap::new();
+    let v_len = QName::local("dynLen");
+    let v_acc = QName::local("acc");
+    let v_tmp = QName::local("tmp");
+    vmap.define_variable(v_len.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(4)));
+    vmap.define_variable(v_acc.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(0)));
+    vmap.define_variable(v_tmp.clone(), DfdlSimpleType::Int, None);
+
+    let len_slot = vmap.resolve_slot(&v_len).unwrap();
+    let acc_slot = vmap.resolve_slot(&v_acc).unwrap();
+    let tmp_slot = vmap.resolve_slot(&v_tmp).unwrap();
+
+    // Node 0: `plain` (binary bit-packed int with explicit length {$dynLen}, setVariable, newVariableInstance)
+    let mut plain_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length_prop: Some(
+            DfdlProp::parse_with("{ $dynLen }", |s| {
+                s.parse::<usize>().map_err(|_| {
+                    crate::error::DFDLError::new_static(
+                        crate::error::DFDLErrorKind::SchemaDefinition,
+                        "invalid usize",
+                    )
+                })
+            })
+            .unwrap(),
+        ),
+        alignment_kind: AlignmentKind::Manual,
+        ..Default::default()
+    };
+    plain_props.set_variables_compiled.push((
+        v_acc.clone(),
+        Some(crate::expr::parse_expr("10").unwrap()),
+        alloc::string::String::from("10"),
+    ));
+    plain_props.new_variable_instances_compiled.push((
+        v_tmp.clone(),
+        Some(crate::expr::parse_expr("2").unwrap()),
+        Some(alloc::string::String::from("2")),
+    ));
+    let plain = simple_elem_term(0, "plain", DfdlSimpleType::Int, 1, Some(1), false, plain_props);
+
+    // Node 1: Constant OVC `{ 42 }` -> coarse analysis marks can_suspend, refined is false.
+    let const_ovc_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Implicit,
+        alignment_kind: AlignmentKind::Manual,
+        output_value_calc_prop: Some(DfdlProp::parse_str("{ 42 }").unwrap()),
+        ..Default::default()
+    };
+    let const_ovc =
+        simple_elem_term(1, "constOvc", DfdlSimpleType::Int, 1, Some(1), false, const_ovc_props);
+
+    // Node 2: Backward OVC `{ ../plain + 1 }` referencing preceding non-OVC `plain` -> refined is false.
+    let back_ovc_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Implicit,
+        alignment_kind: AlignmentKind::Manual,
+        output_value_calc_prop: Some(DfdlProp::parse_str("{ ../plain + 1 }").unwrap()),
+        ..Default::default()
+    };
+    let back_ovc =
+        simple_elem_term(2, "backOvc", DfdlSimpleType::Int, 1, Some(1), false, back_ovc_props);
+
+    // Node 3: Forward OVC `{ dfdl:contentLength(../textBox, 'bytes') }` referencing offset-sensitive downstream `textBox` -> refined is true.
+    let fwd_ovc_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Implicit,
+        alignment_kind: AlignmentKind::Manual,
+        output_value_calc_prop: Some(
+            DfdlProp::parse_str("{ dfdl:contentLength(../textBox, 'bytes') }").unwrap(),
+        ),
+        ..Default::default()
+    };
+    let fwd_ovc =
+        simple_elem_term(3, "fwdOvc", DfdlSimpleType::Int, 1, Some(1), false, fwd_ovc_props);
+
+    // Node 4: Transitive OVC `{ ../fwdOvc + 2 }` reading backward suspendable OVC -> refined is true.
+    let chain_ovc_props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Implicit,
+        alignment_kind: AlignmentKind::Manual,
+        output_value_calc_prop: Some(DfdlProp::parse_str("{ ../fwdOvc + 2 }").unwrap()),
+        ..Default::default()
+    };
+    let chain_ovc =
+        simple_elem_term(4, "chainOvc", DfdlSimpleType::Int, 1, Some(1), false, chain_ovc_props);
+
+    // Node 5: `tail` with Text representation (>=8-bit encoding) wrapped inside complex Node 6/7.
+    let tail_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Explicit,
+        length: Some(3),
+        alignment_kind: AlignmentKind::Manual,
+        ..Default::default()
+    };
+    let tail = simple_elem_term(5, "tail", DfdlSimpleType::Int, 1, Some(1), false, tail_props);
+
+    // Node 6: Bit-packed binary complex container (only Node 0 inside) -> content_depends_on_bit_offset = false.
+    let bin_seq = CompiledTerm {
+        id: NodeId(6),
+        name: QName::local("binSeq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(0)],
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties {
+            representation: Representation::Binary,
+            alignment_kind: AlignmentKind::Manual,
+            ..Default::default()
+        }),
+    };
+    let bin_box = CompiledTerm {
+        id: NodeId(7),
+        name: QName::local("binBox"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("binBox"),
+            type_ir: CompiledType::Complex(NodeId(6)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties {
+            representation: Representation::Binary,
+            alignment_kind: AlignmentKind::Manual,
+            ..Default::default()
+        }),
+    };
+
+    // Node 10/11: Text container wrapping `tail` -> content_depends_on_bit_offset = true.
+    let text_seq = CompiledTerm {
+        id: NodeId(10),
+        name: QName::local("textSeq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(5)],
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties {
+            alignment_kind: AlignmentKind::Manual,
+            ..Default::default()
+        }),
+    };
+    let text_box = CompiledTerm {
+        id: NodeId(11),
+        name: QName::local("textBox"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("textBox"),
+            type_ir: CompiledType::Complex(NodeId(10)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties {
+            alignment_kind: AlignmentKind::Manual,
+            ..Default::default()
+        }),
+    };
+
+    // Node 8/9: Root sequence & element holding all siblings + `textBox`.
+    let root_seq = CompiledTerm {
+        id: NodeId(8),
+        name: QName::local("rootSeq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3), NodeId(4), NodeId(11)],
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties {
+            alignment_kind: AlignmentKind::Manual,
+            ..Default::default()
+        }),
+    };
+    let root = CompiledTerm {
+        id: NodeId(9),
+        name: QName::local("root"),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(8)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties {
+            alignment_kind: AlignmentKind::Manual,
+            ..Default::default()
+        }),
+    };
+
+    let sem = SemanticSchema::lower_with_context(
+        NodeId(9),
+        &[
+            plain, const_ovc, back_ovc, fwd_ovc, chain_ovc, tail, bin_seq, bin_box, root_seq,
+            root, text_seq, text_box,
+        ],
+        &vmap,
+    );
+
+    // 1. Pre-resolved VarSlots on TermExprPlan
+    let plain_ep = sem.expr_plan(NodeId(0)).unwrap();
+    assert_eq!(plain_ep.direct_length_var, Some(len_slot));
+    assert_eq!(plain_ep.set_var_slots, vec![Some(acc_slot)]);
+    assert_eq!(plain_ep.nvi_var_slots, vec![Some(tmp_slot)]);
+
+    // 2. OVC dependency direction, path kind & static type
+    let back_deps = sem.expr_plan(NodeId(2)).unwrap().ovc_deps.as_ref().unwrap();
+    assert_eq!(back_deps.static_type, StaticExprType::Integer);
+    assert!(!back_deps.has_forward_path_dep);
+    assert_eq!(back_deps.path_refs.len(), 1);
+    assert_eq!(back_deps.path_refs[0].target_nodes, vec![NodeId(0)]);
+    assert_eq!(back_deps.path_refs[0].kind, PathDependencyKind::ValueRead);
+    assert_eq!(back_deps.path_refs[0].direction, DependencyDirection::Backward);
+
+    let fwd_deps = sem.expr_plan(NodeId(3)).unwrap().ovc_deps.as_ref().unwrap();
+    assert!(fwd_deps.has_forward_path_dep);
+    assert!(fwd_deps.uses_length_fn);
+    assert!(fwd_deps.has_forward_length_dep);
+    assert_eq!(fwd_deps.path_refs[0].target_nodes, vec![NodeId(11)]);
+    assert_eq!(fwd_deps.path_refs[0].kind, PathDependencyKind::ContentLength);
+    assert_eq!(fwd_deps.path_refs[0].direction, DependencyDirection::Forward);
+
+    // 3. Refined suspension reachability
+    assert!(!sem.term_can_suspend_refined(NodeId(1)), "constant OVC never suspends");
+    assert!(!sem.term_can_suspend_refined(NodeId(2)), "strictly backward non-OVC never suspends");
+    assert!(sem.term_can_suspend_refined(NodeId(3)), "forward OVC must suspend");
+    assert!(
+        sem.term_can_suspend_refined(NodeId(4)),
+        "backward reader of suspendable OVC must suspend transitively"
+    );
+    let sp_chain = sem.suspension_plan(NodeId(4)).unwrap();
+    assert_eq!(sp_chain.reads_vars, vec![]);
+
+    // 4. Bit-offset dependency flag
+    assert!(
+        !sem.term_content_depends_on_bit_offset(NodeId(7)),
+        "bit-packed manual-aligned binary box is offset-invariant"
+    );
+    assert!(
+        sem.term_content_depends_on_bit_offset(NodeId(9)),
+        "root containing 8-bit text descendant is offset-sensitive"
+    );
 }

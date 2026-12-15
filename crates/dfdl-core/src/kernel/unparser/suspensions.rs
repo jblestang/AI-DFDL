@@ -362,14 +362,24 @@ impl<'a> UnparserEngine<'a> {
 
     fn execute_set_variables_inner(&mut self, term: &CompiledTerm, allow_idempotent_read: bool) -> DFDLResult<()> {
         if !term.properties.set_variables_compiled.is_empty() {
-            for (var_name, ast_opt, raw_str) in &term.properties.set_variables_compiled {
-                let is_parse_only = self
-                    .variable_map()
-                    .find_var_index_by_qname(var_name)
-                    .and_then(|v_idx| self.variable_map().variables.get(v_idx))
-                    .is_some_and(|var| {
-                        var.direction == crate::expr::variables::VariableDirection::ParseOnly
+            let set_var_slots = self
+                .schema
+                .expr_plan(term.id)
+                .map(|p| p.set_var_slots.as_slice());
+            for (idx, (var_name, ast_opt, raw_str)) in
+                term.properties.set_variables_compiled.iter().enumerate()
+            {
+                let slot_opt = set_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
+                let vmap = self.variable_map();
+                let var_opt = slot_opt
+                    .and_then(|slot| vmap.get_var_by_slot(slot))
+                    .or_else(|| {
+                        vmap.find_var_index_by_qname(var_name)
+                            .and_then(|v_idx| vmap.variables.get(v_idx))
                     });
+                let is_parse_only = var_opt.is_some_and(|var| {
+                    var.direction == crate::expr::variables::VariableDirection::ParseOnly
+                });
                 if is_parse_only {
                     continue;
                 }
@@ -381,19 +391,28 @@ impl<'a> UnparserEngine<'a> {
                 };
                 if allow_idempotent_read {
                     let vmap = self.variable_map();
-                    if let Some(var_idx) = vmap.find_var_index_by_qname(var_name) {
-                        if let Some(var) = vmap.variables.get(var_idx) {
-                            if var.state.get() == crate::expr::variables::VariableState::Read {
-                                let coerced = var.var_type.coerce_value(&evaluated).unwrap_or_else(|| evaluated.clone());
-                                if var.current_value.as_ref() == Some(&coerced) {
-                                    continue;
-                                }
+                    let var_opt = slot_opt
+                        .and_then(|slot| vmap.get_var_by_slot(slot))
+                        .or_else(|| {
+                            vmap.find_var_index_by_qname(var_name)
+                                .and_then(|var_idx| vmap.variables.get(var_idx))
+                        });
+                    if let Some(var) = var_opt {
+                        if var.state.get() == crate::expr::variables::VariableState::Read {
+                            let coerced = var.var_type.coerce_value(&evaluated).unwrap_or_else(|| evaluated.clone());
+                            if var.current_value.as_ref() == Some(&coerced) {
+                                continue;
                             }
                         }
                     }
                 }
-                self.variable_map_mut()
-                    .set_variable_validated(var_name, evaluated, false)?;
+                if let Some(slot) = slot_opt {
+                    self.variable_map_mut()
+                        .set_variable_validated_slot(slot, evaluated, false)?;
+                } else {
+                    self.variable_map_mut()
+                        .set_variable_validated(var_name, evaluated, false)?;
+                }
             }
         }
         Ok(())
@@ -402,13 +421,24 @@ impl<'a> UnparserEngine<'a> {
     /// Executes `dfdl:newVariableInstance` statements attached to `term` (§7.7),
     /// rolling back already-pushed instances if a later instance fails.
     pub(crate) fn execute_new_variable_instances(&mut self, term: &CompiledTerm) -> DFDLResult<()> {
+        if term.properties.new_variable_instances_compiled.is_empty() {
+            return Ok(());
+        }
+        let nvi_var_slots = self
+            .schema
+            .expr_plan(term.id)
+            .map(|p| p.nvi_var_slots.as_slice());
         for (idx, (var_name, ast_opt, raw_str_opt)) in
             term.properties.new_variable_instances_compiled.iter().enumerate()
         {
-            let is_parse_only = self
-                .variable_map()
-                .find_var_index_by_qname(var_name)
-                .and_then(|v_idx| self.variable_map().variables.get(v_idx))
+            let slot_opt = nvi_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
+            let vmap = self.variable_map();
+            let is_parse_only = slot_opt
+                .and_then(|slot| vmap.get_var_by_slot(slot))
+                .or_else(|| {
+                    vmap.find_var_index_by_qname(var_name)
+                        .and_then(|v_idx| vmap.variables.get(v_idx))
+                })
                 .is_some_and(|var| {
                     var.direction == crate::expr::variables::VariableDirection::ParseOnly
                 });
@@ -432,7 +462,12 @@ impl<'a> UnparserEngine<'a> {
                     return Err(e);
                 }
             };
-            if let Err(e) = self.variable_map_mut().new_variable_instance(var_name, evaluated) {
+            let nvi_res = if let Some(slot) = slot_opt {
+                self.variable_map_mut().new_variable_instance_slot(slot, evaluated)
+            } else {
+                self.variable_map_mut().new_variable_instance(var_name, evaluated)
+            };
+            if let Err(e) = nvi_res {
                 self.pop_new_variable_instances_up_to(term, idx);
                 return Err(e);
             }
@@ -443,29 +478,48 @@ impl<'a> UnparserEngine<'a> {
     /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
     fn pop_new_variable_instances_up_to(&mut self, term: &CompiledTerm, limit: usize) {
         let count = limit.min(term.properties.new_variable_instances_compiled.len());
+        if count == 0 {
+            return;
+        }
         let slice = crate::util::get_slice_checked(
             &term.properties.new_variable_instances_compiled,
             0,
             count,
         )
         .unwrap_or(&[]);
-        for (var_name, _, _) in slice.iter().rev() {
-            let is_parse_only = self
-                .variable_map()
-                .find_var_index_by_qname(var_name)
-                .and_then(|idx| self.variable_map().variables.get(idx))
+        let nvi_var_slots = self
+            .schema
+            .expr_plan(term.id)
+            .map(|p| p.nvi_var_slots.as_slice());
+        for (idx, (var_name, _, _)) in slice.iter().enumerate().rev() {
+            let slot_opt = nvi_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
+            let vmap = self.variable_map();
+            let is_parse_only = slot_opt
+                .and_then(|slot| vmap.get_var_by_slot(slot))
+                .or_else(|| {
+                    vmap.find_var_index_by_qname(var_name)
+                        .and_then(|v_idx| vmap.variables.get(v_idx))
+                })
                 .is_some_and(|var| {
                     var.direction == crate::expr::variables::VariableDirection::ParseOnly
                 });
             if is_parse_only {
                 continue;
             }
-            self.variable_map_mut().pop_variable_instance(var_name);
+            if let Some(slot) = slot_opt {
+                self.variable_map_mut().pop_variable_instance_slot(slot);
+            } else {
+                self.variable_map_mut().pop_variable_instance(var_name);
+            }
         }
     }
 
     /// Pops `dfdl:newVariableInstance` statements attached to `term` (§7.7).
+    #[inline]
     pub(crate) fn pop_new_variable_instances(&mut self, term: &CompiledTerm) {
+        if term.properties.new_variable_instances_compiled.is_empty() {
+            return;
+        }
         self.pop_new_variable_instances_up_to(
             term,
             term.properties.new_variable_instances_compiled.len(),

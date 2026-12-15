@@ -1315,7 +1315,7 @@ use super::*;
             eval_expr(&parse_expr("dfdl:valueLength(../v, 'bytes')").unwrap(), &mut ctx).unwrap(),
             DfdlValue::Long(4)
         );
-        assert!(super::super::term_content_depends_on_bit_offset(&sch, root_id, 0));
+        assert!(sch.term_content_depends_on_bit_offset(root_id));
 
         // P1-45: Empty complex element raises ExpressionError when atomized instead of returning "".
         let err_complex = eval_expr(&parse_expr("../c eq ''").unwrap(), &mut ctx).unwrap_err();

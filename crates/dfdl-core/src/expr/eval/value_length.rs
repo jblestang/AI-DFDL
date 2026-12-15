@@ -12,7 +12,7 @@ use crate::infoset::tree::InfosetElement;
 use crate::infoset::value::DfdlValue;
 use crate::schema::ir::{
     CompiledSchema, CompiledTerm, CompiledType, EscapeKind, GenerateEscapeBlock, LengthKind,
-    LengthUnits, NodeId, Representation, TermKind, TextPadKind, TextTrimKind, Utf16Width,
+    LengthUnits, Representation, TermKind, TextPadKind, TextTrimKind, Utf16Width,
 };
 use crate::types::{InfosetPath, QName};
 
@@ -565,7 +565,7 @@ fn measure_dynamic_element_length(
         && target.is_complex
     {
         if let (Some(sch), Some(t)) = (ctx.schema, target.term) {
-            if term_content_depends_on_bit_offset(sch, t.id, 0) {
+            if sch.term_content_depends_on_bit_offset(t.id) {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Unparse,
                     "Unparse Error: Forward contentLength/valueLength awaits target element start bit offset",
@@ -699,44 +699,4 @@ fn measure_dynamic_element_length(
     }
 
     Ok(None)
-}
-
-pub(super) fn term_content_depends_on_bit_offset(
-    schema: &CompiledSchema,
-    term_id: NodeId,
-    depth: usize,
-) -> bool {
-    if depth >= 32 {
-        return true;
-    }
-    let Some(term) = schema.get_term(term_id) else {
-        return false;
-    };
-    if depth > 0
-        && ((term.properties.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
-            && term.properties.alignment_in_bits() > 1)
-            || (term.properties.representation == Representation::Text
-                && crate::encoding::encoding_char_width_bits(&term.properties.encoding) >= 8))
-    {
-        return true;
-    }
-    match &term.kind {
-        TermKind::Element(el) => match el.type_ir {
-            CompiledType::Complex(cid) => {
-                term_content_depends_on_bit_offset(schema, cid, depth.saturating_add(1))
-            }
-            CompiledType::Simple(_) => false,
-        },
-        TermKind::Sequence(seq) => seq
-            .members
-            .iter()
-            .any(|&m| term_content_depends_on_bit_offset(schema, m, depth.saturating_add(1))),
-        TermKind::Choice(ch) => ch
-            .branches
-            .iter()
-            .any(|&b| term_content_depends_on_bit_offset(schema, b, depth.saturating_add(1))),
-        TermKind::GroupRef(gid) => {
-            term_content_depends_on_bit_offset(schema, *gid, depth.saturating_add(1))
-        }
-    }
 }

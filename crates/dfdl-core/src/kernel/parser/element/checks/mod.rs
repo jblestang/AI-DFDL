@@ -57,13 +57,21 @@ impl<'a> ParserEngine<'a> {
                     &owned_plan
                 }
             };
-        self.parse_simple_value_with_resolved_plan(plan, simple_type, elem_name, props, builder)
+        self.parse_simple_value_with_resolved_plan(
+            plan,
+            term_id,
+            simple_type,
+            elem_name,
+            props,
+            builder,
+        )
     }
 
     /// Parses a simple scalar value directly against a pre-resolved [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan).
     pub(crate) fn parse_simple_value_with_resolved_plan(
         &mut self,
         plan: &crate::schema::semantic::PhysicalCodecPlan,
+        term_id: Option<crate::schema::ir::NodeId>,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
         props: &ResolvedProperties,
@@ -84,7 +92,7 @@ impl<'a> ParserEngine<'a> {
         let mut content_start_bit = self.reader.position().0;
         let val_res = (|| {
             let dynamic_len =
-                self.evaluate_length_property_for_rep(props, elem_name, builder, rep)?;
+                self.evaluate_length_property_for_term_rep(term_id, props, elem_name, builder, rep)?;
             if props.length_kind == crate::schema::ir::LengthKind::Prefixed
                 && rep == Representation::Text
                 && props.rep_type().is_none()

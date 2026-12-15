@@ -18,6 +18,7 @@ use crate::schema::ir::{
 use crate::types::QName;
 
 use super::analysis::TermAnalysis;
+use super::expr_plan::SuspensionPlan;
 use super::framing::DelimiterKind;
 
 /// Maximum recursive traversal depth when walking nested model groups or group references
@@ -269,11 +270,12 @@ pub struct SequencePlan {
 
 impl SequencePlan {
     /// Lowers a [`SequencePlan`] from `seq_term` and its [`CompiledSequence`] using precomputed
-    /// per-node [`TermAnalysis`] metadata.
+    /// per-node [`TermAnalysis`] and refined [`SuspensionPlan`] metadata.
     #[must_use]
     pub fn lower(
         terms: &[CompiledTerm],
         analyses: &[TermAnalysis],
+        suspensions: &[SuspensionPlan],
         seq_term: &CompiledTerm,
         seq: &CompiledSequence,
     ) -> Self {
@@ -290,7 +292,10 @@ impl SequencePlan {
             let member_term = find_term(terms, member_id);
             let member_analysis = analyses.get(member_id.0 as usize);
             let has_representation = member_analysis.is_some_and(|a| a.has_representation);
-            let can_suspend = member_analysis.is_some_and(|a| a.can_suspend);
+            let can_suspend = suspensions.get(member_id.0 as usize).map_or_else(
+                || member_analysis.is_some_and(|a| a.can_suspend),
+                |s| s.can_suspend_refined,
+            );
             let is_empty_non_hidden_seq = member_term.is_some_and(|mt| {
                 matches!(
                     mt.kind,
