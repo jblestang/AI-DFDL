@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use super::analysis::{
     has_dynamic_expression_props, BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis,
 };
-use super::choice::ChoicePlan;
+use super::choice::{ChoiceParseDispatch, ChoicePlan};
 use super::codec::PhysicalCodecPlan;
 use super::expr_plan::{
     lower_expr_and_suspension_plans, CompiledExprEntry, ExprId, LoweredExprPlans, SuspensionPlan,
@@ -24,6 +24,7 @@ use super::sequence::{OccurrencePlan, SequencePlan};
 use super::validation::{CompiledValidationPlan, StatementPlan};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::variables::VariableMap;
+use crate::infoset::DfdlSimpleType;
 use crate::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_COMPILE_SCHEMA_TERMS};
 use crate::schema::ir::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledTerm, CompiledType, DfdlProp,
@@ -431,23 +432,245 @@ impl SemanticSchema {
         })
     }
 
-    /// Verifies post-lowering Semantic IR structural completeness and kind-alignment invariants.
+    /// Verifies post-lowering Semantic IR structural completeness, graph correspondence,
+    /// bound [`ExprId`] integrity, physical/logical type compatibility, and optimization invariants.
     pub(crate) fn verify_invariants(&self, terms: &[CompiledTerm]) -> DFDLResult<()> {
         let missing = |msg: &'static str| {
             DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
         };
+        let verify_expr_id = |eid: ExprId, expected_owner: NodeId| -> DFDLResult<()> {
+            let Some(entry) = self.expr_entry(eid) else {
+                return missing("Internal SIR invariant error: out-of-bounds ExprId handle");
+            };
+            if entry.id != eid || entry.owner != expected_owner {
+                return missing(
+                    "Internal SIR invariant error: ExprId entry id/owner mismatch",
+                );
+            }
+            Ok(())
+        };
+
         for term in terms {
             let Some(sem_term) = self.semantic_term(term.id) else {
                 return missing("Internal SIR invariant error: missing SemanticTerm slot");
             };
+
+            if let Some(max_bits) = sem_term.analysis.bit_length.max_bits() {
+                if sem_term.analysis.bit_length.min_bits() > max_bits {
+                    return missing(
+                        "Internal SIR invariant error: TermAnalysis bit_length min > max",
+                    );
+                }
+            }
+            if let Some(const_bits) = sem_term.analysis.constant_content_and_value_bits() {
+                if sem_term
+                    .analysis
+                    .local_effects
+                    .intersects(DISALLOWED_CONST_LEN_EFFECTS)
+                    || sem_term
+                        .analysis
+                        .subtree_effects
+                        .intersects(DISALLOWED_CONST_LEN_EFFECTS)
+                {
+                    return missing(
+                        "Internal SIR invariant error: constant_content_and_value_bits set despite disallowed effect flags",
+                    );
+                }
+                if sem_term.analysis.bit_length.min_bits() > const_bits
+                    || sem_term
+                        .analysis
+                        .bit_length
+                        .max_bits()
+                        .is_some_and(|max_b| max_b < const_bits)
+                {
+                    return missing(
+                        "Internal SIR invariant error: constant_content_and_value_bits inconsistent with bit_length bounds",
+                    );
+                }
+            }
+
+            let ep = &sem_term.expr_plan;
+            for &eid in &ep.expr_ids {
+                verify_expr_id(eid, term.id)?;
+            }
+            for direct in [
+                ep.ivc_expr,
+                ep.ovc_expr,
+                ep.length_expr,
+                ep.occurs_count_expr,
+                ep.choice_dispatch_expr,
+                ep.discriminator_expr,
+                ep.discriminator_msg_expr,
+                ep.initiator_expr,
+                ep.terminator_expr,
+                ep.separator_expr,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                verify_expr_id(direct, term.id)?;
+            }
+            for &(test_eid, msg_eid) in &ep.assert_exprs {
+                if let Some(eid) = test_eid {
+                    verify_expr_id(eid, term.id)?;
+                }
+                if let Some(eid) = msg_eid {
+                    verify_expr_id(eid, term.id)?;
+                }
+            }
+            for &sv_eid in ep.set_var_exprs.iter().flatten() {
+                verify_expr_id(sv_eid, term.id)?;
+            }
+            for &nvi_eid in ep.nvi_exprs.iter().flatten() {
+                verify_expr_id(nvi_eid, term.id)?;
+            }
+
             match (&term.kind, &sem_term.kind) {
-                (TermKind::Element(elem), SemanticTermKind::SimpleElement { .. })
-                    if matches!(elem.type_ir, CompiledType::Simple(_)) => {}
-                (TermKind::Element(elem), SemanticTermKind::ComplexElement { .. })
-                    if matches!(elem.type_ir, CompiledType::Complex(_)) => {}
-                (TermKind::Sequence(_), SemanticTermKind::Sequence(_))
-                | (TermKind::Choice(_), SemanticTermKind::Choice(_))
-                | (TermKind::GroupRef(_), SemanticTermKind::GroupRef(_)) => {}
+                (TermKind::Element(elem), SemanticTermKind::SimpleElement { codec, .. }) => {
+                    let CompiledType::Simple(st) = elem.type_ir else {
+                        return missing(
+                            "Internal SIR invariant error: SimpleElement plan attached to non-simple element",
+                        );
+                    };
+                    if !codec_matches_simple_type(codec, st) {
+                        return missing(
+                            "Internal SIR invariant error: PhysicalCodecPlan incompatible with element simple type",
+                        );
+                    }
+                }
+                (TermKind::Element(elem), SemanticTermKind::ComplexElement { .. }) => {
+                    let CompiledType::Complex(child_id) = elem.type_ir else {
+                        return missing(
+                            "Internal SIR invariant error: SemanticTerm kind mismatch for complex element",
+                        );
+                    };
+                    if self.semantic_term(child_id).is_none() {
+                        return missing(
+                            "Internal SIR invariant error: ComplexElement child missing SemanticTerm slot",
+                        );
+                    }
+                }
+                (TermKind::Sequence(seq), SemanticTermKind::Sequence(seq_plan)) => {
+                    if seq_plan.members.len() != seq.members.len() {
+                        return missing(
+                            "Internal SIR invariant error: SequencePlan member count mismatch",
+                        );
+                    }
+                    for (mp, &mid) in seq_plan.members.iter().zip(seq.members.iter()) {
+                        if mp.member_id != mid || self.semantic_term(mid).is_none() {
+                            return missing(
+                                "Internal SIR invariant error: SequencePlan member mismatch or missing slot",
+                            );
+                        }
+                    }
+                    if let Some(ref fb) = seq_plan.fixed_binary {
+                        if fb.steps.is_empty() || fb.total_bits == 0 {
+                            return missing(
+                                "Internal SIR invariant error: FixedBinarySequencePlan must have at least one step and non-zero total_bits",
+                            );
+                        }
+                        let mut sum_bits: usize = 0;
+                        for step in &fb.steps {
+                            let Some(step_term) = find_term(terms, step.term_id) else {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinaryFieldStep term_id out of bounds",
+                                );
+                            };
+                            if !matches!(step_term.kind, TermKind::Element(_)) {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinaryFieldStep must reference Element",
+                                );
+                            }
+                            if step.repeat_count == 0 || step.bits_per_occ == 0 {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinaryFieldStep repeat_count and bits_per_occ must be positive",
+                                );
+                            }
+                            let Some(step_total) = usize::try_from(step.repeat_count)
+                                .ok()
+                                .and_then(|r| step.bits_per_occ.checked_mul(r))
+                            else {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinaryFieldStep bit count overflow",
+                                );
+                            };
+                            let Some(next_sum) = sum_bits.checked_add(step_total) else {
+                                return missing(
+                                    "Internal SIR invariant error: FixedBinarySequencePlan total_bits overflow",
+                                );
+                            };
+                            sum_bits = next_sum;
+                        }
+                        if sum_bits != fb.total_bits {
+                            return missing(
+                                "Internal SIR invariant error: FixedBinarySequencePlan total_bits mismatch",
+                            );
+                        }
+                    }
+                }
+                (TermKind::Choice(ch), SemanticTermKind::Choice(ch_plan)) => {
+                    if ch_plan.branches.len() != ch.branches.len() {
+                        return missing(
+                            "Internal SIR invariant error: ChoicePlan branch count mismatch",
+                        );
+                    }
+                    for (bp, &bid) in ch_plan.branches.iter().zip(ch.branches.iter()) {
+                        if bp.branch_id != bid || self.semantic_term(bid).is_none() {
+                            return missing(
+                                "Internal SIR invariant error: ChoicePlan branch mismatch or missing slot",
+                            );
+                        }
+                    }
+                    if let ChoiceParseDispatch::Direct {
+                        exact_keys,
+                        key_ranges,
+                        ..
+                    } = &ch_plan.parse_dispatch
+                    {
+                        for &bid in exact_keys.values() {
+                            if !ch.branches.contains(&bid) {
+                                return missing(
+                                    "Internal SIR invariant error: ChoicePlan exact key references non-branch NodeId",
+                                );
+                            }
+                        }
+                        for kr in key_ranges {
+                            if !ch.branches.contains(&kr.branch_id) {
+                                return missing(
+                                    "Internal SIR invariant error: ChoicePlan key range references non-branch NodeId",
+                                );
+                            }
+                        }
+                    }
+                    if let Some(def_bid) = ch_plan.default_empty_branch {
+                        if !ch.branches.contains(&def_bid) {
+                            return missing(
+                                "Internal SIR invariant error: ChoicePlan default_empty_branch not in branches",
+                            );
+                        }
+                    }
+                }
+                (TermKind::GroupRef(target_id), SemanticTermKind::GroupRef(gr_plan)) => {
+                    if gr_plan.immediate_target != *target_id
+                        || self.semantic_term(gr_plan.immediate_target).is_none()
+                        || self.semantic_term(gr_plan.ultimate_target).is_none()
+                    {
+                        return missing(
+                            "Internal SIR invariant error: ResolvedGroupRef target mismatch or missing slot",
+                        );
+                    }
+                    if let Some(target_sem) = self.semantic_term(gr_plan.ultimate_target) {
+                        if matches!(target_sem.kind, SemanticTermKind::GroupRef(_))
+                            && !group_ref_has_cycle(terms, term.id)
+                            && (gr_plan.chain_depth as usize)
+                                < crate::limits::MAX_COMPILE_GRAPH_DEPTH
+                        {
+                            return missing(
+                                "Internal SIR invariant error: non-cyclic GroupRef ultimate_target unresolved",
+                            );
+                        }
+                    }
+                }
                 (TermKind::Element(elem), _)
                     if matches!(elem.type_ir, CompiledType::Simple(_)) =>
                 {
@@ -592,7 +815,8 @@ impl SemanticSchema {
         self.expr_inventory.get(id.0 as usize)
     }
 
-    /// Looks up the [`CompiledExprEntry`] owned by `term_id` matching `origin`, if present.
+    /// Looks up the [`CompiledExprEntry`] owned by `term_id` matching `origin`, using O(1)
+    /// direct [`ExprId`] handles on [`TermExprPlan`] whenever indexed.
     #[inline]
     #[must_use]
     pub fn term_expr_entry(
@@ -601,6 +825,9 @@ impl SemanticSchema {
         origin: super::expr_plan::ExprOrigin,
     ) -> Option<&CompiledExprEntry> {
         let ep = self.expr_plan(term_id)?;
+        if let Some(direct) = ep.direct_expr_id(origin) {
+            return direct.and_then(|eid| self.expr_entry(eid));
+        }
         ep.expr_ids
             .iter()
             .filter_map(|&eid| self.expr_entry(eid))
@@ -692,6 +919,67 @@ impl SemanticSchema {
     ) -> bool {
         super::choice::branch_matches_qname_for_test(terms, &self.terms, branch_id, target)
     }
+
+    /// Test-only helper mutating a [`SemanticTerm`] slot in place for negative invariant verification.
+    #[cfg(test)]
+    pub(crate) fn mutate_semantic_term_for_test<F: FnOnce(&mut SemanticTerm)>(
+        &mut self,
+        id: NodeId,
+        f: F,
+    ) {
+        if let Some(Some(sem)) = self.terms.get_mut(id.0 as usize) {
+            f(sem);
+        }
+    }
+}
+
+fn codec_matches_simple_type(codec: &PhysicalCodecPlan, st: DfdlSimpleType) -> bool {
+    match codec {
+        PhysicalCodecPlan::BinaryStandardInt { simple_type, .. }
+        | PhysicalCodecPlan::BinaryDecimalOrBigInt { simple_type, .. }
+        | PhysicalCodecPlan::BinaryPacked { simple_type, .. }
+        | PhysicalCodecPlan::BinaryBcd { simple_type, .. }
+        | PhysicalCodecPlan::BinaryCalendar { simple_type, .. }
+        | PhysicalCodecPlan::TextNumber { simple_type, .. }
+        | PhysicalCodecPlan::TextCalendar { simple_type, .. } => *simple_type == st,
+        PhysicalCodecPlan::BinaryFloat { is_double, .. } => {
+            (*is_double && st == DfdlSimpleType::Double)
+                || (!*is_double && st == DfdlSimpleType::Float)
+        }
+        PhysicalCodecPlan::BinaryBoolean { .. } | PhysicalCodecPlan::TextBoolean { .. } => {
+            st == DfdlSimpleType::Boolean
+        }
+        PhysicalCodecPlan::BinaryHex { .. } | PhysicalCodecPlan::TextHexBinary { .. } => {
+            st == DfdlSimpleType::HexBinary
+        }
+        PhysicalCodecPlan::BinaryString { .. } | PhysicalCodecPlan::TextString { .. } => {
+            st == DfdlSimpleType::String
+        }
+        PhysicalCodecPlan::RepType {
+            logical_type,
+            rep_simple_type,
+            wire_plan,
+        } => {
+            *logical_type == st
+                && rep_simple_type.is_none_or(|rst| codec_matches_simple_type(wire_plan, rst))
+        }
+    }
+}
+
+fn group_ref_has_cycle(terms: &[CompiledTerm], start: NodeId) -> bool {
+    let mut visited = Vec::new();
+    let mut cur = start;
+    while visited.len() <= terms.len() {
+        if visited.contains(&cur) {
+            return true;
+        }
+        visited.push(cur);
+        match find_term(terms, cur).map(|t| &t.kind) {
+            Some(TermKind::GroupRef(next)) => cur = *next,
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Resolves a term by `NodeId`, using O(1) index fast-path when IDs match indices.

@@ -388,6 +388,43 @@ impl CompiledSchema {
         self.semantic.term_expr_entry(term_id, origin)
     }
 
+    /// Returns the lexical XML namespace bindings for `id`, falling back to `term`'s
+    /// `in_scope_namespaces` when no binding-specific override was needed.
+    #[inline]
+    #[must_use]
+    pub fn expr_namespaces<'a>(
+        &'a self,
+        term: &'a CompiledTerm,
+        id: crate::schema::semantic::ExprId,
+    ) -> &'a [(alloc::string::String, alloc::string::String)] {
+        self.expr_entry(id)
+            .and_then(|entry| entry.ns_env.as_deref())
+            .unwrap_or(&term.properties.in_scope_namespaces)
+    }
+
+    /// Returns the lexical XML namespace bindings for `(term, origin)` via O(1) SIR handle lookup,
+    /// falling back to per-binding provenance or `term.properties.in_scope_namespaces`.
+    #[inline]
+    #[must_use]
+    pub fn term_origin_namespaces<'a>(
+        &'a self,
+        term: &'a CompiledTerm,
+        origin: crate::schema::semantic::ExprOrigin,
+    ) -> &'a [(alloc::string::String, alloc::string::String)] {
+        if let Some(entry) = self.term_expr_entry(term.id, origin) {
+            if let Some(ref ns_env) = entry.ns_env {
+                return ns_env.as_slice();
+            }
+        }
+        if let Some(pk) = origin.property_key_name() {
+            let ns = term.properties.binding_namespaces(pk);
+            if !ns.is_empty() {
+                return ns;
+            }
+        }
+        &term.properties.in_scope_namespaces
+    }
+
     /// Looks up the pre-parsed [`ExprAst`](crate::expr::ExprAst) owned by `term_id` for `origin`.
     #[inline]
     #[must_use]

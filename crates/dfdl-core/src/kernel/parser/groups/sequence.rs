@@ -39,21 +39,19 @@ impl<'a> ParserEngine<'a> {
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         let seq_res = self.parse_sequence_body(term, seq, builder, parent_initiated_content);
+        let stmt_plan = self.schema.statement_plan(term.id);
+        let has_expr_disc = stmt_plan.is_some_and(|sp| sp.has_expr_discriminator);
+        let has_asserts = stmt_plan.is_some_and(|sp| sp.has_pattern_asserts || sp.has_expr_asserts);
         if seq_res.is_ok() {
             // DFDL §9.5.1: Evaluate expression discriminator before expression asserts.
-            if term.properties.discriminator.is_some()
-                && term.properties.discriminator_test_kind != crate::schema::ir::TestKind::Pattern
-            {
+            if has_expr_disc {
                 self.evaluate_discriminator(term, None, builder)?;
             }
-            if !term.properties.asserts.is_empty() {
+            if has_asserts {
                 self.evaluate_asserts(term, None, builder)?;
             }
         } else if let Err(ref orig_err) = seq_res {
-            if !orig_err.is_fatal()
-                && term.properties.discriminator.is_some()
-                && term.properties.discriminator_test_kind != crate::schema::ir::TestKind::Pattern
-            {
+            if !orig_err.is_fatal() && has_expr_disc {
                 // DFDL §9.5.2: A sequence expression discriminator still evaluates on a failed
                 // sequence body against the partial infoset to discriminate enclosing PoUs.
                 if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
@@ -323,6 +321,9 @@ impl<'a> ParserEngine<'a> {
                 outer_delims_len,
             )?;
             return Ok(None);
+        }
+        if sep_opt.is_none() && self.try_parse_fixed_binary_sequence(term, builder)? {
+            return Ok(Some(0));
         }
         let mut total_element_count: usize = 0;
         let mut represented_members_seen: usize = 0;
@@ -793,5 +794,219 @@ impl<'a> ParserEngine<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Executes the fused Phase B fixed-binary sequence path when eligible.
+    ///
+    /// Returns `Ok(true)` if the entire sequence was consumed cleanly into `builder`, or `Ok(false)`
+    /// (with no reader or infoset mutation) to hand off to general member-by-member execution.
+    fn try_parse_fixed_binary_sequence(
+        &mut self,
+        term: &CompiledTerm,
+        builder: &mut InfosetBuilder,
+    ) -> DFDLResult<bool> {
+        use crate::infoset::{DfdlSimpleType, DfdlValue};
+        use crate::io::traits::{BitOrder, ByteOrder};
+        use crate::schema::semantic::FixedBinaryScalarCodec;
+
+        if self.force_general_exec {
+            return Ok(false);
+        }
+        let Some(fb) = self
+            .schema
+            .sequence_plan(term.id)
+            .and_then(|sp| sp.fixed_binary.as_ref())
+        else {
+            return Ok(false);
+        };
+        if self.validation_mode != crate::kernel::ValidationMode::Off && fb.any_step_has_facets {
+            return Ok(false);
+        }
+        if self.reader.bit_order() != fb.bit_order
+            || !self
+                .alignment_bit_position()
+                .is_multiple_of(fb.required_alignment_bits)
+            || self.reader.available_bits() < fb.total_bits
+        {
+            return Ok(false);
+        }
+
+        let is_hidden = self.in_hidden_group;
+        let is_lsbf = fb.bit_order == BitOrder::LeastSignificantBitFirst;
+
+        for step in &fb.steps {
+            for _occ in 0..step.repeat_count {
+                let start_bit = self.reader.position().0;
+                let value = match step.codec {
+                    FixedBinaryScalarCodec::Int {
+                        simple_type,
+                        signed,
+                        bits,
+                        byte_order,
+                    } => {
+                        let bits_usize = usize::from(bits);
+                        let raw_u64 = self.reader.read_bits(bits_usize)?;
+                        let int_bo = if byte_order == ByteOrder::LittleEndian && is_lsbf {
+                            ByteOrder::BigEndian
+                        } else {
+                            byte_order
+                        };
+                        let ordered = if bits_usize <= 8 {
+                            raw_u64
+                        } else {
+                            crate::util::order_integer_bytes(raw_u64, bits_usize, int_bo)
+                        };
+                        if signed {
+                            let ext = crate::kernel::parser::binary::sign_extend(ordered, bits_usize);
+                            match simple_type {
+                                DfdlSimpleType::Byte => DfdlValue::Byte(ext as i8),
+                                DfdlSimpleType::Short => DfdlValue::Short(ext as i16),
+                                DfdlSimpleType::Int => DfdlValue::Int(ext as i32),
+                                _ => DfdlValue::Long(ext),
+                            }
+                        } else {
+                            match simple_type {
+                                DfdlSimpleType::UnsignedByte => DfdlValue::UnsignedByte(ordered as u8),
+                                DfdlSimpleType::UnsignedShort => DfdlValue::UnsignedShort(ordered as u16),
+                                DfdlSimpleType::UnsignedInt => DfdlValue::UnsignedInt(ordered as u32),
+                                _ => DfdlValue::UnsignedLong(ordered),
+                            }
+                        }
+                    }
+                    FixedBinaryScalarCodec::Float32 { byte_order } => {
+                        let raw_u32 = self.reader.read_bits(32)? as u32;
+                        let int_bo = if byte_order == ByteOrder::LittleEndian && is_lsbf {
+                            ByteOrder::BigEndian
+                        } else {
+                            byte_order
+                        };
+                        let ordered = match int_bo {
+                            ByteOrder::BigEndian => raw_u32,
+                            ByteOrder::LittleEndian => raw_u32.swap_bytes(),
+                        };
+                        DfdlValue::Float(f32::from_bits(ordered))
+                    }
+                    FixedBinaryScalarCodec::Float64 { byte_order } => {
+                        let raw_u64 = self.reader.read_bits(64)?;
+                        let int_bo = if byte_order == ByteOrder::LittleEndian && is_lsbf {
+                            ByteOrder::BigEndian
+                        } else {
+                            byte_order
+                        };
+                        let ordered = match int_bo {
+                            ByteOrder::BigEndian => raw_u64,
+                            ByteOrder::LittleEndian => raw_u64.swap_bytes(),
+                        };
+                        DfdlValue::Double(f64::from_bits(ordered))
+                    }
+                    FixedBinaryScalarCodec::Bool {
+                        bits,
+                        byte_order,
+                        true_rep,
+                        false_rep,
+                    } => {
+                        let bits_usize = usize::from(bits);
+                        let raw_u64 = self.reader.read_bits(bits_usize)?;
+                        let int_bo = if byte_order == ByteOrder::LittleEndian && is_lsbf {
+                            ByteOrder::BigEndian
+                        } else {
+                            byte_order
+                        };
+                        let ordered = crate::util::order_integer_bytes(raw_u64, bits_usize, int_bo);
+                        let is_true = match (true_rep, false_rep) {
+                            (Some(t), Some(f)) => {
+                                if ordered == t {
+                                    true
+                                } else if ordered == f {
+                                    false
+                                } else {
+                                    return Err(DFDLError::new(
+                                        DFDLErrorKind::Parse,
+                                        &alloc::format!(
+                                            "Parse Error: Unable to parse xs:boolean: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
+                                            ordered, t, f
+                                        ),
+                                    ));
+                                }
+                            }
+                            (Some(t), None) => ordered == t,
+                            (None, Some(f)) => ordered != f,
+                            (None, None) => ordered != 0,
+                        };
+                        DfdlValue::Boolean(is_true)
+                    }
+                    FixedBinaryScalarCodec::FixedAsciiString {
+                        byte_len,
+                        replace_invalid,
+                    } => {
+                        let Ok(len_usize) = usize::try_from(byte_len) else {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::ImplementationLimit,
+                                "Fixed ASCII field length exceeds addressable usize",
+                            ));
+                        };
+                        let mut stack_buf = [0u8; 64];
+                        let mut heap_buf = alloc::vec::Vec::new();
+                        let slice: &mut [u8] = if let Some(sub) = stack_buf.get_mut(..len_usize) {
+                            sub
+                        } else {
+                            heap_buf.resize(len_usize, 0);
+                            heap_buf.as_mut_slice()
+                        };
+                        self.reader.read_bytes(slice)?;
+                        let decoded = if slice.is_ascii() {
+                            match core::str::from_utf8(slice) {
+                                Ok(s) => alloc::string::String::from(s),
+                                Err(_) => {
+                                    return Err(DFDLError::new_static(
+                                        DFDLErrorKind::Parse,
+                                        "Parse Error: Invalid ASCII byte sequence",
+                                    ));
+                                }
+                            }
+                        } else if replace_invalid {
+                            crate::encoding::EncodingKind::Ascii.decode_text_bytes(slice)?
+                        } else {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::Parse,
+                                "Parse Error: Non-ASCII byte encountered under encodingErrorPolicy='error'",
+                            ));
+                        };
+                        DfdlValue::String(decoded)
+                    }
+                    FixedBinaryScalarCodec::BinaryBcdCalendar {
+                        simple_type,
+                        byte_len,
+                    } => {
+                        let Ok(len_usize) = usize::try_from(byte_len) else {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::ImplementationLimit,
+                                "Fixed BCD calendar field length exceeds addressable usize",
+                            ));
+                        };
+                        let step_term = self.schema.get_term(step.term_id).ok_or_else(|| {
+                            DFDLError::new_static(
+                                DFDLErrorKind::InternalInvariant,
+                                "Missing CompiledTerm for FixedBinaryFieldStep calendar field",
+                            )
+                        })?;
+                        self.parse_binary_calendar(
+                            simple_type,
+                            &step_term.properties,
+                            Some(len_usize),
+                            crate::schema::ir::LengthUnits::Bytes,
+                            false,
+                        )?
+                    }
+                };
+                builder.push_simple_value_with_location(
+                    step.name.clone(),
+                    value,
+                    is_hidden,
+                    Some((start_bit, step.bits_per_occ)),
+                )?;
+            }
+        }
+        Ok(true)
     }
 }

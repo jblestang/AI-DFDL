@@ -72,19 +72,25 @@ impl<'a> PropertyScope<'a> {
             .or_else(|| self.get_property(alternative))
     }
 
-    /// Resolves and materializes all effective properties into an owned [`PropertyStore`].
-    #[must_use]
-    pub fn materialize(&self) -> PropertyStore {
+    /// Fallibly resolves and materializes all effective properties into an owned [`PropertyStore`].
+    pub fn try_materialize(&self) -> crate::error::DFDLResult<PropertyStore> {
         if let Some(parent) = self.parent {
-            let parent_store = parent.materialize();
+            let parent_store = parent.try_materialize()?;
             let mut result = self.local.clone();
-            result.merge_parent(&parent_store);
+            result.try_merge_parent(&parent_store)?;
             if result.union_members.is_empty() && !parent_store.union_members.is_empty() {
                 result.union_members = parent_store.union_members;
             }
-            result
+            Ok(result)
         } else {
-            self.local.clone()
+            Ok(self.local.clone())
         }
+    }
+
+    /// Resolves and materializes all effective properties into an owned [`PropertyStore`].
+    #[must_use]
+    pub fn materialize(&self) -> PropertyStore {
+        self.try_materialize()
+            .unwrap_or_else(|_| self.local.clone())
     }
 }

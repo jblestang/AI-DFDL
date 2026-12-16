@@ -221,7 +221,10 @@ impl<'a> ParserEngine<'a> {
                         term_prop,
                         builder,
                         Some(&elem.name.local_name),
-                        Some(&term.properties.in_scope_namespaces),
+                        Some(self.schema.term_origin_namespaces(
+                            term,
+                            crate::schema::semantic::ExprOrigin::DynamicProperty("terminator"),
+                        )),
                     )?;
                     if term_prop.is_expression() {
                         crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
@@ -248,7 +251,10 @@ impl<'a> ParserEngine<'a> {
                     init_prop,
                     builder,
                     Some(&elem.name.local_name),
-                    Some(&term.properties.in_scope_namespaces),
+                    Some(self.schema.term_origin_namespaces(
+                        term,
+                        crate::schema::semantic::ExprOrigin::DynamicProperty("initiator"),
+                    )),
                 )?;
                 if init_prop.is_expression() {
                     crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(

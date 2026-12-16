@@ -147,6 +147,10 @@ impl<'a> ParserEngine<'a> {
             let shared_dispatch_key = if self.is_general_expr_eval_forced() {
                 None
             } else {
+                let cdk_ns = self.schema.term_origin_namespaces(
+                    term,
+                    crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
+                );
                 let global_reg = if self.function_registry.is_none() {
                     crate::expr::get_global_function_registry()
                 } else {
@@ -156,13 +160,13 @@ impl<'a> ParserEngine<'a> {
                 if let Some(path) = extract_simple_scalar_dispatch_path(
                     ast,
                     self.allow_expression_result_coercion,
-                    &term.properties.in_scope_namespaces,
+                    cdk_ns,
                     active_reg,
                 ) {
                     let binding = [crate::kernel::state::SlotBinding {
                         path,
                         current_path: &current_path,
-                        namespaces: &term.properties.in_scope_namespaces,
+                        namespaces: cdk_ns,
                         policy: self.schema.unqualified_path_step_policy(),
                     }];
                     let view = crate::kernel::state::InfosetBuilderView::with_bindings(

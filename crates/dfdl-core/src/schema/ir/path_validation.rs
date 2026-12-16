@@ -24,10 +24,10 @@ enum PathTargetResolution<'a> {
 
 impl CompiledSchema {
     #[inline]
-    fn primary_elem_ctx(&self, term_id: NodeId) -> Option<&[NodeId]> {
-        self.expr_plan(term_id)
-            .map(|ep| ep.primary_elem_context.as_slice())
-            .filter(|s| !s.is_empty())
+    fn term_elem_contexts(&self, term_id: NodeId) -> (&[Vec<NodeId>], bool) {
+        self.expr_plan(term_id).map_or((&[][..], false), |ep| {
+            (ep.elem_contexts.as_slice(), ep.context_overflow)
+        })
     }
 
     /// Validates all path expressions in the compiled schema to ensure query-style paths
@@ -52,64 +52,93 @@ impl CompiledSchema {
                     }
                 };
                 if let Some(expr_str) = term.properties.input_value_calc_str() {
-                    crate::expr::validate_expression_namespaces(expr_str, ns).map_err(with_elem_ctx)?;
+                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::InputValueCalc);
+                    crate::expr::validate_expression_namespaces(expr_str, origin_ns).map_err(with_elem_ctx)?;
                 }
                 if let Some(expr_str) = term.properties.output_value_calc_str() {
-                    crate::expr::validate_expression_namespaces(expr_str, ns).map_err(with_elem_ctx)?;
+                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::OutputValueCalc);
+                    crate::expr::validate_expression_namespaces(expr_str, origin_ns).map_err(with_elem_ctx)?;
                 }
                 if let Some(expr_str) = term.properties.length_expr_str() {
-                    crate::expr::validate_expression_namespaces(expr_str, ns).map_err(with_elem_ctx)?;
+                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::Length);
+                    crate::expr::validate_expression_namespaces(expr_str, origin_ns).map_err(with_elem_ctx)?;
                 }
                 if let Some(expr_str) = term.properties.occurs_count_expr_str() {
-                    crate::expr::validate_expression_namespaces(expr_str, ns).map_err(with_elem_ctx)?;
+                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::OccursCount);
+                    crate::expr::validate_expression_namespaces(expr_str, origin_ns).map_err(with_elem_ctx)?;
                 }
                 if term.properties.discriminator_test_kind == TestKind::Expression {
                     if let Some(ref expr_str) = term.properties.discriminator {
-                        crate::expr::validate_expression_namespaces(expr_str, ns)
+                        let origin_ns = self.term_origin_namespaces(term, ExprOrigin::Discriminator);
+                        crate::expr::validate_expression_namespaces(expr_str, origin_ns)
                             .map_err(&with_elem_ctx)?;
                     }
                 }
                 if let Some(expr_str) = term.properties.byte_order_expr_str() {
-                    crate::expr::validate_expression_namespaces(expr_str, ns)
+                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::DynamicProperty("byteOrder"));
+                    crate::expr::validate_expression_namespaces(expr_str, origin_ns)
                         .map_err(&with_elem_ctx)?;
                 }
                 if let Some(ref expr_str) = term.properties.choice_dispatch_key {
-                    crate::expr::validate_expression_namespaces(expr_str, ns)
+                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::ChoiceDispatchKey);
+                    crate::expr::validate_expression_namespaces(expr_str, origin_ns)
                         .map_err(&with_elem_ctx)?;
                 }
-                for expr_str in [
-                    term.properties.encoding_prop.raw_expr(),
-                    term.properties.output_new_line_prop().and_then(DfdlProp::raw_expr),
-                    term.properties.initiator_prop.as_ref().and_then(DfdlProp::raw_expr),
-                    term.properties.terminator_prop.as_ref().and_then(DfdlProp::raw_expr),
-                    term.properties.separator_prop.as_ref().and_then(DfdlProp::raw_expr),
-                    term.properties
-                        .text_standard_decimal_separator_prop()
-                        .and_then(DfdlProp::raw_expr),
-                    term.properties
-                        .text_standard_grouping_separator_prop()
-                        .and_then(DfdlProp::raw_expr),
-                    term.properties
-                        .text_standard_exponent_rep_prop()
-                        .and_then(DfdlProp::raw_expr),
-                    term.properties
-                        .text_boolean_true_rep_prop()
-                        .and_then(DfdlProp::raw_expr),
-                    term.properties
-                        .text_boolean_false_rep_prop()
-                        .and_then(DfdlProp::raw_expr),
-                    term.properties
-                        .calendar_language_prop()
-                        .and_then(DfdlProp::raw_expr),
-                    term.properties
-                        .binary_float_rep_prop()
-                        .and_then(DfdlProp::raw_expr),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    crate::expr::validate_expression_namespaces(expr_str, ns)
-                        .map_err(&with_elem_ctx)?;
+                for (prop_name, prop_expr) in [
+                    ("encoding", term.properties.encoding_prop.raw_expr()),
+                    ("outputNewLine", term.properties.output_new_line_prop().and_then(DfdlProp::raw_expr)),
+                    ("initiator", term.properties.initiator_prop.as_ref().and_then(DfdlProp::raw_expr)),
+                    ("terminator", term.properties.terminator_prop.as_ref().and_then(DfdlProp::raw_expr)),
+                    ("separator", term.properties.separator_prop.as_ref().and_then(DfdlProp::raw_expr)),
+                    (
+                        "textStandardDecimalSeparator",
+                        term.properties
+                            .text_standard_decimal_separator_prop()
+                            .and_then(DfdlProp::raw_expr),
+                    ),
+                    (
+                        "textStandardGroupingSeparator",
+                        term.properties
+                            .text_standard_grouping_separator_prop()
+                            .and_then(DfdlProp::raw_expr),
+                    ),
+                    (
+                        "textStandardExponentRep",
+                        term.properties
+                            .text_standard_exponent_rep_prop()
+                            .and_then(DfdlProp::raw_expr),
+                    ),
+                    (
+                        "textBooleanTrueRep",
+                        term.properties
+                            .text_boolean_true_rep_prop()
+                            .and_then(DfdlProp::raw_expr),
+                    ),
+                    (
+                        "textBooleanFalseRep",
+                        term.properties
+                            .text_boolean_false_rep_prop()
+                            .and_then(DfdlProp::raw_expr),
+                    ),
+                    (
+                        "calendarLanguage",
+                        term.properties
+                            .calendar_language_prop()
+                            .and_then(DfdlProp::raw_expr),
+                    ),
+                    (
+                        "binaryFloatRep",
+                        term.properties
+                            .binary_float_rep_prop()
+                            .and_then(DfdlProp::raw_expr),
+                    ),
+                ] {
+                    if let Some(expr_str) = prop_expr {
+                        let origin_ns = self
+                            .term_origin_namespaces(term, ExprOrigin::DynamicProperty(prop_name));
+                        crate::expr::validate_expression_namespaces(expr_str, origin_ns)
+                            .map_err(&with_elem_ctx)?;
+                    }
                 }
                 if let Some(ref scheme) = term.properties.escape_scheme {
                     for raw_esc in [
@@ -143,8 +172,25 @@ impl CompiledSchema {
                     }
                 }
             }
-            let ctx_stack = self.primary_elem_ctx(term.id);
-            self.validate_term_exprs(term, ctx_stack, &ambig_counts, &mut path_warnings)?;
+            let (elem_contexts, overflowed) = self.term_elem_contexts(term.id);
+            if overflowed {
+                path_warnings.push(alloc::format!(
+                    "Schema Definition Warning: Enclosing element context limit reached on '{}'; static path validation could not inspect all paths",
+                    term.name.local_name
+                ));
+            }
+            if elem_contexts.is_empty() {
+                self.validate_term_exprs(term, None, &ambig_counts, &mut path_warnings)?;
+            } else {
+                for ctx_stack in elem_contexts {
+                    let stack_opt = if ctx_stack.is_empty() {
+                        None
+                    } else {
+                        Some(ctx_stack.as_slice())
+                    };
+                    self.validate_term_exprs(term, stack_opt, &ambig_counts, &mut path_warnings)?;
+                }
+            }
         }
         for w in path_warnings {
             if !self.warnings().contains(&w) {
@@ -214,9 +260,10 @@ impl CompiledSchema {
                 DfdlProp::Constant(_) => None,
             };
             if let Some(ast) = ast_opt {
+                let ivc_ns = self.term_origin_namespaces(term, ExprOrigin::InputValueCalc);
                 wrap_past_root(
                     raw,
-                    self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
+                    self.check_ast_query_paths(ast, ctx_stack, ivc_ns, count_mults, warnings),
                 )?;
             }
         }
@@ -230,9 +277,10 @@ impl CompiledSchema {
                 DfdlProp::Constant(_) => None,
             };
             if let Some(ast) = ast_opt {
+                let ovc_ns = self.term_origin_namespaces(term, ExprOrigin::OutputValueCalc);
                 wrap_past_root(
                     raw,
-                    self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
+                    self.check_ast_query_paths(ast, ctx_stack, ovc_ns, count_mults, warnings),
                 )?;
             }
         }
@@ -243,9 +291,10 @@ impl CompiledSchema {
                 .as_ref()
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
+            let len_ns = self.term_origin_namespaces(term, ExprOrigin::Length);
             wrap_past_root(
                 raw,
-                self.check_ast_query_paths(&expr.ast, ctx_stack, ns, count_mults, warnings),
+                self.check_ast_query_paths(&expr.ast, ctx_stack, len_ns, count_mults, warnings),
             )?;
         }
         if let Some(DfdlProp::Expression(ref expr)) = term.properties.occurs_count_prop {
@@ -256,9 +305,10 @@ impl CompiledSchema {
                 .as_ref()
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
+            let oc_ns = self.term_origin_namespaces(term, ExprOrigin::OccursCount);
             wrap_past_root(
                 raw,
-                self.check_ast_query_paths(&expr.ast, ctx_stack, ns, count_mults, warnings),
+                self.check_ast_query_paths(&expr.ast, ctx_stack, oc_ns, count_mults, warnings),
             )?;
         }
         if let Some(DfdlProp::Expression(ref expr)) = term.properties.terminator_prop {
@@ -268,9 +318,11 @@ impl CompiledSchema {
                 .as_ref()
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
+            let term_ns =
+                self.term_origin_namespaces(term, ExprOrigin::DynamicProperty("terminator"));
             wrap_past_root(
                 raw,
-                self.check_ast_query_paths(&expr.ast, ctx_stack, ns, count_mults, warnings),
+                self.check_ast_query_paths(&expr.ast, ctx_stack, term_ns, count_mults, warnings),
             )?;
         }
         if let Some(DfdlProp::Expression(ref expr)) = term.properties.initiator_prop {
@@ -280,9 +332,11 @@ impl CompiledSchema {
                 .as_ref()
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
+            let init_ns =
+                self.term_origin_namespaces(term, ExprOrigin::DynamicProperty("initiator"));
             wrap_past_root(
                 raw,
-                self.check_ast_query_paths(&expr.ast, ctx_stack, ns, count_mults, warnings),
+                self.check_ast_query_paths(&expr.ast, ctx_stack, init_ns, count_mults, warnings),
             )?;
         }
         if let Some(DfdlProp::Expression(ref expr)) = term.properties.separator_prop {
@@ -292,9 +346,11 @@ impl CompiledSchema {
                 .as_ref()
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
+            let sep_ns =
+                self.term_origin_namespaces(term, ExprOrigin::DynamicProperty("separator"));
             wrap_past_root(
                 raw,
-                self.check_ast_query_paths(&expr.ast, ctx_stack, ns, count_mults, warnings),
+                self.check_ast_query_paths(&expr.ast, ctx_stack, sep_ns, count_mults, warnings),
             )?;
         }
         if term.properties.discriminator_test_kind == TestKind::Expression {
@@ -305,9 +361,10 @@ impl CompiledSchema {
                     .as_deref()
                     .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Discriminator))
                 {
+                    let disc_ns = self.term_origin_namespaces(term, ExprOrigin::Discriminator);
                     wrap_past_root(
                         expr_str,
-                        self.check_ast_query_paths(ast, ctx_stack, ns, count_mults, warnings),
+                        self.check_ast_query_paths(ast, ctx_stack, disc_ns, count_mults, warnings),
                     )?;
                 }
             }
@@ -691,55 +748,75 @@ impl CompiledSchema {
         let mut seen: alloc::collections::BTreeMap<(String, String), (bool, bool, bool)> =
             alloc::collections::BTreeMap::new();
         for term in self.terms() {
-            let ctx_stack = self.primary_elem_ctx(term.id);
-            let ns = &term.properties.in_scope_namespaces;
-            if let Some(ref prop) = term.properties.input_value_calc_prop {
-                match prop {
-                    DfdlProp::Expression(e) => {
-                        self.collect_count_targets_in_ast(&e.ast, ctx_stack, ns, &mut seen)
-                    }
-                    DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
-                        if let Some(ast) = self.term_expr_ast(term.id, ExprOrigin::InputValueCalc) {
-                            self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
+            let (elem_contexts, _) = self.term_elem_contexts(term.id);
+            let single_none = [None];
+            let multi_ctxs: Vec<Option<&[NodeId]>>;
+            let ctx_iter_slice: &[Option<&[NodeId]>] = if elem_contexts.is_empty() {
+                &single_none
+            } else {
+                multi_ctxs = elem_contexts
+                    .iter()
+                    .map(|c| (!c.is_empty()).then_some(c.as_slice()))
+                    .collect();
+                &multi_ctxs
+            };
+            for &ctx_stack in ctx_iter_slice {
+                let ns = &term.properties.in_scope_namespaces;
+                if let Some(ref prop) = term.properties.input_value_calc_prop {
+                    let ivc_ns = self.term_origin_namespaces(term, ExprOrigin::InputValueCalc);
+                    match prop {
+                        DfdlProp::Expression(e) => {
+                            self.collect_count_targets_in_ast(&e.ast, ctx_stack, ivc_ns, &mut seen)
                         }
-                    }
-                    DfdlProp::Constant(_) => {}
-                }
-            }
-            if let Some(ref prop) = term.properties.output_value_calc_prop {
-                match prop {
-                    DfdlProp::Expression(e) => {
-                        self.collect_count_targets_in_ast(&e.ast, ctx_stack, ns, &mut seen)
-                    }
-                    DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
-                        if let Some(ast) = self.term_expr_ast(term.id, ExprOrigin::OutputValueCalc) {
-                            self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
+                        DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
+                            if let Some(ast) = self.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
+                            {
+                                self.collect_count_targets_in_ast(ast, ctx_stack, ivc_ns, &mut seen);
+                            }
                         }
+                        DfdlProp::Constant(_) => {}
                     }
-                    DfdlProp::Constant(_) => {}
                 }
-            }
-            if let Some(DfdlProp::Expression(ref e)) = term.properties.occurs_count_prop {
-                self.collect_count_targets_in_ast(&e.ast, ctx_stack, ns, &mut seen);
-            }
-            if term.properties.discriminator_test_kind == TestKind::Expression {
-                if let Some(ast) = term
-                    .properties
-                    .discriminator_ast
-                    .as_deref()
-                    .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Discriminator))
-                {
-                    self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
+                if let Some(ref prop) = term.properties.output_value_calc_prop {
+                    let ovc_ns = self.term_origin_namespaces(term, ExprOrigin::OutputValueCalc);
+                    match prop {
+                        DfdlProp::Expression(e) => {
+                            self.collect_count_targets_in_ast(&e.ast, ctx_stack, ovc_ns, &mut seen)
+                        }
+                        DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
+                            if let Some(ast) =
+                                self.term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
+                            {
+                                self.collect_count_targets_in_ast(ast, ctx_stack, ovc_ns, &mut seen);
+                            }
+                        }
+                        DfdlProp::Constant(_) => {}
+                    }
                 }
-            }
-            for (idx, assert) in term.properties.asserts.iter().enumerate() {
-                if assert.test_kind == TestKind::Expression {
-                    if let Some(ast) = assert
-                        .test_ast
-                        .as_ref()
-                        .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Assert(idx)))
+                if let Some(DfdlProp::Expression(ref e)) = term.properties.occurs_count_prop {
+                    let oc_ns = self.term_origin_namespaces(term, ExprOrigin::OccursCount);
+                    self.collect_count_targets_in_ast(&e.ast, ctx_stack, oc_ns, &mut seen);
+                }
+                if term.properties.discriminator_test_kind == TestKind::Expression {
+                    if let Some(ast) = term
+                        .properties
+                        .discriminator_ast
+                        .as_deref()
+                        .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Discriminator))
                     {
-                        self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
+                        let disc_ns = self.term_origin_namespaces(term, ExprOrigin::Discriminator);
+                        self.collect_count_targets_in_ast(ast, ctx_stack, disc_ns, &mut seen);
+                    }
+                }
+                for (idx, assert) in term.properties.asserts.iter().enumerate() {
+                    if assert.test_kind == TestKind::Expression {
+                        if let Some(ast) = assert
+                            .test_ast
+                            .as_ref()
+                            .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Assert(idx)))
+                        {
+                            self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
+                        }
                     }
                 }
             }

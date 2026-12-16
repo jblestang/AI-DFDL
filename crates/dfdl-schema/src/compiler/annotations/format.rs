@@ -234,7 +234,7 @@ impl SchemaCompiler<'_> {
                 let mut resolved_fmt = fmt_store.clone();
                 self.resolve_ref_formats_bounded(&mut resolved_fmt, defined_formats, visited_indices)?;
                 visited_indices.pop();
-                store.extend(&resolved_fmt);
+                store.try_extend(&resolved_fmt)?;
             } else {
                 let ns_display = if let Some(p) = target_ns_or_prefix {
                     if let Some((_, uri)) = store.in_scope_namespaces().iter().find(|(pfx, _)| pfx == p) {

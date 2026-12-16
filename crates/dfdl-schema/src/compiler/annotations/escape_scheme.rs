@@ -263,7 +263,7 @@ impl SchemaCompiler<'_> {
                 if let Some(err) = es_store.deferred_schema_errors().first() {
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, err));
                 }
-                store.extend(es_store);
+                store.try_extend(es_store)?;
             } else {
                 let msg = alloc::format!(
                     "Schema Definition Error: Failed to resolve escapeSchemeRef '{}'",

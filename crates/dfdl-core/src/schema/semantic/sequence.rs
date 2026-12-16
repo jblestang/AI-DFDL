@@ -8,14 +8,19 @@
 //! deterministic source of truth.
 
 extern crate alloc;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
+use crate::encoding::EncodingKind;
+use crate::infoset::DfdlSimpleType;
+use crate::io::traits::{BitOrder, ByteOrder};
 use crate::limits::MAX_COMPILE_GRAPH_DEPTH;
 use crate::schema::ir::{
-    CompiledElement, CompiledSequence, CompiledTerm, CompiledType, EmptyElementParsePolicy,
-    NodeId, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind,
-    TermKind,
+    BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep, CompiledElement,
+    CompiledSequence, CompiledTerm, CompiledType, EmptyElementParsePolicy, LengthKind, LengthUnits,
+    NodeId, OccursCountKind, Representation, ResolvedProperties, SeparatorPosition,
+    SeparatorSuppressionPolicy, SequenceKind, TermKind, TextPadKind, TextTrimKind,
 };
 use crate::types::QName;
 
@@ -257,6 +262,89 @@ pub struct SequenceMemberPlan {
     pub sibling_name_cap: Option<usize>,
 }
 
+/// Scalar representation codec eligible for fused fixed-binary sequence execution (`Phase B`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedBinaryScalarCodec {
+    /// Two's-complement or unsigned binary integer (`bits` in `1..=64`; if signed, `bits >= 2`).
+    Int {
+        /// Underlying XSD integer simple type.
+        simple_type: DfdlSimpleType,
+        /// `true` for signed two's complement, `false` for unsigned binary integer.
+        signed: bool,
+        /// Exact wire bit width (`1..=64`).
+        bits: u8,
+        /// Static schema byte order.
+        byte_order: ByteOrder,
+    },
+    /// IEEE-754 32-bit binary float.
+    Float32 {
+        /// Static schema byte order.
+        byte_order: ByteOrder,
+    },
+    /// IEEE-754 64-bit binary double.
+    Float64 {
+        /// Static schema byte order.
+        byte_order: ByteOrder,
+    },
+    /// Binary `xs:boolean` scalar with pre-validated wire representations.
+    Bool {
+        /// Wire width in bits (`1..=32`).
+        bits: u8,
+        /// Static schema byte order.
+        byte_order: ByteOrder,
+        /// Expected integer wire value for `true`, if specified.
+        true_rep: Option<u64>,
+        /// Expected integer wire value for `false`, if specified.
+        false_rep: Option<u64>,
+    },
+    /// Fixed-length plain ASCII string without padding, trimming, truncation, or escape scheme.
+    FixedAsciiString {
+        /// Exact byte length of each occurrence.
+        byte_len: u32,
+        /// Whether non-ASCII bytes replace invalid code units (`encodingErrorPolicy="replace"`).
+        replace_invalid: bool,
+    },
+    /// Explicit-length binary BCD calendar scalar (`xs:time`, `xs:date`, `xs:dateTime`).
+    BinaryBcdCalendar {
+        /// Underlying calendar simple type.
+        simple_type: DfdlSimpleType,
+        /// Exact byte length of each occurrence.
+        byte_len: u32,
+    },
+}
+
+/// Flattened, pre-validated scalar step inside a [`FixedBinarySequencePlan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixedBinaryFieldStep {
+    /// Target simple element [`NodeId`] in the enclosing [`CompiledSchema`](crate::schema::ir::CompiledSchema).
+    pub term_id: NodeId,
+    /// Cached infoset element QName emitted/expected for each occurrence of this step.
+    pub name: QName,
+    /// Pre-classified scalar codec.
+    pub codec: FixedBinaryScalarCodec,
+    /// Fixed bit width of one occurrence.
+    pub bits_per_occ: usize,
+    /// Exact constant occurrence count (`>= 1`).
+    pub repeat_count: u32,
+    /// `true` when XSD restriction facets or `@fixed` constraints are attached to this element.
+    pub has_facets: bool,
+}
+
+/// Fused execution plan for pure fixed-width binary sequences (including flattened pure `GroupRef`s).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixedBinarySequencePlan {
+    /// Required active bitstream `bitOrder` on entry and throughout the sequence.
+    pub bit_order: BitOrder,
+    /// Required modulo alignment in bits at sequence entry (`1`, `8`, `16`, `32`, or `64`).
+    pub required_alignment_bits: usize,
+    /// Exact bit length of the full flattened sequence (`sum(bits_per_occ * repeat_count)`).
+    pub total_bits: usize,
+    /// `true` if any step carries XSD validation facets or `@fixed`.
+    pub any_step_has_facets: bool,
+    /// Ordered scalar steps flattened across any pure nested `GroupRef`/`Sequence` wrappers.
+    pub steps: Vec<FixedBinaryFieldStep>,
+}
+
 /// Precomputed group-level execution plan for an `xs:sequence` node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequencePlan {
@@ -274,6 +362,8 @@ pub struct SequencePlan {
     pub is_empty_statement_sequence: bool,
     /// Precomputed plan entries aligned 1:1 with `CompiledSequence::members`.
     pub members: Vec<SequenceMemberPlan>,
+    /// Optional fused fixed-width binary sequence plan when all members qualify (`Phase B`).
+    pub fixed_binary: Option<FixedBinarySequencePlan>,
 }
 
 impl SequencePlan {
@@ -392,6 +482,8 @@ impl SequencePlan {
             });
         }
 
+        let fixed_binary = FixedBinarySequencePlan::try_lower(terms, seq_term, seq)?;
+
         Ok(Self {
             kind: props.sequence_kind,
             separator,
@@ -400,7 +492,509 @@ impl SequencePlan {
             initiated_content: props.initiated_content,
             is_empty_statement_sequence: seq.members.is_empty(),
             members,
+            fixed_binary,
         })
+    }
+}
+
+#[inline]
+fn gcd_usize(mut a: usize, mut b: usize) -> usize {
+    while let Some(r) = a.checked_rem(b) {
+        a = b;
+        b = r;
+    }
+    a
+}
+
+#[inline]
+fn lcm_usize(a: usize, b: usize) -> Option<usize> {
+    if a == 0 || b == 0 {
+        return Some(1);
+    }
+    let g = gcd_usize(a, b);
+    a.checked_div(g)?.checked_mul(b)
+}
+
+#[inline]
+fn has_empty_or_absent_delim(prop: Option<&crate::schema::ir::DfdlProp<String>>) -> bool {
+    match prop {
+        None => false,
+        Some(crate::schema::ir::DfdlProp::Constant(s)) => !s.is_empty(),
+        Some(crate::schema::ir::DfdlProp::Expression(_)) => true,
+    }
+}
+
+#[inline]
+fn term_has_no_framing_or_stmts(props: &ResolvedProperties) -> bool {
+    !props.is_hidden
+        && props.layer().is_none()
+        && props.leading_skip == 0
+        && props.trailing_skip == 0
+        && !has_empty_or_absent_delim(props.initiator_prop.as_ref())
+        && !has_empty_or_absent_delim(props.separator_prop.as_ref())
+        && !has_empty_or_absent_delim(props.terminator_prop.as_ref())
+        && props.discriminator.is_none()
+        && props.discriminator_ast.is_none()
+        && props.asserts.is_empty()
+        && props.set_variables_compiled.is_empty()
+        && props.new_variable_instances_compiled.is_empty()
+        && props.input_value_calc_prop.is_none()
+        && props.output_value_calc_prop.is_none()
+}
+
+#[inline]
+fn props_has_validation_facets(props: &ResolvedProperties) -> bool {
+    let f = &props.facets;
+    f.min_inclusive.is_some()
+        || f.max_inclusive.is_some()
+        || f.min_exclusive.is_some()
+        || f.max_exclusive.is_some()
+        || f.pattern.is_some()
+        || !f.extra_patterns.is_empty()
+        || !f.enumeration.is_empty()
+        || f.min_length.is_some()
+        || f.max_length.is_some()
+        || f.length.is_some()
+        || f.total_digits.is_some()
+        || f.fraction_digits.is_some()
+        || !f.rep_values.is_empty()
+        || !f.union_members.is_empty()
+        || props.fixed_value().is_some()
+}
+
+impl FixedBinarySequencePlan {
+    /// Attempts to lower a [`FixedBinarySequencePlan`] for `seq_term`, returning `Ok(None)` when
+    /// any group wrapper or member requires general DFDL execution.
+    pub fn try_lower(
+        terms: &[CompiledTerm],
+        seq_term: &CompiledTerm,
+        seq: &CompiledSequence,
+    ) -> DFDLResult<Option<Self>> {
+        if seq.members.is_empty()
+            || seq_term.properties.sequence_kind != SequenceKind::Ordered
+            || !term_has_no_framing_or_stmts(&seq_term.properties)
+        {
+            return Ok(None);
+        }
+        let bit_order = seq_term.properties.bit_order;
+        let mut steps = Vec::new();
+        let mut cum_bits: usize = 0;
+        let mut req_align: usize = 1;
+        let mut any_step_has_facets = false;
+        let mut visited = Vec::new();
+
+        for &member_id in &seq.members {
+            visited.clear();
+            if !Self::collect_member(
+                terms,
+                member_id,
+                bit_order,
+                0,
+                &mut visited,
+                &mut steps,
+                &mut cum_bits,
+                &mut req_align,
+                &mut any_step_has_facets,
+            )? {
+                return Ok(None);
+            }
+        }
+
+        if steps.is_empty() || cum_bits == 0 {
+            return Ok(None);
+        }
+
+        Ok(Some(Self {
+            bit_order,
+            required_alignment_bits: req_align,
+            total_bits: cum_bits,
+            any_step_has_facets,
+            steps,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn collect_member(
+        terms: &[CompiledTerm],
+        member_id: NodeId,
+        expected_bit_order: BitOrder,
+        depth: usize,
+        visited: &mut Vec<NodeId>,
+        steps: &mut Vec<FixedBinaryFieldStep>,
+        cum_bits: &mut usize,
+        req_align: &mut usize,
+        any_step_has_facets: &mut bool,
+    ) -> DFDLResult<bool> {
+        if depth >= MAX_COMPILE_GRAPH_DEPTH || visited.contains(&member_id) {
+            return Ok(false);
+        }
+        let Some(term) = find_term(terms, member_id) else {
+            return Ok(false);
+        };
+        if !term_has_no_framing_or_stmts(&term.properties)
+            || term.properties.bit_order != expected_bit_order
+        {
+            return Ok(false);
+        }
+
+        visited.push(member_id);
+        let ok = match &term.kind {
+            TermKind::GroupRef(target_id) => Self::collect_member(
+                terms,
+                *target_id,
+                expected_bit_order,
+                depth.saturating_add(1),
+                visited,
+                steps,
+                cum_bits,
+                req_align,
+                any_step_has_facets,
+            )?,
+            TermKind::Sequence(sub_seq) => {
+                if sub_seq.members.is_empty()
+                    || term.properties.sequence_kind != SequenceKind::Ordered
+                {
+                    false
+                } else {
+                    let mut all_ok = true;
+                    for &sub_id in &sub_seq.members {
+                        if !Self::collect_member(
+                            terms,
+                            sub_id,
+                            expected_bit_order,
+                            depth.saturating_add(1),
+                            visited,
+                            steps,
+                            cum_bits,
+                            req_align,
+                            any_step_has_facets,
+                        )? {
+                            all_ok = false;
+                            break;
+                        }
+                    }
+                    all_ok
+                }
+            }
+            TermKind::Choice(_) => false,
+            TermKind::Element(elem) => Self::collect_element_step(
+                term,
+                elem,
+                expected_bit_order,
+                steps,
+                cum_bits,
+                req_align,
+                any_step_has_facets,
+            ),
+        };
+        let _ = visited.pop();
+        Ok(ok)
+    }
+
+    fn collect_element_step(
+        term: &CompiledTerm,
+        elem: &CompiledElement,
+        expected_bit_order: BitOrder,
+        steps: &mut Vec<FixedBinaryFieldStep>,
+        cum_bits: &mut usize,
+        req_align: &mut usize,
+        any_step_has_facets: &mut bool,
+    ) -> bool {
+        let CompiledType::Simple(simple_type) = elem.type_ir else {
+            return false;
+        };
+        let props = &term.properties;
+        if elem.is_nillable
+            || elem.default_value.is_some()
+            || props.fixed_value().is_some()
+            || elem.min_occurs == 0
+            || elem.max_occurs != Some(elem.min_occurs)
+            || !matches!(
+                props.occurs_count_kind,
+                OccursCountKind::Implicit | OccursCountKind::Fixed
+            )
+            || props.escape_scheme.is_some()
+            || props.prefix_length_type.is_some()
+            || !props.facets.rep_values.is_empty()
+            || !props.facets.union_members.is_empty()
+            || props.bit_order != expected_bit_order
+        {
+            return false;
+        }
+        let Ok(repeat_count) = u32::try_from(elem.min_occurs) else {
+            return false;
+        };
+
+        let Some((codec, bits_per_occ, codec_min_align)) =
+            Self::classify_scalar_codec(simple_type, props)
+        else {
+            return false;
+        };
+        if bits_per_occ == 0 {
+            return false;
+        }
+
+        let elem_align = props.alignment_in_bits().max(1);
+        let eff_align = elem_align.max(codec_min_align);
+        if eff_align > 64 || !cum_bits.is_multiple_of(eff_align) {
+            return false;
+        }
+        // Each subsequent repetition must preserve alignment without inter-element fill gaps.
+        if repeat_count > 1 && !bits_per_occ.is_multiple_of(eff_align) {
+            return false;
+        }
+        let Some(next_align) = lcm_usize(*req_align, eff_align) else {
+            return false;
+        };
+        if next_align > 64 {
+            return false;
+        }
+        let Some(occ_usize) = usize::try_from(repeat_count).ok() else {
+            return false;
+        };
+        let Some(step_bits) = bits_per_occ.checked_mul(occ_usize) else {
+            return false;
+        };
+        let Some(new_cum) = cum_bits.checked_add(step_bits) else {
+            return false;
+        };
+
+        let has_facets = props_has_validation_facets(props);
+        *any_step_has_facets |= has_facets;
+        *cum_bits = new_cum;
+        *req_align = next_align;
+        steps.push(FixedBinaryFieldStep {
+            term_id: term.id,
+            name: term.name.clone(),
+            codec,
+            bits_per_occ,
+            repeat_count,
+            has_facets,
+        });
+        true
+    }
+
+    fn classify_scalar_codec(
+        simple_type: DfdlSimpleType,
+        props: &ResolvedProperties,
+    ) -> Option<(FixedBinaryScalarCodec, usize, usize)> {
+        let eff_rep = if simple_type == DfdlSimpleType::String {
+            Representation::Text
+        } else if simple_type == DfdlSimpleType::HexBinary {
+            Representation::Binary
+        } else {
+            props.representation
+        };
+
+        // Fixed-width plain ASCII string (`encoding="ascii"`, no trim/pad/truncation/escape).
+        if simple_type == DfdlSimpleType::String {
+            if eff_rep != Representation::Text
+                || props.encoding != EncodingKind::Ascii
+                || props.encoding_prop.is_expression()
+                || props.encoding_char_bits.is_some()
+                || props.text_trim_kind != TextTrimKind::None
+                || props.text_pad_kind != TextPadKind::None
+                || props.truncate_specified_length_string
+                || props.escape_scheme.is_some()
+            {
+                return None;
+            }
+            let byte_len = match props.length_kind {
+                LengthKind::Explicit => {
+                    if props.length_prop.as_ref().is_some_and(|p| p.is_expression()) {
+                        return None;
+                    }
+                    let l = props.length?;
+                    match props.length_units {
+                        LengthUnits::Bytes | LengthUnits::Characters => l,
+                        LengthUnits::Bits => {
+                            if l == 0 || !l.is_multiple_of(8) {
+                                return None;
+                            }
+                            l / 8
+                        }
+                    }
+                }
+                LengthKind::Implicit => {
+                    if let Some(exact) = props.facets.length {
+                        exact
+                    } else if let (Some(min_l), Some(max_l)) =
+                        (props.facets.min_length, props.facets.max_length)
+                    {
+                        if min_l != max_l {
+                            return None;
+                        }
+                        max_l
+                    } else {
+                        return None;
+                    }
+                }
+                _ => return None,
+            };
+            if byte_len == 0 {
+                return None;
+            }
+            let byte_len_u32 = u32::try_from(byte_len).ok()?;
+            let bits = byte_len.checked_mul(8)?;
+            return Some((
+                FixedBinaryScalarCodec::FixedAsciiString {
+                    byte_len: byte_len_u32,
+                    replace_invalid: !props.encoding_error_policy_error,
+                },
+                bits,
+                8,
+            ));
+        }
+
+        if eff_rep != Representation::Binary || props.byte_order_prop.is_expression() {
+            return None;
+        }
+        let byte_order = props.byte_order;
+
+        // Static explicit bit length (None for Implicit).
+        let explicit_bits = match props.length_kind {
+            LengthKind::Implicit => None,
+            LengthKind::Explicit => {
+                if props.length_prop.as_ref().is_some_and(|p| p.is_expression()) {
+                    return None;
+                }
+                let l = props.length?;
+                let b = match props.length_units {
+                    LengthUnits::Bits => l,
+                    LengthUnits::Bytes => l.checked_mul(8)?,
+                    LengthUnits::Characters => return None,
+                };
+                Some(b)
+            }
+            _ => return None,
+        };
+
+        // Binary integer types (`xs:byte`..`xs:unsignedLong`).
+        if let Some((signed, implicit_bits)) = match simple_type {
+            DfdlSimpleType::Byte => Some((true, 8usize)),
+            DfdlSimpleType::Short => Some((true, 16usize)),
+            DfdlSimpleType::Int => Some((true, 32usize)),
+            DfdlSimpleType::Long => Some((true, 64usize)),
+            DfdlSimpleType::UnsignedByte => Some((false, 8usize)),
+            DfdlSimpleType::UnsignedShort => Some((false, 16usize)),
+            DfdlSimpleType::UnsignedInt => Some((false, 32usize)),
+            DfdlSimpleType::UnsignedLong => Some((false, 64usize)),
+            _ => None,
+        } {
+            if props.binary_number_rep != BinaryNumberRep::Binary {
+                return None;
+            }
+            let bits = explicit_bits.unwrap_or(implicit_bits);
+            if bits == 0 || bits > implicit_bits || (signed && bits < 2) {
+                return None;
+            }
+            let bits_u8 = u8::try_from(bits).ok()?;
+            return Some((
+                FixedBinaryScalarCodec::Int {
+                    simple_type,
+                    signed,
+                    bits: bits_u8,
+                    byte_order,
+                },
+                bits,
+                1,
+            ));
+        }
+
+        // Binary IEEE float / double.
+        if matches!(simple_type, DfdlSimpleType::Float | DfdlSimpleType::Double) {
+            if props
+                .binary_float_rep_prop()
+                .is_some_and(|p| p.is_expression())
+                || props.binary_float_rep() != BinaryFloatRep::Ieee
+            {
+                return None;
+            }
+            let expected = if simple_type == DfdlSimpleType::Float {
+                32usize
+            } else {
+                64usize
+            };
+            let bits = explicit_bits.unwrap_or(expected);
+            if bits != expected {
+                return None;
+            }
+            let codec = if simple_type == DfdlSimpleType::Float {
+                FixedBinaryScalarCodec::Float32 { byte_order }
+            } else {
+                FixedBinaryScalarCodec::Float64 { byte_order }
+            };
+            return Some((codec, bits, 1));
+        }
+
+        // Binary boolean.
+        if simple_type == DfdlSimpleType::Boolean {
+            let bits = explicit_bits.unwrap_or(32);
+            if bits == 0 || bits > 32 {
+                return None;
+            }
+            let validate_rep = |rep: i64| -> Option<u64> {
+                if rep < 0
+                    || rep > i64::from(u32::MAX)
+                    || (bits < 32 && (rep as u64) >= (1u64 << bits))
+                {
+                    return None;
+                }
+                u64::try_from(rep).ok()
+            };
+            let true_rep = match props.binary_boolean_true_rep() {
+                BinaryBooleanRep::Value(t) => Some(validate_rep(t)?),
+                _ => None,
+            };
+            let false_rep = match props.binary_boolean_false_rep() {
+                BinaryBooleanRep::Value(f) => Some(validate_rep(f)?),
+                _ => None,
+            };
+            if let (Some(t), Some(f)) = (true_rep, false_rep) {
+                if t == f {
+                    return None;
+                }
+            }
+            let bits_u8 = u8::try_from(bits).ok()?;
+            return Some((
+                FixedBinaryScalarCodec::Bool {
+                    bits: bits_u8,
+                    byte_order,
+                    true_rep,
+                    false_rep,
+                },
+                bits,
+                1,
+            ));
+        }
+
+        // Binary BCD calendar (`xs:time`/`xs:date`/`xs:dateTime` with explicit pattern & byte length).
+        if matches!(
+            simple_type,
+            DfdlSimpleType::DateTime | DfdlSimpleType::Date | DfdlSimpleType::Time
+        ) && props.binary_calendar_rep() == BinaryCalendarRep::Bcd
+            && props.calendar_pattern_kind_explicit()
+            && !props.calendar_pattern_str().is_none_or(str::is_empty)
+            && !props
+                .calendar_language_prop()
+                .is_some_and(|p| p.is_expression())
+        {
+            let bits = explicit_bits?;
+            if bits == 0 || !bits.is_multiple_of(8) {
+                return None;
+            }
+            let byte_len_u32 = u32::try_from(bits / 8).ok()?;
+            return Some((
+                FixedBinaryScalarCodec::BinaryBcdCalendar {
+                    simple_type,
+                    byte_len: byte_len_u32,
+                },
+                bits,
+                8,
+            ));
+        }
+
+        None
     }
 }
 

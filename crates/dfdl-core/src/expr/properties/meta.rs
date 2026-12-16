@@ -41,6 +41,10 @@ pub struct PropertyMeta {
     pub set_variable_lines: Vec<Option<usize>>,
     /// 1-based XML source line numbers aligned positionally with `PropertyStore::new_variable_instances`.
     pub new_variable_instance_lines: Vec<Option<usize>>,
+    /// Interned lexical namespace environments referenced by [`super::keys::NsEnvId`] (1-based index = id - 1).
+    pub ns_envs: Vec<Vec<(String, String)>>,
+    /// Optional per-store binding capacity override (used primarily for deterministic resource-limit tests).
+    pub max_bindings_limit: Option<usize>,
     /// True if type resolved to `xs:anyURI` requiring `dfdlx:objectKind="bytes"`.
     pub xsd_any_uri: bool,
     /// True if `<xs:restriction>` lacked a `base` attribute.
@@ -86,6 +90,8 @@ impl PropertyMeta {
             validation_errors: Vec::new(),
             set_variable_lines: Vec::new(),
             new_variable_instance_lines: Vec::new(),
+            ns_envs: Vec::new(),
+            max_bindings_limit: None,
             xsd_any_uri: false,
             restriction_missing_base: false,
             type_and_inline_conflict: false,
@@ -116,6 +122,8 @@ impl PropertyMeta {
             && self.validation_errors.is_empty()
             && self.set_variable_lines.is_empty()
             && self.new_variable_instance_lines.is_empty()
+            && self.ns_envs.is_empty()
+            && self.max_bindings_limit.is_none()
             && !self.xsd_any_uri
             && !self.restriction_missing_base
             && !self.type_and_inline_conflict

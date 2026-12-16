@@ -134,6 +134,7 @@ impl<'a> UnparserEngine<'a> {
             skip_next_leading_sep: false,
             function_registry: self.function_registry,
             layer_registry: self.layer_registry,
+            force_general_exec: self.force_general_exec,
         }
     }
 

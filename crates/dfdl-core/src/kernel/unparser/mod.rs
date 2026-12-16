@@ -128,6 +128,8 @@ pub struct UnparserEngine<'a> {
     pub(crate) function_registry: Option<&'a crate::expr::FunctionRegistry>,
     /// Optional context-scoped layer registry for DFDL layer resolution.
     pub(crate) layer_registry: Option<&'a crate::kernel::layer::LayerRegistry>,
+    /// Diagnostic switch disabling fused fixed-binary sequence execution for differential verification.
+    pub(crate) force_general_exec: bool,
 }
 
 /// Borrows the schema term's namespace URI when it matches the infoset element's namespace,
@@ -218,7 +220,16 @@ impl<'a> UnparserEngine<'a> {
             skip_next_leading_sep: false,
             function_registry: None,
             layer_registry: None,
+            force_general_exec: false,
         }
+    }
+
+    /// Forces general member-by-member execution instead of fused semantic fast paths (`Phase B`).
+    #[inline]
+    #[must_use]
+    pub fn with_force_general_exec(mut self, force: bool) -> Self {
+        self.force_general_exec = force;
+        self
     }
 
     /// Attaches an isolated [`FunctionRegistry`](crate::expr::FunctionRegistry) for expression evaluation.

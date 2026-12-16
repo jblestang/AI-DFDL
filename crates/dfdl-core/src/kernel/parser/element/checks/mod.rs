@@ -182,7 +182,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces(crate::expr::PropertyKey::Encoding)),
                 )?)
             } else {
                 None
@@ -245,7 +245,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces(crate::expr::PropertyKey::ByteOrder)),
                 )?;
                 let parsed_bo = crate::expr::properties::parse_byte_order(&bo)?;
                 if props.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
@@ -298,7 +298,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces("textBooleanTrueRep")),
                 )?;
                 overrides.text_boolean_true_rep = Some(s);
             }
@@ -312,7 +312,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces("textBooleanFalseRep")),
                 )?;
                 overrides.text_boolean_false_rep = Some(s);
             }
@@ -345,7 +345,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces("textStandardExponentRep")),
                 )?;
                 let decoded = crate::expr::properties::entities::decode_and_validate_runtime_number_prop(
                     "textStandardExponentRep",
@@ -364,7 +364,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces("calendarLanguage")),
                 )?;
                 crate::kernel::parser::calendar::validate_calendar_language_syntax(&s)?;
                 overrides.calendar_language = Some(s);
@@ -379,7 +379,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces("calendarTimeZone")),
                 )?;
                 crate::kernel::parser::calendar::validate_calendar_time_zone(&s)?;
                 overrides.calendar_time_zone = Some(s);
@@ -394,7 +394,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces("binaryFloatRep")),
                 )?;
                 overrides.binary_float_rep = Some(crate::expr::properties::parse_binary_float_rep(&s)?);
             }

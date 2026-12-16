@@ -211,27 +211,43 @@ pub(super) fn compile_calc_and_statements(
         ));
     }
 
+    let binding_ns_for = |pk_name: crate::expr::properties::keys::PropertyKeyName| -> &[(String, String)] {
+        let ns = store.binding_namespaces(pk_name);
+        if ns.is_empty() {
+            effective_ns
+        } else {
+            ns
+        }
+    };
+
     if !effective_ns.is_empty() {
         if let Some(ref expr) = input_value_calc {
-            crate::expr::validate_expression_namespaces(expr, effective_ns)?;
+            let ns = binding_ns_for(crate::expr::properties::keys::PropertyKey::InputValueCalc.into());
+            crate::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(ref expr) = output_value_calc {
-            crate::expr::validate_expression_namespaces(expr, effective_ns)?;
+            let ns = binding_ns_for(crate::expr::properties::keys::PropertyKey::OutputValueCalc.into());
+            crate::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(ref expr) = discriminator {
-            crate::expr::validate_expression_namespaces(expr, effective_ns)?;
+            let ns = binding_ns_for(crate::expr::properties::keys::PropertyKeyName::from("discriminator"));
+            crate::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.length_expr {
-            crate::expr::validate_expression_namespaces(expr, effective_ns)?;
+            let ns = binding_ns_for(crate::expr::properties::keys::PropertyKey::Length.into());
+            crate::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.occurs_count_expr {
-            crate::expr::validate_expression_namespaces(expr, effective_ns)?;
+            let ns = binding_ns_for(crate::expr::properties::keys::PropertyKey::OccursCount.into());
+            crate::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.byte_order_expr {
-            crate::expr::validate_expression_namespaces(expr, effective_ns)?;
+            let ns = binding_ns_for(crate::expr::properties::keys::PropertyKey::ByteOrder.into());
+            crate::expr::validate_expression_namespaces(expr, ns)?;
         }
         if let Some(expr) = ext_exprs.choice_dispatch_key {
-            crate::expr::validate_expression_namespaces(expr, effective_ns)?;
+            let ns = binding_ns_for(crate::expr::properties::keys::PropertyKey::ChoiceDispatchKey.into());
+            crate::expr::validate_expression_namespaces(expr, ns)?;
         }
         for a in &asserts {
             crate::expr::validate_expression_namespaces(&a.test_expr, effective_ns)?;
@@ -247,7 +263,8 @@ pub(super) fn compile_calc_and_statements(
         for binding in &store.bindings {
             if let crate::expr::properties::keys::PropertyKeyName::Known(pk) = binding.key {
                 if pk.allows_expression() {
-                    crate::expr::validate_expression_namespaces(&binding.value, effective_ns)?;
+                    let ns = binding_ns_for(pk.into());
+                    crate::expr::validate_expression_namespaces(&binding.value, ns)?;
                 }
             }
         }

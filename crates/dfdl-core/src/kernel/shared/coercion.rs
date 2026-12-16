@@ -1116,21 +1116,32 @@ pub(crate) fn coerce_length_expr_value(val: &DfdlValue) -> DFDLResult<usize> {
         )
     };
     match val {
-        DfdlValue::Int(v) if *v >= 0 => Ok(*v as usize),
-        DfdlValue::Long(v) if *v >= 0 => Ok(*v as usize),
-        DfdlValue::Short(v) if *v >= 0 => Ok(*v as usize),
-        DfdlValue::Byte(v) if *v >= 0 => Ok(*v as usize),
+        DfdlValue::Int(v) if *v >= 0 => {
+            usize::try_from(*v).map_err(|_| make_err("dfdl:length expression result out of usize range"))
+        }
+        DfdlValue::Long(v) if *v >= 0 => {
+            usize::try_from(*v).map_err(|_| make_err("dfdl:length expression result out of usize range"))
+        }
+        DfdlValue::Short(v) if *v >= 0 => {
+            usize::try_from(*v).map_err(|_| make_err("dfdl:length expression result out of usize range"))
+        }
+        DfdlValue::Byte(v) if *v >= 0 => {
+            usize::try_from(*v).map_err(|_| make_err("dfdl:length expression result out of usize range"))
+        }
         DfdlValue::Int(_) | DfdlValue::Long(_) | DfdlValue::Short(_) | DfdlValue::Byte(_) => {
             Err(make_err(&alloc::format!(
                 "dfdl:length expression result must be non-negative, evaluated to ({})",
                 val
             )))
         }
-        DfdlValue::UnsignedInt(v) => Ok(*v as usize),
-        DfdlValue::UnsignedLong(v) => usize::try_from(*v)
-            .map_err(|_| make_err("dfdl:length expression result out of usize range")),
-        DfdlValue::UnsignedShort(v) => Ok(*v as usize),
-        DfdlValue::UnsignedByte(v) => Ok(*v as usize),
+        DfdlValue::UnsignedInt(v) => {
+            usize::try_from(*v).map_err(|_| make_err("dfdl:length expression result out of usize range"))
+        }
+        DfdlValue::UnsignedLong(v) => {
+            usize::try_from(*v).map_err(|_| make_err("dfdl:length expression result out of usize range"))
+        }
+        DfdlValue::UnsignedShort(v) => Ok(usize::from(*v)),
+        DfdlValue::UnsignedByte(v) => Ok(usize::from(*v)),
         DfdlValue::Float(v) => {
             if *v < 0.0 {
                 Err(make_err(&alloc::format!(
@@ -1193,5 +1204,33 @@ pub(crate) fn coerce_length_expr_value(val: &DfdlValue) -> DFDLResult<usize> {
             "dfdl:length expression result must be a non-negative integer, evaluated to ({})",
             val
         ))),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::coerce_length_expr_value;
+    use crate::infoset::DfdlValue;
+
+    #[test]
+    fn test_rt04_coerce_length_expr_checked_conversions() {
+        assert_eq!(coerce_length_expr_value(&DfdlValue::Byte(7)).unwrap(), 7);
+        assert_eq!(coerce_length_expr_value(&DfdlValue::Short(512)).unwrap(), 512);
+        assert_eq!(coerce_length_expr_value(&DfdlValue::Int(4096)).unwrap(), 4096);
+        assert_eq!(
+            coerce_length_expr_value(&DfdlValue::UnsignedByte(255)).unwrap(),
+            255
+        );
+        assert_eq!(
+            coerce_length_expr_value(&DfdlValue::UnsignedShort(65535)).unwrap(),
+            65535
+        );
+        assert!(coerce_length_expr_value(&DfdlValue::Byte(-1)).is_err());
+        assert!(coerce_length_expr_value(&DfdlValue::Long(-42)).is_err());
+        assert!(coerce_length_expr_value(&DfdlValue::Decimal(
+            "999999999999999999999999999999999999999".into()
+        ))
+        .is_err());
     }
 }

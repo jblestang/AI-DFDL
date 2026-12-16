@@ -354,7 +354,13 @@ fn exec_ops(
                 };
 
                 // Transactional isolation across speculative choice execution.
-                let val_cp = rt.values.checkpoint();
+                let Ok(val_cp) = rt.values.checkpoint() else {
+                    return Err(ProcessingFailure {
+                        term_id: *choice_term_id,
+                        bit_offset: *consumed_bits,
+                        kind: ProcessingFailureKind::NoMatchingChoiceBranch,
+                    });
+                };
                 let issues_cp = rt.issues.len();
                 let dropped_cp = rt.issues_dropped;
                 let err_cnt_cp = rt.error_issue_count;
@@ -683,6 +689,9 @@ fn write_retained_slot(
         kind: match err {
             SlotError::InvalidSlot(_)
             | SlotError::JournalExhausted
+            | SlotError::ScopeDepthExhausted
+            | SlotError::ScopeSavedExhausted
+            | SlotError::TxDepthExhausted
             | SlotError::InvalidCheckpoint
             | SlotError::InvalidScope
             | SlotError::LookupError => ProcessingFailureKind::NoMatchingChoiceBranch,

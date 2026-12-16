@@ -27,7 +27,8 @@ impl<'a> ParserEngine<'a> {
         prop: &crate::schema::ir::DfdlProp<String>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<String> {
-        let val = self.evaluate_prop_at(prop, builder, None, None)?;
+        let ns = self.current_props.map(|p| p.binding_namespaces(prop_name));
+        let val = self.evaluate_prop_at(prop, builder, None, ns)?;
         if prop.is_expression() {
             crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
                 prop_name, &val,

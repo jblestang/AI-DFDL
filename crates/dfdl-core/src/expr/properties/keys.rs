@@ -448,11 +448,38 @@ impl core::fmt::Display for PropertyKeyName {
     }
 }
 
-/// Individual key-value property binding.
+/// Compact handle into [`super::store::PropertyStore`]'s interned lexical namespace environment table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct NsEnvId(pub u32);
+
+impl NsEnvId {
+    /// Sentinel indicating the binding inherits its owning store's `in_scope_namespaces`.
+    pub const INHERITED: Self = Self(0);
+}
+
+/// Individual key-value property binding with optional lexical provenance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertyBinding {
     /// Property name representation (normative enum or dynamic custom string).
     pub key: PropertyKeyName,
     /// Raw string value assigned to property.
     pub value: String,
+    /// Interned lexical namespace environment for expression-bearing properties (§6.1, §18.4).
+    pub ns_env: NsEnvId,
+    /// Optional 1-based XML source line where this property binding was declared.
+    pub source_line: Option<u32>,
+}
+
+impl PropertyBinding {
+    /// Constructs a property binding inheriting its store's in-scope namespaces with no source line.
+    #[inline]
+    #[must_use]
+    pub const fn new(key: PropertyKeyName, value: String) -> Self {
+        Self {
+            key,
+            value,
+            ns_env: NsEnvId::INHERITED,
+            source_line: None,
+        }
+    }
 }

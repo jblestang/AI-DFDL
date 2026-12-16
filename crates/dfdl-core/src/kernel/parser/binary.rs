@@ -1334,7 +1334,7 @@ impl<'a> ParserEngine<'a> {
         Ok(DfdlValue::Decimal(raw_dec))
     }
 
-    fn parse_binary_calendar(
+    pub(in crate::kernel::parser) fn parse_binary_calendar(
         &mut self,
         simple_type: DfdlSimpleType,
         props: &ResolvedProperties,

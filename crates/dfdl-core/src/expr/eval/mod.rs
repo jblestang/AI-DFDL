@@ -909,7 +909,7 @@ pub(crate) fn resolve_var_qname_in_scope(
         .iter()
         .rev()
         .find(|(p, _)| p.is_empty())
-        .filter(|(_, u)| !u.is_empty())
+        .filter(|(_, u)| !u.is_empty() && u.as_str() != "http://www.w3.org/2001/XMLSchema")
     {
         return Ok((
             QName::with_namespace(uri.as_str(), name.local_name.as_str(), None),

@@ -146,6 +146,8 @@ pub struct ParserEngine<'a> {
     /// Test-only switch forcing all expressions onto general `eval_expr` for differential checks.
     #[cfg(test)]
     pub(crate) force_general_expr_eval: bool,
+    /// Diagnostic switch disabling fused fixed-binary sequence execution for differential verification.
+    pub(crate) force_general_exec: bool,
 }
 
 impl<'a> ParserEngine<'a> {
@@ -185,7 +187,16 @@ impl<'a> ParserEngine<'a> {
             layer_registry: None,
             #[cfg(test)]
             force_general_expr_eval: false,
+            force_general_exec: false,
         }
+    }
+
+    /// Forces general member-by-member execution instead of fused semantic fast paths (`Phase B`).
+    #[inline]
+    #[must_use]
+    pub fn with_force_general_exec(mut self, force: bool) -> Self {
+        self.force_general_exec = force;
+        self
     }
 
     /// Forces all expressions through general `eval_expr` instead of semantic fast paths (test-only).
@@ -621,7 +632,12 @@ impl<'a> ParserEngine<'a> {
         reads_byte_order: bool,
     ) -> DFDLResult<()> {
         let dyn_encoding_opt = if let Some(ast) = props.encoding_prop.expr_ast() {
-            Some(self.evaluate_ast_at(ast, builder, elem_name, Some(&props.in_scope_namespaces))?)
+            Some(self.evaluate_ast_at(
+                ast,
+                builder,
+                elem_name,
+                Some(props.binding_namespaces(crate::expr::PropertyKey::Encoding)),
+            )?)
         } else {
             None
         };
@@ -639,7 +655,7 @@ impl<'a> ParserEngine<'a> {
                     ast,
                     builder,
                     elem_name,
-                    Some(&props.in_scope_namespaces),
+                    Some(props.binding_namespaces(crate::expr::PropertyKey::ByteOrder)),
                 )?;
                 let parsed_bo = crate::expr::properties::parse_byte_order(&bo)?;
                 if props.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
@@ -1353,6 +1369,7 @@ impl<'a> ParserEngine<'a> {
             layer_registry: self.layer_registry,
             #[cfg(test)]
             force_general_expr_eval: self.force_general_expr_eval,
+            force_general_exec: self.force_general_exec,
         };
         let res = f(&mut sub_engine);
         if sub_engine.active_variable_map.is_some() {

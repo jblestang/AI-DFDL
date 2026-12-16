@@ -167,6 +167,30 @@ pub enum ExprOrigin {
 }
 
 impl ExprOrigin {
+    /// Returns the DFDL [`PropertyKeyName`](crate::expr::PropertyKeyName) corresponding to this
+    /// expression origin when it maps directly to a property binding.
+    #[inline]
+    #[must_use]
+    pub fn property_key_name(self) -> Option<crate::expr::PropertyKeyName> {
+        use crate::expr::{PropertyKey, PropertyKeyName};
+        match self {
+            Self::OutputValueCalc => Some(PropertyKeyName::Known(PropertyKey::OutputValueCalc)),
+            Self::InputValueCalc => Some(PropertyKeyName::Known(PropertyKey::InputValueCalc)),
+            Self::Length => Some(PropertyKeyName::Known(PropertyKey::Length)),
+            Self::OccursCount => Some(PropertyKeyName::Known(PropertyKey::OccursCount)),
+            Self::ChoiceDispatchKey => Some(PropertyKeyName::Known(PropertyKey::ChoiceDispatchKey)),
+            Self::Discriminator => Some(PropertyKeyName::parse("discriminator")),
+            Self::DiscriminatorMessage => Some(PropertyKeyName::parse("discriminatorMessage")),
+            Self::DynamicProperty(name) | Self::EscapeScheme(name) => {
+                Some(PropertyKeyName::parse(name))
+            }
+            Self::SetVariable(_)
+            | Self::NewVariableInstance(_)
+            | Self::Assert(_)
+            | Self::AssertMessage(_) => None,
+        }
+    }
+
     /// Returns `true` when this expression executes or constrains unparsing and can therefore
     /// induce unparse suspensions (excludes parse-only `inputValueCalc`, asserts, discriminators,
     /// and `choiceDispatchKey`).
@@ -200,6 +224,11 @@ pub struct CompiledExprEntry {
     pub deps: ExprDependencies,
     /// `false` if the raw `{ ... }` expression failed to parse into an AST (degrades analyses to `Unknown`).
     pub parsed: bool,
+    /// Optional lexical namespace override when the binding's scope differs from the owner term's
+    /// `in_scope_namespaces` (e.g., an imported `dfdl:defineFormat` reference with prefix collisions).
+    pub ns_env: Option<Vec<(String, String)>>,
+    /// Optional 1-based XML source line where this expression property or statement was declared.
+    pub source_line: Option<u32>,
 }
 
 /// Aggregated dependency and type metadata extracted from one compiled expression AST.
@@ -272,8 +301,116 @@ pub struct TermExprPlan {
     pub is_multi_context: bool,
     /// Primary enclosing element `NodeId` stack from schema root down to this term (empty if detached).
     pub primary_elem_context: Vec<NodeId>,
+    /// All enclosing element `NodeId` context stacks reaching this term (capped by `MAX_COMPILE_NODE_CONTEXTS`).
+    pub elem_contexts: Vec<Vec<NodeId>>,
+    /// `true` when static context enumeration hit `MAX_COMPILE_NODE_CONTEXTS` for this term or an ancestor.
+    pub context_overflow: bool,
+    /// Direct O(1) [`ExprId`] handle for `dfdl:inputValueCalc`.
+    pub ivc_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for `dfdl:outputValueCalc`.
+    pub ovc_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for `dfdl:length`.
+    pub length_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for `dfdl:occursCount`.
+    pub occurs_count_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for `dfdl:choiceDispatchKey`.
+    pub choice_dispatch_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for `dfdl:discriminator`.
+    pub discriminator_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for `dfdl:discriminator/@message`.
+    pub discriminator_msg_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for dynamic `dfdl:initiator`.
+    pub initiator_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for dynamic `dfdl:terminator`.
+    pub terminator_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for dynamic `dfdl:separator`.
+    pub separator_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handles aligned with `asserts`: `(test_expr, message_expr)`.
+    pub assert_exprs: Vec<(Option<ExprId>, Option<ExprId>)>,
+    /// Direct O(1) [`ExprId`] handles aligned with `set_variables_compiled`.
+    pub set_var_exprs: Vec<Option<ExprId>>,
+    /// Direct O(1) [`ExprId`] handles aligned with `new_variable_instances_compiled`.
+    pub nvi_exprs: Vec<Option<ExprId>>,
     /// All [`ExprId`] entries owned by this schema term in the unified expression inventory.
     pub expr_ids: Vec<ExprId>,
+}
+
+impl TermExprPlan {
+    /// Records `id` into the direct O(1) slot matching `origin`, when applicable.
+    #[inline]
+    pub(crate) fn record_direct_handle(&mut self, origin: ExprOrigin, id: ExprId) {
+        match origin {
+            ExprOrigin::InputValueCalc => self.ivc_expr = Some(id),
+            ExprOrigin::OutputValueCalc => self.ovc_expr = Some(id),
+            ExprOrigin::Length => self.length_expr = Some(id),
+            ExprOrigin::OccursCount => self.occurs_count_expr = Some(id),
+            ExprOrigin::ChoiceDispatchKey => self.choice_dispatch_expr = Some(id),
+            ExprOrigin::Discriminator => self.discriminator_expr = Some(id),
+            ExprOrigin::DiscriminatorMessage => self.discriminator_msg_expr = Some(id),
+            ExprOrigin::DynamicProperty("initiator") => self.initiator_expr = Some(id),
+            ExprOrigin::DynamicProperty("terminator") => self.terminator_expr = Some(id),
+            ExprOrigin::DynamicProperty("separator") => self.separator_expr = Some(id),
+            ExprOrigin::Assert(idx) => {
+                if idx >= self.assert_exprs.len() {
+                    self.assert_exprs.resize(idx.saturating_add(1), (None, None));
+                }
+                if let Some(slot) = self.assert_exprs.get_mut(idx) {
+                    slot.0 = Some(id);
+                }
+            }
+            ExprOrigin::AssertMessage(idx) => {
+                if idx >= self.assert_exprs.len() {
+                    self.assert_exprs.resize(idx.saturating_add(1), (None, None));
+                }
+                if let Some(slot) = self.assert_exprs.get_mut(idx) {
+                    slot.1 = Some(id);
+                }
+            }
+            ExprOrigin::SetVariable(idx) => {
+                if idx >= self.set_var_exprs.len() {
+                    self.set_var_exprs.resize(idx.saturating_add(1), None);
+                }
+                if let Some(slot) = self.set_var_exprs.get_mut(idx) {
+                    *slot = Some(id);
+                }
+            }
+            ExprOrigin::NewVariableInstance(idx) => {
+                if idx >= self.nvi_exprs.len() {
+                    self.nvi_exprs.resize(idx.saturating_add(1), None);
+                }
+                if let Some(slot) = self.nvi_exprs.get_mut(idx) {
+                    *slot = Some(id);
+                }
+            }
+            ExprOrigin::DynamicProperty(_) | ExprOrigin::EscapeScheme(_) => {}
+        }
+    }
+
+    /// Returns `Some(id_opt)` for origins backed by direct O(1) handles, or `None` when
+    /// `origin` requires scanning [`Self::expr_ids`].
+    #[inline]
+    #[must_use]
+    pub fn direct_expr_id(&self, origin: ExprOrigin) -> Option<Option<ExprId>> {
+        match origin {
+            ExprOrigin::InputValueCalc => Some(self.ivc_expr),
+            ExprOrigin::OutputValueCalc => Some(self.ovc_expr),
+            ExprOrigin::Length => Some(self.length_expr),
+            ExprOrigin::OccursCount => Some(self.occurs_count_expr),
+            ExprOrigin::ChoiceDispatchKey => Some(self.choice_dispatch_expr),
+            ExprOrigin::Discriminator => Some(self.discriminator_expr),
+            ExprOrigin::DiscriminatorMessage => Some(self.discriminator_msg_expr),
+            ExprOrigin::DynamicProperty("initiator") => Some(self.initiator_expr),
+            ExprOrigin::DynamicProperty("terminator") => Some(self.terminator_expr),
+            ExprOrigin::DynamicProperty("separator") => Some(self.separator_expr),
+            ExprOrigin::Assert(idx) => Some(self.assert_exprs.get(idx).and_then(|p| p.0)),
+            ExprOrigin::AssertMessage(idx) => Some(self.assert_exprs.get(idx).and_then(|p| p.1)),
+            ExprOrigin::SetVariable(idx) => Some(self.set_var_exprs.get(idx).copied().flatten()),
+            ExprOrigin::NewVariableInstance(idx) => {
+                Some(self.nvi_exprs.get(idx).copied().flatten())
+            }
+            ExprOrigin::DynamicProperty(_) | ExprOrigin::EscapeScheme(_) => None,
+        }
+    }
 }
 
 /// Precomputed suspension readiness, variable dataflow, and bit-offset metadata for a schema term.
@@ -714,6 +851,7 @@ fn resolve_static_path(
     root_element_id: NodeId,
     dfs: &StaticDfsInfo,
     source_term: &CompiledTerm,
+    ns_env: &[(String, String)],
     policy: UnqualifiedPathStepPolicy,
     path: &InfosetPath,
 ) -> (Vec<NodeId>, bool, bool) {
@@ -759,7 +897,7 @@ fn resolve_static_path(
                     && crate::schema::ir::path_match::step_matches_element_term(
                         first,
                         root,
-                        &source_term.properties.in_scope_namespaces,
+                        ns_env,
                         policy,
                     )
                 {
@@ -818,7 +956,7 @@ fn resolve_static_path(
                 terms,
                 cur_id,
                 step,
-                &source_term.properties.in_scope_namespaces,
+                ns_env,
                 policy,
                 true,
                 &mut visited,
@@ -936,12 +1074,12 @@ fn classify_direction(dfs: &StaticDfsInfo, source_id: NodeId, target_id: NodeId)
 fn resolve_var_expr_slot(
     root_element_id: NodeId,
     terms: &[CompiledTerm],
-    term: &CompiledTerm,
+    ns_env: &[(String, String)],
     vmap: &VariableMap,
     var_qname: &crate::types::QName,
 ) -> Option<VarSlot> {
     let Ok((resolved_qn, has_explicit)) =
-        crate::expr::eval::resolve_var_qname_in_scope(var_qname, &term.properties.in_scope_namespaces)
+        crate::expr::eval::resolve_var_qname_in_scope(var_qname, ns_env)
     else {
         return None;
     };
@@ -951,9 +1089,7 @@ fn resolve_var_expr_slot(
     if has_explicit || var_qname.prefix.is_some() {
         return None;
     }
-    let tns = term
-        .properties
-        .in_scope_namespaces
+    let tns = ns_env
         .iter()
         .rev()
         .find(|(p, _)| p == "tns")
@@ -1235,6 +1371,7 @@ fn analyze_expr_ast(
     terms: &[CompiledTerm],
     dfs: &StaticDfsInfo,
     term: &CompiledTerm,
+    ns_env: &[(String, String)],
     vmap: &VariableMap,
     ovc_sets: &[Vec<NodeId>],
     policy: UnqualifiedPathStepPolicy,
@@ -1247,12 +1384,14 @@ fn analyze_expr_ast(
         terms,
         dfs,
         term,
+        ns_env,
         vmap,
         ovc_sets,
         policy,
         &mut deps,
     );
-    deps.static_type = infer_ast_static_type(ast, terms, root_element_id, dfs, term, vmap, policy);
+    deps.static_type =
+        infer_ast_static_type(ast, terms, root_element_id, dfs, term, ns_env, vmap, policy);
     deps
 }
 
@@ -1264,6 +1403,7 @@ fn walk_expr_ast(
     terms: &[CompiledTerm],
     dfs: &StaticDfsInfo,
     term: &CompiledTerm,
+    ns_env: &[(String, String)],
     vmap: &VariableMap,
     ovc_sets: &[Vec<NodeId>],
     policy: UnqualifiedPathStepPolicy,
@@ -1272,7 +1412,7 @@ fn walk_expr_ast(
     match ast {
         ExprAst::Literal(_) => {}
         ExprAst::Variable(qname) => {
-            if let Some(slot) = resolve_var_expr_slot(root_element_id, terms, term, vmap, qname) {
+            if let Some(slot) = resolve_var_expr_slot(root_element_id, terms, ns_env, vmap, qname) {
                 push_unique(&mut deps.var_reads, slot);
             } else if !(qname.prefix.as_deref() == Some("dfdl")
                 && matches!(
@@ -1295,6 +1435,7 @@ fn walk_expr_ast(
                         terms,
                         dfs,
                         term,
+                        ns_env,
                         vmap,
                         ovc_sets,
                         policy,
@@ -1309,6 +1450,7 @@ fn walk_expr_ast(
                             terms,
                             dfs,
                             term,
+                            ns_env,
                             vmap,
                             ovc_sets,
                             policy,
@@ -1322,7 +1464,7 @@ fn walk_expr_ast(
             }
 
             let (target_nodes, has_predicate, ok) =
-                resolve_static_path(terms, root_element_id, dfs, term, policy, path);
+                resolve_static_path(terms, root_element_id, dfs, term, ns_env, policy, path);
             if !ok || has_predicate {
                 deps.has_unknown_path_dep = true;
             }
@@ -1379,6 +1521,7 @@ fn walk_expr_ast(
                 terms,
                 dfs,
                 term,
+                ns_env,
                 vmap,
                 ovc_sets,
                 policy,
@@ -1391,6 +1534,7 @@ fn walk_expr_ast(
                 terms,
                 dfs,
                 term,
+                ns_env,
                 vmap,
                 ovc_sets,
                 policy,
@@ -1403,6 +1547,7 @@ fn walk_expr_ast(
                 terms,
                 dfs,
                 term,
+                ns_env,
                 vmap,
                 ovc_sets,
                 policy,
@@ -1417,6 +1562,7 @@ fn walk_expr_ast(
                 terms,
                 dfs,
                 term,
+                ns_env,
                 vmap,
                 ovc_sets,
                 policy,
@@ -1431,6 +1577,7 @@ fn walk_expr_ast(
                 terms,
                 dfs,
                 term,
+                ns_env,
                 vmap,
                 ovc_sets,
                 policy,
@@ -1443,6 +1590,7 @@ fn walk_expr_ast(
                 terms,
                 dfs,
                 term,
+                ns_env,
                 vmap,
                 ovc_sets,
                 policy,
@@ -1460,6 +1608,7 @@ fn walk_expr_ast(
                         terms,
                         dfs,
                         term,
+                        ns_env,
                         vmap,
                         ovc_sets,
                         policy,
@@ -1474,6 +1623,7 @@ fn walk_expr_ast(
                         terms,
                         dfs,
                         term,
+                        ns_env,
                         vmap,
                         ovc_sets,
                         policy,
@@ -1514,6 +1664,7 @@ fn walk_expr_ast(
                     terms,
                     dfs,
                     term,
+                    ns_env,
                     vmap,
                     ovc_sets,
                     policy,
@@ -1525,12 +1676,14 @@ fn walk_expr_ast(
 }
 
 /// Infers a coarse [`StaticExprType`] for `ast`.
+#[allow(clippy::too_many_arguments)]
 fn infer_ast_static_type(
     ast: &ExprAst,
     terms: &[CompiledTerm],
     root_element_id: NodeId,
     dfs: &StaticDfsInfo,
     term: &CompiledTerm,
+    ns_env: &[(String, String)],
     vmap: &VariableMap,
     policy: UnqualifiedPathStepPolicy,
 ) -> StaticExprType {
@@ -1555,7 +1708,7 @@ fn infer_ast_static_type(
             | DfdlValue::UnsignedByte(_) => StaticExprType::Integer,
         },
         ExprAst::Variable(qname) => {
-            resolve_var_expr_slot(root_element_id, terms, term, vmap, qname)
+            resolve_var_expr_slot(root_element_id, terms, ns_env, vmap, qname)
                 .and_then(|s| vmap.get_var_by_slot(s))
                 .map_or(StaticExprType::Unknown, |v| {
                     StaticExprType::from_simple_type(v.var_type)
@@ -1563,7 +1716,7 @@ fn infer_ast_static_type(
         }
         ExprAst::Path(path) => {
             let (targets, _, ok) =
-                resolve_static_path(terms, root_element_id, dfs, term, policy, path);
+                resolve_static_path(terms, root_element_id, dfs, term, ns_env, policy, path);
             if ok {
                 infer_targets_static_type(terms, &targets)
             } else {
@@ -1573,7 +1726,7 @@ fn infer_ast_static_type(
         ExprAst::Unary { op, expr } => match op {
             UnaryOp::Not => StaticExprType::Boolean,
             UnaryOp::Plus | UnaryOp::Negate => {
-                infer_ast_static_type(expr, terms, root_element_id, dfs, term, vmap, policy)
+                infer_ast_static_type(expr, terms, root_element_id, dfs, term, ns_env, vmap, policy)
             }
         },
         ExprAst::Binary { op, left, right } => match op {
@@ -1587,9 +1740,26 @@ fn infer_ast_static_type(
             | BinaryOp::Or => StaticExprType::Boolean,
             BinaryOp::IDiv | BinaryOp::Mod => StaticExprType::Integer,
             BinaryOp::Div => {
-                let lt = infer_ast_static_type(left, terms, root_element_id, dfs, term, vmap, policy);
-                let rt =
-                    infer_ast_static_type(right, terms, root_element_id, dfs, term, vmap, policy);
+                let lt = infer_ast_static_type(
+                    left,
+                    terms,
+                    root_element_id,
+                    dfs,
+                    term,
+                    ns_env,
+                    vmap,
+                    policy,
+                );
+                let rt = infer_ast_static_type(
+                    right,
+                    terms,
+                    root_element_id,
+                    dfs,
+                    term,
+                    ns_env,
+                    vmap,
+                    policy,
+                );
                 match (lt, rt) {
                     (StaticExprType::Double, _) | (_, StaticExprType::Double) => {
                         StaticExprType::Double
@@ -1601,9 +1771,26 @@ fn infer_ast_static_type(
                 }
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => {
-                let lt = infer_ast_static_type(left, terms, root_element_id, dfs, term, vmap, policy);
-                let rt =
-                    infer_ast_static_type(right, terms, root_element_id, dfs, term, vmap, policy);
+                let lt = infer_ast_static_type(
+                    left,
+                    terms,
+                    root_element_id,
+                    dfs,
+                    term,
+                    ns_env,
+                    vmap,
+                    policy,
+                );
+                let rt = infer_ast_static_type(
+                    right,
+                    terms,
+                    root_element_id,
+                    dfs,
+                    term,
+                    ns_env,
+                    vmap,
+                    policy,
+                );
                 if lt == rt {
                     lt
                 } else if matches!(
@@ -1645,7 +1832,16 @@ fn infer_ast_static_type(
             _ => {
                 if name.local_name == "exactly-one" {
                     args.first().map_or(StaticExprType::Unknown, |a| {
-                        infer_ast_static_type(a, terms, root_element_id, dfs, term, vmap, policy)
+                        infer_ast_static_type(
+                            a,
+                            terms,
+                            root_element_id,
+                            dfs,
+                            term,
+                            ns_env,
+                            vmap,
+                            policy,
+                        )
                     })
                 } else {
                     StaticExprType::Unknown
@@ -1657,10 +1853,26 @@ fn infer_ast_static_type(
             else_expr,
             ..
         } => {
-            let tt =
-                infer_ast_static_type(then_expr, terms, root_element_id, dfs, term, vmap, policy);
-            let et =
-                infer_ast_static_type(else_expr, terms, root_element_id, dfs, term, vmap, policy);
+            let tt = infer_ast_static_type(
+                then_expr,
+                terms,
+                root_element_id,
+                dfs,
+                term,
+                ns_env,
+                vmap,
+                policy,
+            );
+            let et = infer_ast_static_type(
+                else_expr,
+                terms,
+                root_element_id,
+                dfs,
+                term,
+                ns_env,
+                vmap,
+                policy,
+            );
             if tt == et { tt } else { StaticExprType::Unknown }
         }
     }
@@ -1991,6 +2203,8 @@ pub(crate) fn lower_expr_and_suspension_plans(
         let multi_term = dfs.term_contexts.get(slot).is_some_and(|c| c.len() > 1);
         let overflowed = dfs.context_overflow.get(slot).copied().unwrap_or(false);
         ep.is_multi_context = multi_elem || multi_term || overflowed;
+        ep.context_overflow = overflowed;
+        ep.elem_contexts = dfs.elem_contexts.get(slot).cloned().unwrap_or_default();
         ep.primary_elem_context = dfs
             .primary_elem_contexts
             .get(slot)
@@ -1999,8 +2213,11 @@ pub(crate) fn lower_expr_and_suspension_plans(
 
         if let Some(DfdlProp::Expression(ref len_expr)) = term.properties.length_prop {
             if let ExprAst::Variable(ref qn) = len_expr.ast {
+                let len_ns = term
+                    .properties
+                    .binding_namespaces(crate::expr::PropertyKey::Length);
                 ep.direct_length_var =
-                    resolve_var_expr_slot(root_element_id, terms, term, variable_map, qn);
+                    resolve_var_expr_slot(root_element_id, terms, len_ns, variable_map, qn);
             }
         }
         ep.set_var_slots = term
@@ -2069,6 +2286,10 @@ pub(crate) fn lower_expr_and_suspension_plans(
         sp.writes_vars = write_sets.get(slot).cloned().unwrap_or_default();
 
         if let Some(ref ovc_prop) = term.properties.output_value_calc_prop {
+            let ovc_origin = ExprOrigin::OutputValueCalc;
+            let ovc_ns = term
+                .properties
+                .binding_namespaces(crate::expr::PropertyKey::OutputValueCalc);
             let ast_opt = parse_ovc_ast(ovc_prop);
             let (deps, parsed) = if let Some(ref ast) = ast_opt {
                 (
@@ -2078,6 +2299,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
                         terms,
                         &dfs,
                         term,
+                        ovc_ns,
                         variable_map,
                         &ovc_sets,
                         unqualified_path_step_policy,
@@ -2109,15 +2331,24 @@ pub(crate) fn lower_expr_and_suspension_plans(
                 }
             }
             let eid = ExprId(expr_inventory.len() as u32);
+            let ns_override = (!ovc_ns.is_empty()
+                && ovc_ns != term.properties.in_scope_namespaces.as_slice())
+            .then(|| ovc_ns.to_vec());
+            let source_line = term
+                .properties
+                .binding_source_line(crate::expr::PropertyKey::OutputValueCalc);
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
                 owner: term.id,
-                origin: ExprOrigin::OutputValueCalc,
+                origin: ovc_origin,
                 ast: ast_opt,
                 deps: deps.clone(),
                 parsed,
+                ns_env: ns_override,
+                source_line,
             });
             ep.expr_ids.push(eid);
+            ep.record_direct_handle(ovc_origin, eid);
             if parsed {
                 ep.ovc_deps = Some(deps);
             }
@@ -2125,6 +2356,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
 
         for (sv_idx, (_, ast_opt, raw)) in term.properties.set_variables_compiled.iter().enumerate()
         {
+            let sv_origin = ExprOrigin::SetVariable(sv_idx);
             let (deps, parsed, entry_ast) = if let Some(ast) = ast_opt {
                 (
                     analyze_expr_ast(
@@ -2133,6 +2365,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
                         terms,
                         &dfs,
                         term,
+                        &term.properties.in_scope_namespaces,
                         variable_map,
                         &ovc_sets,
                         unqualified_path_step_policy,
@@ -2149,6 +2382,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
                             terms,
                             &dfs,
                             term,
+                            &term.properties.in_scope_namespaces,
                             variable_map,
                             &ovc_sets,
                             unqualified_path_step_policy,
@@ -2184,21 +2418,36 @@ pub(crate) fn lower_expr_and_suspension_plans(
                 }
             }
             let eid = ExprId(expr_inventory.len() as u32);
+            let source_line = term
+                .properties
+                .ext
+                .as_deref()
+                .and_then(|e| e.set_variable_lines.get(sv_idx).copied().flatten())
+                .and_then(|l| u32::try_from(l).ok());
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
                 owner: term.id,
-                origin: ExprOrigin::SetVariable(sv_idx),
+                origin: sv_origin,
                 ast: entry_ast,
                 deps: deps.clone(),
                 parsed,
+                ns_env: None,
+                source_line,
             });
             ep.expr_ids.push(eid);
+            ep.record_direct_handle(sv_origin, eid);
             ep.set_var_deps.push(deps);
         }
 
         let collected = collect_term_dynamic_and_statement_exprs(term);
         for (origin, ast_opt, parsed) in collected {
             let affects_unparse = origin.affects_unparse_suspension();
+            let prop_key = origin.property_key_name();
+            let origin_ns = prop_key
+                .as_ref()
+                .map_or(term.properties.in_scope_namespaces.as_slice(), |pk| {
+                    term.properties.binding_namespaces(pk.clone())
+                });
             let deps = if let Some(ref ast) = ast_opt {
                 analyze_expr_ast(
                     ast,
@@ -2206,6 +2455,7 @@ pub(crate) fn lower_expr_and_suspension_plans(
                     terms,
                     &dfs,
                     term,
+                    origin_ns,
                     variable_map,
                     &ovc_sets,
                     unqualified_path_step_policy,
@@ -2251,6 +2501,20 @@ pub(crate) fn lower_expr_and_suspension_plans(
             }
 
             let eid = ExprId(expr_inventory.len() as u32);
+            let ns_override = (!origin_ns.is_empty()
+                && origin_ns != term.properties.in_scope_namespaces.as_slice())
+            .then(|| origin_ns.to_vec());
+            let source_line = prop_key
+                .and_then(|pk| term.properties.binding_source_line(pk))
+                .or_else(|| match origin {
+                    ExprOrigin::NewVariableInstance(idx) => term
+                        .properties
+                        .ext
+                        .as_deref()
+                        .and_then(|e| e.new_variable_instance_lines.get(idx).copied().flatten())
+                        .and_then(|l| u32::try_from(l).ok()),
+                    _ => None,
+                });
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
                 owner: term.id,
@@ -2258,8 +2522,11 @@ pub(crate) fn lower_expr_and_suspension_plans(
                 ast: ast_opt,
                 deps,
                 parsed,
+                ns_env: ns_override,
+                source_line,
             });
             ep.expr_ids.push(eid);
+            ep.record_direct_handle(origin, eid);
         }
     }
 

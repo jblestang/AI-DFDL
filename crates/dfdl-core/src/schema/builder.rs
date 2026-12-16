@@ -508,7 +508,17 @@ impl SchemaBuilder {
         self.root_id = Some(root_id);
     }
 
-    /// Builds and validates the immutable [`CompiledSchema`] (lowering its Semantic IR in the process).
+    /// Builds and validates the immutable [`CompiledSchema`] without path/signature checks.
+    ///
+    /// Pass order:
+    /// 1. Resolve DFDL §12.1.1 implicit alignments across non-complex and complex terms.
+    /// 2. Validate HIR structural integrity (`validate_hir_structural_parts`).
+    /// 3. Lower bounded [`SemanticSchema`](crate::schema::semantic::SemanticSchema) (SIR).
+    /// 4. Verify SIR structural, type, `ExprId`, and optimization invariants (`SemanticSchema::verify_invariants`).
+    /// 5. Validate SIR semantic constraints (`validate_sir_semantic_parts`).
+    ///
+    /// Production schema compilation should prefer [`Self::build_with_path_validation`], which
+    /// additionally runs [`CompiledSchema::validate_query_style_paths`] after SIR lowering.
     pub fn build(mut self) -> DFDLResult<CompiledSchema> {
         let root_element_id = self.root_id.ok_or_else(|| {
             DFDLError::new(
@@ -607,8 +617,10 @@ impl SchemaBuilder {
         })
     }
 
-    /// Builds the [`CompiledSchema`], runs query-style path & expression signature validation,
-    /// and returns `(error, warnings)` if path validation fails so callers retain diagnostics.
+    /// Builds the [`CompiledSchema`] (running all passes of [`Self::build`]) and then executes
+    /// full static XPath query-style path and expression-signature validation across all
+    /// reachable enclosing contexts (`SIR-04`), returning `(error, warnings)` on failure so
+    /// callers retain partial diagnostics.
     pub fn build_with_path_validation(
         self,
     ) -> Result<CompiledSchema, (DFDLError, Vec<alloc::string::String>)> {

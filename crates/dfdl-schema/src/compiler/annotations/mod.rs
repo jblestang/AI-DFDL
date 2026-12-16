@@ -294,7 +294,12 @@ impl SchemaCompiler<'_> {
         {
             store.meta_mut().daf_parse_unparse_policy_warn = true;
         }
-        store.set_property(clean_key, &inner_text)?;
+        let line_u32 = store
+            .meta()
+            .source_line
+            .and_then(|l| u32::try_from(l).ok());
+        let ns_bindings = reader.in_scope_namespace_bindings();
+        store.set_property_with_provenance(clean_key, &inner_text, line_u32, Some(&ns_bindings))?;
         Self::resolve_qname_properties(reader, store);
         Ok(())
     }

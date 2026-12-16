@@ -1296,3 +1296,154 @@ use super::store::*;
             );
         }
     }
+
+    #[test]
+    fn test_hir04_fallible_merges_are_atomic_under_capacity_limit() {
+        let mut base = PropertyStore::new();
+        base.set_property("byteOrder", "bigEndian").unwrap();
+        base.add_assert("{ . gt 0 }", None);
+        base.add_namespaces(&[(
+            alloc::string::String::from("p"),
+            alloc::string::String::from("urn:base"),
+        )]);
+        base.set_max_bindings_for_test(2);
+        let snapshot = base.clone();
+
+        let mut incoming = PropertyStore::new();
+        incoming.set_property("encoding", "UTF-8").unwrap();
+        incoming.set_property("calendarTimeZone", "UTC").unwrap();
+        incoming.set_property("binaryNumberRep", "binary").unwrap();
+        incoming.add_assert("{ . lt 10 }", None);
+        incoming.add_namespaces(&[(
+            alloc::string::String::from("q"),
+            alloc::string::String::from("urn:incoming"),
+        )]);
+
+        let err = base.try_extend(&incoming).unwrap_err();
+        assert_eq!(err.kind, crate::error::DFDLErrorKind::ImplementationLimit);
+        assert_eq!(base, snapshot);
+
+        let exclude = PropertyStore::new();
+        let err_ex = base.try_extend_excluding(&incoming, &exclude).unwrap_err();
+        assert_eq!(err_ex.kind, crate::error::DFDLErrorKind::ImplementationLimit);
+        assert_eq!(base, snapshot);
+
+        let err_ov = base.try_override_with(&incoming).unwrap_err();
+        assert_eq!(err_ov.kind, crate::error::DFDLErrorKind::ImplementationLimit);
+        assert_eq!(base, snapshot);
+
+        let err_mp = base.try_merge_parent(&incoming).unwrap_err();
+        assert_eq!(err_mp.kind, crate::error::DFDLErrorKind::ImplementationLimit);
+        assert_eq!(base, snapshot);
+    }
+
+    #[test]
+    fn test_hir02_centralized_precedence_matrix_and_scope_equivalence() {
+        let mut doc_default = PropertyStore::new();
+        doc_default.set_property("byteOrder", "littleEndian").unwrap();
+        doc_default.set_property("encoding", "ISO-8859-1").unwrap();
+        doc_default.set_property("representation", "text").unwrap();
+        doc_default.set_property("initiator", "[").unwrap();
+
+        let mut parent = PropertyStore::new();
+        parent.set_property("encoding", "US-ASCII").unwrap();
+        parent.set_property("terminator", ";").unwrap();
+        parent.set_property("separator", ",").unwrap();
+        parent.set_property("length", "9").unwrap();
+
+        let mut ref_format = PropertyStore::new();
+        ref_format.set_property("representation", "binary").unwrap();
+        ref_format.set_property("byteOrder", "bigEndian").unwrap();
+
+        let mut local = PropertyStore::new();
+        local.set_property("byteOrder", "littleEndian").unwrap();
+
+        // FillMissing from dfdl:ref (local beats ref)
+        local
+            .try_apply_layer(&ref_format, crate::expr::PropertyMergePolicy::FillMissing)
+            .unwrap();
+        assert_eq!(local.get_property("byteOrder"), Some("littleEndian"));
+        assert_eq!(local.get_property("representation"), Some("binary"));
+
+        // LexicalInheritance from parent via live scope & materialized store
+        let root_scope = super::super::PropertyScope::root(&parent);
+        let child_scope = root_scope.child(&local);
+        let materialized = child_scope.try_materialize().unwrap();
+
+        // Every key must agree between PropertyScope lookup and materialized PropertyStore
+        for k in [
+            "byteOrder",
+            "encoding",
+            "representation",
+            "terminator",
+            "separator",
+            "length",
+            "initiator",
+        ] {
+            assert_eq!(
+                child_scope.get_property(k),
+                materialized.get_property(k),
+                "Scope vs materialize diverged on key '{k}'"
+            );
+        }
+        // Inheritable key came from parent; non-inheritable parent keys did NOT leak
+        assert_eq!(materialized.get_property("encoding"), Some("US-ASCII"));
+        assert_eq!(materialized.get_property("terminator"), None);
+        assert_eq!(materialized.get_property("separator"), None);
+        assert_eq!(materialized.get_property("length"), None);
+
+        // Document default fills remaining gaps
+        let mut final_store = materialized;
+        final_store.try_extend(&doc_default).unwrap();
+        assert_eq!(final_store.get_property("initiator"), Some("["));
+        assert_eq!(final_store.get_property("encoding"), Some("US-ASCII"));
+    }
+
+    #[test]
+    fn test_hir03_per_binding_provenance_preserved_on_prefix_collision() {
+        let mut fmt = PropertyStore::new();
+        fmt.set_in_scope_namespaces(alloc::vec![(
+            alloc::string::String::from("p"),
+            alloc::string::String::from("urn:ns1"),
+        )]);
+        fmt.set_property_with_provenance("length", "{ $p:len }", Some(42), None)
+            .unwrap();
+
+        let mut elem = PropertyStore::new();
+        elem.set_in_scope_namespaces(alloc::vec![(
+            alloc::string::String::from("p"),
+            alloc::string::String::from("urn:ns2"),
+        )]);
+        elem.set_property_with_provenance("representation", "text", Some(10), None)
+            .unwrap();
+        elem.set_property_with_provenance("lengthKind", "explicit", Some(10), None)
+            .unwrap();
+
+        elem.try_extend(&fmt).unwrap();
+
+        assert_eq!(
+            elem.binding_namespaces("length"),
+            &[(
+                alloc::string::String::from("p"),
+                alloc::string::String::from("urn:ns1")
+            )]
+        );
+        assert_eq!(elem.binding_source_line("length"), Some(42));
+        assert_eq!(
+            elem.binding_namespaces("representation"),
+            &[(
+                alloc::string::String::from("p"),
+                alloc::string::String::from("urn:ns2")
+            )]
+        );
+
+        let resolved = elem.to_resolved_properties(None).unwrap();
+        assert_eq!(
+            resolved.binding_namespaces("length"),
+            &[(
+                alloc::string::String::from("p"),
+                alloc::string::String::from("urn:ns1")
+            )]
+        );
+        assert_eq!(resolved.binding_source_line("length"), Some(42));
+    }

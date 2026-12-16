@@ -14,7 +14,7 @@ use std::process::ExitCode;
 use dfdl_benchmark::{
     benchmark_fallible_op, benchmark_op, compile_faketdl_schema, data, format_benchmark_table,
     format_comparison_table, parse_faketdl, roundtrip_faketdl, unparse_faketdl, validate_infoset,
-    FakeTdlFile, FakeTdlMessage,
+    workloads, FakeTdlFile, FakeTdlMessage,
 };
 use dfdl_core::kernel::{PortableValidator, ValidatorConfig, ValidatorPlan};
 use dfdl_schema::SchemaCompiler;
@@ -67,6 +67,15 @@ const VALIDATOR_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8
 </xs:schema>"#;
 
 fn run() -> Result<(), String> {
+    if std::env::args().any(|a| a == "--qualify") {
+        let warmup = 500;
+        let iterations = std::env::var("BENCH_ITERS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5_000);
+        return workloads::run_qualification(warmup, iterations);
+    }
+
     println!("================================================================================");
     println!("                   AI-DFDL Tactical Messaging Latency Benchmark                  ");
     println!("                   Assets: OpenDFDL & DFDLSchemas / fakeTDL                     ");

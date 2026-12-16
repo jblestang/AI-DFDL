@@ -308,7 +308,10 @@ impl<'a> ParserEngine<'a> {
                                     term_prop,
                                     builder,
                                     Some(&elem.name.local_name),
-                                    Some(&term.properties.in_scope_namespaces),
+                                    Some(self.schema.term_origin_namespaces(
+                                        term,
+                                        crate::schema::semantic::ExprOrigin::DynamicProperty("terminator"),
+                                    )),
                                 ) {
                                     if !term_str.is_empty()
                                         && !self.peek_literal_delimiter(&term_str)

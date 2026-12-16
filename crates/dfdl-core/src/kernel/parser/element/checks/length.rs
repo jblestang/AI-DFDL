@@ -155,10 +155,11 @@ impl<'a> ParserEngine<'a> {
                         {
                             variable_map.get_variable_validated_slot(slot, true)?
                         } else {
+                            let len_ns = props.binding_namespaces(crate::expr::PropertyKey::Length);
                             let (resolved_qn, has_explicit) =
                                 crate::expr::eval::resolve_var_qname_in_scope(
                                     qname,
-                                    &props.in_scope_namespaces,
+                                    len_ns,
                                 )?;
                             match variable_map.get_variable_validated_qname(&resolved_qn, true) {
                                 Ok(v) => v,
@@ -168,7 +169,7 @@ impl<'a> ParserEngine<'a> {
                                         && qname.prefix.is_none() =>
                                 {
                                     if let Some(tns) = crate::expr::eval::schema_target_namespace(
-                                        &props.in_scope_namespaces,
+                                        len_ns,
                                         Some(self.schema),
                                     ) {
                                         let tns_qn = crate::types::QName::with_namespace(
@@ -194,11 +195,12 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         crate::types::InfosetPath::root()
                     };
+                    let len_ns = props.binding_namespaces(crate::expr::PropertyKey::Length);
                     let val = self.with_expr_context(
                         builder,
                         &current_path,
                         Some(props),
-                        None,
+                        Some(len_ns),
                         |ctx| {
                             ctx.evaluating_length_expr = true;
                             crate::expr::eval_expr(&expr.ast, ctx)

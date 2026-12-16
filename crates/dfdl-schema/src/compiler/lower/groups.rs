@@ -275,10 +275,10 @@ impl SchemaCompiler<'_> {
             _ => true,
         };
         if let Some(fmt) = schema.doc_format_for(&seq.properties, parent_props) {
-            effective_props.extend(fmt);
+            effective_props.try_extend(fmt)?;
         }
         if is_root_doc {
-            effective_props.extend(&resolved_global_format);
+            effective_props.try_extend(&resolved_global_format)?;
         }
         apply_structural_parent_props(&mut effective_props, parent_props);
         Self::validate_term_assertions(&effective_props)?;
@@ -609,10 +609,10 @@ impl SchemaCompiler<'_> {
             _ => true,
         };
         if let Some(fmt) = schema.doc_format_for(&choice.properties, parent_props) {
-            effective_props.extend(fmt);
+            effective_props.try_extend(fmt)?;
         }
         if is_root_doc {
-            effective_props.extend(&resolved_global_format);
+            effective_props.try_extend(&resolved_global_format)?;
         }
         apply_structural_parent_props(&mut effective_props, parent_props);
         Self::validate_term_assertions(&effective_props)?;
@@ -1010,37 +1010,42 @@ impl SchemaCompiler<'_> {
                         }
                     }
 
-                    let combine_resolved_stores = |base: &mut PropertyStore,
-                                                   ref_props: &PropertyStore| {
-                        let saved_doc_key = base.meta().doc_key.clone();
-                        let saved_tns = base.meta().target_ns.clone();
-                        base.remove_property("ref");
-                        let mut ref_clean = ref_props.clone();
-                        ref_clean.remove_property("ref");
-                        ref_clean.meta_mut().doc_key = None;
-                        ref_clean.meta_mut().target_ns = None;
-                        base.override_with(&ref_clean);
-                        base.add_namespaces(ref_props.in_scope_namespaces());
-                        if let Some(dk) = saved_doc_key {
-                            base.meta_mut().doc_key = Some(dk);
-                        }
-                        if let Some(tns) = saved_tns {
-                            base.meta_mut().target_ns = Some(tns);
-                        }
-                        if let Some(def_doc_fmt) = schema.doc_format_for(base, &PropertyStore::new()) {
-                            base.extend(def_doc_fmt);
-                        }
-                        if let Some(caller_doc_fmt) = schema.doc_format_for(group_props, parent_props) {
-                            base.extend(caller_doc_fmt);
-                        }
-                    };
+                    let combine_resolved_stores =
+                        |base: &mut PropertyStore, ref_props: &PropertyStore| -> DFDLResult<()> {
+                            let saved_doc_key = base.meta().doc_key.clone();
+                            let saved_tns = base.meta().target_ns.clone();
+                            base.remove_property("ref");
+                            let mut ref_clean = ref_props.clone();
+                            ref_clean.remove_property("ref");
+                            ref_clean.meta_mut().doc_key = None;
+                            ref_clean.meta_mut().target_ns = None;
+                            base.try_override_with(&ref_clean)?;
+                            base.add_namespaces(ref_props.in_scope_namespaces());
+                            if let Some(dk) = saved_doc_key {
+                                base.meta_mut().doc_key = Some(dk);
+                            }
+                            if let Some(tns) = saved_tns {
+                                base.meta_mut().target_ns = Some(tns);
+                            }
+                            if let Some(def_doc_fmt) =
+                                schema.doc_format_for(base, &PropertyStore::new())
+                            {
+                                base.try_extend(def_doc_fmt)?;
+                            }
+                            if let Some(caller_doc_fmt) =
+                                schema.doc_format_for(group_props, parent_props)
+                            {
+                                base.try_extend(caller_doc_fmt)?;
+                            }
+                            Ok(())
+                        };
 
                     if let Some(inner_choice) = inner_choice_opt {
                         let mut combined_choice = inner_choice.clone();
                         combined_choice.properties =
                             resolved_choice_props_opt.unwrap_or_else(|| inner_choice.properties.clone());
-                        combined_choice.properties.extend(&resolved_seq_props);
-                        combine_resolved_stores(&mut combined_choice.properties, &resolved_ref_props);
+                        combined_choice.properties.try_extend(&resolved_seq_props)?;
+                        combine_resolved_stores(&mut combined_choice.properties, &resolved_ref_props)?;
                         rec_state.active_groups.push(group_key);
                         let res = self.lower_choice_to_ir_with_state(
                             builder,
@@ -1055,7 +1060,7 @@ impl SchemaCompiler<'_> {
                     }
                     let mut combined_seq = group_seq.clone();
                     combined_seq.properties = resolved_seq_props;
-                    combine_resolved_stores(&mut combined_seq.properties, &resolved_ref_props);
+                    combine_resolved_stores(&mut combined_seq.properties, &resolved_ref_props)?;
                     rec_state.active_groups.push(group_key);
                     let res = self.lower_sequence_to_ir_with_state(
                         builder,

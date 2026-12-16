@@ -377,10 +377,14 @@ impl<'a> ParserEngine<'a> {
                                 .iter()
                                 .all(|s| s.predicate_expr.is_none() && s.index_predicate.is_none())
                             {
+                                let oc_ns = this.schema.term_origin_namespaces(
+                                    term,
+                                    crate::schema::semantic::ExprOrigin::OccursCount,
+                                );
                                 let binding = [crate::kernel::state::SlotBinding {
                                     path,
                                     current_path: &current_path,
-                                    namespaces: &term.properties.in_scope_namespaces,
+                                    namespaces: oc_ns,
                                     policy: this.schema.unqualified_path_step_policy(),
                                 }];
                                 let view = crate::kernel::state::InfosetBuilderView::with_bindings(
@@ -400,11 +404,15 @@ impl<'a> ParserEngine<'a> {
                             }
                         }
                     }
+                    let oc_ns = this.schema.term_origin_namespaces(
+                        term,
+                        crate::schema::semantic::ExprOrigin::OccursCount,
+                    );
                     let val = this.with_expr_context(
                         builder,
                         &current_path,
                         Some(&term.properties),
-                        None,
+                        Some(oc_ns),
                         |ctx| crate::expr::eval_expr(ast, ctx),
                     )?;
                     if !this.allow_expression_result_coercion {
@@ -413,15 +421,23 @@ impl<'a> ParserEngine<'a> {
                             &crate::infoset::DfdlSimpleType::Integer,
                         )?;
                     }
+                    let range_err = || {
+                        DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "occursCount expression exceeds addressable usize range",
+                        )
+                    };
                     match val {
-                        DfdlValue::Int(v) if v >= 0 => Ok(v as usize),
-                        DfdlValue::Long(v) if v >= 0 => Ok(v as usize),
-                        DfdlValue::UnsignedLong(v) => Ok(v as usize),
-                        DfdlValue::UnsignedInt(v) => Ok(v as usize),
-                        DfdlValue::UnsignedShort(v) => Ok(v as usize),
-                        DfdlValue::UnsignedByte(v) => Ok(v as usize),
-                        DfdlValue::Short(v) if v >= 0 => Ok(v as usize),
-                        DfdlValue::Byte(v) if v >= 0 => Ok(v as usize),
+                        DfdlValue::Int(v) if v >= 0 => usize::try_from(v).map_err(|_| range_err()),
+                        DfdlValue::Long(v) if v >= 0 => usize::try_from(v).map_err(|_| range_err()),
+                        DfdlValue::UnsignedLong(v) => usize::try_from(v).map_err(|_| range_err()),
+                        DfdlValue::UnsignedInt(v) => usize::try_from(v).map_err(|_| range_err()),
+                        DfdlValue::UnsignedShort(v) => Ok(usize::from(v)),
+                        DfdlValue::UnsignedByte(v) => Ok(usize::from(v)),
+                        DfdlValue::Short(v) if v >= 0 => {
+                            usize::try_from(v).map_err(|_| range_err())
+                        }
+                        DfdlValue::Byte(v) if v >= 0 => usize::try_from(v).map_err(|_| range_err()),
                         DfdlValue::Decimal(ref s) => {
                             crate::util::parse_non_neg_integral_decimal(s).ok_or_else(|| {
                                 DFDLError::new_static(

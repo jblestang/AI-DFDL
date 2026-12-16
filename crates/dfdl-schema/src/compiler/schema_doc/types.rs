@@ -283,7 +283,7 @@ impl SchemaCompiler<'_> {
             Self::resolve_qname_properties(reader, &mut st_props);
             st_props.add_namespaces(&reader.in_scope_namespace_bindings());
             let mut effective_props = st_props.clone();
-            effective_props.extend(&schema.global_format);
+            effective_props.try_extend(&schema.global_format)?;
             schema.named_simple_types.push(crate::xsd_ast::XsdNamedSimpleType {
                 name: st_qname,
                 xsd_type: st_type,

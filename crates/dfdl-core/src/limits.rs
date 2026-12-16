@@ -41,6 +41,9 @@ pub const MAX_COMPILE_FIXED_POINT_ITERS: usize = 1_024;
 /// Maximum distinct parent/group-ref contexts tracked per `NodeId` before degrading to `Unknown`.
 pub const MAX_COMPILE_NODE_CONTEXTS: usize = 16;
 
+/// Default maximum property bindings permitted in a single [`PropertyStore`](crate::expr::PropertyStore).
+pub const MAX_COMPILE_PROPERTY_BINDINGS: usize = 16_384;
+
 impl Default for ResourceLimits {
     /// Returns safe default resource limits suitable for constrained environments.
     #[inline]

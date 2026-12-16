@@ -289,14 +289,14 @@ fn resolve_prop_usize(
             let mut sub_ctx = c.derive_for_path(current_path);
             let val = eval_expr(&expr.ast, &mut sub_ctx).ok()?;
             match val {
-                DfdlValue::Int(v) if v >= 0 => Some(v as usize),
-                DfdlValue::Long(v) if v >= 0 => Some(v as usize),
-                DfdlValue::UnsignedInt(v) => Some(v as usize),
-                DfdlValue::UnsignedLong(v) => Some(v as usize),
-                DfdlValue::UnsignedShort(v) => Some(v as usize),
-                DfdlValue::UnsignedByte(v) => Some(v as usize),
-                DfdlValue::Short(v) if v >= 0 => Some(v as usize),
-                DfdlValue::Byte(v) if v >= 0 => Some(v as usize),
+                DfdlValue::Int(v) if v >= 0 => usize::try_from(v).ok(),
+                DfdlValue::Long(v) if v >= 0 => usize::try_from(v).ok(),
+                DfdlValue::UnsignedInt(v) => usize::try_from(v).ok(),
+                DfdlValue::UnsignedLong(v) => usize::try_from(v).ok(),
+                DfdlValue::UnsignedShort(v) => Some(usize::from(v)),
+                DfdlValue::UnsignedByte(v) => Some(usize::from(v)),
+                DfdlValue::Short(v) if v >= 0 => usize::try_from(v).ok(),
+                DfdlValue::Byte(v) if v >= 0 => usize::try_from(v).ok(),
                 DfdlValue::Decimal(ref s) => crate::util::parse_non_neg_integral_decimal(s),
                 DfdlValue::String(ref s) => s.trim().parse::<usize>().ok(),
                 _ => None,
@@ -1344,22 +1344,49 @@ pub(crate) fn normalize_infoset_path(
                 };
                 let mut sub_ctx = ctx.derive_for_path(ctx.current_path);
                 let val = eval_expr(ast, &mut sub_ctx)?;
+                let pred_overflow = |v_str: alloc::string::String| {
+                    DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &alloc::format!(
+                            "Schema Definition Error: Path predicate '[{}]' index '{}' exceeds addressable usize range",
+                            pred_str, v_str
+                        ),
+                    )
+                };
                 let evaluated_index = match val {
-                    DfdlValue::Int(i) if i > 0 => (Some(i as usize), None),
+                    DfdlValue::Int(i) if i > 0 => (
+                        Some(usize::try_from(i).map_err(|_| pred_overflow(alloc::format!("{}", i)))?),
+                        None,
+                    ),
                     DfdlValue::Int(i) => (None, Some(alloc::format!("{}", i))),
-                    DfdlValue::Long(i) if i > 0 => (Some(i as usize), None),
+                    DfdlValue::Long(i) if i > 0 => (
+                        Some(usize::try_from(i).map_err(|_| pred_overflow(alloc::format!("{}", i)))?),
+                        None,
+                    ),
                     DfdlValue::Long(i) => (None, Some(alloc::format!("{}", i))),
-                    DfdlValue::Short(i) if i > 0 => (Some(i as usize), None),
+                    DfdlValue::Short(i) if i > 0 => (
+                        Some(usize::try_from(i).map_err(|_| pred_overflow(alloc::format!("{}", i)))?),
+                        None,
+                    ),
                     DfdlValue::Short(i) => (None, Some(alloc::format!("{}", i))),
-                    DfdlValue::Byte(i) if i > 0 => (Some(i as usize), None),
+                    DfdlValue::Byte(i) if i > 0 => (
+                        Some(usize::try_from(i).map_err(|_| pred_overflow(alloc::format!("{}", i)))?),
+                        None,
+                    ),
                     DfdlValue::Byte(i) => (None, Some(alloc::format!("{}", i))),
-                    DfdlValue::UnsignedInt(u) if u > 0 => (Some(u as usize), None),
+                    DfdlValue::UnsignedInt(u) if u > 0 => (
+                        Some(usize::try_from(u).map_err(|_| pred_overflow(alloc::format!("{}", u)))?),
+                        None,
+                    ),
                     DfdlValue::UnsignedInt(0) => (None, Some(alloc::string::String::from("0"))),
-                    DfdlValue::UnsignedLong(u) if u > 0 => (Some(u as usize), None),
+                    DfdlValue::UnsignedLong(u) if u > 0 => (
+                        Some(usize::try_from(u).map_err(|_| pred_overflow(alloc::format!("{}", u)))?),
+                        None,
+                    ),
                     DfdlValue::UnsignedLong(0) => (None, Some(alloc::string::String::from("0"))),
-                    DfdlValue::UnsignedShort(u) if u > 0 => (Some(u as usize), None),
+                    DfdlValue::UnsignedShort(u) if u > 0 => (Some(usize::from(u)), None),
                     DfdlValue::UnsignedShort(0) => (None, Some(alloc::string::String::from("0"))),
-                    DfdlValue::UnsignedByte(u) if u > 0 => (Some(u as usize), None),
+                    DfdlValue::UnsignedByte(u) if u > 0 => (Some(usize::from(u)), None),
                     DfdlValue::UnsignedByte(0) => (None, Some(alloc::string::String::from("0"))),
                     DfdlValue::Decimal(ref s) => {
                         let trimmed = s.trim();
@@ -1385,7 +1412,18 @@ pub(crate) fn normalize_infoset_path(
                             };
                             if let Ok(i) = int_norm.parse::<i64>() {
                                 if i > 0 {
-                                    (Some(i as usize), None)
+                                    (
+                                        Some(usize::try_from(i).map_err(|_| {
+                                            DFDLError::new(
+                                                DFDLErrorKind::SchemaDefinition,
+                                                &alloc::format!(
+                                                    "Schema Definition Error: Path predicate '[{}]' integer '{}' out of range",
+                                                    pred_str, s
+                                                ),
+                                            )
+                                        })?),
+                                        None,
+                                    )
                                 } else {
                                     (None, Some(int_norm))
                                 }

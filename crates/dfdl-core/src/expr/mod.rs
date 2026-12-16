@@ -23,7 +23,8 @@ pub use eval::{
 pub use eval::{set_default_function_init, set_global_function_registry};
 pub use parser::parse_expr;
 pub use properties::{
-    PropertyBinding, PropertyKey, PropertyKeyName, PropertyMeta, PropertyScope, PropertyStore,
+    NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName, PropertyMergePolicy, PropertyMeta,
+    PropertyScope, PropertyStore,
 };
 pub use variables::{DfdlVariable, VariableCheckpoint, VariableMap};
 

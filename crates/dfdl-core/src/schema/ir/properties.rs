@@ -390,6 +390,10 @@ pub struct ColdExtProperties {
     pub implicit_alignment_bits: usize,
     /// Unsignaled UTF bit width (`16` or `32`) when `dfdl:encoding` is `"UTF-16"`/`"UTF-32"` and `byteOrder` is dynamic.
     pub unsignaled_utf_bits: u8,
+    /// Per-property lexical namespace bindings when a merged/imported property originates from a differing scope.
+    pub binding_ns_envs: Vec<(crate::expr::PropertyKeyName, Vec<(String, String)>)>,
+    /// Per-property 1-based XML source line provenance recorded during parsing.
+    pub binding_source_lines: Vec<(crate::expr::PropertyKeyName, u32)>,
 }
 
 /// Resolved DFDL physical format properties bound to a schema term,
@@ -785,6 +789,33 @@ impl ResolvedProperties {
     #[must_use]
     pub fn unsignaled_utf_bits(&self) -> u8 {
         self.ext.as_deref().map_or(0, |e| e.unsignaled_utf_bits)
+    }
+
+    /// Returns per-property lexical namespace bindings if the property originated in a different scope.
+    #[inline]
+    #[must_use]
+    pub fn binding_namespaces(
+        &self,
+        key: impl Into<crate::expr::PropertyKeyName>,
+    ) -> &[(String, String)] {
+        let prop_name = key.into();
+        if let Some(ref ext) = self.ext {
+            if let Some((_, ns)) = ext.binding_ns_envs.iter().find(|(k, _)| k == &prop_name) {
+                return ns.as_slice();
+            }
+        }
+        &self.in_scope_namespaces
+    }
+
+    /// Returns the recorded 1-based XML source line for `key` if available.
+    #[inline]
+    #[must_use]
+    pub fn binding_source_line(&self, key: impl Into<crate::expr::PropertyKeyName>) -> Option<u32> {
+        let prop_name = key.into();
+        self.ext
+            .as_deref()
+            .and_then(|e| e.binding_source_lines.iter().find(|(k, _)| k == &prop_name))
+            .map(|(_, line)| *line)
     }
 
     /// Returns effective required alignment in bits (§12.1 / §12.1.1).

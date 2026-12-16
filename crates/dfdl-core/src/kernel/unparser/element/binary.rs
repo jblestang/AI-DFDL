@@ -489,7 +489,7 @@ impl<'a> UnparserEngine<'a> {
         Ok(())
     }
 
-    fn write_ordered_binary_int(
+    pub(in crate::kernel::unparser) fn write_ordered_binary_int(
         &mut self,
         raw_u64: u64,
         bits: usize,

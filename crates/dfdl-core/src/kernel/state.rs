@@ -47,12 +47,86 @@ pub enum SlotError {
     InvalidSlot(ValueSlotId),
     /// Bounded speculative undo journal exhausted its preallocated capacity.
     JournalExhausted,
+    /// Bounded runtime scope stack reached `max_scope_depth`.
+    ScopeDepthExhausted,
+    /// Bounded scope-save buffer reached `max_scope_saved`.
+    ScopeSavedExhausted,
+    /// Bounded nested speculative transaction stack reached `max_tx_depth`.
+    TxDepthExhausted,
     /// Transaction checkpoint token was stale, cross-store, post-reset, or out of LIFO order.
     InvalidCheckpoint,
     /// Runtime occurrence scope token was invalid, out of order, or predated an active checkpoint.
     InvalidScope,
     /// Path normalization or tree lookup failed with a structural/DFDL evaluation error.
     LookupError,
+}
+
+/// Hard preallocated capacity limits governing an [`IndexedValueStore`] (`RT-02`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoreLimits {
+    /// Fixed number of allocated value slots.
+    pub slot_count: usize,
+    /// Maximum speculative undo-log records permitted before raising [`SlotError::JournalExhausted`].
+    pub max_undo_entries: usize,
+    /// Maximum nested runtime scope depth permitted before raising [`SlotError::ScopeDepthExhausted`].
+    pub max_scope_depth: usize,
+    /// Maximum saved-slot records across active scopes before raising [`SlotError::ScopeSavedExhausted`].
+    pub max_scope_saved: usize,
+    /// Maximum nested speculative transactions permitted before raising [`SlotError::TxDepthExhausted`].
+    pub max_tx_depth: usize,
+}
+
+impl StoreLimits {
+    /// Computes balanced default preallocated limits for `slot_count` semantic slots.
+    #[inline]
+    #[must_use]
+    pub fn for_slots(slot_count: usize) -> Self {
+        let bounded = slot_count.saturating_mul(4).clamp(16, 1024);
+        Self {
+            slot_count,
+            max_undo_entries: bounded,
+            max_scope_depth: 64,
+            max_scope_saved: bounded,
+            max_tx_depth: 64,
+        }
+    }
+}
+
+/// Controls scope visibility when reading a semantic slot through [`SemanticValueView::read_slot_scoped`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotScopeFilter {
+    /// Return the currently visible value regardless of which enclosing scope bound it.
+    AnyActive,
+    /// Return [`SlotValue::Unavailable`] unless bound in [`SemanticValueView::current_scope`].
+    CurrentScopeOnly,
+}
+
+/// Slot reading paired with its binding [`ScopeId`] and 1-based `occursIndex` provenance (`RT-03`, `RT-06`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoundSlotReading {
+    /// Value outcome for the slot (`Unavailable`, `UnsupportedRepresentation`, or `Value`).
+    pub value: SlotValue,
+    /// Runtime occurrence scope identifier in which the current value was bound.
+    pub scope: ScopeId,
+    /// 1-based `dfdl:occursIndex()` context active when the value was bound.
+    pub occurs_index: usize,
+}
+
+/// Move-only runtime scope token binding an open scope to a specific [`IndexedValueStore`] generation (`RT-01`).
+#[derive(Debug, PartialEq, Eq)]
+pub struct ScopeToken {
+    store_id: u32,
+    generation: u64,
+    scope_id: ScopeId,
+}
+
+impl ScopeToken {
+    /// Returns the underlying [`ScopeId`] carried by this move-only token.
+    #[inline]
+    #[must_use]
+    pub const fn scope_id(&self) -> ScopeId {
+        self.scope_id
+    }
 }
 
 /// Outcome of reading a semantic value slot through [`SemanticValueView`].
@@ -117,11 +191,12 @@ impl CompactScalar {
     }
 }
 
-/// Move-only opaque transaction token binding a transaction ID to a specific [`IndexedValueStore`],
-/// undo-log watermark, active scope depth, and cursor state.
+/// Move-only opaque transaction token binding a transaction ID to a specific [`IndexedValueStore`]
+/// generation, undo-log watermark, active scope depth, and cursor state (`RT-01`, `RT-05`).
 #[derive(Debug, PartialEq, Eq)]
 pub struct SemanticCheckpoint {
     store_id: u32,
+    generation: u64,
     tx_id: u64,
     undo_watermark: usize,
     scope_depth: usize,
@@ -139,6 +214,20 @@ pub trait SemanticValueView {
     /// Returns [`SlotError::InvalidSlot`] if `slot` is outside the view's binding range, or
     /// [`SlotError::LookupError`] if tree-backed path resolution raises a DFDL error.
     fn read_slot(&self, slot: ValueSlotId) -> Result<SlotValue, SlotError>;
+
+    /// Reads `slot` filtered according to `filter` (`AnyActive` vs `CurrentScopeOnly`).
+    ///
+    /// # Errors
+    /// Returns [`SlotError::InvalidSlot`] if `slot` is out of range, or [`SlotError::LookupError`]
+    /// on tree lookup failures.
+    fn read_slot_scoped(&self, slot: ValueSlotId, filter: SlotScopeFilter) -> Result<SlotValue, SlotError>;
+
+    /// Reads `slot` together with its binding [`ScopeId`] and 1-based `occursIndex` provenance.
+    ///
+    /// # Errors
+    /// Returns [`SlotError::InvalidSlot`] if `slot` is out of range, or [`SlotError::LookupError`]
+    /// on tree lookup failures.
+    fn read_slot_with_provenance(&self, slot: ValueSlotId) -> Result<BoundSlotReading, SlotError>;
 
     /// Returns the active runtime occurrence scope identifier.
     fn current_scope(&self) -> ScopeId;
@@ -206,6 +295,7 @@ enum UndoEntry {
         slot: ValueSlotId,
         prev_value: CompactScalar,
         prev_scope: ScopeId,
+        prev_occurs_index: usize,
     },
     PushScope {
         prev_occurs_index: usize,
@@ -217,12 +307,13 @@ enum UndoEntry {
 #[derive(Debug)]
 pub struct IndexedValueStore {
     store_id: u32,
-    slots: Vec<(CompactScalar, ScopeId)>,
+    generation: u64,
+    limits: StoreLimits,
+    slots: Vec<(CompactScalar, ScopeId, usize)>,
     scope_stack: Vec<ScopeFrame>,
-    scope_saved: Vec<(ValueSlotId, CompactScalar, ScopeId)>,
+    scope_saved: Vec<(ValueSlotId, CompactScalar, ScopeId, usize)>,
     next_scope_id: u32,
     undo_log: Vec<UndoEntry>,
-    max_undo_entries: usize,
     active_tx_ids: Vec<(u64, usize)>,
     next_tx_id: u64,
     occurs_index: usize,
@@ -231,19 +322,23 @@ pub struct IndexedValueStore {
 
 impl Clone for IndexedValueStore {
     fn clone(&self) -> Self {
-        let mut undo_log = Vec::with_capacity(self.max_undo_entries);
-        // Active transaction tokens from the source store cannot commit or roll back on the clone,
-        // so the clone receives a distinct store_id and fresh transaction state while keeping slots/scopes.
-        undo_log.clear();
+        let undo_log = Vec::with_capacity(self.limits.max_undo_entries);
+        // Active transaction tokens and ScopeTokens from the source store cannot commit,
+        // roll back, or pop on the clone, so the clone receives a distinct store_id and fresh tx state.
+        let mut scope_stack = Vec::with_capacity(self.limits.max_scope_depth);
+        scope_stack.extend_from_slice(&self.scope_stack);
+        let mut scope_saved = Vec::with_capacity(self.limits.max_scope_saved);
+        scope_saved.extend_from_slice(&self.scope_saved);
         Self {
             store_id: alloc_store_id(),
+            generation: 1,
+            limits: self.limits,
             slots: self.slots.clone(),
-            scope_stack: self.scope_stack.clone(),
-            scope_saved: self.scope_saved.clone(),
+            scope_stack,
+            scope_saved,
             next_scope_id: self.next_scope_id,
             undo_log,
-            max_undo_entries: self.max_undo_entries,
-            active_tx_ids: Vec::new(),
+            active_tx_ids: Vec::with_capacity(self.limits.max_tx_depth),
             next_tx_id: 1,
             occurs_index: self.occurs_index,
             bit_pos: self.bit_pos,
@@ -252,44 +347,69 @@ impl Clone for IndexedValueStore {
 }
 
 impl IndexedValueStore {
-    /// Allocates fixed capacity for `slot_count` semantic slots and a bounded transaction journal.
+    /// Allocates fixed capacity for `slot_count` semantic slots and default bounded limits.
     #[must_use]
     pub fn with_capacity(slot_count: usize) -> Self {
-        let max_undo = slot_count.saturating_mul(4).clamp(16, 1024);
-        Self::with_capacity_and_journal(slot_count, max_undo)
+        Self::with_limits(StoreLimits::for_slots(slot_count))
     }
 
     /// Allocates fixed capacity for `slot_count` semantic slots and at most `max_undo_entries`
     /// speculative undo-log records (preventing heap growth during execution).
     #[must_use]
     pub fn with_capacity_and_journal(slot_count: usize, max_undo_entries: usize) -> Self {
+        let mut limits = StoreLimits::for_slots(slot_count);
+        limits.max_undo_entries = max_undo_entries;
+        Self::with_limits(limits)
+    }
+
+    /// Preallocates all internal vectors up front according to `limits` (`RT-02`) so subsequent
+    /// push/write/checkpoint/rollback calls never reallocate on the heap.
+    #[must_use]
+    pub fn with_limits(limits: StoreLimits) -> Self {
         Self {
             store_id: alloc_store_id(),
-            slots: vec![(CompactScalar::Unset, ScopeId::ROOT); slot_count],
-            scope_stack: Vec::new(),
-            scope_saved: Vec::new(),
+            generation: 1,
+            limits,
+            slots: vec![(CompactScalar::Unset, ScopeId::ROOT, 1); limits.slot_count],
+            scope_stack: Vec::with_capacity(limits.max_scope_depth),
+            scope_saved: Vec::with_capacity(limits.max_scope_saved),
             next_scope_id: 1,
-            undo_log: Vec::with_capacity(max_undo_entries),
-            max_undo_entries,
-            active_tx_ids: Vec::new(),
+            undo_log: Vec::with_capacity(limits.max_undo_entries),
+            active_tx_ids: Vec::with_capacity(limits.max_tx_depth),
             next_tx_id: 1,
             occurs_index: 1,
             bit_pos: 0,
         }
     }
 
-    /// Resets all slots, occurrence scopes, cursor state, and active transactions without freeing capacity.
+    /// Resets all slots, occurrence scopes, cursor state, and active transactions without freeing
+    /// preallocated capacity, advancing [`Self`] to a fresh generation (`RT-01`).
     #[inline]
     pub fn reset(&mut self) {
-        self.slots.fill((CompactScalar::Unset, ScopeId::ROOT));
+        self.slots.fill((CompactScalar::Unset, ScopeId::ROOT, 1));
         self.scope_stack.clear();
         self.scope_saved.clear();
         self.next_scope_id = 1;
         self.undo_log.clear();
         self.active_tx_ids.clear();
         self.next_tx_id = self.next_tx_id.wrapping_add(1).max(1);
+        self.generation = self.generation.wrapping_add(1).max(1);
         self.occurs_index = 1;
         self.bit_pos = 0;
+    }
+
+    /// Returns the hard capacity limits configured for this store.
+    #[inline]
+    #[must_use]
+    pub const fn limits(&self) -> StoreLimits {
+        self.limits
+    }
+
+    /// Returns the active reset generation counter for stale-token validation.
+    #[inline]
+    #[must_use]
+    pub const fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Returns the allocated number of value slots.
@@ -303,7 +423,7 @@ impl IndexedValueStore {
     #[inline]
     #[must_use]
     pub const fn max_undo_entries(&self) -> usize {
-        self.max_undo_entries
+        self.limits.max_undo_entries
     }
 
     /// Updates the current 1-based array occurrence index.
@@ -323,15 +443,19 @@ impl IndexedValueStore {
     /// upon [`Self::pop_scope`], preventing stale reads across repeated occurrences.
     ///
     /// # Errors
-    /// Returns [`SlotError::JournalExhausted`] inside a transaction if recording the scope push
+    /// Returns [`SlotError::ScopeDepthExhausted`] if `max_scope_depth` would be exceeded,
+    /// [`SlotError::JournalExhausted`] inside a transaction if recording the scope push
     /// would exceed `max_undo_entries`, or [`SlotError::InvalidScope`] if scope IDs wrap around.
     #[inline]
-    pub fn push_scope(&mut self, occurs_index: usize) -> Result<ScopeId, SlotError> {
+    pub fn push_scope(&mut self, occurs_index: usize) -> Result<ScopeToken, SlotError> {
+        if self.scope_stack.len() >= self.limits.max_scope_depth {
+            return Err(SlotError::ScopeDepthExhausted);
+        }
         let Some(next_id) = self.next_scope_id.checked_add(1) else {
             return Err(SlotError::InvalidScope);
         };
         if !self.active_tx_ids.is_empty() {
-            if self.undo_log.len() >= self.max_undo_entries {
+            if self.undo_log.len() >= self.limits.max_undo_entries {
                 return Err(SlotError::JournalExhausted);
             }
             self.undo_log.push(UndoEntry::PushScope {
@@ -347,33 +471,45 @@ impl IndexedValueStore {
             saved_start: self.scope_saved.len(),
         });
         self.occurs_index = occurs_index;
-        Ok(scope_id)
+        Ok(ScopeToken {
+            store_id: self.store_id,
+            generation: self.generation,
+            scope_id,
+        })
     }
 
-    /// Pops the innermost scope `scope_id`, restoring all slots written inside that scope
-    /// to their prior values/scopes and restoring the enclosing `occurs_index`.
+    /// Pops the innermost scope `token`, restoring all slots written inside that scope
+    /// to their prior values, scopes, and `occursIndex` provenance (`RT-01`, `RT-03`).
     ///
     /// # Errors
-    /// Returns [`SlotError::InvalidScope`] if `scope_id` is not the innermost scope or
-    /// predates the innermost active transaction checkpoint.
+    /// Returns `Err((SlotError::InvalidScope, token))` without mutating state if `token` belongs
+    /// to another store, predates [`Self::reset`], is not the innermost scope, or predates the
+    /// innermost active transaction checkpoint.
     #[inline]
-    pub fn pop_scope(&mut self, scope_id: ScopeId) -> Result<(), SlotError> {
+    pub fn pop_scope(&mut self, token: ScopeToken) -> Result<(), (SlotError, ScopeToken)> {
+        if token.store_id != self.store_id || token.generation != self.generation {
+            return Err((SlotError::InvalidScope, token));
+        }
         let Some(top) = self.scope_stack.last() else {
-            return Err(SlotError::InvalidScope);
+            return Err((SlotError::InvalidScope, token));
         };
-        if top.scope_id != scope_id {
-            return Err(SlotError::InvalidScope);
+        if top.scope_id != token.scope_id {
+            return Err((SlotError::InvalidScope, token));
         }
         if let Some(&(_, tx_scope_depth)) = self.active_tx_ids.last() {
             if self.scope_stack.len() <= tx_scope_depth {
-                return Err(SlotError::InvalidScope);
+                return Err((SlotError::InvalidScope, token));
             }
         }
-        let frame = self.scope_stack.pop().ok_or(SlotError::InvalidScope)?;
+        let Some(frame) = self.scope_stack.pop() else {
+            return Err((SlotError::InvalidScope, token));
+        };
         while self.scope_saved.len() > frame.saved_start {
-            if let Some((slot, prev_val, prev_scope)) = self.scope_saved.pop() {
-                if let Some(entry) = self.slots.get_mut(slot.0 as usize) {
-                    *entry = (prev_val, prev_scope);
+            if let Some((slot, prev_val, prev_scope, prev_occ)) = self.scope_saved.pop() {
+                if let Ok(slot_idx) = usize::try_from(slot.0) {
+                    if let Some(entry) = self.slots.get_mut(slot_idx) {
+                        *entry = (prev_val, prev_scope, prev_occ);
+                    }
                 }
             }
         }
@@ -388,80 +524,95 @@ impl IndexedValueStore {
     /// Returns [`SlotError::InvalidSlot`] if `slot` is out of range.
     #[inline]
     pub fn read_slot_in_current_scope(&self, slot: ValueSlotId) -> Result<SlotValue, SlotError> {
-        let Some(&(scalar, slot_scope)) = self.slots.get(slot.0 as usize) else {
-            return Err(SlotError::InvalidSlot(slot));
-        };
-        if slot_scope != self.current_scope() || scalar == CompactScalar::Unset {
-            Ok(SlotValue::Unavailable)
-        } else {
-            Ok(SlotValue::Value(scalar))
-        }
+        self.read_slot_scoped(slot, SlotScopeFilter::CurrentScopeOnly)
     }
 
-    /// Writes `value` into `slot`, recording a bounded undo entry when inside a transaction.
+    /// Writes `value` into `slot`, recording a bounded undo entry when inside a transaction and
+    /// stamping `self.current_scope()` and `self.occurs_index` provenance atomically (`RT-02`, `RT-03`).
     ///
     /// # Errors
-    /// Returns [`SlotError::InvalidSlot`] if `slot` is out of range, or
-    /// [`SlotError::JournalExhausted`] atomically if a speculative write would exceed `max_undo_entries`.
+    /// Returns [`SlotError::InvalidSlot`] if `slot` is out of range, [`SlotError::JournalExhausted`]
+    /// if the speculative undo journal is full, or [`SlotError::ScopeSavedExhausted`] if the scoped
+    /// save buffer is full; no state is mutated when returning an error.
     #[inline]
     pub fn write(&mut self, slot: ValueSlotId, value: CompactScalar) -> Result<(), SlotError> {
-        let cur_scope = self.current_scope();
-        let in_tx = !self.active_tx_ids.is_empty();
-        if in_tx && self.undo_log.len() >= self.max_undo_entries {
-            if self.slots.get(slot.0 as usize).is_none() {
-                return Err(SlotError::InvalidSlot(slot));
-            }
-            return Err(SlotError::JournalExhausted);
-        }
-        let Some(entry) = self.slots.get_mut(slot.0 as usize) else {
+        let Ok(slot_idx) = usize::try_from(slot.0) else {
             return Err(SlotError::InvalidSlot(slot));
         };
-        let (prev_val, prev_scope) = *entry;
-        if cur_scope != ScopeId::ROOT && prev_scope != cur_scope {
-            self.scope_saved.push((slot, prev_val, prev_scope));
+        let Some(&(prev_val, prev_scope, prev_occ)) = self.slots.get(slot_idx) else {
+            return Err(SlotError::InvalidSlot(slot));
+        };
+        let cur_scope = self.current_scope();
+        let in_tx = !self.active_tx_ids.is_empty();
+        if in_tx && self.undo_log.len() >= self.limits.max_undo_entries {
+            return Err(SlotError::JournalExhausted);
+        }
+        let needs_scope_save = cur_scope != ScopeId::ROOT && prev_scope != cur_scope;
+        if needs_scope_save && self.scope_saved.len() >= self.limits.max_scope_saved {
+            return Err(SlotError::ScopeSavedExhausted);
+        }
+        if needs_scope_save {
+            self.scope_saved.push((slot, prev_val, prev_scope, prev_occ));
         }
         if in_tx {
             self.undo_log.push(UndoEntry::Write {
                 slot,
                 prev_value: prev_val,
                 prev_scope,
+                prev_occurs_index: prev_occ,
             });
         }
-        *entry = (value, cur_scope);
+        if let Some(entry) = self.slots.get_mut(slot_idx) {
+            *entry = (value, cur_scope, self.occurs_index);
+        }
         Ok(())
     }
 
-    /// Begins a speculative transaction frame and captures store identity, transaction ID,
-    /// undo watermark, scope depth, `occurs_index`, and `bit_pos`.
+    /// Begins a speculative transaction frame and captures store identity, generation, transaction ID,
+    /// undo watermark, scope depth, `occurs_index`, and `bit_pos` (`RT-01`, `RT-02`).
+    ///
+    /// # Errors
+    /// Returns [`SlotError::TxDepthExhausted`] if `max_tx_depth` is already reached.
     #[inline]
-    #[must_use]
-    pub fn checkpoint(&mut self) -> SemanticCheckpoint {
+    pub fn checkpoint(&mut self) -> Result<SemanticCheckpoint, SlotError> {
+        if self.active_tx_ids.len() >= self.limits.max_tx_depth {
+            return Err(SlotError::TxDepthExhausted);
+        }
         let tx_id = self.next_tx_id;
         self.next_tx_id = self.next_tx_id.wrapping_add(1).max(1);
         let scope_depth = self.scope_stack.len();
         self.active_tx_ids.push((tx_id, scope_depth));
-        SemanticCheckpoint {
+        Ok(SemanticCheckpoint {
             store_id: self.store_id,
+            generation: self.generation,
             tx_id,
             undo_watermark: self.undo_log.len(),
             scope_depth,
             scope_saved_watermark: self.scope_saved.len(),
             occurs_index: self.occurs_index,
             bit_pos: self.bit_pos,
-        }
+        })
     }
 
-    /// Commits a speculative transaction frame matching the innermost active checkpoint `cp`.
+    /// Commits a speculative transaction frame matching the innermost active checkpoint `cp` (`RT-05`).
+    ///
+    /// Returns the unused checkpoint token on error without modifying store state so the caller
+    /// can unwind nested frames cleanly.
     ///
     /// # Errors
-    /// Returns [`SlotError::InvalidCheckpoint`] if `cp` is from another store, predates [`Self::reset`],
-    /// was already closed, or is not the innermost active transaction.
+    /// Returns `Err((SlotError::InvalidCheckpoint, cp))` if `cp` is from another store, predates
+    /// [`Self::reset`], or is not the innermost active transaction; or `Err((SlotError::InvalidScope, cp))`
+    /// if a scope opened inside `cp` was not popped before committing.
     #[inline]
-    pub fn commit(&mut self, cp: SemanticCheckpoint) -> Result<(), SlotError> {
+    pub fn commit(&mut self, cp: SemanticCheckpoint) -> Result<(), (SlotError, SemanticCheckpoint)> {
         if cp.store_id != self.store_id
+            || cp.generation != self.generation
             || self.active_tx_ids.last() != Some(&(cp.tx_id, cp.scope_depth))
         {
-            return Err(SlotError::InvalidCheckpoint);
+            return Err((SlotError::InvalidCheckpoint, cp));
+        }
+        if self.scope_stack.len() != cp.scope_depth {
+            return Err((SlotError::InvalidScope, cp));
         }
         self.active_tx_ids.pop();
         if self.active_tx_ids.is_empty() {
@@ -470,20 +621,21 @@ impl IndexedValueStore {
         Ok(())
     }
 
-    /// Rolls back all slot writes, scopes, `occurs_index`, and `bit_pos` recorded after `cp`.
+    /// Rolls back all slot writes, scopes, `occurs_index`, and `bit_pos` recorded after `cp` (`RT-05`).
     ///
     /// # Errors
-    /// Returns [`SlotError::InvalidCheckpoint`] if `cp` is from another store, predates [`Self::reset`],
-    /// was already closed, or is not the innermost active transaction.
+    /// Returns `Err((SlotError::InvalidCheckpoint, cp))` without mutating state if `cp` is from
+    /// another store, predates [`Self::reset`], or is not the innermost active transaction.
     #[inline]
-    pub fn rollback(&mut self, cp: SemanticCheckpoint) -> Result<(), SlotError> {
+    pub fn rollback(&mut self, cp: SemanticCheckpoint) -> Result<(), (SlotError, SemanticCheckpoint)> {
         if cp.store_id != self.store_id
+            || cp.generation != self.generation
             || self.active_tx_ids.last() != Some(&(cp.tx_id, cp.scope_depth))
             || cp.undo_watermark > self.undo_log.len()
             || cp.scope_depth > self.scope_stack.len()
             || cp.scope_saved_watermark > self.scope_saved.len()
         {
-            return Err(SlotError::InvalidCheckpoint);
+            return Err((SlotError::InvalidCheckpoint, cp));
         }
         while self.undo_log.len() > cp.undo_watermark {
             if let Some(entry) = self.undo_log.pop() {
@@ -492,9 +644,12 @@ impl IndexedValueStore {
                         slot,
                         prev_value,
                         prev_scope,
+                        prev_occurs_index,
                     } => {
-                        if let Some(entry) = self.slots.get_mut(slot.0 as usize) {
-                            *entry = (prev_value, prev_scope);
+                        if let Ok(slot_idx) = usize::try_from(slot.0) {
+                            if let Some(entry) = self.slots.get_mut(slot_idx) {
+                                *entry = (prev_value, prev_scope, prev_occurs_index);
+                            }
                         }
                     }
                     UndoEntry::PushScope {
@@ -522,14 +677,45 @@ impl IndexedValueStore {
 impl SemanticValueView for IndexedValueStore {
     #[inline]
     fn read_slot(&self, slot: ValueSlotId) -> Result<SlotValue, SlotError> {
-        let Some(&(scalar, _)) = self.slots.get(slot.0 as usize) else {
+        self.read_slot_scoped(slot, SlotScopeFilter::AnyActive)
+    }
+
+    #[inline]
+    fn read_slot_scoped(&self, slot: ValueSlotId, filter: SlotScopeFilter) -> Result<SlotValue, SlotError> {
+        let Ok(slot_idx) = usize::try_from(slot.0) else {
+            return Err(SlotError::InvalidSlot(slot));
+        };
+        let Some(&(scalar, slot_scope, _)) = self.slots.get(slot_idx) else {
             return Err(SlotError::InvalidSlot(slot));
         };
         if scalar == CompactScalar::Unset {
-            Ok(SlotValue::Unavailable)
-        } else {
-            Ok(SlotValue::Value(scalar))
+            return Ok(SlotValue::Unavailable);
         }
+        if matches!(filter, SlotScopeFilter::CurrentScopeOnly) && slot_scope != self.current_scope()
+        {
+            return Ok(SlotValue::Unavailable);
+        }
+        Ok(SlotValue::Value(scalar))
+    }
+
+    #[inline]
+    fn read_slot_with_provenance(&self, slot: ValueSlotId) -> Result<BoundSlotReading, SlotError> {
+        let Ok(slot_idx) = usize::try_from(slot.0) else {
+            return Err(SlotError::InvalidSlot(slot));
+        };
+        let Some(&(scalar, scope, occ_idx)) = self.slots.get(slot_idx) else {
+            return Err(SlotError::InvalidSlot(slot));
+        };
+        let value = if scalar == CompactScalar::Unset {
+            SlotValue::Unavailable
+        } else {
+            SlotValue::Value(scalar)
+        };
+        Ok(BoundSlotReading {
+            value,
+            scope,
+            occurs_index: occ_idx,
+        })
     }
 
     #[inline]
@@ -611,9 +797,10 @@ impl<'a> InfosetBuilderView<'a> {
 
 impl SemanticValueView for InfosetBuilderView<'_> {
     fn read_slot(&self, slot: ValueSlotId) -> Result<SlotValue, SlotError> {
+        let slot_idx = usize::try_from(slot.0).map_err(|_| SlotError::InvalidSlot(slot))?;
         let binding = self
             .bindings
-            .get(slot.0 as usize)
+            .get(slot_idx)
             .ok_or(SlotError::InvalidSlot(slot))?;
 
         if binding
@@ -661,6 +848,21 @@ impl SemanticValueView for InfosetBuilderView<'_> {
                 Ok(SlotValue::Unavailable)
             }
         }
+    }
+
+    #[inline]
+    fn read_slot_scoped(&self, slot: ValueSlotId, _filter: SlotScopeFilter) -> Result<SlotValue, SlotError> {
+        self.read_slot(slot)
+    }
+
+    #[inline]
+    fn read_slot_with_provenance(&self, slot: ValueSlotId) -> Result<BoundSlotReading, SlotError> {
+        let value = self.read_slot(slot)?;
+        Ok(BoundSlotReading {
+            value,
+            scope: self.current_scope(),
+            occurs_index: self.occurs_index,
+        })
     }
 
     #[inline]
@@ -723,13 +925,13 @@ mod tests {
         store.set_occurs_index(2);
         store.set_bit_pos(32);
 
-        let cp_outer = store.checkpoint();
+        let cp_outer = store.checkpoint().unwrap();
         store.write(ValueSlotId(0), CompactScalar::Signed(-7)).unwrap();
         store.write(ValueSlotId(1), CompactScalar::Bool(true)).unwrap();
         store.set_occurs_index(9);
         store.set_bit_pos(96);
 
-        let cp_inner = store.checkpoint();
+        let cp_inner = store.checkpoint().unwrap();
         store.write(ValueSlotId(1), CompactScalar::Bool(false)).unwrap();
         store.commit(cp_inner).unwrap();
         assert_eq!(
@@ -747,14 +949,18 @@ mod tests {
         assert_eq!(store.occurs_index(), 2);
         assert_eq!(store.current_bit_pos(), 32);
 
-        // Out-of-order commit/rollback on outer checkpoint while inner transaction is open must fail.
-        let cp_out = store.checkpoint();
-        let cp_in = store.checkpoint();
-        assert_eq!(store.commit(cp_out), Err(SlotError::InvalidCheckpoint));
+        // Out-of-order commit/rollback on outer checkpoint while inner transaction is open must fail
+        // and return the unused checkpoint token intact (`RT-05`).
+        let cp_out = store.checkpoint().unwrap();
+        let cp_in = store.checkpoint().unwrap();
+        let err = store.commit(cp_out).unwrap_err();
+        assert_eq!(err.0, SlotError::InvalidCheckpoint);
+        let cp_out_returned = err.1;
         store.rollback(cp_in).unwrap();
+        store.rollback(cp_out_returned).unwrap();
 
         // Exhausting bounded undo journal returns JournalExhausted atomically without reallocating or mutating.
-        let cp_bound = store.checkpoint();
+        let cp_bound = store.checkpoint().unwrap();
         let log_cap = store.undo_log.capacity();
         for _ in 0..4 {
             store.write(ValueSlotId(2), CompactScalar::Unsigned(1)).unwrap();
@@ -771,28 +977,31 @@ mod tests {
         assert!(store.push_scope(2).is_err());
         store.rollback(cp_bound).unwrap();
 
-        // Same-depth stale token reproducer: old token after commit must fail against new checkpoint.
-        let cp_first = store.checkpoint();
+        // Same-depth stale token reproducer: old token after reset must fail against new generation.
+        let cp_first = store.checkpoint().unwrap();
         store.commit(cp_first).unwrap();
-        let cp_second = store.checkpoint();
-        // Because SemanticCheckpoint is move-only, construct a second token at same depth, or test
-        // a checkpoint from before reset / across stores.
+        let cp_second = store.checkpoint().unwrap();
         store.commit(cp_second).unwrap();
 
-        // Cross-store and cloned-store checkpoints must be rejected.
+        // Cross-store and cloned-store checkpoints must be rejected and return the unused token.
         let mut clone_store = store.clone();
-        let cp_orig = store.checkpoint();
-        let cp_clone = clone_store.checkpoint();
-        assert_eq!(store.commit(cp_clone), Err(SlotError::InvalidCheckpoint));
-        assert_eq!(clone_store.rollback(cp_orig), Err(SlotError::InvalidCheckpoint));
+        let cp_orig = store.checkpoint().unwrap();
+        let cp_clone = clone_store.checkpoint().unwrap();
+        let (err_cross, cp_clone_ret) = store.commit(cp_clone).unwrap_err();
+        assert_eq!(err_cross, SlotError::InvalidCheckpoint);
+        clone_store.commit(cp_clone_ret).unwrap();
+        let (err_cross2, cp_orig_ret) = clone_store.rollback(cp_orig).unwrap_err();
+        assert_eq!(err_cross2, SlotError::InvalidCheckpoint);
+        store.commit(cp_orig_ret).unwrap();
 
-        // Reset invalidates prior tokens even if depth returns to 1 on the next checkpoint.
-        let cp_pre_reset = store.checkpoint();
+        // Reset increments generation and invalidates prior tokens even if tx_id/depth align.
+        let cp_pre_reset = store.checkpoint().unwrap();
         store.set_occurs_index(7);
         store.set_bit_pos(64);
         store.reset();
-        let cp_post_reset = store.checkpoint();
-        assert_eq!(store.rollback(cp_pre_reset), Err(SlotError::InvalidCheckpoint));
+        let cp_post_reset = store.checkpoint().unwrap();
+        let (err_reset, _) = store.rollback(cp_pre_reset).unwrap_err();
+        assert_eq!(err_reset, SlotError::InvalidCheckpoint);
         store.commit(cp_post_reset).unwrap();
 
         let slots_cap = store.slots.capacity();
@@ -810,10 +1019,10 @@ mod tests {
         let item_slot = ValueSlotId(1);
         store.write(outer_slot, CompactScalar::Unsigned(99)).unwrap();
 
-        // Occurrence 1 writes item_slot inside scope 1; outer_slot remains visible.
+        // Occurrence 1 writes item_slot inside scope 1; outer_slot remains visible with occurs_index=1.
         let sc1 = store.push_scope(1).unwrap();
-        assert_ne!(sc1, ScopeId::ROOT);
-        assert_eq!(store.current_scope(), sc1);
+        assert_ne!(sc1.scope_id(), ScopeId::ROOT);
+        assert_eq!(store.current_scope(), sc1.scope_id());
         store.write(item_slot, CompactScalar::Unsigned(11)).unwrap();
         assert_eq!(
             store.read_slot(outer_slot),
@@ -829,16 +1038,20 @@ mod tests {
         );
         assert_eq!(read_non_negative_usize(&store, item_slot), Ok(Some(11)));
 
-        // Nested scope 2 cannot pop outer scope 1 out of order; shadowing reverts cleanly.
+        // Nested scope 2 cannot pop outer scope 1 out of order; returned token still works in LIFO order.
         let sc2 = store.push_scope(2).unwrap();
         store.write(item_slot, CompactScalar::Unsigned(22)).unwrap();
-        assert_eq!(store.pop_scope(sc1), Err(SlotError::InvalidScope));
+        let prov2 = store.read_slot_with_provenance(item_slot).unwrap();
+        assert_eq!(prov2.occurs_index, 2);
+        assert_eq!(prov2.scope, sc2.scope_id());
+        let (pop_err, sc1_returned) = store.pop_scope(sc1).unwrap_err();
+        assert_eq!(pop_err, SlotError::InvalidScope);
         store.pop_scope(sc2).unwrap();
-        assert_eq!(
-            store.read_slot(item_slot),
-            Ok(SlotValue::Value(CompactScalar::Unsigned(11)))
-        );
-        store.pop_scope(sc1).unwrap();
+        let prov1 = store.read_slot_with_provenance(item_slot).unwrap();
+        assert_eq!(prov1.value, SlotValue::Value(CompactScalar::Unsigned(11)));
+        assert_eq!(prov1.occurs_index, 1);
+        assert_eq!(prov1.scope, sc1_returned.scope_id());
+        store.pop_scope(sc1_returned).unwrap();
 
         // Next occurrence starts cleanly with no stale item_slot from occurrence 1.
         let sc3 = store.push_scope(2).unwrap();
@@ -846,7 +1059,7 @@ mod tests {
         store.pop_scope(sc3).unwrap();
 
         // Scope opened inside transaction reverts on rollback even after mixed push/pop/writes.
-        let cp = store.checkpoint();
+        let cp = store.checkpoint().unwrap();
         let sc_inner = store.push_scope(3).unwrap();
         store.write(outer_slot, CompactScalar::Signed(-5)).unwrap();
         store.pop_scope(sc_inner).unwrap();
@@ -854,22 +1067,86 @@ mod tests {
         assert_eq!(read_non_negative_usize(&store, outer_slot), Ok(Some(7)));
         store.rollback(cp).unwrap();
         assert_eq!(store.current_scope(), ScopeId::ROOT);
-        assert_eq!(
-            store.read_slot(outer_slot),
-            Ok(SlotValue::Value(CompactScalar::Unsigned(99)))
-        );
+        let restored = store.read_slot_with_provenance(outer_slot).unwrap();
+        assert_eq!(restored.value, SlotValue::Value(CompactScalar::Unsigned(99)));
+        assert_eq!(restored.occurs_index, 1);
+        assert_eq!(restored.scope, ScopeId::ROOT);
 
         // Speculative writes inside an already-open scope must truncate `scope_saved` on rollback
         // so rolled-back writes do not leak stale `scope_saved` entries.
         let sc_open = store.push_scope(1).unwrap();
         let saved_before = store.scope_saved.len();
-        let cp_inside_scope = store.checkpoint();
+        let cp_inside_scope = store.checkpoint().unwrap();
         store.write(item_slot, CompactScalar::Unsigned(55)).unwrap();
         assert!(store.scope_saved.len() > saved_before);
         store.rollback(cp_inside_scope).unwrap();
         assert_eq!(store.scope_saved.len(), saved_before);
         assert_eq!(store.read_slot(item_slot), Ok(SlotValue::Unavailable));
         store.pop_scope(sc_open).unwrap();
+    }
+
+    #[test]
+    fn test_rt_store_limits_generation_tokens_and_provenance() {
+        let limits = StoreLimits {
+            slot_count: 2,
+            max_undo_entries: 2,
+            max_scope_depth: 2,
+            max_scope_saved: 1,
+            max_tx_depth: 2,
+        };
+        let mut store = IndexedValueStore::with_limits(limits);
+        assert_eq!(store.limits(), limits);
+        let init_caps = (
+            store.scope_stack.capacity(),
+            store.scope_saved.capacity(),
+            store.undo_log.capacity(),
+            store.active_tx_ids.capacity(),
+        );
+
+        // ScopeDepthExhausted (RT-02): third push fails atomically without reallocating.
+        let s1 = store.push_scope(1).unwrap();
+        let s2 = store.push_scope(2).unwrap();
+        assert_eq!(store.push_scope(3), Err(SlotError::ScopeDepthExhausted));
+
+        // ScopeSavedExhausted (RT-02): second distinct slot write in non-root scope fails atomically.
+        store.write(ValueSlotId(0), CompactScalar::Unsigned(10)).unwrap();
+        assert_eq!(
+            store.write(ValueSlotId(1), CompactScalar::Unsigned(20)),
+            Err(SlotError::ScopeSavedExhausted)
+        );
+        assert_eq!(store.read_slot(ValueSlotId(1)), Ok(SlotValue::Unavailable));
+
+        // Pop scopes and stale-token reset check (RT-01).
+        store.pop_scope(s2).unwrap();
+        let stale_scope = s1;
+        store.reset();
+        assert_eq!(store.pop_scope(stale_scope).unwrap_err().0, SlotError::InvalidScope);
+
+        // TxDepthExhausted & commit with unclosed inner scope (RT-02, RT-05).
+        let cp1 = store.checkpoint().unwrap();
+        let sc_in_tx = store.push_scope(4).unwrap();
+        assert_eq!(
+            store.commit(cp1).unwrap_err().0,
+            SlotError::InvalidScope
+        );
+        // Re-acquire after checking unclosed scope prevents silent commit: pop scope, test tx cap.
+        let _ = store.pop_scope(sc_in_tx);
+        store.reset();
+        let cp_a = store.checkpoint().unwrap();
+        let cp_b = store.checkpoint().unwrap();
+        assert_eq!(store.checkpoint(), Err(SlotError::TxDepthExhausted));
+        store.commit(cp_b).unwrap();
+        store.commit(cp_a).unwrap();
+
+        assert_eq!(
+            (
+                store.scope_stack.capacity(),
+                store.scope_saved.capacity(),
+                store.undo_log.capacity(),
+                store.active_tx_ids.capacity(),
+            ),
+            init_caps
+        );
     }
 
     #[test]

@@ -1498,6 +1498,260 @@ fn test_p1_xsd_subset_import_include_variables_and_prefix_length() {
     assert!(compiler.compile_str(plt_chain_assert_err).is_err());
 }
 
+#[test]
+fn test_hir03_imported_define_format_prefix_collision_preserves_provenance() {
+    let imported_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:p="urn:ns1"
+        targetNamespace="urn:fmtlib">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:defineVariable name="v" type="xs:int" defaultValue="4"/>
+            <dfdl:defineFormat name="LenFmt">
+                <dfdl:format representation="text" encoding="US-ASCII" lengthKind="explicit"
+                             xmlns:p="urn:fmtlib" length="{ $p:v }"/>
+            </dfdl:defineFormat>
+        </xs:appinfo></xs:annotation>
+    </xs:schema>"#;
+
+    let main_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:f="urn:fmtlib"
+        xmlns:p="urn:other_ns"
+        targetNamespace="urn:main"
+        elementFormDefault="qualified">
+        <xs:import namespace="urn:fmtlib" schemaLocation="fmtlib.dfdl.xsd"/>
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" alignment="1"
+                         alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                         lengthUnits="bytes"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root" type="xs:string" dfdl:ref="f:LenFmt"/>
+    </xs:schema>"#;
+
+    let resolver = |loc: &str| {
+        if loc.ends_with("fmtlib.dfdl.xsd") {
+            Some(String::from(imported_xsd))
+        } else {
+            None
+        }
+    };
+    let compiled = SchemaCompiler::new()
+        .compile_str_with_resolver_and_root(main_xsd, resolver, Some("root"));
+    assert!(compiled.is_ok(), "imported defineFormat prefix collision compile failed: {:?}", compiled.err());
+    if let Ok(schema) = compiled {
+        if let Some(root) = schema.root_term() {
+            let len_ns = root.properties.binding_namespaces("length");
+            assert!(
+                len_ns.iter().any(|(pfx, uri)| pfx == "p" && uri == "urn:fmtlib"),
+                "expected preserved lexical namespace p->urn:fmtlib on length binding, got {len_ns:?}"
+            );
+        } else {
+            assert!(schema.root_term().is_some());
+        }
+    }
+}
+
+#[test]
+fn test_sir03_imported_define_format_prefix_collision_runtime_parse() {
+    let imported_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:p="urn:fmtlib"
+        targetNamespace="urn:fmtlib">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:defineVariable name="v" type="xs:int" defaultValue="3"/>
+            <dfdl:defineFormat name="LenFmt">
+                <dfdl:format representation="text" encoding="US-ASCII" lengthKind="explicit"
+                             xmlns:p="urn:fmtlib" length="{ $p:v }"/>
+            </dfdl:defineFormat>
+        </xs:appinfo></xs:annotation>
+    </xs:schema>"#;
+
+    let main_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+        xmlns:f="urn:fmtlib"
+        xmlns:p="urn:other_ns"
+        targetNamespace="urn:main"
+        elementFormDefault="qualified">
+        <xs:import namespace="urn:fmtlib" schemaLocation="fmtlib.dfdl.xsd"/>
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:defineVariable name="v" type="xs:int" defaultValue="7"/>
+            <dfdl:format representation="text" encoding="US-ASCII" alignment="1"
+                         alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                         lengthUnits="bytes" lengthKind="delimited"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="root" type="xs:string" dfdl:ref="f:LenFmt"/>
+    </xs:schema>"#;
+
+    let resolver = |loc: &str| {
+        if loc.ends_with("fmtlib.dfdl.xsd") {
+            Some(String::from(imported_xsd))
+        } else {
+            None
+        }
+    };
+    let compiled = SchemaCompiler::new().compile_str_with_resolver_and_root(
+        main_xsd,
+        resolver,
+        Some("root"),
+    );
+    assert!(compiled.is_ok(), "compile failed: {:?}", compiled.err());
+    if let Ok(schema) = compiled {
+        let ep_opt = schema.expr_plan(schema.root_element_id());
+        assert!(ep_opt.is_some());
+        if let Some(ep) = ep_opt {
+            assert!(ep.length_expr.is_some());
+            if let Some(len_eid) = ep.length_expr {
+                let entry = schema.expr_entry(len_eid);
+                assert!(entry.is_some());
+                assert!(entry.and_then(|e| e.ns_env.as_ref()).is_some());
+            }
+        }
+        let src = dfdl_core::io::SliceByteSource::new(b"abc");
+        let mut reader = dfdl_core::io::BitReader::new(
+            src,
+            dfdl_core::io::BitOrder::MostSignificantBitFirst,
+            dfdl_core::io::ByteOrder::BigEndian,
+        );
+        let mut parser = dfdl_core::kernel::ParserEngine::new(&schema, &mut reader);
+        let doc = parser.parse_document();
+        assert!(doc.is_ok(), "parse failed: {:?}", doc.err());
+        if let Ok(doc) = doc {
+            let parsed_str = doc.root.as_ref().and_then(|r| match r.state {
+                dfdl_core::infoset::ElementState::Value(dfdl_core::infoset::DfdlValue::String(
+                    ref s,
+                )) => Some(s.as_str()),
+                _ => None,
+            });
+            assert_eq!(
+                parsed_str,
+                Some("abc"),
+                "imported $p:v (=3) must be evaluated in fmtlib's lexical namespace, not main's $p:v (=7)"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_sir04_shared_group_multi_context_permutation_invariance() {
+    // 1. Past-root navigation present only in the shallow context must fail in BOTH orders.
+    let make_past_root_xsd = |shallow_first: bool| -> String {
+        let body = if shallow_first {
+            r#"
+            <xs:group ref="tns:SharedG"/>
+            <xs:element name="deep">
+                <xs:complexType><xs:sequence><xs:group ref="tns:SharedG"/></xs:sequence></xs:complexType>
+            </xs:element>"#
+        } else {
+            r#"
+            <xs:element name="deep">
+                <xs:complexType><xs:sequence><xs:group ref="tns:SharedG"/></xs:sequence></xs:complexType>
+            </xs:element>
+            <xs:group ref="tns:SharedG"/>"#
+        };
+        alloc::format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                xmlns:tns="urn:sir04"
+                targetNamespace="urn:sir04">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary"
+                                 alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                                 lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"/>
+                </xs:appinfo></xs:annotation>
+                <xs:group name="SharedG">
+                    <xs:sequence>
+                        <xs:element name="probe" type="xs:int" dfdl:inputValueCalc="{{ ../../x }}"/>
+                    </xs:sequence>
+                </xs:group>
+                <xs:element name="root">
+                    <xs:complexType><xs:sequence>
+                        <xs:element name="x" type="xs:int"/>
+                        {body}
+                    </xs:sequence></xs:complexType>
+                </xs:element>
+            </xs:schema>"#
+        )
+    };
+
+    for shallow_first in [true, false] {
+        let res = SchemaCompiler::new()
+            .compile_str_with_root(&make_past_root_xsd(shallow_first), Some("root"));
+        assert!(
+            res.is_err(),
+            "shallow_first={shallow_first}: past-root path in one shared group context must be rejected regardless of order"
+        );
+    }
+
+    // 2. Query-style path warning when one shared context has array sibling `x` and another has scalar `x`.
+    let make_query_xsd = |scalar_first: bool| -> String {
+        let order = if scalar_first {
+            r#"
+            <xs:element name="scalarWrap">
+                <xs:complexType><xs:sequence>
+                    <xs:element name="item" type="xs:int"/>
+                    <xs:group ref="tns:CountG"/>
+                </xs:sequence></xs:complexType>
+            </xs:element>
+            <xs:element name="arrayWrap">
+                <xs:complexType><xs:sequence>
+                    <xs:element name="item" type="xs:int" minOccurs="0" maxOccurs="unbounded" dfdl:occursCountKind="parsed"/>
+                    <xs:group ref="tns:CountG"/>
+                </xs:sequence></xs:complexType>
+            </xs:element>"#
+        } else {
+            r#"
+            <xs:element name="arrayWrap">
+                <xs:complexType><xs:sequence>
+                    <xs:element name="item" type="xs:int" minOccurs="0" maxOccurs="unbounded" dfdl:occursCountKind="parsed"/>
+                    <xs:group ref="tns:CountG"/>
+                </xs:sequence></xs:complexType>
+            </xs:element>
+            <xs:element name="scalarWrap">
+                <xs:complexType><xs:sequence>
+                    <xs:element name="item" type="xs:int"/>
+                    <xs:group ref="tns:CountG"/>
+                </xs:sequence></xs:complexType>
+            </xs:element>"#
+        };
+        alloc::format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                xmlns:tns="urn:sir04q"
+                targetNamespace="urn:sir04q">
+                <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+                    <dfdl:format representation="binary" byteOrder="bigEndian" binaryNumberRep="binary"
+                                 alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                                 lengthUnits="bytes" lengthKind="implicit" encoding="US-ASCII"/>
+                </xs:appinfo></xs:annotation>
+                <xs:group name="CountG">
+                    <xs:sequence>
+                        <xs:element name="v" type="xs:int" dfdl:inputValueCalc="{{ ../item }}"/>
+                    </xs:sequence>
+                </xs:group>
+                <xs:element name="root">
+                    <xs:complexType><xs:sequence>{order}</xs:sequence></xs:complexType>
+                </xs:element>
+            </xs:schema>"#
+        )
+    };
+
+    for scalar_first in [true, false] {
+        let res = SchemaCompiler::new()
+            .compile_str_with_root(&make_query_xsd(scalar_first), Some("root"));
+        assert!(
+            res.is_err(),
+            "scalar_first={scalar_first}: ambiguous array vs scalar step in shared group must fail in BOTH orders"
+        );
+        if let Err(err) = res {
+            let msg = alloc::format!("{err}");
+            assert!(
+                msg.contains("ambiguous"),
+                "scalar_first={scalar_first}: expected ambiguity SDE, got {msg}"
+            );
+        }
+    }
+}
+
 
 
 

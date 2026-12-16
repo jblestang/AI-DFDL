@@ -432,7 +432,12 @@ impl<'a> ParserEngine<'a> {
                     "Runtime Schema Definition Error: Prefixed length result ({v}) must be non-negative"
                 ),
             )),
-            Some(v) => Ok(v as usize),
+            Some(v) => usize::try_from(v).map_err(|_| {
+                DFDLError::new(
+                    DFDLErrorKind::ImplementationLimit,
+                    &alloc::format!("Prefixed length result ({v}) exceeds addressable usize range"),
+                )
+            }),
             None if trimmed.starts_with('-') => Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
                 &alloc::format!(
@@ -468,7 +473,14 @@ impl<'a> ParserEngine<'a> {
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                Ok(v as usize)
+                usize::try_from(v).map_err(|_| {
+                    DFDLError::new(
+                        DFDLErrorKind::ImplementationLimit,
+                        &alloc::format!(
+                            "Prefixed length result ({v}) exceeds addressable usize range"
+                        ),
+                    )
+                })
             }
             crate::schema::ir::BinaryNumberRep::Bcd => {
                 let bytes = self.read_exact_prefix_nibble_bytes(bits, 4, 0x00)?;
@@ -502,7 +514,14 @@ impl<'a> ParserEngine<'a> {
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                Ok(v as usize)
+                usize::try_from(v).map_err(|_| {
+                    DFDLError::new(
+                        DFDLErrorKind::ImplementationLimit,
+                        &alloc::format!(
+                            "Prefixed length result ({v}) exceeds addressable usize range"
+                        ),
+                    )
+                })
             }
             crate::schema::ir::BinaryNumberRep::Binary => {
                 if self.reader.available_bits() < bits {

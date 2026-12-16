@@ -191,6 +191,52 @@ impl PropertyStore {
                 }
             };
 
+        let mut binding_ns_envs: alloc::vec::Vec<(
+            crate::expr::PropertyKeyName,
+            alloc::vec::Vec<(alloc::string::String, alloc::string::String)>,
+        )> = alloc::vec::Vec::new();
+        let mut binding_source_lines: alloc::vec::Vec<(crate::expr::PropertyKeyName, u32)> =
+            alloc::vec::Vec::new();
+
+        for binding in self.bindings() {
+            if binding.ns_env != super::keys::NsEnvId::INHERITED {
+                let ns = self.binding_namespaces_by_id(binding.ns_env);
+                if !ns.is_empty() && ns != ext.in_scope_namespaces.as_slice() {
+                    crate::util::try_push(&mut binding_ns_envs, (binding.key.clone(), ns.to_vec()))?;
+                }
+            }
+            if let Some(line) = binding.source_line {
+                crate::util::try_push(&mut binding_source_lines, (binding.key.clone(), line))?;
+            }
+        }
+        if let Some(parent_store) = parent {
+            for binding in parent_store.bindings() {
+                if !binding.key.is_inheritable() || self.get_property(&binding.key).is_some() {
+                    continue;
+                }
+                if binding.ns_env != super::keys::NsEnvId::INHERITED {
+                    let ns = parent_store.binding_namespaces_by_id(binding.ns_env);
+                    if !ns.is_empty()
+                        && ns != ext.in_scope_namespaces.as_slice()
+                        && !binding_ns_envs.iter().any(|(k, _)| k == &binding.key)
+                    {
+                        crate::util::try_push(
+                            &mut binding_ns_envs,
+                            (binding.key.clone(), ns.to_vec()),
+                        )?;
+                    }
+                }
+                if let Some(line) = binding.source_line {
+                    if !binding_source_lines.iter().any(|(k, _)| k == &binding.key) {
+                        crate::util::try_push(
+                            &mut binding_source_lines,
+                            (binding.key.clone(), line),
+                        )?;
+                    }
+                }
+            }
+        }
+
         let ext_candidate = crate::schema::ir::ColdExtProperties {
             binary_packed_sign_codes: nb.binary_packed_sign_codes,
             layer: ext.layer,
@@ -216,6 +262,8 @@ impl PropertyStore {
             alignment_is_implicit: f.alignment_is_implicit,
             implicit_alignment_bits: f.implicit_alignment_bits,
             unsignaled_utf_bits: f.unsignaled_utf_bits,
+            binding_ns_envs,
+            binding_source_lines,
         };
         let cold_ext = if ext_candidate != crate::schema::ir::ColdExtProperties::default() {
             Some(alloc::boxed::Box::new(ext_candidate))

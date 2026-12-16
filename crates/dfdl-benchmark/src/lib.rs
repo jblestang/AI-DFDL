@@ -29,6 +29,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
 
 /// Hand-written native Rust encoder and decoder for FakeTDL messages.
 pub mod native;
+/// Gate Q / Gate E multi-workload suite and structural footprint profiler.
+pub mod workloads;
 pub use native::*;
 
 /// Embedded FakeTDL schemas.
@@ -873,5 +875,200 @@ mod tests {
         let mut bad_arr = msg_arr;
         bad_arr[0] = b'Z';
         assert!(RawTrackMessage::decode(&bad_arr).is_err());
+    }
+
+    #[test]
+    fn test_gate_q_workloads_roundtrip_and_footprint() {
+        let sizes = workloads::collect_type_sizes();
+        assert!(!sizes.is_empty());
+        assert!(sizes.iter().all(|s| s.bytes > 0));
+
+        let wl = workloads::build_all_workloads().expect("build Gate Q workloads");
+        assert_eq!(wl.len(), 7);
+        for w in &wl {
+            let fp = workloads::summarize_schema_footprint(w.label, &w.schema);
+            assert!(fp.term_count > 0);
+            assert!(fp.unique_props_arcs > 0);
+            assert!(fp.unique_props_arcs <= fp.term_count);
+        }
+    }
+
+    #[test]
+    fn test_gate_e_faketdl_fixed_binary_qualification_and_differential() {
+        use dfdl_core::io::bitstream::{BitReader, BitWriter};
+        use dfdl_core::io::sink::VecByteSink;
+        use dfdl_core::io::source::SliceByteSource;
+        use dfdl_core::io::traits::{BitOrder, ByteOrder};
+        use dfdl_core::kernel::{ParserEngine, UnparserEngine, ValidationMode};
+        use dfdl_core::schema::semantic::SemanticTermKind;
+
+        let wl = workloads::build_all_workloads().expect("build Gate E workloads");
+        let w1 = wl.iter().find(|w| w.label.starts_with("W1 ")).expect("W1");
+        let w2a = wl.iter().find(|w| w.label.starts_with("W2a")).expect("W2a");
+        let w2b = wl.iter().find(|w| w.label.starts_with("W2b")).expect("W2b");
+
+        // FakeTDL trackMessageType sequence and W2b Array64 sequence must both qualify.
+        let faketdl_fb_plans: usize = w1
+            .schema
+            .terms()
+            .iter()
+            .filter_map(|t| w1.schema.sequence_plan(t.id))
+            .filter(|sp| sp.fixed_binary.is_some())
+            .count();
+        assert!(
+            faketdl_fb_plans >= 1,
+            "FakeTDL must have at least one qualified FixedBinarySequencePlan"
+        );
+        let w2b_has_fb = w2b.schema.terms().iter().any(|t| {
+            matches!(
+                w2b.schema.semantic_term(t.id).map(|st| &st.kind),
+                Some(SemanticTermKind::Sequence(sp)) if sp.fixed_binary.as_ref().is_some_and(|fb| fb.total_bits == 2048)
+            )
+        });
+        assert!(w2b_has_fb, "W2b Array64 must qualify with total_bits=2048");
+
+        // Differential parse & unparse parity (`force_general_exec = false` vs `true`) across W1, W2a, W2b and validation modes.
+        for w in [w1, w2a, w2b] {
+            for mode in [
+                ValidationMode::Off,
+                ValidationMode::Limited,
+                ValidationMode::Full,
+            ] {
+                let mut rf = BitReader::new(
+                    SliceByteSource::new(&w.input),
+                    BitOrder::MostSignificantBitFirst,
+                    ByteOrder::BigEndian,
+                );
+                let mut pf = ParserEngine::new(&w.schema, &mut rf);
+                pf.set_validation_mode(mode);
+                let res_fast = pf.parse_document_with_diagnostics().expect("fast parse");
+
+                let mut rg = BitReader::new(
+                    SliceByteSource::new(&w.input),
+                    BitOrder::MostSignificantBitFirst,
+                    ByteOrder::BigEndian,
+                );
+                let mut pg = ParserEngine::new(&w.schema, &mut rg).with_force_general_exec(true);
+                pg.set_validation_mode(mode);
+                let res_gen = pg.parse_document_with_diagnostics().expect("general parse");
+
+                assert_eq!(res_fast.0, res_gen.0, "infoset mismatch for {}", w.label);
+                assert_eq!(
+                    res_fast.1.len(),
+                    res_gen.1.len(),
+                    "validation diag count mismatch for {}",
+                    w.label
+                );
+
+                let mut wf = BitWriter::new(
+                    VecByteSink::new(),
+                    BitOrder::MostSignificantBitFirst,
+                    ByteOrder::BigEndian,
+                );
+                let mut uf = UnparserEngine::new(&w.schema, &mut wf);
+                uf.set_validation_mode(mode);
+                let uf_ok = uf.unparse_document(&res_fast.0);
+
+                let mut wg = BitWriter::new(
+                    VecByteSink::new(),
+                    BitOrder::MostSignificantBitFirst,
+                    ByteOrder::BigEndian,
+                );
+                let mut ug =
+                    UnparserEngine::new(&w.schema, &mut wg).with_force_general_exec(true);
+                ug.set_validation_mode(mode);
+                let ug_ok = ug.unparse_document(&res_gen.0);
+
+                assert_eq!(uf_ok.is_ok(), ug_ok.is_ok(), "unparse parity {}", w.label);
+                if uf_ok.is_ok() {
+                    assert_eq!(
+                        wf.into_sink().into_vec(),
+                        wg.into_sink().into_vec(),
+                        "unparse bytes mismatch for {}",
+                        w.label
+                    );
+                }
+            }
+        }
+
+        // Truncation parity across every prefix 0..W1.input.len()
+        for trunc in 0..w1.input.len() {
+            let slice = w1.input.get(..trunc).unwrap_or(&[]);
+            let mut rf = BitReader::new(
+                SliceByteSource::new(slice),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let err_f = ParserEngine::new(&w1.schema, &mut rf)
+                .parse_document()
+                .unwrap_err();
+            let mut rg = BitReader::new(
+                SliceByteSource::new(slice),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let err_g = ParserEngine::new(&w1.schema, &mut rg)
+                .with_force_general_exec(true)
+                .parse_document()
+                .unwrap_err();
+            assert_eq!(err_f.kind, err_g.kind, "FakeTDL truncation {trunc}");
+        }
+
+        // Malformed BCD timeOfDay nibble (byte 6 in FakeTDL Track after 'T' + 5-byte unitNumber) & facet violation parity
+        let mut bad_bcd = w1.input.clone();
+        if let Some(b) = bad_bcd.get_mut(6) {
+            *b = 0xAA;
+        }
+        let err_bcd_f = ParserEngine::new(
+            &w1.schema,
+            &mut BitReader::new(
+                SliceByteSource::new(&bad_bcd),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            ),
+        )
+        .parse_document()
+        .unwrap_err();
+        let err_bcd_g = ParserEngine::new(
+            &w1.schema,
+            &mut BitReader::new(
+                SliceByteSource::new(&bad_bcd),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            ),
+        )
+        .with_force_general_exec(true)
+        .parse_document()
+        .unwrap_err();
+        assert_eq!(err_bcd_f.kind, err_bcd_g.kind);
+
+        // Facet-violating FakeTDL Track (`course = 500 > maxInclusive 359`) under Limited validation
+        let mut bad_facet = w1.input.clone();
+        if let Some(b) = bad_facet.get_mut(44) {
+            *b = 0x01;
+        }
+        if let Some(b) = bad_facet.get_mut(45) {
+            *b = 0xF4; // 500 big-endian at course offset (bytes 44..46 including 'T')
+        }
+        let mut rf = BitReader::new(
+            SliceByteSource::new(&bad_facet),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut pf = ParserEngine::new(&w1.schema, &mut rf);
+        pf.set_validation_mode(ValidationMode::Limited);
+        let diag_f = pf.parse_document_with_diagnostics().expect("limited parse");
+
+        let mut rg = BitReader::new(
+            SliceByteSource::new(&bad_facet),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut pg = ParserEngine::new(&w1.schema, &mut rg).with_force_general_exec(true);
+        pg.set_validation_mode(ValidationMode::Limited);
+        let diag_g = pg.parse_document_with_diagnostics().expect("limited parse");
+        assert!(!diag_f.1.is_empty());
+        assert_eq!(diag_f.0, diag_g.0);
+        assert_eq!(diag_f.1.len(), diag_g.1.len());
     }
 }

@@ -50,15 +50,21 @@ impl<'a> UnparserEngine<'a> {
             DfdlValue::Boolean(b) => {
                 let true_raw = match props.text_boolean_true_rep_prop() {
                     Some(p) => Some(
-                        self.eval_runtime_dfdl_prop(p, &props.in_scope_namespaces)?
-                            .into_owned(),
+                        self.eval_runtime_dfdl_prop(
+                            p,
+                            props.binding_namespaces("textBooleanTrueRep"),
+                        )?
+                        .into_owned(),
                     ),
                     None => None,
                 };
                 let false_raw = match props.text_boolean_false_rep_prop() {
                     Some(p) => Some(
-                        self.eval_runtime_dfdl_prop(p, &props.in_scope_namespaces)?
-                            .into_owned(),
+                        self.eval_runtime_dfdl_prop(
+                            p,
+                            props.binding_namespaces("textBooleanFalseRep"),
+                        )?
+                        .into_owned(),
                     ),
                     None => None,
                 };

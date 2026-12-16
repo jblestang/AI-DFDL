@@ -33,10 +33,10 @@ pub use entities::{
     encode_dfdl_character_entities, has_dfdl_entities, parse_raw_byte_entity,
     validate_decode_dfdl_entities,
 };
-pub use keys::{PropertyBinding, PropertyKey, PropertyKeyName, PropertyNamespace};
+pub use keys::{NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName, PropertyNamespace};
 pub use meta::PropertyMeta;
 pub use resolution::calendar::validate_binary_calendar_pattern;
 pub use resolution::number_binary::parse_binary_float_rep;
 pub use resolution::parse_byte_order;
 pub use scope::PropertyScope;
-pub use store::PropertyStore;
+pub use store::{PropertyMergePolicy, PropertyStore};

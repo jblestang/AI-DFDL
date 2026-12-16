@@ -16,8 +16,25 @@ use crate::schema::ir::CompiledAssert;
 use crate::util::try_push;
 
 use super::entities::validate_dfdl_property_entities;
-use super::keys::{PropertyBinding, PropertyKey, PropertyKeyName};
+use super::keys::{NsEnvId, PropertyBinding, PropertyKey, PropertyKeyName};
 use super::meta::{EMPTY_META, PropertyMeta};
+
+/// Explicit resolution policy governing how properties from a source [`PropertyStore`]
+/// are merged into a destination [`PropertyStore`] (DFDL 1.0 §8.1, §10, §13).
+#[derive(Debug, Clone, Copy)]
+pub enum PropertyMergePolicy<'a> {
+    /// Incoming properties override existing local bindings (e.g., `element/@ref` over global declaration).
+    LocalOverride,
+    /// Incoming properties fill only keys absent locally (e.g., `dfdl:ref`, `<dfdl:format>`).
+    FillMissing,
+    /// Incoming properties fill absent keys unless present in `exclude` (e.g., `xs:simpleType` restriction base).
+    FillMissingExcluding {
+        /// Store whose keys block lower-precedence inheritance.
+        exclude: &'a PropertyStore,
+    },
+    /// Parent lexical scope fills missing keys ONLY when [`PropertyKeyName::is_inheritable`] holds (§13).
+    LexicalInheritance,
+}
 
 /// Scoped property store handling property binding and inheritance resolution.
 #[derive(Debug, Clone, Default)]
@@ -114,12 +131,97 @@ impl PropertyStore {
         let _ = try_push(&mut self.union_members, member);
     }
 
+    #[inline]
+    fn effective_max_bindings(&self) -> usize {
+        self.meta
+            .as_deref()
+            .and_then(|m| m.max_bindings_limit)
+            .unwrap_or(crate::limits::MAX_COMPILE_PROPERTY_BINDINGS)
+    }
+
+    /// Configures a strict binding capacity ceiling for deterministic resource-limit tests.
+    #[cfg(test)]
+    pub(crate) fn set_max_bindings_for_test(&mut self, max_bindings: usize) {
+        self.meta_mut().max_bindings_limit = Some(max_bindings);
+    }
+
     fn push_binding_indexed(&mut self, binding: PropertyBinding) -> DFDLResult<()> {
+        let max_bindings = self.effective_max_bindings();
+        if self.bindings.len() >= max_bindings {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Resource Limit Error: PropertyStore binding capacity exceeded",
+            ));
+        }
         let idx = self.bindings.len();
         let key = binding.key.clone();
         try_push(&mut self.bindings, binding)?;
         self.index.entry(key).or_insert(idx);
         Ok(())
+    }
+
+    /// Interns a lexical namespace environment in [`PropertyMeta::ns_envs`] and returns its handle.
+    pub fn intern_ns_env(&mut self, ns: &[(String, String)]) -> DFDLResult<NsEnvId> {
+        if ns.is_empty() || ns == self.in_scope_namespaces.as_slice() {
+            return Ok(NsEnvId::INHERITED);
+        }
+        let envs = &mut self.meta_mut().ns_envs;
+        if let Some(pos) = envs.iter().position(|existing| existing.as_slice() == ns) {
+            let id_raw = u32::try_from(pos.saturating_add(1)).map_err(|_| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Resource Limit Error: PropertyStore namespace environment table overflow",
+                )
+            })?;
+            return Ok(NsEnvId(id_raw));
+        }
+        let next_idx = envs.len().saturating_add(1);
+        let id_raw = u32::try_from(next_idx).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Resource Limit Error: PropertyStore namespace environment table overflow",
+            )
+        })?;
+        try_push(envs, ns.to_vec())?;
+        Ok(NsEnvId(id_raw))
+    }
+
+    /// Returns the lexical namespace environment associated with `ns_env`, falling back to `self.in_scope_namespaces`.
+    #[inline]
+    #[must_use]
+    pub fn binding_namespaces_by_id(&self, ns_env: NsEnvId) -> &[(String, String)] {
+        if ns_env == NsEnvId::INHERITED {
+            return &self.in_scope_namespaces;
+        }
+        let idx = (ns_env.0 as usize).saturating_sub(1);
+        self.meta()
+            .ns_envs
+            .get(idx)
+            .map_or(self.in_scope_namespaces.as_slice(), Vec::as_slice)
+    }
+
+    /// Returns the effective lexical namespace bindings for a property key (preserving imported/format provenance).
+    #[inline]
+    #[must_use]
+    pub fn binding_namespaces(&self, key: impl Into<PropertyKeyName>) -> &[(String, String)] {
+        let prop_name = key.into();
+        if let Some(&idx) = self.index.get(&prop_name) {
+            if let Some(binding) = self.bindings.get(idx) {
+                return self.binding_namespaces_by_id(binding.ns_env);
+            }
+        }
+        &self.in_scope_namespaces
+    }
+
+    /// Returns the recorded 1-based XML source line for a property key, if present.
+    #[inline]
+    #[must_use]
+    pub fn binding_source_line(&self, key: impl Into<PropertyKeyName>) -> Option<u32> {
+        let prop_name = key.into();
+        self.index
+            .get(&prop_name)
+            .and_then(|&idx| self.bindings.get(idx))
+            .and_then(|b| b.source_line)
     }
 
     fn rebuild_index(&mut self) {
@@ -344,221 +446,60 @@ impl PropertyStore {
         }
     }
 
-    /// Copies all local properties, assertions, and setVariables from `other` into `self`.
+    /// Copies missing local properties, assertions, and setVariables from `other` into `self`.
     pub fn extend(&mut self, other: &PropertyStore) {
-        let self_has_enums = self.index.contains_key(&PropertyKeyName::Known(PropertyKey::Enumeration));
-        for binding in &other.bindings {
-            if binding.key.starts_with("repValue:") {
-                if !self.bindings.iter().any(|b| b.key == binding.key && b.value == binding.value) {
-                    let _ = self.push_binding_indexed(binding.clone());
-                }
-            } else if binding.key == "enumeration" {
-                if !self_has_enums
-                    && !self.bindings.iter().any(|b| b.key == "enumeration" && b.value == binding.value)
-                {
-                    let _ = self.push_binding_indexed(binding.clone());
-                }
-            } else if !self.index.contains_key(&binding.key) {
-                let _ = self.push_binding_indexed(binding.clone());
-            }
-        }
-        for assert in &other.asserts {
-            let _ = try_push(&mut self.asserts, assert.clone());
-        }
-        for (idx, (k, v)) in other.set_variables.iter().enumerate() {
-            if !self.set_variables.iter().any(|(name, _)| name == k) {
-                let line = other.meta().set_variable_lines.get(idx).copied().flatten();
-                self.add_set_variable_qname_with_line(k.clone(), v, line);
-            }
-        }
-        for (idx, (k, v)) in other.new_variable_instances.iter().enumerate() {
-            if !self.new_variable_instances.iter().any(|(name, _)| name == k) {
-                let line = other
-                    .meta()
-                    .new_variable_instance_lines
-                    .get(idx)
-                    .copied()
-                    .flatten();
-                self.add_new_variable_instance_qname_with_line(k.clone(), v.as_deref(), line);
-            }
-        }
-        for err in &other.deferred_schema_errors {
-            let _ = try_push(&mut self.deferred_schema_errors, err.clone());
-        }
-        self.add_namespaces(&other.in_scope_namespaces);
-        if self.union_members.is_empty() && !other.union_members.is_empty() {
-            self.union_members = other.union_members.clone();
-        }
-        self.discriminator_count = self
-            .discriminator_count
-            .saturating_add(other.discriminator_count);
-        if let Some(ref other_meta) = other.meta {
-            if !other_meta.is_empty() {
-                self.meta_mut().extend_from(other_meta, None);
-            }
-        }
+        let _ = self.try_extend(other);
+    }
+
+    /// Fallibly and atomically merges missing local properties, assertions, and statements from `other` into `self`.
+    ///
+    /// On error (e.g., capacity limit or allocation failure), `self` is guaranteed unchanged.
+    pub fn try_extend(&mut self, other: &PropertyStore) -> DFDLResult<()> {
+        self.try_apply_layer(other, PropertyMergePolicy::FillMissing)
     }
 
     /// Copies local properties, assertions, and setVariables from `other` into `self`,
     /// excluding any property keys already defined in `exclude`.
     pub fn extend_excluding(&mut self, other: &PropertyStore, exclude: &PropertyStore) {
-        let self_has_enums = self.index.contains_key(&PropertyKeyName::Known(PropertyKey::Enumeration));
-        for binding in &other.bindings {
-            if binding.key.starts_with("repValue:") {
-                if !self.bindings.iter().any(|b| b.key == binding.key && b.value == binding.value) {
-                    let _ = self.push_binding_indexed(binding.clone());
-                }
-            } else if binding.key == "enumeration" {
-                if !self_has_enums
-                    && !self.bindings.iter().any(|b| b.key == "enumeration" && b.value == binding.value)
-                {
-                    let _ = self.push_binding_indexed(binding.clone());
-                }
-            } else if !exclude.index.contains_key(&binding.key)
-                && !self.index.contains_key(&binding.key)
-            {
-                let _ = self.push_binding_indexed(binding.clone());
-            }
-        }
-        for assert in &other.asserts {
-            let _ = try_push(&mut self.asserts, assert.clone());
-        }
-        for (idx, (k, v)) in other.set_variables.iter().enumerate() {
-            if !self.set_variables.iter().any(|(name, _)| name == k) {
-                let line = other.meta().set_variable_lines.get(idx).copied().flatten();
-                self.add_set_variable_qname_with_line(k.clone(), v, line);
-            }
-        }
-        for (idx, (k, v)) in other.new_variable_instances.iter().enumerate() {
-            if !self.new_variable_instances.iter().any(|(name, _)| name == k) {
-                let line = other
-                    .meta()
-                    .new_variable_instance_lines
-                    .get(idx)
-                    .copied()
-                    .flatten();
-                self.add_new_variable_instance_qname_with_line(k.clone(), v.as_deref(), line);
-            }
-        }
-        for err in &other.deferred_schema_errors {
-            let _ = try_push(&mut self.deferred_schema_errors, err.clone());
-        }
-        for (prefix, uri) in &other.in_scope_namespaces {
-            if !self.in_scope_namespaces.iter().any(|(p, _)| p == prefix) {
-                let _ = try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()));
-            }
-        }
-        if self.union_members.is_empty() && !other.union_members.is_empty() {
-            self.union_members = other.union_members.clone();
-        }
-        self.discriminator_count = self
-            .discriminator_count
-            .saturating_add(other.discriminator_count);
-        if let Some(ref other_meta) = other.meta {
-            if !other_meta.is_empty() {
-                self.meta_mut()
-                    .extend_from(other_meta, exclude.meta.as_deref());
-            }
-        }
+        let _ = self.try_extend_excluding(other, exclude);
+    }
+
+    /// Fallibly and atomically merges `other` into `self`, excluding keys present in `exclude`.
+    ///
+    /// On error, `self` is guaranteed unchanged.
+    pub fn try_extend_excluding(
+        &mut self,
+        other: &PropertyStore,
+        exclude: &PropertyStore,
+    ) -> DFDLResult<()> {
+        self.try_apply_layer(other, PropertyMergePolicy::FillMissingExcluding { exclude })
+    }
+
+    /// Fallibly and atomically merges missing property bindings from `other` that are not
+    /// present in `exclude`, preserving per-binding namespace/line provenance without duplicating
+    /// statements, discriminators, or metadata (`HIR-04`, `HIR-03`).
+    pub fn try_extend_bindings_excluding(
+        &mut self,
+        other: &PropertyStore,
+        exclude: &PropertyStore,
+    ) -> DFDLResult<()> {
+        self.try_apply_layer_inner(
+            other,
+            PropertyMergePolicy::FillMissingExcluding { exclude },
+            true,
+        )
     }
 
     /// Overrides local properties, assertions, and setVariables with those from `other`.
     pub fn override_with(&mut self, other: &PropertyStore) {
-        for binding in &other.bindings {
-            if binding.key.starts_with("repValue:")
-                || binding.key == "enumeration"
-                || binding.key == "pattern"
-            {
-                if binding.key == "pattern"
-                    || !self
-                        .bindings
-                        .iter()
-                        .any(|b| b.key == binding.key && b.value == binding.value)
-                {
-                    let _ = self.push_binding_indexed(binding.clone());
-                }
-            } else if let Some(&idx) = self.index.get(&binding.key) {
-                if let Some(slot) = self.bindings.get_mut(idx) {
-                    slot.value = binding.value.clone();
-                }
-            } else {
-                let _ = self.push_binding_indexed(binding.clone());
-            }
-        }
-        for assert in &other.asserts {
-            let _ = try_push(&mut self.asserts, assert.clone());
-        }
-        for (idx, (k, v)) in other.set_variables.iter().enumerate() {
-            let line = other.meta().set_variable_lines.get(idx).copied().flatten();
-            if let Some(pos) = self.set_variables.iter().position(|(name, _)| name == k) {
-                if let Some(slot) = self.set_variables.get_mut(pos) {
-                    slot.1 = v.clone();
-                }
-                if line.is_some()
-                    || self
-                        .meta
-                        .as_deref()
-                        .is_some_and(|m| !m.set_variable_lines.is_empty())
-                {
-                    let total_vars = self.set_variables.len();
-                    let lines = &mut self.meta_mut().set_variable_lines;
-                    if lines.len() <= pos {
-                        lines.resize(total_vars, None);
-                    }
-                    if let Some(line_slot) = lines.get_mut(pos) {
-                        *line_slot = line;
-                    }
-                }
-            } else {
-                self.add_set_variable_qname_with_line(k.clone(), v, line);
-            }
-        }
-        for (idx, (k, v)) in other.new_variable_instances.iter().enumerate() {
-            let line = other
-                .meta()
-                .new_variable_instance_lines
-                .get(idx)
-                .copied()
-                .flatten();
-            if let Some(pos) = self
-                .new_variable_instances
-                .iter()
-                .position(|(name, _)| name == k)
-            {
-                if let Some(slot) = self.new_variable_instances.get_mut(pos) {
-                    slot.1 = v.clone();
-                }
-                if line.is_some()
-                    || self
-                        .meta
-                        .as_deref()
-                        .is_some_and(|m| !m.new_variable_instance_lines.is_empty())
-                {
-                    let total_nvi = self.new_variable_instances.len();
-                    let lines = &mut self.meta_mut().new_variable_instance_lines;
-                    if lines.len() <= pos {
-                        lines.resize(total_nvi, None);
-                    }
-                    if let Some(line_slot) = lines.get_mut(pos) {
-                        *line_slot = line;
-                    }
-                }
-            } else {
-                self.add_new_variable_instance_qname_with_line(k.clone(), v.as_deref(), line);
-            }
-        }
-        self.add_namespaces(&other.in_scope_namespaces);
-        for err in &other.deferred_schema_errors {
-            let _ = try_push(&mut self.deferred_schema_errors, err.clone());
-        }
-        self.discriminator_count = self
-            .discriminator_count
-            .saturating_add(other.discriminator_count);
-        if let Some(ref other_meta) = other.meta {
-            if !other_meta.is_empty() {
-                self.meta_mut().override_from(other_meta);
-            }
-        }
+        let _ = self.try_override_with(other);
+    }
+
+    /// Fallibly and atomically overrides local properties, assertions, and statements with `other`.
+    ///
+    /// On error, `self` is guaranteed unchanged.
+    pub fn try_override_with(&mut self, other: &PropertyStore) -> DFDLResult<()> {
+        self.try_apply_layer(other, PropertyMergePolicy::LocalOverride)
     }
 
     /// Returns reference to attached assert items.
@@ -577,32 +518,405 @@ impl PropertyStore {
 
     /// Merges missing parent properties into this property store.
     pub fn merge(&mut self, parent: &PropertyStore) {
-        self.merge_parent(parent);
+        let _ = self.try_merge(parent);
+    }
+
+    /// Fallibly and atomically merges missing inheritable parent properties into `self`.
+    pub fn try_merge(&mut self, parent: &PropertyStore) -> DFDLResult<()> {
+        self.try_merge_parent(parent)
     }
 
     /// Merges missing inheritable properties from `parent` using [`PropertyKeyName::is_inheritable`]
     /// as the single source of truth alongside statement/facet/internal exclusions.
     pub fn merge_parent(&mut self, parent: &PropertyStore) {
-        for binding in &parent.bindings {
-            if !binding.key.is_inheritable() {
-                continue;
-            }
-            if self.lookup_key_name(&binding.key).is_none() {
-                let _ = self.push_binding_indexed(binding.clone());
-            }
-        }
-        if let Some(ref parent_meta) = parent.meta {
-            if self.meta().doc_key.is_none() {
-                if let Some(ref dk) = parent_meta.doc_key {
-                    self.meta_mut().doc_key = Some(dk.clone());
+        let _ = self.try_merge_parent(parent);
+    }
+
+    /// Fallibly and atomically merges missing inheritable properties from `parent`.
+    ///
+    /// On error, `self` is guaranteed unchanged.
+    pub fn try_merge_parent(&mut self, parent: &PropertyStore) -> DFDLResult<()> {
+        self.try_apply_layer(parent, PropertyMergePolicy::LexicalInheritance)
+    }
+
+    /// Centralized, transactional property merge dispatcher implementing [`PropertyMergePolicy`].
+    ///
+    /// Validates binding capacities and reserves memory before mutating `self` so any
+    /// error returns cleanly without partial state mutation (`HIR-04`), while preserving
+    /// per-binding lexical namespace provenance and source line metadata (`HIR-03`).
+    pub fn try_apply_layer(
+        &mut self,
+        other: &PropertyStore,
+        policy: PropertyMergePolicy<'_>,
+    ) -> DFDLResult<()> {
+        self.try_apply_layer_inner(other, policy, false)
+    }
+
+    fn try_apply_layer_inner(
+        &mut self,
+        other: &PropertyStore,
+        policy: PropertyMergePolicy<'_>,
+        bindings_only: bool,
+    ) -> DFDLResult<()> {
+        let self_has_enums = self
+            .index
+            .contains_key(&PropertyKeyName::Known(PropertyKey::Enumeration));
+
+        let mut new_binding_count: usize = 0;
+        let is_override = matches!(policy, PropertyMergePolicy::LocalOverride);
+        for binding in &other.bindings {
+            match policy {
+                PropertyMergePolicy::LexicalInheritance => {
+                    if binding.key.is_inheritable() && self.lookup_key_name(&binding.key).is_none()
+                    {
+                        new_binding_count = new_binding_count.saturating_add(1);
+                    }
+                }
+                PropertyMergePolicy::LocalOverride => {
+                    if binding.key.starts_with("repValue:")
+                        || binding.key == "enumeration"
+                        || binding.key == "pattern"
+                    {
+                        if binding.key == "pattern"
+                            || !self
+                                .bindings
+                                .iter()
+                                .any(|b| b.key == binding.key && b.value == binding.value)
+                        {
+                            new_binding_count = new_binding_count.saturating_add(1);
+                        }
+                    } else if !self.index.contains_key(&binding.key) {
+                        new_binding_count = new_binding_count.saturating_add(1);
+                    }
+                }
+                PropertyMergePolicy::FillMissing => {
+                    if binding.key.starts_with("repValue:") {
+                        if !self
+                            .bindings
+                            .iter()
+                            .any(|b| b.key == binding.key && b.value == binding.value)
+                        {
+                            new_binding_count = new_binding_count.saturating_add(1);
+                        }
+                    } else if binding.key == "enumeration" {
+                        if !self_has_enums
+                            && !self
+                                .bindings
+                                .iter()
+                                .any(|b| b.key == "enumeration" && b.value == binding.value)
+                        {
+                            new_binding_count = new_binding_count.saturating_add(1);
+                        }
+                    } else if !self.index.contains_key(&binding.key) {
+                        new_binding_count = new_binding_count.saturating_add(1);
+                    }
+                }
+                PropertyMergePolicy::FillMissingExcluding { exclude } => {
+                    if binding.key.starts_with("repValue:") {
+                        if !self
+                            .bindings
+                            .iter()
+                            .any(|b| b.key == binding.key && b.value == binding.value)
+                        {
+                            new_binding_count = new_binding_count.saturating_add(1);
+                        }
+                    } else if binding.key == "enumeration" {
+                        if !self_has_enums
+                            && !self
+                                .bindings
+                                .iter()
+                                .any(|b| b.key == "enumeration" && b.value == binding.value)
+                        {
+                            new_binding_count = new_binding_count.saturating_add(1);
+                        }
+                    } else if !exclude.index.contains_key(&binding.key)
+                        && !self.index.contains_key(&binding.key)
+                    {
+                        new_binding_count = new_binding_count.saturating_add(1);
+                    }
                 }
             }
-            if self.meta().target_ns.is_none() {
-                if let Some(ref tns) = parent_meta.target_ns {
-                    self.meta_mut().target_ns = Some(tns.clone());
+        }
+
+        let total_bindings = self
+            .bindings
+            .len()
+            .checked_add(new_binding_count)
+            .ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Resource Limit Error: PropertyStore binding count overflow",
+                )
+            })?;
+        if total_bindings > self.effective_max_bindings() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Resource Limit Error: PropertyStore binding capacity exceeded",
+            ));
+        }
+
+        let reserve_err = |_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "Resource Limit Error: PropertyStore allocation failed",
+            )
+        };
+        self.bindings
+            .try_reserve(new_binding_count)
+            .map_err(reserve_err)?;
+
+        if !matches!(policy, PropertyMergePolicy::LexicalInheritance) {
+            if !bindings_only {
+                self.asserts
+                    .try_reserve(other.asserts.len())
+                    .map_err(reserve_err)?;
+                self.set_variables
+                    .try_reserve(other.set_variables.len())
+                    .map_err(reserve_err)?;
+                self.new_variable_instances
+                    .try_reserve(other.new_variable_instances.len())
+                    .map_err(reserve_err)?;
+                self.deferred_schema_errors
+                    .try_reserve(other.deferred_schema_errors.len())
+                    .map_err(reserve_err)?;
+            }
+            self.in_scope_namespaces
+                .try_reserve(other.in_scope_namespaces.len())
+                .map_err(reserve_err)?;
+        }
+
+        // Pre-check done; merge non-default prefixes when self already has its own scope so an
+        // imported/included schema's default `xmlns` never shadows unqualified references in self.
+        if !matches!(policy, PropertyMergePolicy::LexicalInheritance) {
+            if self.in_scope_namespaces.is_empty() {
+                self.add_namespaces(&other.in_scope_namespaces);
+            } else {
+                for (prefix, uri) in &other.in_scope_namespaces {
+                    if !prefix.is_empty()
+                        && !self.in_scope_namespaces.iter().any(|(p, _)| p == prefix)
+                    {
+                        let _ =
+                            try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()));
+                    }
                 }
             }
         }
+
+        for binding in &other.bindings {
+            let remap_binding = |store: &mut Self, b: &PropertyBinding| -> DFDLResult<PropertyBinding> {
+                let src_ns = other.binding_namespaces_by_id(b.ns_env);
+                let ns_env = if !src_ns.is_empty() && src_ns != store.in_scope_namespaces.as_slice()
+                {
+                    store.intern_ns_env(src_ns)?
+                } else {
+                    NsEnvId::INHERITED
+                };
+                Ok(PropertyBinding {
+                    key: b.key.clone(),
+                    value: b.value.clone(),
+                    ns_env,
+                    source_line: b.source_line,
+                })
+            };
+
+            match policy {
+                PropertyMergePolicy::LexicalInheritance => {
+                    if binding.key.is_inheritable() && self.lookup_key_name(&binding.key).is_none()
+                    {
+                        let mapped = remap_binding(self, binding)?;
+                        self.push_binding_indexed(mapped)?;
+                    }
+                }
+                PropertyMergePolicy::LocalOverride => {
+                    if binding.key.starts_with("repValue:")
+                        || binding.key == "enumeration"
+                        || binding.key == "pattern"
+                    {
+                        if binding.key == "pattern"
+                            || !self
+                                .bindings
+                                .iter()
+                                .any(|b| b.key == binding.key && b.value == binding.value)
+                        {
+                            let mapped = remap_binding(self, binding)?;
+                            self.push_binding_indexed(mapped)?;
+                        }
+                    } else if let Some(&idx) = self.index.get(&binding.key) {
+                        let mapped = remap_binding(self, binding)?;
+                        if let Some(slot) = self.bindings.get_mut(idx) {
+                            slot.value = mapped.value;
+                            slot.ns_env = mapped.ns_env;
+                            if mapped.source_line.is_some() {
+                                slot.source_line = mapped.source_line;
+                            }
+                        }
+                    } else {
+                        let mapped = remap_binding(self, binding)?;
+                        self.push_binding_indexed(mapped)?;
+                    }
+                }
+                PropertyMergePolicy::FillMissing => {
+                    if binding.key.starts_with("repValue:") {
+                        if !self
+                            .bindings
+                            .iter()
+                            .any(|b| b.key == binding.key && b.value == binding.value)
+                        {
+                            let mapped = remap_binding(self, binding)?;
+                            self.push_binding_indexed(mapped)?;
+                        }
+                    } else if binding.key == "enumeration" {
+                        if !self_has_enums
+                            && !self
+                                .bindings
+                                .iter()
+                                .any(|b| b.key == "enumeration" && b.value == binding.value)
+                        {
+                            let mapped = remap_binding(self, binding)?;
+                            self.push_binding_indexed(mapped)?;
+                        }
+                    } else if !self.index.contains_key(&binding.key) {
+                        let mapped = remap_binding(self, binding)?;
+                        self.push_binding_indexed(mapped)?;
+                    }
+                }
+                PropertyMergePolicy::FillMissingExcluding { exclude } => {
+                    if binding.key.starts_with("repValue:") {
+                        if !self
+                            .bindings
+                            .iter()
+                            .any(|b| b.key == binding.key && b.value == binding.value)
+                        {
+                            let mapped = remap_binding(self, binding)?;
+                            self.push_binding_indexed(mapped)?;
+                        }
+                    } else if binding.key == "enumeration" {
+                        if !self_has_enums
+                            && !self
+                                .bindings
+                                .iter()
+                                .any(|b| b.key == "enumeration" && b.value == binding.value)
+                        {
+                            let mapped = remap_binding(self, binding)?;
+                            self.push_binding_indexed(mapped)?;
+                        }
+                    } else if !exclude.index.contains_key(&binding.key)
+                        && !self.index.contains_key(&binding.key)
+                    {
+                        let mapped = remap_binding(self, binding)?;
+                        self.push_binding_indexed(mapped)?;
+                    }
+                }
+            }
+        }
+
+        if bindings_only || matches!(policy, PropertyMergePolicy::LexicalInheritance) {
+            if matches!(policy, PropertyMergePolicy::LexicalInheritance) {
+                if let Some(ref parent_meta) = other.meta {
+                    if self.meta().doc_key.is_none() {
+                        if let Some(ref dk) = parent_meta.doc_key {
+                            self.meta_mut().doc_key = Some(dk.clone());
+                        }
+                    }
+                    if self.meta().target_ns.is_none() {
+                        if let Some(ref tns) = parent_meta.target_ns {
+                            self.meta_mut().target_ns = Some(tns.clone());
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        for assert in &other.asserts {
+            try_push(&mut self.asserts, assert.clone())?;
+        }
+        for (idx, (k, v)) in other.set_variables.iter().enumerate() {
+            let line = other.meta().set_variable_lines.get(idx).copied().flatten();
+            if let Some(pos) = self.set_variables.iter().position(|(name, _)| name == k) {
+                if is_override {
+                    if let Some(slot) = self.set_variables.get_mut(pos) {
+                        slot.1 = v.clone();
+                    }
+                    if line.is_some()
+                        || self
+                            .meta
+                            .as_deref()
+                            .is_some_and(|m| !m.set_variable_lines.is_empty())
+                    {
+                        let total_vars = self.set_variables.len();
+                        let lines = &mut self.meta_mut().set_variable_lines;
+                        if lines.len() <= pos {
+                            lines.resize(total_vars, None);
+                        }
+                        if let Some(line_slot) = lines.get_mut(pos) {
+                            *line_slot = line;
+                        }
+                    }
+                }
+            } else {
+                self.add_set_variable_qname_with_line(k.clone(), v, line);
+            }
+        }
+        for (idx, (k, v)) in other.new_variable_instances.iter().enumerate() {
+            let line = other
+                .meta()
+                .new_variable_instance_lines
+                .get(idx)
+                .copied()
+                .flatten();
+            if let Some(pos) = self
+                .new_variable_instances
+                .iter()
+                .position(|(name, _)| name == k)
+            {
+                if is_override {
+                    if let Some(slot) = self.new_variable_instances.get_mut(pos) {
+                        slot.1 = v.clone();
+                    }
+                    if line.is_some()
+                        || self
+                            .meta
+                            .as_deref()
+                            .is_some_and(|m| !m.new_variable_instance_lines.is_empty())
+                    {
+                        let total_nvi = self.new_variable_instances.len();
+                        let lines = &mut self.meta_mut().new_variable_instance_lines;
+                        if lines.len() <= pos {
+                            lines.resize(total_nvi, None);
+                        }
+                        if let Some(line_slot) = lines.get_mut(pos) {
+                            *line_slot = line;
+                        }
+                    }
+                }
+            } else {
+                self.add_new_variable_instance_qname_with_line(k.clone(), v.as_deref(), line);
+            }
+        }
+        for err in &other.deferred_schema_errors {
+            try_push(&mut self.deferred_schema_errors, err.clone())?;
+        }
+        if !is_override && self.union_members.is_empty() && !other.union_members.is_empty() {
+            self.union_members = other.union_members.clone();
+        }
+        self.discriminator_count = self
+            .discriminator_count
+            .saturating_add(other.discriminator_count);
+        if let Some(ref other_meta) = other.meta {
+            if !other_meta.is_empty() {
+                match policy {
+                    PropertyMergePolicy::LocalOverride => self.meta_mut().override_from(other_meta),
+                    PropertyMergePolicy::FillMissingExcluding { exclude } => {
+                        self.meta_mut()
+                            .extend_from(other_meta, exclude.meta.as_deref());
+                    }
+                    PropertyMergePolicy::FillMissing => self.meta_mut().extend_from(other_meta, None),
+                    PropertyMergePolicy::LexicalInheritance => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Adds a DFDL assertion definition to this property store.
@@ -666,16 +980,38 @@ impl PropertyStore {
 
     /// Sets or overrides a property key-value binding.
     pub fn set_property(&mut self, key: impl Into<PropertyKeyName>, value: &str) -> DFDLResult<()> {
+        self.set_property_with_provenance(key, value, None, None)
+    }
+
+    /// Sets or overrides a property binding alongside optional 1-based source line and lexical namespaces.
+    pub fn set_property_with_provenance(
+        &mut self,
+        key: impl Into<PropertyKeyName>,
+        value: &str,
+        source_line: Option<u32>,
+        lexical_ns: Option<&[(String, String)]>,
+    ) -> DFDLResult<()> {
         let prop_name = key.into();
+        let ns_env = if let Some(ns) = lexical_ns {
+            self.intern_ns_env(ns)?
+        } else {
+            NsEnvId::INHERITED
+        };
         if let Some(&idx) = self.index.get(&prop_name) {
             if let Some(binding) = self.bindings.get_mut(idx) {
                 binding.value = value.to_string();
+                binding.ns_env = ns_env;
+                if source_line.is_some() {
+                    binding.source_line = source_line;
+                }
                 return Ok(());
             }
         }
         self.push_binding_indexed(PropertyBinding {
             key: prop_name,
             value: value.to_string(),
+            ns_env,
+            source_line,
         })
     }
 
@@ -699,18 +1035,18 @@ impl PropertyStore {
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
         }
-        self.push_binding_indexed(PropertyBinding {
-            key: PropertyKeyName::Known(PropertyKey::Enumeration),
-            value: value.to_string(),
-        })
+        self.push_binding_indexed(PropertyBinding::new(
+            PropertyKeyName::Known(PropertyKey::Enumeration),
+            value.to_string(),
+        ))
     }
 
     /// Adds an enumeration representation value mapping for dfdlx:repType.
     pub fn add_enumeration_rep(&mut self, enum_val: &str, rep_val: &str) {
-        let _ = self.push_binding_indexed(PropertyBinding {
-            key: PropertyKeyName::Custom(alloc::format!("repValue:{}", enum_val)),
-            value: rep_val.to_string(),
-        });
+        let _ = self.push_binding_indexed(PropertyBinding::new(
+            PropertyKeyName::Custom(alloc::format!("repValue:{}", enum_val)),
+            rep_val.to_string(),
+        ));
     }
 
     #[inline]

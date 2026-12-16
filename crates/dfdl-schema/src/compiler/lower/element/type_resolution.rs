@@ -145,10 +145,10 @@ impl SchemaCompiler<'_> {
                     "Schema Definition Error: choiceBranchKey or choiceBranchKeyRanges cannot be defined on a global element declaration",
                 ));
             }
-            elem_direct_props.extend(&g_props);
-            effective_elem_props.extend(&g_props);
+            elem_direct_props.try_extend(&g_props)?;
+            effective_elem_props.try_extend(&g_props)?;
         }
-        elem_direct_props.extend(&resolved_elem_props);
+        elem_direct_props.try_extend(&resolved_elem_props)?;
 
         let elem_tag = if let Some(r) = elem.properties.meta().element_ref.as_deref() {
             String::from(r)
@@ -431,28 +431,24 @@ impl SchemaCompiler<'_> {
             }
 
             seen_st_props.push((st_tag, resolved_st_local.clone()));
-            effective_elem_props.extend_excluding(&resolved_st_local, &elem_direct_props);
+            effective_elem_props.try_extend_excluding(&resolved_st_local, &elem_direct_props)?;
         }
 
-        // Apply defaults from innermost base type outward per DFDL §5.1:
+        // Apply defaults from innermost base type outward per DFDL §5.1 (bindings only;
+        // statements/discriminators from base simpleTypes were already attached once above):
         for st in st_chain.iter().rev() {
             let mut resolved_st_eff = st.effective_props.clone();
             self.resolve_ref_formats(&mut resolved_st_eff, &schema.defined_formats)?;
-            for binding in resolved_st_eff.bindings() {
-                if elem_direct_props.get_property(&binding.key).is_none()
-                    && effective_elem_props.get_property(&binding.key).is_none()
-                {
-                    let _ = effective_elem_props.set_property(&binding.key, &binding.value);
-                }
-            }
+            effective_elem_props
+                .try_extend_bindings_excluding(&resolved_st_eff, &elem_direct_props)?;
         }
-        effective_elem_props.extend(&resolved_elem_props);
+        effective_elem_props.try_extend(&resolved_elem_props)?;
         let resolved_union = Self::collect_union_members(
             schema,
             &effective_elem_props,
             effective_props_ref.in_scope_namespaces(),
             0,
-        );
+        )?;
         if !resolved_union.is_empty() {
             effective_elem_props.set_union_members(resolved_union);
         }
@@ -572,15 +568,15 @@ impl SchemaCompiler<'_> {
         let mut merged_doc_fmt = PropertyStore::new();
         if let Some(g) = target_global {
             if let Some(g_doc_fmt) = schema.doc_format_for(&g.properties, &PropertyStore::new()) {
-                effective_elem_props.extend(g_doc_fmt);
-                merged_doc_fmt.extend(g_doc_fmt);
+                effective_elem_props.try_extend(g_doc_fmt)?;
+                merged_doc_fmt.try_extend(g_doc_fmt)?;
             }
         }
         if let Some(fmt) = schema.doc_format_for(&elem.properties, parent_props) {
-            effective_elem_props.extend(fmt);
-            merged_doc_fmt.extend(fmt);
+            effective_elem_props.try_extend(fmt)?;
+            merged_doc_fmt.try_extend(fmt)?;
         }
-        effective_elem_props.merge_parent(parent_props);
+        effective_elem_props.try_merge_parent(parent_props)?;
         let resolved_global_format: Cow<'a, PropertyStore> =
             if schema.global_format.get_property("ref").is_some() {
                 let mut cloned = schema.global_format.clone();
@@ -595,7 +591,7 @@ impl SchemaCompiler<'_> {
             _ => true,
         };
         if is_root_doc {
-            effective_elem_props.extend(resolved_global_format.as_ref());
+            effective_elem_props.try_extend(resolved_global_format.as_ref())?;
         }
         // Sequence-specific properties (DFDL §7.1) do not apply to elements and must not be inherited
         effective_elem_props.remove_property("separator");
@@ -851,10 +847,10 @@ impl SchemaCompiler<'_> {
                         );
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
-                    merged_chain_local_props.extend(&simple_type_props);
+                    merged_chain_local_props.try_extend(&simple_type_props)?;
                     let mut step_eff = curr_st.effective_props.clone();
                     self.resolve_ref_formats(&mut step_eff, &schema.defined_formats)?;
-                    merged_chain_props.extend(&step_eff);
+                    merged_chain_props.try_extend(&step_eff)?;
                     match &curr_st.xsd_type {
                         XsdType::Simple(prim) => {
                             if simple_type_props.meta().xsd_raw_type.as_deref() == Some("decimal") {
@@ -926,7 +922,7 @@ impl SchemaCompiler<'_> {
                 if let Some(st_doc_fmt) =
                     schema.doc_format_for(&first_plt_st.local_props, &PropertyStore::new())
                 {
-                    resolved_st.extend(st_doc_fmt);
+                    resolved_st.try_extend(st_doc_fmt)?;
                 } else if first_plt_st
                     .local_props
                     .meta()
@@ -934,7 +930,7 @@ impl SchemaCompiler<'_> {
                     .as_deref()
                     .is_none_or(|k| schema.root_doc_key.as_deref() == Some(k))
                 {
-                    resolved_st.extend(resolved_global_format);
+                    resolved_st.try_extend(resolved_global_format)?;
                 }
                 let len_kind = resolved_st.get_property("lengthKind").unwrap_or("implicit");
                 if matches!(len_kind, "delimited" | "endOfParent" | "pattern") {
@@ -1204,9 +1200,9 @@ impl SchemaCompiler<'_> {
         store: &PropertyStore,
         ns_bindings: &[(String, String)],
         depth: usize,
-    ) -> Vec<PropertyStore> {
+    ) -> DFDLResult<Vec<PropertyStore>> {
         if depth >= 8 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut out: Vec<PropertyStore> = Vec::new();
         for inline_member in store.union_members() {
@@ -1216,7 +1212,7 @@ impl SchemaCompiler<'_> {
                 &m,
                 m.in_scope_namespaces(),
                 depth.saturating_add(1),
-            );
+            )?;
             if !sub.is_empty() {
                 m.set_union_members(sub);
             }
@@ -1242,7 +1238,7 @@ impl SchemaCompiler<'_> {
                     let Some(st) = schema.find_named_simple_type(curr_ns, &curr_local) else {
                         break;
                     };
-                    member_store.extend(&st.local_props);
+                    member_store.try_extend(&st.local_props)?;
                     if !st.local_props.union_members().is_empty()
                         || st.local_props.meta().union_member_types.is_some()
                     {
@@ -1251,7 +1247,7 @@ impl SchemaCompiler<'_> {
                             &st.local_props,
                             st.local_props.in_scope_namespaces(),
                             depth.saturating_add(1),
-                        );
+                        )?;
                         nested_union_stores.extend(resolved_sub);
                     }
                     if let XsdType::Complex(ref base_q) = st.xsd_type {
@@ -1293,7 +1289,7 @@ impl SchemaCompiler<'_> {
                 out.push(member_store);
             }
         }
-        out
+        Ok(out)
     }
 }
 

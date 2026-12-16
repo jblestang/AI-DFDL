@@ -71,22 +71,19 @@ impl<'a> UnparserEngine<'a> {
         {
             return self.unparse_unordered_sequence_members(&eval_ctx, total_element_count);
         }
+        if start_m_idx == 0
+            && eval_ctx.sep_opt.is_none()
+            && self.try_unparse_fixed_binary_sequence(&eval_ctx, total_element_count)?
+        {
+            return Ok(());
+        }
 
         let Some(member_slice) = eval_ctx.seq.members.get(start_m_idx..) else {
             return Ok(());
         };
         let seq_plan = self.schema.sequence_plan(eval_ctx.term.id);
-        let sep_is_dyn = seq_plan.map_or_else(
-            || {
-                eval_ctx
-                    .term
-                    .properties
-                    .separator_prop
-                    .as_ref()
-                    .is_some_and(crate::schema::ir::DfdlProp::is_expression)
-            },
-            |sp| matches!(sp.separator, DelimiterKind::Dynamic),
-        );
+        let sep_is_dyn =
+            seq_plan.is_some_and(|sp| matches!(sp.separator, DelimiterKind::Dynamic));
         let sep_policy = eval_ctx.term.properties.separator_suppression_policy;
         let needs_trailing_check =
             eval_ctx.sep_opt.is_some() && sep_policy != SeparatorSuppressionPolicy::Never;
@@ -127,15 +124,7 @@ impl<'a> UnparserEngine<'a> {
                 sep_is_dyn,
             };
 
-            let is_non_repr_ivc = member_plan.map_or_else(
-                || {
-                    self.schema.get_term(member_id).is_some_and(|m| {
-                        m.properties.input_value_calc_prop.is_some()
-                            || !self.schema.term_has_representation(member_id)
-                    })
-                },
-                |mp| mp.is_non_repr_ivc,
-            );
+            let is_non_repr_ivc = member_plan.is_some_and(|mp| mp.is_non_repr_ivc);
             if is_non_repr_ivc {
                 if self.unparse_non_repr_sequence_member(
                     &member,
@@ -1791,4 +1780,244 @@ out_segs,)?;
         res
     }
 
+    /// Executes the fused Phase B fixed-binary sequence unparser when eligible and all child
+    /// infoset values match the compiled steps cleanly.
+    ///
+    /// Returns `Ok(true)` if all child elements were written into `self.writer` and `self.child_cursor`
+    /// advanced, or `Ok(false)` BEFORE any state mutation to hand off cleanly to the general unparser.
+    fn try_unparse_fixed_binary_sequence(
+        &mut self,
+        eval_ctx: &SequenceUnparseArgs<'_>,
+        total_element_count: &mut usize,
+    ) -> DFDLResult<bool> {
+        use crate::infoset::{DfdlSimpleType, DfdlValue};
+        use crate::io::traits::{BitOrder, ByteOrder};
+        use crate::schema::semantic::FixedBinaryScalarCodec;
+
+        if self.force_general_exec {
+            return Ok(false);
+        }
+        let Some(fb) = self
+            .schema
+            .sequence_plan(eval_ctx.term.id)
+            .and_then(|sp| sp.fixed_binary.as_ref())
+        else {
+            return Ok(false);
+        };
+        if self.validation_mode != crate::kernel::ValidationMode::Off && fb.any_step_has_facets {
+            return Ok(false);
+        }
+        if self.writer.bit_order() != fb.bit_order
+            || !self
+                .writer
+                .position()
+                .0
+                .is_multiple_of(fb.required_alignment_bits)
+        {
+            return Ok(false);
+        }
+
+        let Some(children) = eval_ctx.parent_elem.children.get(self.child_cursor..) else {
+            return Ok(false);
+        };
+
+        // Read-only validation pre-scan: ensure every child matches step QName, type, and fits cleanly
+        // before mutating the bitstream writer or advancing `child_cursor`.
+        let mut scan_idx: usize = 0;
+        for step in &fb.steps {
+            for _occ in 0..step.repeat_count {
+                let Some(InfosetNode::Element(ch)) = children.get(scan_idx) else {
+                    return Ok(false);
+                };
+                if ch.name.local_name != step.name.local_name
+                    || ch.name.namespace != step.name.namespace
+                    || !ch.children.is_empty()
+                {
+                    return Ok(false);
+                }
+                let ElementState::Value(ref val) = ch.state else {
+                    return Ok(false);
+                };
+                if !fixed_binary_value_fits_codec(&step.codec, val) {
+                    return Ok(false);
+                }
+                scan_idx = scan_idx.saturating_add(1);
+            }
+        }
+
+        let is_msbf = fb.bit_order == BitOrder::MostSignificantBitFirst;
+        let mut write_idx: usize = 0;
+        for step in &fb.steps {
+            for _occ in 0..step.repeat_count {
+                let Some(InfosetNode::Element(ch)) = children.get(write_idx) else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "Fixed-binary sequence child disappeared after pre-scan",
+                    ));
+                };
+                let ElementState::Value(ref val) = ch.state else {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "Fixed-binary sequence child value disappeared after pre-scan",
+                    ));
+                };
+                match (step.codec, val) {
+                    (
+                        FixedBinaryScalarCodec::Int {
+                            bits, byte_order, ..
+                        },
+                        v,
+                    ) => {
+                        let bits_usize = usize::from(bits);
+                        let swap = byte_order == ByteOrder::LittleEndian && is_msbf;
+                        let raw_u64 = match v {
+                            DfdlValue::Byte(x) => u64::from(*x as u8),
+                            DfdlValue::Short(x) => u64::from(*x as u16),
+                            DfdlValue::Int(x) => u64::from(*x as u32),
+                            DfdlValue::Long(x) => *x as u64,
+                            DfdlValue::UnsignedByte(x) => u64::from(*x),
+                            DfdlValue::UnsignedShort(x) => u64::from(*x),
+                            DfdlValue::UnsignedInt(x) => u64::from(*x),
+                            DfdlValue::UnsignedLong(x) => *x,
+                            _ => 0,
+                        };
+                        if bits_usize <= 8 {
+                            self.writer.write_bits(raw_u64, bits_usize)?;
+                        } else {
+                            self.write_ordered_binary_int(raw_u64, bits_usize, swap)?;
+                        }
+                    }
+                    (FixedBinaryScalarCodec::Float32 { byte_order }, DfdlValue::Float(f)) => {
+                        let swap = byte_order == ByteOrder::LittleEndian && is_msbf;
+                        let raw_bits = f.to_bits();
+                        let ordered = if swap { raw_bits.swap_bytes() } else { raw_bits };
+                        self.writer.write_bits(u64::from(ordered), 32)?;
+                    }
+                    (FixedBinaryScalarCodec::Float64 { byte_order }, DfdlValue::Double(d)) => {
+                        let swap = byte_order == ByteOrder::LittleEndian && is_msbf;
+                        let raw_bits = d.to_bits();
+                        let ordered = if swap { raw_bits.swap_bytes() } else { raw_bits };
+                        self.writer.write_bits(ordered, 64)?;
+                    }
+                    (
+                        FixedBinaryScalarCodec::Bool {
+                            bits,
+                            byte_order,
+                            true_rep,
+                            false_rep,
+                        },
+                        DfdlValue::Boolean(b),
+                    ) => {
+                        let bits_usize = usize::from(bits);
+                        let swap = byte_order == ByteOrder::LittleEndian && is_msbf;
+                        let mask = if bits_usize >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << bits_usize).wrapping_sub(1)
+                        };
+                        let raw_val = if *b {
+                            if let Some(t) = true_rep {
+                                t
+                            } else {
+                                false_rep.map_or(1 & mask, |f| (!f) & mask)
+                            }
+                        } else if let Some(f) = false_rep {
+                            f
+                        } else {
+                            true_rep.map_or(0, |t| if t == 0 { (!t) & mask } else { 0 })
+                        };
+                        self.write_ordered_binary_int(raw_val, bits_usize, swap)?;
+                    }
+                    (FixedBinaryScalarCodec::FixedAsciiString { .. }, DfdlValue::String(s)) => {
+                        self.writer.write_bytes(s.as_bytes())?;
+                    }
+                    (
+                        FixedBinaryScalarCodec::BinaryBcdCalendar { .. },
+                        DfdlValue::DateTime(s) | DfdlValue::Date(s) | DfdlValue::Time(s),
+                    ) => {
+                        let step_term = self.schema.get_term(step.term_id).ok_or_else(|| {
+                            DFDLError::new_static(
+                                DFDLErrorKind::InternalInvariant,
+                                "Missing CompiledTerm for FixedBinaryFieldStep calendar field",
+                            )
+                        })?;
+                        self.unparse_binary_calendar_val(val, s, &step_term.properties)?;
+                    }
+                    _ => {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::InternalInvariant,
+                            "Fixed-binary sequence value variant mismatch after pre-scan",
+                        ));
+                    }
+                }
+                write_idx = write_idx.saturating_add(1);
+            }
+        }
+
+        self.child_cursor = self.child_cursor.saturating_add(scan_idx);
+        *total_element_count = total_element_count.saturating_add(scan_idx);
+        let _ = DfdlSimpleType::Int;
+        Ok(true)
+    }
+
+}
+
+#[inline]
+fn fixed_binary_value_fits_codec(
+    codec: &crate::schema::semantic::FixedBinaryScalarCodec,
+    val: &crate::infoset::DfdlValue,
+) -> bool {
+    use crate::infoset::{DfdlSimpleType, DfdlValue};
+    use crate::schema::semantic::FixedBinaryScalarCodec;
+
+    match *codec {
+        FixedBinaryScalarCodec::Int {
+            simple_type, bits, ..
+        } => {
+            let fits_signed = |v: i128| -> bool {
+                if bits >= 64 {
+                    return true;
+                }
+                let half = 1i128.checked_shl(u32::from(bits.saturating_sub(1))).unwrap_or(i128::MAX);
+                let min = 0i128.saturating_sub(half);
+                let max = half.saturating_sub(1);
+                v >= min && v <= max
+            };
+            let fits_unsigned = |v: u64| -> bool {
+                if bits >= 64 {
+                    return true;
+                }
+                v <= (1u64 << u32::from(bits)).saturating_sub(1)
+            };
+            match (simple_type, val) {
+                (DfdlSimpleType::Byte, DfdlValue::Byte(v)) => fits_signed(i128::from(*v)),
+                (DfdlSimpleType::Short, DfdlValue::Short(v)) => fits_signed(i128::from(*v)),
+                (DfdlSimpleType::Int, DfdlValue::Int(v)) => fits_signed(i128::from(*v)),
+                (DfdlSimpleType::Long, DfdlValue::Long(v)) => fits_signed(i128::from(*v)),
+                (DfdlSimpleType::UnsignedByte, DfdlValue::UnsignedByte(v)) => {
+                    fits_unsigned(u64::from(*v))
+                }
+                (DfdlSimpleType::UnsignedShort, DfdlValue::UnsignedShort(v)) => {
+                    fits_unsigned(u64::from(*v))
+                }
+                (DfdlSimpleType::UnsignedInt, DfdlValue::UnsignedInt(v)) => {
+                    fits_unsigned(u64::from(*v))
+                }
+                (DfdlSimpleType::UnsignedLong, DfdlValue::UnsignedLong(v)) => fits_unsigned(*v),
+                _ => false,
+            }
+        }
+        FixedBinaryScalarCodec::Float32 { .. } => matches!(val, DfdlValue::Float(_)),
+        FixedBinaryScalarCodec::Float64 { .. } => matches!(val, DfdlValue::Double(_)),
+        FixedBinaryScalarCodec::Bool { .. } => matches!(val, DfdlValue::Boolean(_)),
+        FixedBinaryScalarCodec::FixedAsciiString { byte_len, .. } => {
+            matches!(val, DfdlValue::String(s) if usize::try_from(byte_len).ok() == Some(s.len()) && s.is_ascii())
+        }
+        FixedBinaryScalarCodec::BinaryBcdCalendar { simple_type, .. } => matches!(
+            (simple_type, val),
+            (DfdlSimpleType::DateTime, DfdlValue::DateTime(_))
+                | (DfdlSimpleType::Date, DfdlValue::Date(_))
+                | (DfdlSimpleType::Time, DfdlValue::Time(_))
+        ),
+    }
 }
