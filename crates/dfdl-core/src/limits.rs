@@ -44,6 +44,12 @@ pub const MAX_COMPILE_NODE_CONTEXTS: usize = 16;
 /// Default maximum property bindings permitted in a single [`PropertyStore`](crate::expr::PropertyStore).
 pub const MAX_COMPILE_PROPERTY_BINDINGS: usize = 16_384;
 
+/// Maximum flattened scalar steps allowed inside a single [`FixedBinarySequencePlan`](crate::schema::semantic::FixedBinarySequencePlan) (`W05`).
+pub const MAX_FIXED_BINARY_STEPS_PER_PLAN: usize = 512;
+
+/// Aggregate cap on expanded [`FixedBinaryFieldStep`](crate::schema::semantic::FixedBinaryFieldStep) entries across one compiled schema (`W05`).
+pub const MAX_FIXED_BINARY_TOTAL_STEPS: usize = 8_192;
+
 impl Default for ResourceLimits {
     /// Returns safe default resource limits suitable for constrained environments.
     #[inline]

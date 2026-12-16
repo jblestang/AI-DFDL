@@ -196,6 +196,12 @@ impl<'a> ParserEngine<'a> {
                         crate::types::InfosetPath::root()
                     };
                     let len_ns = props.binding_namespaces(crate::expr::PropertyKey::Length);
+                    let force_general =
+                        self.force_general_exec || self.is_general_expr_eval_forced();
+                    let len_entry = term_id.and_then(|id| {
+                        self.schema
+                            .term_expr_entry(id, crate::schema::semantic::ExprOrigin::Length)
+                    });
                     let val = self.with_expr_context(
                         builder,
                         &current_path,
@@ -203,7 +209,12 @@ impl<'a> ParserEngine<'a> {
                         Some(len_ns),
                         |ctx| {
                             ctx.evaluating_length_expr = true;
-                            crate::expr::eval_expr(&expr.ast, ctx)
+                            match len_entry {
+                                Some(entry) => {
+                                    crate::expr::eval_compiled_expr(entry, ctx, force_general)
+                                }
+                                None => crate::expr::eval_expr(&expr.ast, ctx),
+                            }
                         },
                     )?;
                     let len = super::super::coerce_length_expr_value(&val)?;

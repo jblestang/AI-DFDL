@@ -470,6 +470,16 @@ impl SchemaBuilder {
                 }
             }
         }
+        if properties.is_alignment_implicit()
+            && !matches!(
+                kind,
+                TermKind::Element(ref e)
+                    if matches!(e.type_ir, crate::schema::ir::CompiledType::Complex(_))
+            )
+        {
+            let implicit_bits = compute_term_implicit_alignment_bits(&kind, &properties);
+            apply_implicit_alignment_bits(&mut properties, implicit_bits);
+        }
         let id = self.alloc_id()?;
         let interned = self.intern_props(properties)?;
         let term = CompiledTerm {
@@ -528,22 +538,43 @@ impl SchemaBuilder {
         })?;
 
         // Pass 1: resolve non-complex terms (simple elements, sequences, choices, group refs).
-        for term in &mut self.terms {
-            if term.properties.is_alignment_implicit()
-                && !matches!(
-                    term.kind,
-                    TermKind::Element(ref e)
-                        if matches!(e.type_ir, crate::schema::ir::CompiledType::Complex(_))
-                )
-            {
-                let implicit_bits =
-                    compute_term_implicit_alignment_bits(&term.kind, &term.properties);
-                let props_mut = alloc::sync::Arc::make_mut(&mut term.properties);
-                props_mut.ext_mut().implicit_alignment_bits = implicit_bits;
-                props_mut.alignment = match props_mut.alignment_units {
-                    crate::schema::ir::AlignmentUnits::Bits => implicit_bits,
-                    crate::schema::ir::AlignmentUnits::Bytes => implicit_bits.div_ceil(8).max(1),
-                };
+        for idx in 0..self.terms.len() {
+            let pending_bits = self.terms.get(idx).and_then(|term| {
+                if term.properties.is_alignment_implicit()
+                    && !matches!(
+                        term.kind,
+                        TermKind::Element(ref e)
+                            if matches!(e.type_ir, crate::schema::ir::CompiledType::Complex(_))
+                    )
+                {
+                    let implicit_bits =
+                        compute_term_implicit_alignment_bits(&term.kind, &term.properties);
+                    let expected_align = match term.properties.alignment_units {
+                        crate::schema::ir::AlignmentUnits::Bits => implicit_bits,
+                        crate::schema::ir::AlignmentUnits::Bytes => {
+                            implicit_bits.div_ceil(8).max(1)
+                        }
+                    };
+                    let current_bits = term
+                        .properties
+                        .ext
+                        .as_ref()
+                        .map_or(0, |e| e.implicit_alignment_bits);
+                    if current_bits != implicit_bits || term.properties.alignment != expected_align
+                    {
+                        return Some(implicit_bits);
+                    }
+                }
+                None
+            });
+            if let Some(implicit_bits) = pending_bits {
+                if let Some(mut updated) = self.terms.get(idx).map(|t| (*t.properties).clone()) {
+                    apply_implicit_alignment_bits(&mut updated, implicit_bits);
+                    let interned = self.intern_props(updated)?;
+                    if let Some(term) = self.terms.get_mut(idx) {
+                        term.properties = interned;
+                    }
+                }
             }
         }
         // Pass 2: DFDL §12.1.1 — complex element with `alignment="implicit"` inherits its model group's alignment.
@@ -592,13 +623,12 @@ impl SchemaBuilder {
             })
             .collect();
         for (idx, mg_align) in complex_aligns {
-            if let Some(term) = self.terms.get_mut(idx) {
-                let props_mut = alloc::sync::Arc::make_mut(&mut term.properties);
-                props_mut.ext_mut().implicit_alignment_bits = mg_align;
-                props_mut.alignment = match props_mut.alignment_units {
-                    crate::schema::ir::AlignmentUnits::Bits => mg_align,
-                    crate::schema::ir::AlignmentUnits::Bytes => mg_align.div_ceil(8).max(1),
-                };
+            if let Some(mut updated) = self.terms.get(idx).map(|t| (*t.properties).clone()) {
+                apply_implicit_alignment_bits(&mut updated, mg_align);
+                let interned = self.intern_props(updated)?;
+                if let Some(term) = self.terms.get_mut(idx) {
+                    term.properties = interned;
+                }
             }
         }
 
@@ -708,6 +738,18 @@ pub fn compute_type_implicit_alignment(
         crate::schema::ir::AlignmentUnits::Bits => bits,
         crate::schema::ir::AlignmentUnits::Bytes => bits.div_ceil(8).max(1),
     }
+}
+
+/// Applies resolved DFDL Table 14 implicit alignment bits to `props` before interning.
+fn apply_implicit_alignment_bits(
+    props: &mut crate::schema::ir::ResolvedProperties,
+    implicit_bits: usize,
+) {
+    props.ext_mut().implicit_alignment_bits = implicit_bits;
+    props.alignment = match props.alignment_units {
+        crate::schema::ir::AlignmentUnits::Bits => implicit_bits,
+        crate::schema::ir::AlignmentUnits::Bytes => implicit_bits.div_ceil(8).max(1),
+    };
 }
 
 /// Computes DFDL Table 14 implicit alignment bits for a compiled term.

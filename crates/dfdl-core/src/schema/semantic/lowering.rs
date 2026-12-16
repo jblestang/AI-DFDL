@@ -294,6 +294,7 @@ impl SemanticSchema {
 
         let mut occurrences: Vec<Option<OccurrencePlan>> = vec![None; slot_len];
         let mut sequences: Vec<Option<SequencePlan>> = vec![None; slot_len];
+        let mut fixed_binary_budget = crate::limits::MAX_FIXED_BINARY_TOTAL_STEPS;
         for term in terms {
             let slot = term.id.0 as usize;
             match &term.kind {
@@ -305,12 +306,13 @@ impl SemanticSchema {
                 }
                 TermKind::Sequence(seq) => {
                     if let Some(seq_slot) = sequences.get_mut(slot) {
-                        *seq_slot = Some(SequencePlan::try_lower(
+                        *seq_slot = Some(SequencePlan::try_lower_with_budget(
                             terms,
                             &analyses,
                             &suspensions,
                             term,
                             seq,
+                            &mut fixed_binary_budget,
                         )?);
                     }
                 }
@@ -694,6 +696,22 @@ impl SemanticSchema {
                 }
             }
         }
+        for entry in &self.expr_inventory {
+            if let Some(ref bound) = entry.bound_op {
+                if !entry.parsed || entry.ast.is_none() {
+                    return missing(
+                        "Internal SIR invariant error: BoundExprOp attached to unparsed or AST-less CompiledExprEntry",
+                    );
+                }
+                if let super::expr_plan::BoundExprOp::LookAheadU64 { offset, bits, .. } = bound {
+                    if *bits > 64 || offset.saturating_add(*bits) > 512 {
+                        return missing(
+                            "Internal SIR invariant error: BoundExprOp::LookAheadU64 exceeds 64-bit / 512-bit bounds",
+                        );
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -930,6 +948,17 @@ impl SemanticSchema {
         if let Some(Some(sem)) = self.terms.get_mut(id.0 as usize) {
             f(sem);
         }
+    }
+
+    /// Test-only helper mutating `expr_inventory` in place for negative invariant verification.
+    #[cfg(test)]
+    pub(crate) fn mutate_expr_inventory_for_test<
+        F: FnOnce(&mut Vec<super::expr_plan::CompiledExprEntry>),
+    >(
+        &mut self,
+        f: F,
+    ) {
+        f(&mut self.expr_inventory);
     }
 }
 

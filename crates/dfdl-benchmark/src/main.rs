@@ -9,7 +9,47 @@
 
 #![deny(missing_docs)]
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
+
+/// Lock-free pass-through allocator recording allocation counts and byte volume when tracking is active.
+struct CountingAlloc;
+
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if dfdl_benchmark::workloads::ALLOC_TRACKING.load(Ordering::Relaxed) {
+            dfdl_benchmark::workloads::ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            dfdl_benchmark::workloads::ALLOC_BYTES
+                .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        }
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if dfdl_benchmark::workloads::ALLOC_TRACKING.load(Ordering::Relaxed) {
+            dfdl_benchmark::workloads::ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            dfdl_benchmark::workloads::ALLOC_BYTES
+                .fetch_add(layout.size() as u64, Ordering::Relaxed);
+        }
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if dfdl_benchmark::workloads::ALLOC_TRACKING.load(Ordering::Relaxed) {
+            dfdl_benchmark::workloads::ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            dfdl_benchmark::workloads::ALLOC_BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
+        }
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: CountingAlloc = CountingAlloc;
 
 use dfdl_benchmark::{
     benchmark_fallible_op, benchmark_op, compile_faketdl_schema, data, format_benchmark_table,

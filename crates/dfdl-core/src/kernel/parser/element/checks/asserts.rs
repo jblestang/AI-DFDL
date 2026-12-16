@@ -440,13 +440,25 @@ impl<'a> ParserEngine<'a> {
                 crate::schema::ir::TestKind::Expression => {
                     if let Some(ast) = ast_opt {
                         let allow_coercion = self.allow_expression_result_coercion;
+                        let force_general =
+                            self.force_general_exec || self.is_general_expr_eval_forced();
+                        let disc_entry = self.schema.term_expr_entry(
+                            term.id,
+                            crate::schema::semantic::ExprOrigin::Discriminator,
+                        );
                         let res = self.with_expr_context(
                             builder,
                             &current_path,
                             Some(&term.properties),
-                            None,
+                            disc_entry.and_then(|e| e.ns_env.as_deref()),
                             |ctx| -> DFDLResult<Result<bool, DFDLError>> {
-                                match crate::expr::eval_expr(ast, ctx) {
+                                let eval_res = match disc_entry {
+                                    Some(entry) => {
+                                        crate::expr::eval_compiled_expr(entry, ctx, force_general)
+                                    }
+                                    None => crate::expr::eval_expr(ast, ctx),
+                                };
+                                match eval_res {
                                     Ok(val) => {
                                         if !allow_coercion {
                                             crate::kernel::shared::coercion::validate_expression_result_coercion(

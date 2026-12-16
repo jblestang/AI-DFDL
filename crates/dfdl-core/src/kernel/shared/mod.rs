@@ -6,6 +6,7 @@
 //!
 //! Normative reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
 
+pub(crate) mod binary_scalar;
 pub(crate) mod calendar;
 pub(crate) mod coercion;
 pub(crate) mod delimiters;

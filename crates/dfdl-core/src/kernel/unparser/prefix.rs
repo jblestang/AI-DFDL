@@ -135,6 +135,8 @@ impl<'a> UnparserEngine<'a> {
             function_registry: self.function_registry,
             layer_registry: self.layer_registry,
             force_general_exec: self.force_general_exec,
+            fused_sequence_hits: 0,
+            fused_sequence_fallbacks: 0,
         }
     }
 

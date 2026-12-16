@@ -9,7 +9,31 @@
 //! - W6: Forward-dependent `dfdl:outputValueCalc` unparse suspension (`contentLength`)
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
+
+/// Global flag enabling heap allocation counting in the binary `#[global_allocator]`.
+pub static ALLOC_TRACKING: AtomicBool = AtomicBool::new(false);
+/// Cumulative allocation call count observed while [`ALLOC_TRACKING`] is enabled.
+pub static ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
+/// Cumulative allocated byte count observed while [`ALLOC_TRACKING`] is enabled.
+pub static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Executes `f` while measuring heap allocation count and allocated byte volume.
+pub fn with_alloc_tracking<F, R>(f: F) -> (R, u64, u64)
+where
+    F: FnOnce() -> R,
+{
+    ALLOC_COUNT.store(0, Ordering::SeqCst);
+    ALLOC_BYTES.store(0, Ordering::SeqCst);
+    ALLOC_TRACKING.store(true, Ordering::SeqCst);
+    let out = f();
+    ALLOC_TRACKING.store(false, Ordering::SeqCst);
+    let count = ALLOC_COUNT.load(Ordering::Relaxed);
+    let bytes = ALLOC_BYTES.load(Ordering::Relaxed);
+    (out, count, bytes)
+}
 
 use dfdl_core::error::DFDLResult;
 use dfdl_core::expr::properties::{PropertyBinding, PropertyStore};
@@ -203,6 +227,8 @@ pub struct SchemaFootprintSummary {
 pub struct CompiledWorkload {
     /// Short identifier (e.g. `"W1 Fixed Binary"`).
     pub label: &'static str,
+    /// Schema compilation duration in milliseconds.
+    pub compile_ms: f64,
     /// Compiled immutable schema.
     pub schema: CompiledSchema,
     /// Canonical wire bytes for parse/roundtrip benchmarking.
@@ -211,27 +237,47 @@ pub struct CompiledWorkload {
     pub doc: InfosetDocument,
 }
 
-fn parse_bytes(schema: &CompiledSchema, bytes: &[u8]) -> DFDLResult<InfosetDocument> {
+fn parse_bytes_mode(
+    schema: &CompiledSchema,
+    bytes: &[u8],
+    force_general: bool,
+) -> DFDLResult<(InfosetDocument, (usize, usize))> {
     let source = SliceByteSource::new(bytes);
     let mut reader = BitReader::new(
         source,
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut engine = ParserEngine::new(schema, &mut reader);
-    engine.parse_document()
+    let mut engine = ParserEngine::new(schema, &mut reader).with_force_general_exec(force_general);
+    let doc = engine.parse_document()?;
+    let stats = engine.fused_sequence_stats();
+    Ok((doc, stats))
 }
 
-fn unparse_doc(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+fn unparse_doc_mode(
+    schema: &CompiledSchema,
+    doc: &InfosetDocument,
+    force_general: bool,
+) -> DFDLResult<(Vec<u8>, (usize, usize))> {
     let sink = VecByteSink::with_capacity(128);
     let mut writer = BitWriter::new(
         sink,
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut engine = UnparserEngine::new(schema, &mut writer);
+    let mut engine =
+        UnparserEngine::new(schema, &mut writer).with_force_general_exec(force_general);
     engine.unparse_document(doc)?;
-    Ok(writer.into_sink().into_vec())
+    let stats = engine.fused_sequence_stats();
+    Ok((writer.into_sink().into_vec(), stats))
+}
+
+fn parse_bytes(schema: &CompiledSchema, bytes: &[u8]) -> DFDLResult<InfosetDocument> {
+    parse_bytes_mode(schema, bytes, false).map(|(doc, _)| doc)
+}
+
+fn unparse_doc(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+    unparse_doc_mode(schema, doc, false).map(|(bytes, _)| bytes)
 }
 
 fn build_w2b_payload() -> Vec<u8> {
@@ -343,63 +389,67 @@ pub fn summarize_schema_footprint(
     }
 }
 
+enum WorkloadSource {
+    FakeTdl(&'static str),
+    Xsd(&'static str),
+}
+
 /// Builds and validates all W1–W6 benchmark workloads.
 ///
 /// # Errors
 /// Returns an error string if schema compilation, initial parse, or unparse sanity check fails.
 pub fn build_all_workloads() -> Result<Vec<CompiledWorkload>, String> {
     let compiler = SchemaCompiler::new();
-    let specs: [(&'static str, Result<CompiledSchema, String>, Vec<u8>); 7] = [
+    let specs: [(&'static str, WorkloadSource, Vec<u8>); 7] = [
         (
             "W1 Fixed Binary (64B Track)",
-            compile_faketdl_schema("fakeTDL").map_err(|e| format!("{e}")),
+            WorkloadSource::FakeTdl("fakeTDL"),
             data::TEST_MSG_01_DAT.to_vec(),
         ),
         (
             "W2a Repeated Multi-Msg (192B)",
-            compile_faketdl_schema("fakeTDLFile").map_err(|e| format!("{e}")),
+            WorkloadSource::FakeTdl("fakeTDLFile"),
             data::TEST_FILE_01_DAT.to_vec(),
         ),
         (
             "W2b Repeated uint32x64 (256B)",
-            compiler
-                .compile_str(W2B_ARRAY_XSD)
-                .map_err(|e| format!("{e}")),
+            WorkloadSource::Xsd(W2B_ARRAY_XSD),
             build_w2b_payload(),
         ),
         (
             "W3 Delimited Text CSV (85B)",
-            compiler
-                .compile_str(W3_DELIMITED_XSD)
-                .map_err(|e| format!("{e}")),
+            WorkloadSource::Xsd(W3_DELIMITED_XSD),
             build_w3_payload(),
         ),
         (
             "W4 Dynamic Expr Msg (34B)",
-            compiler
-                .compile_str(W4_DYNAMIC_EXPR_XSD)
-                .map_err(|e| format!("{e}")),
+            WorkloadSource::Xsd(W4_DYNAMIC_EXPR_XSD),
             build_w4_payload(),
         ),
         (
             "W5 Speculative Choice (16B)",
-            compiler
-                .compile_str(W5_CHOICE_XSD)
-                .map_err(|e| format!("{e}")),
+            WorkloadSource::Xsd(W5_CHOICE_XSD),
             build_w5_payload(),
         ),
         (
             "W6 Forward OVC Unparse (45B)",
-            compiler
-                .compile_str(W6_FORWARD_OVC_XSD)
-                .map_err(|e| format!("{e}")),
+            WorkloadSource::Xsd(W6_FORWARD_OVC_XSD),
             build_w6_payload(),
         ),
     ];
 
     let mut out = Vec::with_capacity(specs.len());
-    for (label, schema_res, input) in specs {
-        let schema = schema_res.map_err(|e| format!("{label} compile failed: {e}"))?;
+    for (label, src, input) in specs {
+        let t0 = Instant::now();
+        let schema = match src {
+            WorkloadSource::FakeTdl(root) => {
+                compile_faketdl_schema(root).map_err(|e| format!("{label} compile failed: {e}"))?
+            }
+            WorkloadSource::Xsd(xsd) => compiler
+                .compile_str(xsd)
+                .map_err(|e| format!("{label} compile failed: {e}"))?,
+        };
+        let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let doc = parse_bytes(&schema, &input).map_err(|e| format!("{label} parse failed: {e}"))?;
         let roundtrip =
             unparse_doc(&schema, &doc).map_err(|e| format!("{label} unparse failed: {e}"))?;
@@ -412,6 +462,7 @@ pub fn build_all_workloads() -> Result<Vec<CompiledWorkload>, String> {
         }
         out.push(CompiledWorkload {
             label,
+            compile_ms,
             schema,
             input,
             doc,
@@ -420,13 +471,26 @@ pub fn build_all_workloads() -> Result<Vec<CompiledWorkload>, String> {
     Ok(out)
 }
 
-/// Runs Gate Q qualification (footprint tables + W1–W6 parse/unparse benchmarks) and prints report.
+struct ControlledComparisonRow {
+    name: String,
+    gen_mean: std::time::Duration,
+    fused_mean: std::time::Duration,
+    speedup: f64,
+    gen_allocs: u64,
+    fused_allocs: u64,
+    fused_bytes: u64,
+    hits: usize,
+    fallbacks: usize,
+}
+
+/// Runs Gate Q/E qualification (footprint tables, compile times, W1–W6 throughput,
+/// and controlled General vs Fused + heap allocation telemetry) and prints report.
 ///
 /// # Errors
 /// Returns an error message if any workload fails compilation, roundtrip verification, or timing.
 pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String> {
     println!("=== Gate Q — Core Memory Footprint & Multi-Workload Baseline ===");
-    println!("\n[1/3] Type sizes (bytes):");
+    println!("\n[1/4] Type sizes (bytes):");
     println!("+-------------------------+-------+");
     println!("| Type                    | Bytes |");
     println!("+-------------------------+-------+");
@@ -436,20 +500,20 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
     println!("+-------------------------+-------+");
 
     let workloads = build_all_workloads()?;
-    println!("\n[2/3] Compiled schema footprint & Arc<ResolvedProperties> sharing:");
-    println!("+--------------------------------+-------+----------+-------------+");
-    println!("| Workload                       | Terms | ExprInv  | UniqueArcs  |");
-    println!("+--------------------------------+-------+----------+-------------+");
+    println!("\n[2/4] Compiled schema footprint, compile time & Arc<ResolvedProperties> sharing:");
+    println!("+--------------------------------+-------+----------+------------+------------+");
+    println!("| Workload                       | Terms | ExprInv  | UniqueArcs | Compile ms |");
+    println!("+--------------------------------+-------+----------+------------+------------+");
     for w in &workloads {
         let s = summarize_schema_footprint(w.label, &w.schema);
         println!(
-            "| {:<30} | {:>5} | {:>8} | {:>11} |",
-            s.label, s.term_count, s.expr_inventory_len, s.unique_props_arcs
+            "| {:<30} | {:>5} | {:>8} | {:>10} | {:>10.2} |",
+            s.label, s.term_count, s.expr_inventory_len, s.unique_props_arcs, w.compile_ms
         );
     }
-    println!("+--------------------------------+-------+----------+-------------+");
+    println!("+--------------------------------+-------+----------+------------+------------+");
 
-    println!("\n[3/3] Multi-workload latency & throughput ({warmup} warmup, {iterations} iters):");
+    println!("\n[3/4] Multi-workload latency & throughput ({warmup} warmup, {iterations} iters):");
     let mut results: Vec<BenchmarkResult> = Vec::with_capacity(workloads.len().saturating_mul(2));
     for w in &workloads {
         let parse_name = format!("Parse: {}", w.label);
@@ -472,7 +536,124 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
         results.push(b_unparse);
     }
     print!("{}", format_wide_benchmark_table(&results));
+
+    println!(
+        "\n[4/4] Controlled General (force_general=true) vs Fused (force_general=false) & Allocation Telemetry:"
+    );
+    let mut cmp_rows: Vec<ControlledComparisonRow> =
+        Vec::with_capacity(workloads.len().saturating_mul(2));
+    for w in &workloads {
+        let parse_name = format!("Parse: {}", w.label);
+        let b_parse_gen = benchmark_fallible_op(
+            &parse_name,
+            w.input.len(),
+            warmup,
+            iterations,
+            || parse_bytes_mode(&w.schema, &w.input, true).map(|(d, _)| d),
+        )?;
+        let b_parse_fused = benchmark_fallible_op(
+            &parse_name,
+            w.input.len(),
+            warmup,
+            iterations,
+            || parse_bytes_mode(&w.schema, &w.input, false).map(|(d, _)| d),
+        )?;
+        let (p_gen_res, p_gen_allocs, _) =
+            with_alloc_tracking(|| parse_bytes_mode(&w.schema, &w.input, true));
+        let (p_fused_res, p_fused_allocs, p_fused_bytes) =
+            with_alloc_tracking(|| parse_bytes_mode(&w.schema, &w.input, false));
+        let (doc_gen, _) = p_gen_res.map_err(|e| format!("{parse_name} gen telemetry: {e}"))?;
+        let (doc_fused, (p_hits, p_fallbacks)) =
+            p_fused_res.map_err(|e| format!("{parse_name} fused telemetry: {e}"))?;
+        if doc_gen != doc_fused {
+            return Err(format!("{parse_name} differential infoset mismatch"));
+        }
+        let p_speedup = if b_parse_fused.mean.as_nanos() > 0 {
+            b_parse_gen.mean.as_secs_f64() / b_parse_fused.mean.as_secs_f64()
+        } else {
+            1.0
+        };
+        cmp_rows.push(ControlledComparisonRow {
+            name: parse_name,
+            gen_mean: b_parse_gen.mean,
+            fused_mean: b_parse_fused.mean,
+            speedup: p_speedup,
+            gen_allocs: p_gen_allocs,
+            fused_allocs: p_fused_allocs,
+            fused_bytes: p_fused_bytes,
+            hits: p_hits,
+            fallbacks: p_fallbacks,
+        });
+
+        let unparse_name = format!("Unparse: {}", w.label);
+        let b_unparse_gen = benchmark_fallible_op(
+            &unparse_name,
+            w.input.len(),
+            warmup,
+            iterations,
+            || unparse_doc_mode(&w.schema, &w.doc, true).map(|(b, _)| b),
+        )?;
+        let b_unparse_fused = benchmark_fallible_op(
+            &unparse_name,
+            w.input.len(),
+            warmup,
+            iterations,
+            || unparse_doc_mode(&w.schema, &w.doc, false).map(|(b, _)| b),
+        )?;
+        let (u_gen_res, u_gen_allocs, _) =
+            with_alloc_tracking(|| unparse_doc_mode(&w.schema, &w.doc, true));
+        let (u_fused_res, u_fused_allocs, u_fused_bytes) =
+            with_alloc_tracking(|| unparse_doc_mode(&w.schema, &w.doc, false));
+        let (bytes_gen, _) =
+            u_gen_res.map_err(|e| format!("{unparse_name} gen telemetry: {e}"))?;
+        let (bytes_fused, (u_hits, u_fallbacks)) =
+            u_fused_res.map_err(|e| format!("{unparse_name} fused telemetry: {e}"))?;
+        if bytes_gen != bytes_fused {
+            return Err(format!("{unparse_name} differential wire byte mismatch"));
+        }
+        let u_speedup = if b_unparse_fused.mean.as_nanos() > 0 {
+            b_unparse_gen.mean.as_secs_f64() / b_unparse_fused.mean.as_secs_f64()
+        } else {
+            1.0
+        };
+        cmp_rows.push(ControlledComparisonRow {
+            name: unparse_name,
+            gen_mean: b_unparse_gen.mean,
+            fused_mean: b_unparse_fused.mean,
+            speedup: u_speedup,
+            gen_allocs: u_gen_allocs,
+            fused_allocs: u_fused_allocs,
+            fused_bytes: u_fused_bytes,
+            hits: u_hits,
+            fallbacks: u_fallbacks,
+        });
+    }
+    print!("{}", format_controlled_comparison_table(&cmp_rows));
     Ok(())
+}
+
+fn format_controlled_comparison_table(rows: &[ControlledComparisonRow]) -> String {
+    let mut out = String::new();
+    let sep = "+------------------------------------------+-----------+-----------+---------+------------+--------------+-------------+-------------+\n";
+    out.push_str(sep);
+    out.push_str("| Workload / Op                            | Gen Mean  | FusedMean | Speedup | Gen Allocs | Fused Allocs | Fused Bytes | Fused (H/F) |\n");
+    out.push_str(sep);
+    for r in rows {
+        let hf = format!("{}/{}", r.hits, r.fallbacks);
+        out.push_str(&format!(
+            "| {:<40} | {:>9} | {:>9} | {:>6.2}x | {:>10} | {:>12} | {:>11} | {:>11} |\n",
+            r.name,
+            crate::format_duration(r.gen_mean),
+            crate::format_duration(r.fused_mean),
+            r.speedup,
+            r.gen_allocs,
+            r.fused_allocs,
+            r.fused_bytes,
+            hf,
+        ));
+    }
+    out.push_str(sep);
+    out
 }
 
 fn format_wide_benchmark_table(results: &[BenchmarkResult]) -> String {

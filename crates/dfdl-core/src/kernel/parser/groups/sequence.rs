@@ -805,11 +805,16 @@ impl<'a> ParserEngine<'a> {
         term: &CompiledTerm,
         builder: &mut InfosetBuilder,
     ) -> DFDLResult<bool> {
-        use crate::infoset::{DfdlSimpleType, DfdlValue};
-        use crate::io::traits::{BitOrder, ByteOrder};
+        use crate::infoset::DfdlValue;
+        use crate::kernel::shared::binary_scalar::{
+            decode_binary_boolean_bits, decode_binary_standard_int_bits, decode_fixed_ascii_bytes,
+            effective_int_byte_order_parse, reorder_float32_bits_parse,
+            reorder_float64_bits_parse,
+        };
         use crate::schema::semantic::FixedBinaryScalarCodec;
 
         if self.force_general_exec {
+            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
             return Ok(false);
         }
         let Some(fb) = self
@@ -817,22 +822,22 @@ impl<'a> ParserEngine<'a> {
             .sequence_plan(term.id)
             .and_then(|sp| sp.fixed_binary.as_ref())
         else {
+            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
             return Ok(false);
         };
-        if self.validation_mode != crate::kernel::ValidationMode::Off && fb.any_step_has_facets {
-            return Ok(false);
-        }
-        if self.reader.bit_order() != fb.bit_order
+        if (self.validation_mode != crate::kernel::ValidationMode::Off && fb.any_step_has_facets)
+            || self.reader.bit_order() != fb.bit_order
             || !self
                 .alignment_bit_position()
                 .is_multiple_of(fb.required_alignment_bits)
             || self.reader.available_bits() < fb.total_bits
         {
+            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
             return Ok(false);
         }
 
+        self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
         let is_hidden = self.in_hidden_group;
-        let is_lsbf = fb.bit_order == BitOrder::LeastSignificantBitFirst;
 
         for step in &fb.steps {
             for _occ in 0..step.repeat_count {
@@ -840,64 +845,28 @@ impl<'a> ParserEngine<'a> {
                 let value = match step.codec {
                     FixedBinaryScalarCodec::Int {
                         simple_type,
-                        signed,
                         bits,
                         byte_order,
+                        ..
                     } => {
                         let bits_usize = usize::from(bits);
                         let raw_u64 = self.reader.read_bits(bits_usize)?;
-                        let int_bo = if byte_order == ByteOrder::LittleEndian && is_lsbf {
-                            ByteOrder::BigEndian
-                        } else {
-                            byte_order
-                        };
-                        let ordered = if bits_usize <= 8 {
-                            raw_u64
-                        } else {
-                            crate::util::order_integer_bytes(raw_u64, bits_usize, int_bo)
-                        };
-                        if signed {
-                            let ext = crate::kernel::parser::binary::sign_extend(ordered, bits_usize);
-                            match simple_type {
-                                DfdlSimpleType::Byte => DfdlValue::Byte(ext as i8),
-                                DfdlSimpleType::Short => DfdlValue::Short(ext as i16),
-                                DfdlSimpleType::Int => DfdlValue::Int(ext as i32),
-                                _ => DfdlValue::Long(ext),
-                            }
-                        } else {
-                            match simple_type {
-                                DfdlSimpleType::UnsignedByte => DfdlValue::UnsignedByte(ordered as u8),
-                                DfdlSimpleType::UnsignedShort => DfdlValue::UnsignedShort(ordered as u16),
-                                DfdlSimpleType::UnsignedInt => DfdlValue::UnsignedInt(ordered as u32),
-                                _ => DfdlValue::UnsignedLong(ordered),
-                            }
-                        }
+                        let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
+                        decode_binary_standard_int_bits(raw_u64, simple_type, bits_usize, int_bo)
                     }
                     FixedBinaryScalarCodec::Float32 { byte_order } => {
                         let raw_u32 = self.reader.read_bits(32)? as u32;
-                        let int_bo = if byte_order == ByteOrder::LittleEndian && is_lsbf {
-                            ByteOrder::BigEndian
-                        } else {
-                            byte_order
-                        };
-                        let ordered = match int_bo {
-                            ByteOrder::BigEndian => raw_u32,
-                            ByteOrder::LittleEndian => raw_u32.swap_bytes(),
-                        };
-                        DfdlValue::Float(f32::from_bits(ordered))
+                        let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
+                        DfdlValue::Float(f32::from_bits(reorder_float32_bits_parse(
+                            raw_u32, int_bo,
+                        )))
                     }
                     FixedBinaryScalarCodec::Float64 { byte_order } => {
                         let raw_u64 = self.reader.read_bits(64)?;
-                        let int_bo = if byte_order == ByteOrder::LittleEndian && is_lsbf {
-                            ByteOrder::BigEndian
-                        } else {
-                            byte_order
-                        };
-                        let ordered = match int_bo {
-                            ByteOrder::BigEndian => raw_u64,
-                            ByteOrder::LittleEndian => raw_u64.swap_bytes(),
-                        };
-                        DfdlValue::Double(f64::from_bits(ordered))
+                        let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
+                        DfdlValue::Double(f64::from_bits(reorder_float64_bits_parse(
+                            raw_u64, int_bo,
+                        )))
                     }
                     FixedBinaryScalarCodec::Bool {
                         bits,
@@ -907,32 +876,14 @@ impl<'a> ParserEngine<'a> {
                     } => {
                         let bits_usize = usize::from(bits);
                         let raw_u64 = self.reader.read_bits(bits_usize)?;
-                        let int_bo = if byte_order == ByteOrder::LittleEndian && is_lsbf {
-                            ByteOrder::BigEndian
-                        } else {
-                            byte_order
-                        };
-                        let ordered = crate::util::order_integer_bytes(raw_u64, bits_usize, int_bo);
-                        let is_true = match (true_rep, false_rep) {
-                            (Some(t), Some(f)) => {
-                                if ordered == t {
-                                    true
-                                } else if ordered == f {
-                                    false
-                                } else {
-                                    return Err(DFDLError::new(
-                                        DFDLErrorKind::Parse,
-                                        &alloc::format!(
-                                            "Parse Error: Unable to parse xs:boolean: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
-                                            ordered, t, f
-                                        ),
-                                    ));
-                                }
-                            }
-                            (Some(t), None) => ordered == t,
-                            (None, Some(f)) => ordered != f,
-                            (None, None) => ordered != 0,
-                        };
+                        let int_bo = effective_int_byte_order_parse(byte_order, fb.bit_order);
+                        let is_true = decode_binary_boolean_bits(
+                            raw_u64,
+                            bits_usize,
+                            int_bo,
+                            true_rep,
+                            false_rep,
+                        )?;
                         DfdlValue::Boolean(is_true)
                     }
                     FixedBinaryScalarCodec::FixedAsciiString {
@@ -954,25 +905,7 @@ impl<'a> ParserEngine<'a> {
                             heap_buf.as_mut_slice()
                         };
                         self.reader.read_bytes(slice)?;
-                        let decoded = if slice.is_ascii() {
-                            match core::str::from_utf8(slice) {
-                                Ok(s) => alloc::string::String::from(s),
-                                Err(_) => {
-                                    return Err(DFDLError::new_static(
-                                        DFDLErrorKind::Parse,
-                                        "Parse Error: Invalid ASCII byte sequence",
-                                    ));
-                                }
-                            }
-                        } else if replace_invalid {
-                            crate::encoding::EncodingKind::Ascii.decode_text_bytes(slice)?
-                        } else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Parse,
-                                "Parse Error: Non-ASCII byte encountered under encodingErrorPolicy='error'",
-                            ));
-                        };
-                        DfdlValue::String(decoded)
+                        DfdlValue::String(decode_fixed_ascii_bytes(slice, replace_invalid)?)
                     }
                     FixedBinaryScalarCodec::BinaryBcdCalendar {
                         simple_type,

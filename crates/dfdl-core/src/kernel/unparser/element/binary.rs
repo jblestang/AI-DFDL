@@ -264,8 +264,10 @@ impl<'a> UnparserEngine<'a> {
         }
 
         let eff_byte_order = self.eff_byte_order(props);
-        let needs_byte_swap = eff_byte_order == ByteOrder::LittleEndian
-            && props.bit_order == BitOrder::MostSignificantBitFirst;
+        let needs_byte_swap = crate::kernel::shared::binary_scalar::needs_byte_swap_unparse(
+            eff_byte_order,
+            props.bit_order,
+        );
 
         match val {
             DfdlValue::Int(v) => {
@@ -617,29 +619,14 @@ impl<'a> UnparserEngine<'a> {
                 ),
             ));
         }
-        let validate_rep = |rep: i64| -> DFDLResult<u64> {
-            if rep < 0
-                || rep > i64::from(u32::MAX)
-                || (bits < 32 && (rep as u64) >= (1u64 << bits))
-            {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: binary boolean representation {} cannot fit in {} bit(s)",
-                        rep, bits
-                    ),
-                ));
-            }
-            Ok(rep as u64)
-        };
-        let true_rep = match props.binary_boolean_true_rep() {
-            crate::schema::ir::BinaryBooleanRep::Value(t) => Some(validate_rep(t)?),
-            _ => None,
-        };
-        let false_rep = match props.binary_boolean_false_rep() {
-            crate::schema::ir::BinaryBooleanRep::Value(f) => Some(validate_rep(f)?),
-            _ => None,
-        };
+        let true_rep = crate::kernel::shared::binary_scalar::validate_binary_boolean_rep(
+            props.binary_boolean_true_rep(),
+            bits,
+        )?;
+        let false_rep = crate::kernel::shared::binary_scalar::validate_binary_boolean_rep(
+            props.binary_boolean_false_rep(),
+            bits,
+        )?;
         if let (Some(t), Some(f)) = (true_rep, false_rep) {
             if t == f {
                 return Err(DFDLError::new_static(
@@ -648,23 +635,9 @@ impl<'a> UnparserEngine<'a> {
                 ));
             }
         }
-        let mask = if bits >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << bits).wrapping_sub(1)
-        };
-        let raw_val: u64 = if b {
-            if let Some(t) = true_rep {
-                t
-            } else {
-                // Matches both BinaryBooleanRep::Empty and NotSpecified: never collide with false_rep.
-                false_rep.map_or(1 & mask, |f| (!f) & mask)
-            }
-        } else if let Some(f) = false_rep {
-            f
-        } else {
-            true_rep.map_or(0, |t| if t == 0 { (!t) & mask } else { 0 })
-        };
+        let raw_val = crate::kernel::shared::binary_scalar::encode_binary_boolean_bits(
+            b, bits, true_rep, false_rep,
+        );
         self.write_ordered_binary_int(raw_val, bits, needs_byte_swap)
     }
 
@@ -687,14 +660,14 @@ impl<'a> UnparserEngine<'a> {
             }
         }
         let bfr = self.resolve_binary_float_rep(props)?;
-        let raw_bits = match bfr {
-            crate::schema::ir::BinaryFloatRep::Ibm390Hex => crate::util::encode_ibm390_f32(f)?,
-            crate::schema::ir::BinaryFloatRep::Ieee => f.to_bits(),
-        };
-        let bits = if needs_byte_swap {
-            raw_bits.swap_bytes()
-        } else {
-            raw_bits
+        let bits = match bfr {
+            crate::schema::ir::BinaryFloatRep::Ibm390Hex => {
+                let raw = crate::util::encode_ibm390_f32(f)?;
+                if needs_byte_swap { raw.swap_bytes() } else { raw }
+            }
+            crate::schema::ir::BinaryFloatRep::Ieee => {
+                crate::kernel::shared::binary_scalar::encode_ieee_float32_bits(f, needs_byte_swap)
+            }
         };
         self.writer.write_bits(bits as u64, 32)
     }
@@ -718,14 +691,14 @@ impl<'a> UnparserEngine<'a> {
             }
         }
         let bfr = self.resolve_binary_float_rep(props)?;
-        let raw_bits = match bfr {
-            crate::schema::ir::BinaryFloatRep::Ibm390Hex => crate::util::encode_ibm390_f64(d)?,
-            crate::schema::ir::BinaryFloatRep::Ieee => d.to_bits(),
-        };
-        let bits = if needs_byte_swap {
-            raw_bits.swap_bytes()
-        } else {
-            raw_bits
+        let bits = match bfr {
+            crate::schema::ir::BinaryFloatRep::Ibm390Hex => {
+                let raw = crate::util::encode_ibm390_f64(d)?;
+                if needs_byte_swap { raw.swap_bytes() } else { raw }
+            }
+            crate::schema::ir::BinaryFloatRep::Ieee => {
+                crate::kernel::shared::binary_scalar::encode_ieee_float64_bits(d, needs_byte_swap)
+            }
         };
         self.writer.write_bits(bits, 64)
     }

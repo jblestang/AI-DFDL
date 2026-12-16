@@ -446,7 +446,8 @@ impl PropertyStore {
         }
     }
 
-    /// Copies missing local properties, assertions, and setVariables from `other` into `self`.
+    /// Copies missing local properties, assertions, and setVariables from `other` into `self` (test helper).
+    #[cfg(test)]
     pub fn extend(&mut self, other: &PropertyStore) {
         let _ = self.try_extend(other);
     }
@@ -459,7 +460,8 @@ impl PropertyStore {
     }
 
     /// Copies local properties, assertions, and setVariables from `other` into `self`,
-    /// excluding any property keys already defined in `exclude`.
+    /// excluding any property keys already defined in `exclude` (test helper).
+    #[cfg(test)]
     pub fn extend_excluding(&mut self, other: &PropertyStore, exclude: &PropertyStore) {
         let _ = self.try_extend_excluding(other, exclude);
     }
@@ -490,7 +492,8 @@ impl PropertyStore {
         )
     }
 
-    /// Overrides local properties, assertions, and setVariables with those from `other`.
+    /// Overrides local properties, assertions, and setVariables with those from `other` (test helper).
+    #[cfg(test)]
     pub fn override_with(&mut self, other: &PropertyStore) {
         let _ = self.try_override_with(other);
     }
@@ -516,7 +519,8 @@ impl PropertyStore {
         !self.asserts.is_empty()
     }
 
-    /// Merges missing parent properties into this property store.
+    /// Merges missing parent properties into this property store (test helper).
+    #[cfg(test)]
     pub fn merge(&mut self, parent: &PropertyStore) {
         let _ = self.try_merge(parent);
     }
@@ -526,8 +530,8 @@ impl PropertyStore {
         self.try_merge_parent(parent)
     }
 
-    /// Merges missing inheritable properties from `parent` using [`PropertyKeyName::is_inheritable`]
-    /// as the single source of truth alongside statement/facet/internal exclusions.
+    /// Merges missing inheritable properties from `parent` (test helper).
+    #[cfg(test)]
     pub fn merge_parent(&mut self, parent: &PropertyStore) {
         let _ = self.try_merge_parent(parent);
     }
@@ -689,14 +693,17 @@ impl PropertyStore {
         // imported/included schema's default `xmlns` never shadows unqualified references in self.
         if !matches!(policy, PropertyMergePolicy::LexicalInheritance) {
             if self.in_scope_namespaces.is_empty() {
-                self.add_namespaces(&other.in_scope_namespaces);
+                for (prefix, uri) in &other.in_scope_namespaces {
+                    if !self.in_scope_namespaces.iter().any(|(p, _)| p == prefix) {
+                        try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()))?;
+                    }
+                }
             } else {
                 for (prefix, uri) in &other.in_scope_namespaces {
                     if !prefix.is_empty()
                         && !self.in_scope_namespaces.iter().any(|(p, _)| p == prefix)
                     {
-                        let _ =
-                            try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()));
+                        try_push(&mut self.in_scope_namespaces, (prefix.clone(), uri.clone()))?;
                     }
                 }
             }

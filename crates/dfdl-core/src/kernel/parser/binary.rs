@@ -14,19 +14,7 @@ use crate::util::try_push;
 
 use super::ParserEngine;
 
-pub(crate) fn sign_extend(val: u64, bits: usize) -> i64 {
-    // A 1-bit signed integer has no room for a sign bit and is read as unsigned.
-    if bits <= 1 || bits >= 64 {
-        val as i64
-    } else {
-        let mask = 1u64 << (bits.saturating_sub(1));
-        if (val & mask) != 0 {
-            (val | (!0u64 << bits)) as i64
-        } else {
-            val as i64
-        }
-    }
-}
+pub(crate) use crate::kernel::shared::binary_scalar::sign_extend;
 
 impl<'a> ParserEngine<'a> {
     pub(crate) fn read_binary_bits(&mut self, bits: usize) -> DFDLResult<u64> {
@@ -447,14 +435,10 @@ impl<'a> ParserEngine<'a> {
         )?;
 
         let eff_byte_order = self.eff_byte_order(props);
-        let int_byte_order = if eff_byte_order == ByteOrder::LittleEndian
-            && self.reader.bit_order() == BitOrder::LeastSignificantBitFirst
-        {
-            // BitReader::read_bits already assembles LSBF bit streams in little-endian byte order.
-            ByteOrder::BigEndian
-        } else {
-            eff_byte_order
-        };
+        let int_byte_order = crate::kernel::shared::binary_scalar::effective_int_byte_order_parse(
+            eff_byte_order,
+            self.reader.bit_order(),
+        );
 
         let wire_plan = match plan {
             PhysicalCodecPlan::RepType { wire_plan, .. } => wire_plan.as_ref(),
@@ -847,21 +831,12 @@ impl<'a> ParserEngine<'a> {
         };
         let bits = requested_bits_opt.unwrap_or(default_bits);
         let val_u64 = self.read_binary_bits(bits)?;
-        let ordered = if default_bits == 8 {
-            val_u64
-        } else {
-            crate::util::order_integer_bytes(val_u64, bits, int_byte_order)
-        };
-        match simple_type {
-            DfdlSimpleType::Int => Ok(DfdlValue::Int(sign_extend(ordered, bits) as i32)),
-            DfdlSimpleType::Long => Ok(DfdlValue::Long(sign_extend(ordered, bits))),
-            DfdlSimpleType::Short => Ok(DfdlValue::Short(sign_extend(ordered, bits) as i16)),
-            DfdlSimpleType::Byte => Ok(DfdlValue::Byte(sign_extend(ordered, bits) as i8)),
-            DfdlSimpleType::UnsignedInt => Ok(DfdlValue::UnsignedInt(ordered as u32)),
-            DfdlSimpleType::UnsignedLong => Ok(DfdlValue::UnsignedLong(ordered)),
-            DfdlSimpleType::UnsignedShort => Ok(DfdlValue::UnsignedShort(ordered as u16)),
-            _ => Ok(DfdlValue::UnsignedByte(ordered as u8)),
-        }
+        Ok(crate::kernel::shared::binary_scalar::decode_binary_standard_int_bits(
+            val_u64,
+            simple_type,
+            bits,
+            int_byte_order,
+        ))
     }
 
     fn parse_binary_boolean(
@@ -881,29 +856,14 @@ impl<'a> ParserEngine<'a> {
                 ),
             ));
         }
-        let validate_rep = |rep: i64| -> DFDLResult<u64> {
-            if rep < 0
-                || rep > i64::from(u32::MAX)
-                || (bits < 32 && (rep as u64) >= (1u64 << bits))
-            {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    &alloc::format!(
-                        "Schema Definition Error: binary boolean representation {} cannot fit in {} bit(s)",
-                        rep, bits
-                    ),
-                ));
-            }
-            Ok(rep as u64)
-        };
-        let true_rep = match props.binary_boolean_true_rep() {
-            crate::schema::ir::BinaryBooleanRep::Value(t) => Some(validate_rep(t)?),
-            _ => None,
-        };
-        let false_rep = match props.binary_boolean_false_rep() {
-            crate::schema::ir::BinaryBooleanRep::Value(f) => Some(validate_rep(f)?),
-            _ => None,
-        };
+        let true_rep = crate::kernel::shared::binary_scalar::validate_binary_boolean_rep(
+            props.binary_boolean_true_rep(),
+            bits,
+        )?;
+        let false_rep = crate::kernel::shared::binary_scalar::validate_binary_boolean_rep(
+            props.binary_boolean_false_rep(),
+            bits,
+        )?;
         if let (Some(t), Some(f)) = (true_rep, false_rep) {
             if t == f {
                 return Err(DFDLError::new_static(
@@ -913,27 +873,13 @@ impl<'a> ParserEngine<'a> {
             }
         }
         let raw_u64 = self.read_binary_bits(bits)?;
-        let ordered = crate::util::order_integer_bytes(raw_u64, bits, int_byte_order);
-        let is_true = match (true_rep, false_rep) {
-            (Some(t), Some(f)) => {
-                if ordered == t {
-                    true
-                } else if ordered == f {
-                    false
-                } else {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
-                        &alloc::format!(
-                            "Parse Error: Unable to parse xs:boolean: Binary boolean value {} matches neither binaryBooleanTrueRep ({}) nor binaryBooleanFalseRep ({})",
-                            ordered, t, f
-                        ),
-                    ));
-                }
-            }
-            (Some(t), None) => ordered == t,
-            (None, Some(f)) => ordered != f,
-            (None, None) => ordered != 0,
-        };
+        let is_true = crate::kernel::shared::binary_scalar::decode_binary_boolean_bits(
+            raw_u64,
+            bits,
+            int_byte_order,
+            true_rep,
+            false_rep,
+        )?;
         Ok(DfdlValue::Boolean(is_true))
     }
 
@@ -961,10 +907,8 @@ impl<'a> ParserEngine<'a> {
                 return Err(DFDLError::new(rt_len_err_kind, &msg));
             }
             let val_u32 = self.read_binary_bits(bits)? as u32;
-            let ordered = match int_byte_order {
-                ByteOrder::BigEndian => val_u32,
-                ByteOrder::LittleEndian => val_u32.swap_bytes(),
-            };
+            let ordered =
+                crate::kernel::shared::binary_scalar::reorder_float32_bits_parse(val_u32, int_byte_order);
             let f = match self.eff_binary_float_rep(props) {
                 crate::schema::ir::BinaryFloatRep::Ibm390Hex => crate::util::decode_ibm390_f32(ordered)?,
                 crate::schema::ir::BinaryFloatRep::Ieee => f32::from_bits(ordered),
@@ -981,10 +925,8 @@ impl<'a> ParserEngine<'a> {
                 return Err(DFDLError::new(rt_len_err_kind, &msg));
             }
             let val_u64 = self.read_binary_bits(bits)?;
-            let ordered = match int_byte_order {
-                ByteOrder::BigEndian => val_u64,
-                ByteOrder::LittleEndian => val_u64.swap_bytes(),
-            };
+            let ordered =
+                crate::kernel::shared::binary_scalar::reorder_float64_bits_parse(val_u64, int_byte_order);
             let d = match self.eff_binary_float_rep(props) {
                 crate::schema::ir::BinaryFloatRep::Ibm390Hex => crate::util::decode_ibm390_f64(ordered),
                 crate::schema::ir::BinaryFloatRep::Ieee => f64::from_bits(ordered),

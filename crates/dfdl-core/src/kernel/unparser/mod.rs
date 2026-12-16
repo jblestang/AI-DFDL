@@ -130,6 +130,10 @@ pub struct UnparserEngine<'a> {
     pub(crate) layer_registry: Option<&'a crate::kernel::layer::LayerRegistry>,
     /// Diagnostic switch disabling fused fixed-binary sequence execution for differential verification.
     pub(crate) force_general_exec: bool,
+    /// Number of sequences executed through [`FixedBinarySequencePlan`](crate::schema::semantic::FixedBinarySequencePlan).
+    pub(crate) fused_sequence_hits: usize,
+    /// Number of sequence entries handled by general execution instead of a fused plan.
+    pub(crate) fused_sequence_fallbacks: usize,
 }
 
 /// Borrows the schema term's namespace URI when it matches the infoset element's namespace,
@@ -221,6 +225,8 @@ impl<'a> UnparserEngine<'a> {
             function_registry: None,
             layer_registry: None,
             force_general_exec: false,
+            fused_sequence_hits: 0,
+            fused_sequence_fallbacks: 0,
         }
     }
 
@@ -230,6 +236,13 @@ impl<'a> UnparserEngine<'a> {
     pub fn with_force_general_exec(mut self, force: bool) -> Self {
         self.force_general_exec = force;
         self
+    }
+
+    /// Returns `(fused_sequence_hits, fused_sequence_fallbacks)` observed by this unparser run.
+    #[inline]
+    #[must_use]
+    pub const fn fused_sequence_stats(&self) -> (usize, usize) {
+        (self.fused_sequence_hits, self.fused_sequence_fallbacks)
     }
 
     /// Attaches an isolated [`FunctionRegistry`](crate::expr::FunctionRegistry) for expression evaluation.

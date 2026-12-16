@@ -209,6 +209,27 @@ impl ExprOrigin {
     }
 }
 
+/// Pre-bound fast-path opcode for common DFDL expression forms (`Literal`, direct
+/// variable load, bounded `dfdlx:lookAhead`, or `. = literal`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoundExprOp {
+    /// Constant literal expression.
+    Literal(DfdlValue),
+    /// Direct variable reference pre-resolved to an O(1) [`VarSlot`].
+    VarSlotLoad(VarSlot),
+    /// Bounded constant-offset/width `dfdlx:lookAhead(offset, bits)` (optionally wrapped in `xs:string(...)`/`fn:string(...)`).
+    LookAheadU64 {
+        /// Bit offset ahead of the current bitstream position.
+        offset: usize,
+        /// Bit width (`<= 64`, `offset + bits <= 512`).
+        bits: usize,
+        /// Whether the result is formatted to `xs:string` via `string(...)`.
+        cast_to_string: bool,
+    },
+    /// Equality comparison `. = literal` (or `literal = .`) on the current element value.
+    SelfEqLiteral(DfdlValue),
+}
+
 /// One compiled expression entry recorded in the unified [`ExprId`] inventory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledExprEntry {
@@ -220,6 +241,8 @@ pub struct CompiledExprEntry {
     pub origin: ExprOrigin,
     /// Pre-parsed expression AST when available.
     pub ast: Option<ExprAst>,
+    /// Pre-bound fast-path opcode for zero-AST-walk evaluation when eligible.
+    pub bound_op: Option<BoundExprOp>,
     /// Extracted static dependency and type summary.
     pub deps: ExprDependencies,
     /// `false` if the raw `{ ... }` expression failed to parse into an AST (degrades analyses to `Unknown`).
@@ -1105,6 +1128,94 @@ fn resolve_var_expr_slot(
         return vmap.resolve_slot(&tns_qn);
     }
     None
+}
+
+fn match_const_lookahead(ast: &ExprAst, ns_env: &[(String, String)]) -> Option<(usize, usize)> {
+    let ExprAst::FnCall { name, args } = ast else {
+        return None;
+    };
+    if args.len() != 2 || name.local_name != "lookAhead" {
+        return None;
+    }
+    let (ns, _) =
+        crate::expr::eval::functions::namespace::resolve_fn_target(name, ns_env, None);
+    if ns != crate::expr::eval::functions::FnNamespace::Dfdlx {
+        return None;
+    }
+    let [ExprAst::Literal(off_val), ExprAst::Literal(bits_val)] = args.as_slice() else {
+        return None;
+    };
+    let off_i = off_val.as_i128()?;
+    let bits_i = bits_val.as_i128()?;
+    if off_i < 0 || bits_i < 0 {
+        return None;
+    }
+    let offset = usize::try_from(off_i).ok()?;
+    let bits = usize::try_from(bits_i).ok()?;
+    if bits > 64 || offset.saturating_add(bits) > 512 {
+        return None;
+    }
+    Some((offset, bits))
+}
+
+fn lower_bound_expr_op(
+    ast: Option<&ExprAst>,
+    root_element_id: NodeId,
+    terms: &[CompiledTerm],
+    ns_env: &[(String, String)],
+    variable_map: &VariableMap,
+) -> Option<BoundExprOp> {
+    let ast = ast?;
+    match ast {
+        ExprAst::Literal(val) => Some(BoundExprOp::Literal(val.clone())),
+        ExprAst::Variable(qname) => {
+            resolve_var_expr_slot(root_element_id, terms, ns_env, variable_map, qname)
+                .map(BoundExprOp::VarSlotLoad)
+        }
+        ExprAst::FnCall { name, args } => {
+            if let Some((offset, bits)) = match_const_lookahead(ast, ns_env) {
+                return Some(BoundExprOp::LookAheadU64 {
+                    offset,
+                    bits,
+                    cast_to_string: false,
+                });
+            }
+            if args.len() == 1 && name.local_name == "string" {
+                let (ns, _) =
+                    crate::expr::eval::functions::namespace::resolve_fn_target(name, ns_env, None);
+                if matches!(
+                    ns,
+                    crate::expr::eval::functions::FnNamespace::Xsd
+                        | crate::expr::eval::functions::FnNamespace::Fn
+                ) {
+                    if let Some(inner) = args.first() {
+                        if let Some((offset, bits)) = match_const_lookahead(inner, ns_env) {
+                            return Some(BoundExprOp::LookAheadU64 {
+                                offset,
+                                bits,
+                                cast_to_string: true,
+                            });
+                        }
+                    }
+                }
+            }
+            None
+        }
+        ExprAst::Binary {
+            op: BinaryOp::Eq,
+            left,
+            right,
+        } => match (left.as_ref(), right.as_ref()) {
+            (ExprAst::Path(p), ExprAst::Literal(lit))
+            | (ExprAst::Literal(lit), ExprAst::Path(p))
+                if p.is_self_only() =>
+            {
+                Some(BoundExprOp::SelfEqLiteral(lit.clone()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Computes `StaticExprType` across candidate resolved element [`NodeId`]s.
@@ -2337,11 +2448,19 @@ pub(crate) fn lower_expr_and_suspension_plans(
             let source_line = term
                 .properties
                 .binding_source_line(crate::expr::PropertyKey::OutputValueCalc);
+            let bound_op = lower_bound_expr_op(
+                ast_opt.as_ref(),
+                root_element_id,
+                terms,
+                ovc_ns,
+                variable_map,
+            );
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
                 owner: term.id,
                 origin: ovc_origin,
                 ast: ast_opt,
+                bound_op,
                 deps: deps.clone(),
                 parsed,
                 ns_env: ns_override,
@@ -2424,11 +2543,19 @@ pub(crate) fn lower_expr_and_suspension_plans(
                 .as_deref()
                 .and_then(|e| e.set_variable_lines.get(sv_idx).copied().flatten())
                 .and_then(|l| u32::try_from(l).ok());
+            let bound_op = lower_bound_expr_op(
+                entry_ast.as_ref(),
+                root_element_id,
+                terms,
+                &term.properties.in_scope_namespaces,
+                variable_map,
+            );
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
                 owner: term.id,
                 origin: sv_origin,
                 ast: entry_ast,
+                bound_op,
                 deps: deps.clone(),
                 parsed,
                 ns_env: None,
@@ -2515,11 +2642,19 @@ pub(crate) fn lower_expr_and_suspension_plans(
                         .and_then(|l| u32::try_from(l).ok()),
                     _ => None,
                 });
+            let bound_op = lower_bound_expr_op(
+                ast_opt.as_ref(),
+                root_element_id,
+                terms,
+                origin_ns,
+                variable_map,
+            );
             expr_inventory.push(CompiledExprEntry {
                 id: eid,
                 owner: term.id,
                 origin,
                 ast: ast_opt,
+                bound_op,
                 deps,
                 parsed,
                 ns_env: ns_override,

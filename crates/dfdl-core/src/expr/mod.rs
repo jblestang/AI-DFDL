@@ -16,8 +16,8 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 pub use ast::{BinaryOp, ExprAst, UnaryOp};
 pub use eval::{
-    eval_expr, get_global_function_registry, ExprContext, FnNamespace, FunctionNamespaceProvider,
-    FunctionRegistry, UserDefinedFunction, MAX_EVAL_DEPTH,
+    eval_compiled_expr, eval_expr, get_global_function_registry, ExprContext, FnNamespace,
+    FunctionNamespaceProvider, FunctionRegistry, UserDefinedFunction, MAX_EVAL_DEPTH,
 };
 #[cfg(any(feature = "std", test))]
 pub use eval::{set_default_function_init, set_global_function_registry};

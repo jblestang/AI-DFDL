@@ -148,6 +148,10 @@ pub struct ParserEngine<'a> {
     pub(crate) force_general_expr_eval: bool,
     /// Diagnostic switch disabling fused fixed-binary sequence execution for differential verification.
     pub(crate) force_general_exec: bool,
+    /// Number of sequences executed through [`FixedBinarySequencePlan`](crate::schema::semantic::FixedBinarySequencePlan).
+    pub(crate) fused_sequence_hits: usize,
+    /// Number of sequence entries handled by general execution instead of a fused plan.
+    pub(crate) fused_sequence_fallbacks: usize,
 }
 
 impl<'a> ParserEngine<'a> {
@@ -188,6 +192,8 @@ impl<'a> ParserEngine<'a> {
             #[cfg(test)]
             force_general_expr_eval: false,
             force_general_exec: false,
+            fused_sequence_hits: 0,
+            fused_sequence_fallbacks: 0,
         }
     }
 
@@ -197,6 +203,13 @@ impl<'a> ParserEngine<'a> {
     pub fn with_force_general_exec(mut self, force: bool) -> Self {
         self.force_general_exec = force;
         self
+    }
+
+    /// Returns `(fused_sequence_hits, fused_sequence_fallbacks)` observed by this parser run.
+    #[inline]
+    #[must_use]
+    pub const fn fused_sequence_stats(&self) -> (usize, usize) {
+        (self.fused_sequence_hits, self.fused_sequence_fallbacks)
     }
 
     /// Forces all expressions through general `eval_expr` instead of semantic fast paths (test-only).
@@ -1370,8 +1383,16 @@ impl<'a> ParserEngine<'a> {
             #[cfg(test)]
             force_general_expr_eval: self.force_general_expr_eval,
             force_general_exec: self.force_general_exec,
+            fused_sequence_hits: 0,
+            fused_sequence_fallbacks: 0,
         };
         let res = f(&mut sub_engine);
+        self.fused_sequence_hits = self
+            .fused_sequence_hits
+            .saturating_add(sub_engine.fused_sequence_hits);
+        self.fused_sequence_fallbacks = self
+            .fused_sequence_fallbacks
+            .saturating_add(sub_engine.fused_sequence_fallbacks);
         if sub_engine.active_variable_map.is_some() {
             self.active_variable_map = sub_engine.active_variable_map;
         }

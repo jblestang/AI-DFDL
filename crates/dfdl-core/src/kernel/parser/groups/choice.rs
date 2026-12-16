@@ -190,12 +190,20 @@ impl<'a> ParserEngine<'a> {
             let key_str = if let Some(fast_key) = shared_dispatch_key {
                 fast_key
             } else {
+                let force_general = self.force_general_exec || self.is_general_expr_eval_forced();
+                let dispatch_entry = self.schema.term_expr_entry(
+                    term.id,
+                    crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
+                );
                 let val = self.with_expr_context(
                     builder,
                     &current_path,
                     Some(&term.properties),
-                    None,
-                    |ctx| crate::expr::eval_expr(ast, ctx),
+                    dispatch_entry.and_then(|e| e.ns_env.as_deref()),
+                    |ctx| match dispatch_entry {
+                        Some(entry) => crate::expr::eval_compiled_expr(entry, ctx, force_general),
+                        None => crate::expr::eval_expr(ast, ctx),
+                    },
                 )?;
                 if !self.allow_expression_result_coercion {
                     element::validate_expression_result_coercion(

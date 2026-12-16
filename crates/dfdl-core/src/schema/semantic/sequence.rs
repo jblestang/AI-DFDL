@@ -15,12 +15,14 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::encoding::EncodingKind;
 use crate::infoset::DfdlSimpleType;
 use crate::io::traits::{BitOrder, ByteOrder};
-use crate::limits::MAX_COMPILE_GRAPH_DEPTH;
+use crate::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_FIXED_BINARY_STEPS_PER_PLAN, MAX_FIXED_BINARY_TOTAL_STEPS};
 use crate::schema::ir::{
-    BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep, CompiledElement,
-    CompiledSequence, CompiledTerm, CompiledType, EmptyElementParsePolicy, LengthKind, LengthUnits,
-    NodeId, OccursCountKind, Representation, ResolvedProperties, SeparatorPosition,
-    SeparatorSuppressionPolicy, SequenceKind, TermKind, TextPadKind, TextTrimKind,
+    AlignmentKind, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep,
+    CompiledElement, CompiledSequence, CompiledTerm, CompiledType, DfdlProp,
+    EmptyElementParsePolicy,
+    LengthKind, LengthUnits, NodeId, OccursCountKind, ParseUnparsePolicy, Representation,
+    ResolvedProperties, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TermKind,
+    TextPadKind, TextTrimKind,
 };
 use crate::types::QName;
 
@@ -330,6 +332,33 @@ pub struct FixedBinaryFieldStep {
     pub has_facets: bool,
 }
 
+/// Structured reason explaining why a [`SequencePlan`] declined `FixedBinarySequencePlan` specialization (`W01`–`W05`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedBinaryIneligibilityReason {
+    /// Sequence contains no members.
+    EmptySequence,
+    /// Sequence uses `sequenceKind="unordered"`.
+    UnorderedSequence,
+    /// Enclosing sequence or nested wrapper carries framing, hidden flag, skips, layers, delimiters, or statements.
+    HasFramingOrStatements,
+    /// Outer sequence or nested wrapper requires manual alignment or non-trivial alignment fill (`W01`).
+    WrapperAlignmentRequired,
+    /// Wrapper or sequence member is an unsupported group kind (e.g., `xs:choice`).
+    UnsupportedMemberKind,
+    /// Leaf element violates the fixed-binary contract (`nillable`, dynamic occurs, `default`/`fixed`, `repType`, policy, `stringAsXml`, etc.) (`W02`).
+    UnsupportedElementContract,
+    /// Leaf element's scalar representation is not supported by the fused fixed-binary codecs (`W02`).
+    UnsupportedScalarCodec,
+    /// Sequence or child bit order mismatches or alignment violates byte/bit constraints.
+    BitOrderOrAlignmentMismatch,
+    /// Flattening hit the per-plan or schema-wide expanded step budget without aborting general compilation (`W05`).
+    StepBudgetExceeded,
+    /// Bit length or occurrence count arithmetic overflowed `usize`.
+    TotalBitsOverflow,
+    /// Group reference traversal exceeded `MAX_COMPILE_GRAPH_DEPTH` or encountered a cycle.
+    GraphDepthOrCycle,
+}
+
 /// Fused execution plan for pure fixed-width binary sequences (including flattened pure `GroupRef`s).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixedBinarySequencePlan {
@@ -364,6 +393,8 @@ pub struct SequencePlan {
     pub members: Vec<SequenceMemberPlan>,
     /// Optional fused fixed-width binary sequence plan when all members qualify (`Phase B`).
     pub fixed_binary: Option<FixedBinarySequencePlan>,
+    /// Typed diagnostic reason when `fixed_binary` is `None` (`W02`).
+    pub fixed_binary_ineligibility: Option<FixedBinaryIneligibilityReason>,
 }
 
 impl SequencePlan {
@@ -375,6 +406,19 @@ impl SequencePlan {
         suspensions: &[SuspensionPlan],
         seq_term: &CompiledTerm,
         seq: &CompiledSequence,
+    ) -> DFDLResult<Self> {
+        let mut budget = MAX_FIXED_BINARY_TOTAL_STEPS;
+        Self::try_lower_with_budget(terms, analyses, suspensions, seq_term, seq, &mut budget)
+    }
+
+    /// Lowers a [`SequencePlan`] while enforcing a schema-wide remaining step budget for [`FixedBinarySequencePlan`] (`W05`).
+    pub fn try_lower_with_budget(
+        terms: &[CompiledTerm],
+        analyses: &[TermAnalysis],
+        suspensions: &[SuspensionPlan],
+        seq_term: &CompiledTerm,
+        seq: &CompiledSequence,
+        remaining_total_budget: &mut usize,
     ) -> DFDLResult<Self> {
         let props = &seq_term.properties;
         let separator = DelimiterKind::from_prop_and_str(
@@ -482,7 +526,19 @@ impl SequencePlan {
             });
         }
 
-        let fixed_binary = FixedBinarySequencePlan::try_lower(terms, seq_term, seq)?;
+        let (fixed_binary, fixed_binary_ineligibility) =
+            match FixedBinarySequencePlan::try_lower_with_budget(
+                terms,
+                seq_term,
+                seq,
+                *remaining_total_budget,
+            )? {
+                Ok(fb) => {
+                    *remaining_total_budget = remaining_total_budget.saturating_sub(fb.steps.len());
+                    (Some(fb), None)
+                }
+                Err(reason) => (None, Some(reason)),
+            };
 
         Ok(Self {
             kind: props.sequence_kind,
@@ -493,6 +549,7 @@ impl SequencePlan {
             is_empty_statement_sequence: seq.members.is_empty(),
             members,
             fixed_binary,
+            fixed_binary_ineligibility,
         })
     }
 }
@@ -570,41 +627,69 @@ impl FixedBinarySequencePlan {
         seq_term: &CompiledTerm,
         seq: &CompiledSequence,
     ) -> DFDLResult<Option<Self>> {
-        if seq.members.is_empty()
-            || seq_term.properties.sequence_kind != SequenceKind::Ordered
-            || !term_has_no_framing_or_stmts(&seq_term.properties)
-        {
-            return Ok(None);
+        Ok(Self::try_lower_with_budget(terms, seq_term, seq, MAX_FIXED_BINARY_TOTAL_STEPS)?.ok())
+    }
+
+    /// Lowers a [`FixedBinarySequencePlan`] constrained by `remaining_total_budget`, returning either
+    /// the qualified plan or the exact [`FixedBinaryIneligibilityReason`].
+    pub fn try_lower_with_budget(
+        terms: &[CompiledTerm],
+        seq_term: &CompiledTerm,
+        seq: &CompiledSequence,
+        remaining_total_budget: usize,
+    ) -> DFDLResult<Result<Self, FixedBinaryIneligibilityReason>> {
+        if seq.members.is_empty() {
+            return Ok(Err(FixedBinaryIneligibilityReason::EmptySequence));
+        }
+        if seq_term.properties.sequence_kind != SequenceKind::Ordered {
+            return Ok(Err(FixedBinaryIneligibilityReason::UnorderedSequence));
+        }
+        if seq_term.properties.hidden_group_ref().is_some() {
+            return Ok(Err(FixedBinaryIneligibilityReason::UnsupportedElementContract));
+        }
+        if !term_has_no_framing_or_stmts(&seq_term.properties) {
+            return Ok(Err(FixedBinaryIneligibilityReason::HasFramingOrStatements));
+        }
+        if seq_term.properties.alignment_kind != AlignmentKind::Automatic {
+            return Ok(Err(FixedBinaryIneligibilityReason::WrapperAlignmentRequired));
+        }
+        let step_cap = MAX_FIXED_BINARY_STEPS_PER_PLAN.min(remaining_total_budget);
+        if step_cap == 0 {
+            return Ok(Err(FixedBinaryIneligibilityReason::StepBudgetExceeded));
         }
         let bit_order = seq_term.properties.bit_order;
         let mut steps = Vec::new();
         let mut cum_bits: usize = 0;
-        let mut req_align: usize = 1;
+        let mut req_align: usize = seq_term.properties.alignment_in_bits().max(1);
+        if req_align > 64 {
+            return Ok(Err(FixedBinaryIneligibilityReason::WrapperAlignmentRequired));
+        }
         let mut any_step_has_facets = false;
         let mut visited = Vec::new();
 
         for &member_id in &seq.members {
             visited.clear();
-            if !Self::collect_member(
+            if let Err(reason) = Self::collect_member(
                 terms,
                 member_id,
                 bit_order,
+                step_cap,
                 0,
                 &mut visited,
                 &mut steps,
                 &mut cum_bits,
                 &mut req_align,
                 &mut any_step_has_facets,
-            )? {
-                return Ok(None);
+            ) {
+                return Ok(Err(reason));
             }
         }
 
         if steps.is_empty() || cum_bits == 0 {
-            return Ok(None);
+            return Ok(Err(FixedBinaryIneligibilityReason::EmptySequence));
         }
 
-        Ok(Some(Self {
+        Ok(Ok(Self {
             bit_order,
             required_alignment_bits: req_align,
             total_bits: cum_bits,
@@ -618,69 +703,105 @@ impl FixedBinarySequencePlan {
         terms: &[CompiledTerm],
         member_id: NodeId,
         expected_bit_order: BitOrder,
+        step_cap: usize,
         depth: usize,
         visited: &mut Vec<NodeId>,
         steps: &mut Vec<FixedBinaryFieldStep>,
         cum_bits: &mut usize,
         req_align: &mut usize,
         any_step_has_facets: &mut bool,
-    ) -> DFDLResult<bool> {
+    ) -> Result<(), FixedBinaryIneligibilityReason> {
         if depth >= MAX_COMPILE_GRAPH_DEPTH || visited.contains(&member_id) {
-            return Ok(false);
+            return Err(FixedBinaryIneligibilityReason::GraphDepthOrCycle);
         }
         let Some(term) = find_term(terms, member_id) else {
-            return Ok(false);
+            return Err(FixedBinaryIneligibilityReason::UnsupportedMemberKind);
         };
-        if !term_has_no_framing_or_stmts(&term.properties)
-            || term.properties.bit_order != expected_bit_order
-        {
-            return Ok(false);
+        if term.properties.hidden_group_ref().is_some() {
+            return Err(FixedBinaryIneligibilityReason::UnsupportedElementContract);
+        }
+        if !term_has_no_framing_or_stmts(&term.properties) {
+            return Err(FixedBinaryIneligibilityReason::HasFramingOrStatements);
+        }
+        if term.properties.bit_order != expected_bit_order {
+            return Err(FixedBinaryIneligibilityReason::BitOrderOrAlignmentMismatch);
         }
 
         visited.push(member_id);
-        let ok = match &term.kind {
-            TermKind::GroupRef(target_id) => Self::collect_member(
-                terms,
-                *target_id,
-                expected_bit_order,
-                depth.saturating_add(1),
-                visited,
-                steps,
-                cum_bits,
-                req_align,
-                any_step_has_facets,
-            )?,
-            TermKind::Sequence(sub_seq) => {
-                if sub_seq.members.is_empty()
-                    || term.properties.sequence_kind != SequenceKind::Ordered
-                {
-                    false
+        let res = match &term.kind {
+            TermKind::GroupRef(target_id) => {
+                if term.properties.alignment_kind != AlignmentKind::Automatic {
+                    Err(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
                 } else {
-                    let mut all_ok = true;
-                    for &sub_id in &sub_seq.members {
-                        if !Self::collect_member(
+                    let wrapper_align = term.properties.alignment_in_bits().max(1);
+                    if wrapper_align > 64 || !cum_bits.is_multiple_of(wrapper_align) {
+                        Err(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
+                    } else if let Some(next_align) = lcm_usize(*req_align, wrapper_align)
+                        .filter(|&a| a <= 64)
+                    {
+                        *req_align = next_align;
+                        Self::collect_member(
                             terms,
-                            sub_id,
+                            *target_id,
                             expected_bit_order,
+                            step_cap,
                             depth.saturating_add(1),
                             visited,
                             steps,
                             cum_bits,
                             req_align,
                             any_step_has_facets,
-                        )? {
-                            all_ok = false;
-                            break;
-                        }
+                        )
+                    } else {
+                        Err(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
                     }
-                    all_ok
                 }
             }
-            TermKind::Choice(_) => false,
+            TermKind::Sequence(sub_seq) => {
+                if sub_seq.members.is_empty() {
+                    Err(FixedBinaryIneligibilityReason::EmptySequence)
+                } else if term.properties.sequence_kind != SequenceKind::Ordered {
+                    Err(FixedBinaryIneligibilityReason::UnorderedSequence)
+                } else if term.properties.alignment_kind != AlignmentKind::Automatic {
+                    Err(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
+                } else {
+                    let wrapper_align = term.properties.alignment_in_bits().max(1);
+                    if wrapper_align > 64 || !cum_bits.is_multiple_of(wrapper_align) {
+                        Err(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
+                    } else if let Some(next_align) = lcm_usize(*req_align, wrapper_align)
+                        .filter(|&a| a <= 64)
+                    {
+                        *req_align = next_align;
+                        let mut first_err = Ok(());
+                        for &sub_id in &sub_seq.members {
+                            if let Err(e) = Self::collect_member(
+                                terms,
+                                sub_id,
+                                expected_bit_order,
+                                step_cap,
+                                depth.saturating_add(1),
+                                visited,
+                                steps,
+                                cum_bits,
+                                req_align,
+                                any_step_has_facets,
+                            ) {
+                                first_err = Err(e);
+                                break;
+                            }
+                        }
+                        first_err
+                    } else {
+                        Err(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
+                    }
+                }
+            }
+            TermKind::Choice(_) => Err(FixedBinaryIneligibilityReason::UnsupportedMemberKind),
             TermKind::Element(elem) => Self::collect_element_step(
                 term,
                 elem,
                 expected_bit_order,
+                step_cap,
                 steps,
                 cum_bits,
                 req_align,
@@ -688,20 +809,25 @@ impl FixedBinarySequencePlan {
             ),
         };
         let _ = visited.pop();
-        Ok(ok)
+        res
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_element_step(
         term: &CompiledTerm,
         elem: &CompiledElement,
         expected_bit_order: BitOrder,
+        step_cap: usize,
         steps: &mut Vec<FixedBinaryFieldStep>,
         cum_bits: &mut usize,
         req_align: &mut usize,
         any_step_has_facets: &mut bool,
-    ) -> bool {
+    ) -> Result<(), FixedBinaryIneligibilityReason> {
+        if steps.len() >= step_cap {
+            return Err(FixedBinaryIneligibilityReason::StepBudgetExceeded);
+        }
         let CompiledType::Simple(simple_type) = elem.type_ir else {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::UnsupportedMemberKind);
         };
         let props = &term.properties;
         if elem.is_nillable
@@ -715,48 +841,56 @@ impl FixedBinarySequencePlan {
             )
             || props.escape_scheme.is_some()
             || props.prefix_length_type.is_some()
+            || props.rep_type().is_some()
+            || props.rep_simple_type().is_some()
             || !props.facets.rep_values.is_empty()
             || !props.facets.union_members.is_empty()
-            || props.bit_order != expected_bit_order
+            || props.hidden_group_ref().is_some()
+            || props.parse_unparse_policy != ParseUnparsePolicy::Both
+            || props.string_as_xml
+            || props.alignment_kind != AlignmentKind::Automatic
         {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::UnsupportedElementContract);
+        }
+        if props.bit_order != expected_bit_order {
+            return Err(FixedBinaryIneligibilityReason::BitOrderOrAlignmentMismatch);
         }
         let Ok(repeat_count) = u32::try_from(elem.min_occurs) else {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::TotalBitsOverflow);
         };
 
         let Some((codec, bits_per_occ, codec_min_align)) =
             Self::classify_scalar_codec(simple_type, props)
         else {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::UnsupportedScalarCodec);
         };
         if bits_per_occ == 0 {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::UnsupportedScalarCodec);
         }
 
         let elem_align = props.alignment_in_bits().max(1);
         let eff_align = elem_align.max(codec_min_align);
         if eff_align > 64 || !cum_bits.is_multiple_of(eff_align) {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::BitOrderOrAlignmentMismatch);
         }
         // Each subsequent repetition must preserve alignment without inter-element fill gaps.
         if repeat_count > 1 && !bits_per_occ.is_multiple_of(eff_align) {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::BitOrderOrAlignmentMismatch);
         }
         let Some(next_align) = lcm_usize(*req_align, eff_align) else {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::BitOrderOrAlignmentMismatch);
         };
         if next_align > 64 {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::BitOrderOrAlignmentMismatch);
         }
         let Some(occ_usize) = usize::try_from(repeat_count).ok() else {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::TotalBitsOverflow);
         };
         let Some(step_bits) = bits_per_occ.checked_mul(occ_usize) else {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::TotalBitsOverflow);
         };
         let Some(new_cum) = cum_bits.checked_add(step_bits) else {
-            return false;
+            return Err(FixedBinaryIneligibilityReason::TotalBitsOverflow);
         };
 
         let has_facets = props_has_validation_facets(props);
@@ -771,7 +905,7 @@ impl FixedBinarySequencePlan {
             repeat_count,
             has_facets,
         });
-        true
+        Ok(())
     }
 
     fn classify_scalar_codec(
@@ -792,6 +926,7 @@ impl FixedBinarySequencePlan {
                 || props.encoding != EncodingKind::Ascii
                 || props.encoding_prop.is_expression()
                 || props.encoding_char_bits.is_some()
+                || !props.encoding_error_policy_defined
                 || props.text_trim_kind != TextTrimKind::None
                 || props.text_pad_kind != TextPadKind::None
                 || props.truncate_specified_length_string
@@ -975,9 +1110,9 @@ impl FixedBinarySequencePlan {
         ) && props.binary_calendar_rep() == BinaryCalendarRep::Bcd
             && props.calendar_pattern_kind_explicit()
             && !props.calendar_pattern_str().is_none_or(str::is_empty)
-            && !props
-                .calendar_language_prop()
-                .is_some_and(|p| p.is_expression())
+            && !props.calendar_pattern_prop().is_some_and(DfdlProp::is_expression)
+            && !props.calendar_time_zone_prop().is_some_and(DfdlProp::is_expression)
+            && !props.calendar_language_prop().is_some_and(DfdlProp::is_expression)
         {
             let bits = explicit_bits?;
             if bits == 0 || !bits.is_multiple_of(8) {

@@ -135,6 +135,103 @@ pub(crate) fn eval_xpath_ebv(val: &DfdlValue) -> DFDLResult<bool> {
     }
 }
 
+/// Evaluates a precompiled [`CompiledExprEntry`](crate::schema::semantic::CompiledExprEntry),
+/// taking its bound fast-path opcode unless `force_general` is set or no opcode applies.
+pub fn eval_compiled_expr(
+    entry: &crate::schema::semantic::CompiledExprEntry,
+    ctx: &mut ExprContext<'_>,
+    force_general: bool,
+) -> DFDLResult<DfdlValue> {
+    if ctx.depth >= MAX_EVAL_DEPTH {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::ExpressionError,
+            "Expression evaluation depth limit exceeded",
+        ));
+    }
+
+    if !force_general {
+        if let Some(ref bound) = entry.bound_op {
+            match bound {
+                crate::schema::semantic::BoundExprOp::Literal(val) => return Ok(val.clone()),
+                crate::schema::semantic::BoundExprOp::VarSlotLoad(slot) => {
+                    if ctx.variables.is_empty() {
+                        if let Some(vmap) = ctx.variable_map {
+                            match vmap.get_variable_validated_slot(*slot, ctx.is_parsing) {
+                                Ok(val) => return Ok(val),
+                                Err(e)
+                                    if e.code
+                                        != Some(crate::error::DFDLErrorCode::UndefinedVariable) =>
+                                {
+                                    return Err(e);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                crate::schema::semantic::BoundExprOp::LookAheadU64 {
+                    offset,
+                    bits,
+                    cast_to_string,
+                } => {
+                    let raw = if let Some(la_fn) = ctx.lookahead_fn {
+                        let val = la_fn(*offset, *bits)?;
+                        if val <= (u64::MAX as u128) {
+                            DfdlValue::UnsignedLong(val as u64)
+                        } else {
+                            DfdlValue::Decimal(alloc::format!("{val}"))
+                        }
+                    } else {
+                        DfdlValue::Long(0)
+                    };
+                    return Ok(if *cast_to_string {
+                        DfdlValue::String(alloc::format!("{raw}"))
+                    } else {
+                        raw
+                    });
+                }
+                crate::schema::semantic::BoundExprOp::SelfEqLiteral(lit) => {
+                    if ctx.ovc_values.is_none() {
+                        if let Some(builder) = ctx.builder {
+                            if let Some(last) = builder.last_child_element() {
+                                let clean_last = last
+                                    .name
+                                    .local_name
+                                    .split(':')
+                                    .next_back()
+                                    .unwrap_or(&last.name.local_name);
+                                let curr_name = ctx
+                                    .current_path
+                                    .last_step()
+                                    .map(|s| s.local_name())
+                                    .unwrap_or("");
+                                if curr_name.is_empty() || clean_last == curr_name {
+                                    if let ElementState::Value(ref val) = last.state {
+                                        return eval_binary_with_kind(
+                                            BinaryOp::Eq,
+                                            val.clone(),
+                                            lit.clone(),
+                                            ctx.processing_error_kind(),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    match entry.ast {
+        Some(ref ast) => eval_expr(ast, ctx),
+        None => Err(DFDLError::new_static(
+            DFDLErrorKind::ExpressionError,
+            "Unparsed DFDL expression cannot be evaluated",
+        )),
+    }
+}
+
 /// Evaluates a compiled [`ExprAst`] within an [`ExprContext`].
 pub fn eval_expr(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<DfdlValue> {
     if ctx.depth >= MAX_EVAL_DEPTH {

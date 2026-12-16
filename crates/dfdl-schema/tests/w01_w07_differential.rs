@@ -1,0 +1,431 @@
+//! Differential and independent normative wire-vector tests covering architecture fixes W01-W07.
+
+use std::sync::Arc;
+
+use dfdl_core::error::DFDLErrorKind;
+use dfdl_core::infoset::tree::{InfosetDocument, InfosetNode};
+use dfdl_core::infoset::{DfdlValue, ElementState};
+use dfdl_core::io::bitstream::{BitReader, BitWriter};
+use dfdl_core::io::sink::VecByteSink;
+use dfdl_core::io::source::SliceByteSource;
+use dfdl_core::io::traits::{BitOrder, ByteOrder};
+use dfdl_core::kernel::{ParserEngine, UnparserEngine};
+use dfdl_core::schema::ir::{CompiledSchema, TermKind};
+use dfdl_core::schema::semantic::{BoundExprOp, FixedBinaryIneligibilityReason};
+use dfdl_schema::SchemaCompiler;
+
+fn compile_xsd(xsd: &str) -> Result<CompiledSchema, String> {
+    SchemaCompiler::new()
+        .compile_str(xsd)
+        .map_err(|e| format!("compile failed: {e}"))
+}
+
+fn parse_with_stats(
+    schema: &CompiledSchema,
+    bytes: &[u8],
+    force_general: bool,
+) -> Result<(InfosetDocument, (usize, usize)), String> {
+    let mut reader = BitReader::new(
+        SliceByteSource::new(bytes),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut engine = ParserEngine::new(schema, &mut reader).with_force_general_exec(force_general);
+    let doc = engine
+        .parse_document()
+        .map_err(|e| format!("parse (force_general={force_general}) failed: {e}"))?;
+    let stats = engine.fused_sequence_stats();
+    Ok((doc, stats))
+}
+
+fn unparse_with_stats(
+    schema: &CompiledSchema,
+    doc: &InfosetDocument,
+    force_general: bool,
+) -> Result<(Vec<u8>, (usize, usize)), String> {
+    let mut writer = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut engine = UnparserEngine::new(schema, &mut writer).with_force_general_exec(force_general);
+    engine
+        .unparse_document(doc)
+        .map_err(|e| format!("unparse (force_general={force_general}) failed: {e}"))?;
+    let stats = engine.fused_sequence_stats();
+    Ok((writer.into_sink().into_vec(), stats))
+}
+
+fn child_value<'a>(doc: &'a InfosetDocument, name: &str) -> Result<&'a DfdlValue, String> {
+    let root = doc
+        .root
+        .as_ref()
+        .ok_or_else(|| String::from("missing document root element"))?;
+    for node in &root.children {
+        let InfosetNode::Element(elem) = node;
+        if elem.name.local_name == name {
+            if let ElementState::Value(ref val) = elem.state {
+                return Ok(val);
+            }
+            return Err(format!("element '{name}' has no scalar value"));
+        }
+    }
+    Err(format!("missing child element '{name}'"))
+}
+
+#[test]
+fn w01_wrapper_alignment_differential_and_folded() -> Result<(), String> {
+    // Inner wrapper sequence aligns to 4 bytes after an 8-bit element (cum_bits = 8 -> skip 3 bytes).
+    let xsd_rejected = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               lengthKind="implicit"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="tag" type="xs:unsignedByte"/>
+        <xs:sequence dfdl:alignment="4" dfdl:alignmentUnits="bytes">
+          <xs:element name="val" type="xs:unsignedInt"/>
+        </xs:sequence>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let sch_rej = compile_xsd(xsd_rejected)?;
+    let has_wrapper_reason = sch_rej.terms().iter().any(|t| {
+        matches!(t.kind, TermKind::Sequence(_))
+            && sch_rej
+                .sequence_plan(t.id)
+                .and_then(|sp| sp.fixed_binary_ineligibility)
+                == Some(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
+    });
+    assert!(
+        has_wrapper_reason,
+        "expected WrapperAlignmentRequired on outer sequence"
+    );
+
+    // Wire: [tag=0x11][3 alignment bytes=0x00,0x00,0x00][val=0x12345678]
+    let wire_rej = [0x11, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78];
+    let (doc_f, _) = parse_with_stats(&sch_rej, &wire_rej, false)?;
+    let (doc_g, _) = parse_with_stats(&sch_rej, &wire_rej, true)?;
+    assert_eq!(doc_f, doc_g);
+    let (out_f, _) = unparse_with_stats(&sch_rej, &doc_f, false)?;
+    let (out_g, _) = unparse_with_stats(&sch_rej, &doc_g, true)?;
+    assert_eq!(out_f, out_g);
+    assert_eq!(out_f, wire_rej);
+
+    // Inner wrapper sequence aligns to 2 bytes after 16-bit prefix (cum_bits = 16 -> multiple of 16).
+    let xsd_folded = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               lengthKind="implicit"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="hdr" type="xs:unsignedShort"/>
+        <xs:sequence dfdl:alignment="2" dfdl:alignmentUnits="bytes">
+          <xs:element name="payload" type="xs:unsignedByte"/>
+        </xs:sequence>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let sch_ok = compile_xsd(xsd_folded)?;
+    let wire_ok = [0xAA, 0xBB, 0xCC];
+    let (doc_ok_f, stats_ok_f) = parse_with_stats(&sch_ok, &wire_ok, false)?;
+    let (doc_ok_g, _) = parse_with_stats(&sch_ok, &wire_ok, true)?;
+    assert_eq!(doc_ok_f, doc_ok_g);
+    assert!(stats_ok_f.0 > 0, "expected fused hit for aligned wrapper");
+    let (out_ok_f, ustats_ok_f) = unparse_with_stats(&sch_ok, &doc_ok_f, false)?;
+    let (out_ok_g, _) = unparse_with_stats(&sch_ok, &doc_ok_g, true)?;
+    assert_eq!(out_ok_f, wire_ok);
+    assert_eq!(out_ok_g, wire_ok);
+    assert!(ustats_ok_f.0 > 0);
+    Ok(())
+}
+
+#[test]
+fn w02_negative_contract_parity() -> Result<(), String> {
+    let xsd_parse_only = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               lengthKind="implicit"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:unsignedByte" dfdlx:parseUnparsePolicy="parseOnly"/>
+        <xs:element name="b" type="xs:unsignedByte"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let sch = compile_xsd(xsd_parse_only)?;
+    let has_contract = sch.terms().iter().any(|t| {
+        matches!(t.kind, TermKind::Sequence(_))
+            && sch.sequence_plan(t.id).and_then(|sp| sp.fixed_binary_ineligibility)
+                == Some(FixedBinaryIneligibilityReason::UnsupportedElementContract)
+    });
+    assert!(has_contract);
+    let (df, sf) = parse_with_stats(&sch, &[0x2A, 0x3B], false)?;
+    let (dg, _) = parse_with_stats(&sch, &[0x2A, 0x3B], true)?;
+    assert_eq!(df, dg);
+    assert_eq!(sf.0, 0);
+    Ok(())
+}
+
+#[test]
+fn w03_independent_normative_wire_vectors() -> Result<(), String> {
+    // Hand-encoded wire layout (total 22 bytes = 176 bits):
+    // - i_be: xs:int (4B BE) = -42 = 0xFFFF_FFD6
+    // - u_le: xs:unsignedShort (2B LE) = 0x1234 -> [0x34, 0x12]
+    // - b3: 3-bit unsigned MSBF = 5 (0b101)
+    // - b5: 5-bit unsigned MSBF = 25 (0b11001) -> byte = 0b1011_1001 = 0xB9
+    // - f_be: xs:float (4B IEEE BE) = -0.0f32 -> 0x8000_0000
+    // - d_le: xs:double (8B IEEE LE) = 1.5f64 (BE 0x3FF8_0000_0000_0000) -> [0,0,0,0,0,0,0xF8,0x3F]
+    // - flag: xs:boolean (4B BE, true=7, false=0) -> [0,0,0,7]
+    // - txt: xs:string (5B US-ASCII) = "HELLO" -> [0x48, 0x45, 0x4C, 0x4C, 0x4F]
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+               alignment="1" alignmentUnits="bits" leadingSkip="0" trailingSkip="0"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               binaryFloatRep="ieee" binaryBooleanTrueRep="7" binaryBooleanFalseRep="0"
+               encodingErrorPolicy="error" lengthKind="explicit"/>
+  <xs:element name="vec">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="i_be" type="xs:int" dfdl:lengthKind="implicit"/>
+        <xs:element name="u_le" type="xs:unsignedShort" dfdl:lengthKind="implicit" dfdl:byteOrder="littleEndian"/>
+        <xs:element name="b3" type="xs:unsignedByte" dfdl:lengthUnits="bits" dfdl:length="3"/>
+        <xs:element name="b5" type="xs:unsignedByte" dfdl:lengthUnits="bits" dfdl:length="5"/>
+        <xs:element name="f_be" type="xs:float" dfdl:lengthKind="implicit"/>
+        <xs:element name="d_le" type="xs:double" dfdl:lengthKind="implicit" dfdl:byteOrder="littleEndian"/>
+        <xs:element name="flag" type="xs:boolean" dfdl:length="4"/>
+        <xs:element name="txt" type="xs:string" dfdl:length="5" dfdl:alignment="8"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let mut wire = Vec::new();
+    wire.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xD6]); // -42
+    wire.extend_from_slice(&[0x34, 0x12]); // 0x1234 LE
+    wire.push(0xB9); // b3=5, b5=25
+    wire.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]); // -0.0f32
+    wire.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x3F]); // 1.5f64 LE
+    wire.extend_from_slice(&[0x00, 0x00, 0x00, 0x07]); // bool true=7
+    wire.extend_from_slice(b"HELLO");
+
+    let sch = compile_xsd(xsd)?;
+    let (doc_f, pstats_f) = parse_with_stats(&sch, &wire, false)?;
+    let (doc_g, _) = parse_with_stats(&sch, &wire, true)?;
+    assert_eq!(doc_f, doc_g);
+    assert!(pstats_f.0 > 0, "expected fused parse hit on normative vector");
+
+    assert_eq!(child_value(&doc_f, "i_be")?, &DfdlValue::Int(-42));
+    assert_eq!(child_value(&doc_f, "u_le")?, &DfdlValue::UnsignedShort(0x1234));
+    assert_eq!(child_value(&doc_f, "b3")?, &DfdlValue::UnsignedByte(5));
+    assert_eq!(child_value(&doc_f, "b5")?, &DfdlValue::UnsignedByte(25));
+    let f_bits = match child_value(&doc_f, "f_be")? {
+        DfdlValue::Float(f) => f.to_bits(),
+        other => return Err(format!("unexpected f_be value: {other:?}")),
+    };
+    assert_eq!(f_bits, 0x8000_0000, "negative zero sign bit must survive");
+    assert_eq!(child_value(&doc_f, "d_le")?, &DfdlValue::Double(1.5));
+    assert_eq!(child_value(&doc_f, "flag")?, &DfdlValue::Boolean(true));
+    assert_eq!(
+        child_value(&doc_f, "txt")?,
+        &DfdlValue::String(String::from("HELLO"))
+    );
+
+    let (out_f, ustats_f) = unparse_with_stats(&sch, &doc_f, false)?;
+    let (out_g, _) = unparse_with_stats(&sch, &doc_g, true)?;
+    assert_eq!(out_f, wire);
+    assert_eq!(out_g, wire);
+    assert!(ustats_f.0 > 0, "expected fused unparse hit");
+
+    // Invalid binary boolean rep (2 instead of 0 or 7) must fail cleanly in both modes.
+    let mut bad_bool = wire;
+    if let Some(b) = bad_bool.get_mut(22) {
+        *b = 2;
+    }
+    let err_f = ParserEngine::new(
+        &sch,
+        &mut BitReader::new(
+            SliceByteSource::new(&bad_bool),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        ),
+    )
+    .parse_document()
+    .err()
+    .ok_or_else(|| String::from("expected invalid boolean error in fused mode"))?;
+    let err_g = ParserEngine::new(
+        &sch,
+        &mut BitReader::new(
+            SliceByteSource::new(&bad_bool),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        ),
+    )
+    .with_force_general_exec(true)
+    .parse_document()
+    .err()
+    .ok_or_else(|| String::from("expected invalid boolean error in general mode"))?;
+    assert_eq!(err_f.kind, DFDLErrorKind::Parse);
+    assert_eq!(err_f.kind, err_g.kind);
+    Ok(())
+}
+
+#[test]
+fn w04_external_content_length_ovc_fallback_parity() -> Result<(), String> {
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               binaryFloatRep="ieee" lengthKind="implicit"/>
+  <xs:element name="pkt">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="len" type="xs:unsignedShort"
+                    dfdl:outputValueCalc="{ dfdl:contentLength(../body, 'bytes') }"/>
+        <xs:element name="body">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="id" type="xs:unsignedShort"/>
+              <xs:element name="val" type="xs:float"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let sch = compile_xsd(xsd)?;
+    assert!(
+        sch.needs_unparsed_start_bits(),
+        "contentLength(../body, 'bytes') must set needs_unparsed_start_bits()"
+    );
+    let wire = [0x00, 0x06, 0x00, 0x2A, 0x40, 0x40, 0x00, 0x00]; // len=6, id=42, val=3.0
+    let (doc_f, _) = parse_with_stats(&sch, &wire, false)?;
+    let (doc_g, _) = parse_with_stats(&sch, &wire, true)?;
+    assert_eq!(doc_f, doc_g);
+
+    let (out_f, ustats_f) = unparse_with_stats(&sch, &doc_f, false)?;
+    let (out_g, _) = unparse_with_stats(&sch, &doc_g, true)?;
+    assert_eq!(out_f, wire);
+    assert_eq!(out_g, wire);
+    assert!(
+        ustats_f.1 > 0,
+        "expected unparser fixed-binary fallback when needs_unparsed_start_bits() is true"
+    );
+    Ok(())
+}
+
+#[test]
+fn w06_bound_expr_dispatch_discriminator_and_length_parity() -> Result<(), String> {
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               lengthKind="implicit"/>
+  <xs:annotation>
+    <xs:appinfo source="http://www.ogf.org/dfdl/">
+      <dfdl:defineVariable name="strLen" type="xs:int" defaultValue="4"/>
+    </xs:appinfo>
+  </xs:annotation>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="payload" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="{ $strLen }"/>
+        <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 8)) }">
+          <xs:element name="code42" type="xs:unsignedByte" dfdl:choiceBranchKey="42">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:discriminator test="{ . eq 42 }"/>
+            </xs:appinfo></xs:annotation>
+          </xs:element>
+          <xs:element name="other" type="xs:unsignedByte" dfdl:choiceBranchKey="99"/>
+        </xs:choice>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let sch = compile_xsd(xsd)?;
+    assert!(sch
+        .expr_inventory()
+        .iter()
+        .any(|e| matches!(e.bound_op, Some(BoundExprOp::VarSlotLoad(_)))));
+    assert!(sch
+        .expr_inventory()
+        .iter()
+        .any(|e| matches!(e.bound_op, Some(BoundExprOp::LookAheadU64 { cast_to_string: true, .. }))));
+    assert!(sch
+        .expr_inventory()
+        .iter()
+        .any(|e| matches!(e.bound_op, Some(BoundExprOp::SelfEqLiteral(_)))));
+
+    let wire = [b'A', b'B', b'C', b'D', 42];
+    let (df, _) = parse_with_stats(&sch, &wire, false)?;
+    let (dg, _) = parse_with_stats(&sch, &wire, true)?;
+    assert_eq!(df, dg);
+    assert_eq!(
+        child_value(&df, "code42")?,
+        &DfdlValue::UnsignedByte(42)
+    );
+    Ok(())
+}
+
+#[test]
+fn w07_implicit_alignment_arc_dedup_via_xsd() -> Result<(), String> {
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="implicit"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               lengthKind="implicit"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:int"/>
+        <xs:element name="b" type="xs:int"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let sch = compile_xsd(xsd)?;
+    let a = sch
+        .terms()
+        .iter()
+        .find(|t| t.name.local_name == "a")
+        .ok_or_else(|| String::from("missing term 'a'"))?;
+    let b = sch
+        .terms()
+        .iter()
+        .find(|t| t.name.local_name == "b")
+        .ok_or_else(|| String::from("missing term 'b'"))?;
+    assert!(
+        Arc::ptr_eq(&a.properties, &b.properties),
+        "identical implicit-alignment simple elements must share Arc<ResolvedProperties>"
+    );
+    Ok(())
+}

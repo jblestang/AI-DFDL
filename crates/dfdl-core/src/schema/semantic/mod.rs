@@ -56,16 +56,17 @@ pub use choice::{
 };
 pub use codec::PhysicalCodecPlan;
 pub use expr_plan::{
-    CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOrigin,
+    BoundExprOp, CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOrigin,
     PathDependencyKind, ResolvedPathRef, StaticExprType, SuspensionPlan, TermExprPlan, VarSlot,
 };
 pub use framing::{ContentBoundary, DelimiterKind, FramingPlan};
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::{SemanticSchema, SemanticTerm, SemanticTermKind};
 pub use sequence::{
-    separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep, FixedBinaryScalarCodec,
-    FixedBinarySequencePlan, OccurrencePlan, OccurrenceReprState, SeparatorContext,
-    SeparatorObligation, SequenceMemberPlan, SequencePlan,
+    separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,
+    FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
+    OccurrencePlan, OccurrenceReprState, SeparatorContext, SeparatorObligation, SequenceMemberPlan,
+    SequencePlan,
 };
 pub use validation::{
     CompiledValidationPlan, LoweredValidationConstraints, StatementPlan, ValidationCheckKind,

@@ -1790,11 +1790,15 @@ out_segs,)?;
         eval_ctx: &SequenceUnparseArgs<'_>,
         total_element_count: &mut usize,
     ) -> DFDLResult<bool> {
-        use crate::infoset::{DfdlSimpleType, DfdlValue};
-        use crate::io::traits::{BitOrder, ByteOrder};
+        use crate::infoset::DfdlValue;
+        use crate::kernel::shared::binary_scalar::{
+            encode_binary_boolean_bits, encode_ieee_float32_bits, encode_ieee_float64_bits,
+            extract_binary_int_raw_u64, needs_byte_swap_unparse,
+        };
         use crate::schema::semantic::FixedBinaryScalarCodec;
 
         if self.force_general_exec {
+            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
             return Ok(false);
         }
         let Some(fb) = self
@@ -1802,22 +1806,25 @@ out_segs,)?;
             .sequence_plan(eval_ctx.term.id)
             .and_then(|sp| sp.fixed_binary.as_ref())
         else {
+            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
             return Ok(false);
         };
-        if self.validation_mode != crate::kernel::ValidationMode::Off && fb.any_step_has_facets {
-            return Ok(false);
-        }
-        if self.writer.bit_order() != fb.bit_order
+        if self.schema.needs_unparsed_start_bits()
+            || (self.validation_mode != crate::kernel::ValidationMode::Off
+                && fb.any_step_has_facets)
+            || self.writer.bit_order() != fb.bit_order
             || !self
                 .writer
                 .position()
                 .0
                 .is_multiple_of(fb.required_alignment_bits)
         {
+            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
             return Ok(false);
         }
 
         let Some(children) = eval_ctx.parent_elem.children.get(self.child_cursor..) else {
+            self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
             return Ok(false);
         };
 
@@ -1827,25 +1834,29 @@ out_segs,)?;
         for step in &fb.steps {
             for _occ in 0..step.repeat_count {
                 let Some(InfosetNode::Element(ch)) = children.get(scan_idx) else {
+                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
                     return Ok(false);
                 };
                 if ch.name.local_name != step.name.local_name
                     || ch.name.namespace != step.name.namespace
                     || !ch.children.is_empty()
                 {
+                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
                     return Ok(false);
                 }
                 let ElementState::Value(ref val) = ch.state else {
+                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
                     return Ok(false);
                 };
                 if !fixed_binary_value_fits_codec(&step.codec, val) {
+                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
                     return Ok(false);
                 }
                 scan_idx = scan_idx.saturating_add(1);
             }
         }
 
-        let is_msbf = fb.bit_order == BitOrder::MostSignificantBitFirst;
+        self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
         let mut write_idx: usize = 0;
         for step in &fb.steps {
             for _occ in 0..step.repeat_count {
@@ -1869,18 +1880,8 @@ out_segs,)?;
                         v,
                     ) => {
                         let bits_usize = usize::from(bits);
-                        let swap = byte_order == ByteOrder::LittleEndian && is_msbf;
-                        let raw_u64 = match v {
-                            DfdlValue::Byte(x) => u64::from(*x as u8),
-                            DfdlValue::Short(x) => u64::from(*x as u16),
-                            DfdlValue::Int(x) => u64::from(*x as u32),
-                            DfdlValue::Long(x) => *x as u64,
-                            DfdlValue::UnsignedByte(x) => u64::from(*x),
-                            DfdlValue::UnsignedShort(x) => u64::from(*x),
-                            DfdlValue::UnsignedInt(x) => u64::from(*x),
-                            DfdlValue::UnsignedLong(x) => *x,
-                            _ => 0,
-                        };
+                        let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
+                        let raw_u64 = extract_binary_int_raw_u64(v).unwrap_or(0);
                         if bits_usize <= 8 {
                             self.writer.write_bits(raw_u64, bits_usize)?;
                         } else {
@@ -1888,15 +1889,13 @@ out_segs,)?;
                         }
                     }
                     (FixedBinaryScalarCodec::Float32 { byte_order }, DfdlValue::Float(f)) => {
-                        let swap = byte_order == ByteOrder::LittleEndian && is_msbf;
-                        let raw_bits = f.to_bits();
-                        let ordered = if swap { raw_bits.swap_bytes() } else { raw_bits };
+                        let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
+                        let ordered = encode_ieee_float32_bits(*f, swap);
                         self.writer.write_bits(u64::from(ordered), 32)?;
                     }
                     (FixedBinaryScalarCodec::Float64 { byte_order }, DfdlValue::Double(d)) => {
-                        let swap = byte_order == ByteOrder::LittleEndian && is_msbf;
-                        let raw_bits = d.to_bits();
-                        let ordered = if swap { raw_bits.swap_bytes() } else { raw_bits };
+                        let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
+                        let ordered = encode_ieee_float64_bits(*d, swap);
                         self.writer.write_bits(ordered, 64)?;
                     }
                     (
@@ -1909,23 +1908,9 @@ out_segs,)?;
                         DfdlValue::Boolean(b),
                     ) => {
                         let bits_usize = usize::from(bits);
-                        let swap = byte_order == ByteOrder::LittleEndian && is_msbf;
-                        let mask = if bits_usize >= 64 {
-                            u64::MAX
-                        } else {
-                            (1u64 << bits_usize).wrapping_sub(1)
-                        };
-                        let raw_val = if *b {
-                            if let Some(t) = true_rep {
-                                t
-                            } else {
-                                false_rep.map_or(1 & mask, |f| (!f) & mask)
-                            }
-                        } else if let Some(f) = false_rep {
-                            f
-                        } else {
-                            true_rep.map_or(0, |t| if t == 0 { (!t) & mask } else { 0 })
-                        };
+                        let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
+                        let raw_val =
+                            encode_binary_boolean_bits(*b, bits_usize, true_rep, false_rep);
                         self.write_ordered_binary_int(raw_val, bits_usize, swap)?;
                     }
                     (FixedBinaryScalarCodec::FixedAsciiString { .. }, DfdlValue::String(s)) => {
@@ -1956,7 +1941,6 @@ out_segs,)?;
 
         self.child_cursor = self.child_cursor.saturating_add(scan_idx);
         *total_element_count = total_element_count.saturating_add(scan_idx);
-        let _ = DfdlSimpleType::Int;
         Ok(true)
     }
 
