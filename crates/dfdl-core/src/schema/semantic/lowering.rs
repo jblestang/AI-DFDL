@@ -1039,6 +1039,19 @@ impl SemanticSchema {
         self
     }
 
+    /// Appends a diagnostic warning onto this schema.
+    #[inline]
+    pub(crate) fn push_warning(&mut self, msg: alloc::string::String) {
+        self.warnings.push(msg);
+    }
+
+    /// Consumes this schema and yields its collected compilation warnings.
+    #[inline]
+    #[must_use]
+    pub(crate) fn into_warnings(self) -> Vec<alloc::string::String> {
+        self.warnings
+    }
+
     /// Returns the optional source file or model identifier associated with this schema.
     #[inline]
     #[must_use]

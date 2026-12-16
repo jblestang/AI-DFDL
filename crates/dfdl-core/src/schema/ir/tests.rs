@@ -712,6 +712,15 @@ use crate::types::QName;
             .warnings()
             .iter()
             .any(|w| w.contains("query-style") && w.contains("dup")));
+        let sem = schema.into_semantic();
+        assert!(sem
+            .warnings()
+            .iter()
+            .any(|w| w.contains("deprecatedLastUpStepToResolveToArray")));
+        assert!(sem
+            .warnings()
+            .iter()
+            .any(|w| w.contains("query-style") && w.contains("dup")));
     }
 
     #[test]

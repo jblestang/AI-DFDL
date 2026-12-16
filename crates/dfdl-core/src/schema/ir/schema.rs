@@ -104,10 +104,8 @@ pub struct CompiledSchema {
     /// Inverse of the `allowExpressionResultCoercion` tunable. Defaults to `false`, i.e.
     /// expression result automatic coercion is allowed.
     disallow_expression_result_coercion: bool,
-    /// Precomputed Semantic IR (SIR) containing per-term analyses and physical codec plans.
+    /// Precomputed Semantic IR (SIR) containing per-term analyses, warnings, and physical codec plans.
     semantic: crate::schema::semantic::SemanticSchema,
-    /// Schema Definition Warnings emitted during schema compilation (not escalated to errors).
-    warnings: Vec<alloc::string::String>,
     /// Optional source file or model identifier associated with this compiled schema.
     source_name: Option<alloc::string::String>,
 }
@@ -167,7 +165,6 @@ impl CompiledSchema {
             max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
             disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
             semantic,
-            warnings: parts.warnings,
             source_name: parts.source_name,
         })
     }
@@ -200,7 +197,6 @@ impl CompiledSchema {
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             disallow_expression_result_coercion: false,
             semantic,
-            warnings: Vec::new(),
             source_name: None,
         }
     }
@@ -230,7 +226,7 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub fn warnings(&self) -> &[alloc::string::String] {
-        &self.warnings
+        self.semantic.warnings()
     }
 
     /// Returns the optional source file or model identifier associated with this schema.
@@ -475,8 +471,7 @@ impl CompiledSchema {
     ///
     /// Filtering warnings affects only diagnostic metadata and preserves all structural HIR/SIR invariants.
     #[must_use]
-    pub fn with_filtered_warnings(mut self, mut keep: impl FnMut(&str) -> bool) -> Self {
-        self.warnings.retain(|w| keep(w.as_str()));
+    pub fn with_filtered_warnings(mut self, keep: impl FnMut(&str) -> bool) -> Self {
         self.semantic = self.semantic.with_filtered_warnings(keep);
         self
     }
@@ -484,12 +479,12 @@ impl CompiledSchema {
     /// Consumes the schema and yields its collected compilation warnings.
     #[must_use]
     pub(crate) fn into_warnings(self) -> Vec<alloc::string::String> {
-        self.warnings
+        self.semantic.into_warnings()
     }
 
     /// Appends a diagnostic warning during compile-time path validation.
     pub(super) fn push_warning(&mut self, msg: alloc::string::String) {
-        self.warnings.push(msg);
+        self.semantic.push_warning(msg);
     }
 
     /// Returns the conservative 3-state suspension [`Requirement`](crate::schema::semantic::Requirement) for `term_id`.
