@@ -11,12 +11,15 @@ use crate::infoset::tree::{InfosetDocument, InfosetElement};
 use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::sink::VecByteSink;
-use crate::schema::ir::{CompiledSchema, TermKind};
+use crate::schema::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
+use crate::schema::types::{
+    DfdlProp, LengthKind, LengthUnits, NilKind, NodeId, Representation, TextPadKind, Utf16Width,
+};
 
 /// Evaluation context for content/value length measurement during parsing and unparsing.
 #[derive(Clone, Copy)]
 pub(crate) struct MeasurementRequest<'a> {
-    pub schema: &'a CompiledSchema,
+    pub schema: &'a SemanticSchema,
     pub doc: Option<&'a InfosetDocument>,
     pub elem: &'a InfosetElement,
     pub path: &'a crate::types::InfosetPath,
@@ -38,8 +41,8 @@ pub(crate) struct MeasurementRequest<'a> {
 /// For complex elements, unparses children with their alignment and formatting, but excludes
 /// outer initiator, terminator, and outer framing.
 /// For simple elements, unparses the value without framing.
-pub fn measure_element_content_bits(
-    schema: &CompiledSchema,
+pub fn measure_element_content_bits<S: AsRef<SemanticSchema> + ?Sized>(
+    schema: &S,
     doc: Option<&InfosetDocument>,
     elem: &InfosetElement,
     path: &crate::types::InfosetPath,
@@ -50,8 +53,8 @@ pub fn measure_element_content_bits(
 
 /// Memoized version of [`measure_element_content_bits`] that avoids quadratic re-measurement
 /// on nested length-prefixed containers.
-pub fn measure_element_content_bits_with_cache(
-    schema: &CompiledSchema,
+pub fn measure_element_content_bits_with_cache<S: AsRef<SemanticSchema> + ?Sized>(
+    schema: &S,
     doc: Option<&InfosetDocument>,
     elem: &InfosetElement,
     path: &crate::types::InfosetPath,
@@ -59,7 +62,7 @@ pub fn measure_element_content_bits_with_cache(
     cache: Option<&core::cell::RefCell<crate::expr::eval::context::ContentLengthCache>>,
 ) -> DFDLResult<usize> {
     measure_element_content_bits_ex(&MeasurementRequest {
-        schema,
+        schema: schema.as_ref(),
         doc,
         elem,
         path,
@@ -251,11 +254,11 @@ fn hash_env_state(
 /// Collects the sequence/choice/group chain from `curr_id` down to `target_id`.
 /// DFS helper collecting all group NodeIds enclosing `target_id` under `curr_id`.
 pub(crate) fn collect_enclosing_group_chain(
-    schema: &CompiledSchema,
-    curr_id: crate::schema::ir::NodeId,
-    target_id: crate::schema::ir::NodeId,
-    visited: &mut alloc::vec::Vec<crate::schema::ir::NodeId>,
-    chain: &mut alloc::vec::Vec<crate::schema::ir::NodeId>,
+    schema: &SemanticSchema,
+    curr_id: NodeId,
+    target_id: NodeId,
+    visited: &mut alloc::vec::Vec<NodeId>,
+    chain: &mut alloc::vec::Vec<NodeId>,
 ) -> bool {
     if curr_id == target_id {
         return true;
@@ -264,20 +267,20 @@ pub(crate) fn collect_enclosing_group_chain(
         return false;
     }
     visited.push(curr_id);
-    let Some(curr) = schema.get_term(curr_id) else {
+    let Some(curr) = schema.semantic_term(curr_id) else {
         return false;
     };
     let found = match &curr.kind {
-        TermKind::Sequence(seq) => seq.members.iter().any(|&m_id| {
-            collect_enclosing_group_chain(schema, m_id, target_id, visited, chain)
+        SemanticTermKind::Sequence(seq) => seq.members.iter().any(|m| {
+            collect_enclosing_group_chain(schema, m.member_id, target_id, visited, chain)
         }),
-        TermKind::Choice(ch) => ch.branches.iter().any(|&b_id| {
-            collect_enclosing_group_chain(schema, b_id, target_id, visited, chain)
+        SemanticTermKind::Choice(ch) => ch.branches.iter().any(|b| {
+            collect_enclosing_group_chain(schema, b.branch_id, target_id, visited, chain)
         }),
-        TermKind::GroupRef(ref_id) => {
-            collect_enclosing_group_chain(schema, *ref_id, target_id, visited, chain)
+        SemanticTermKind::GroupRef(gref) => {
+            collect_enclosing_group_chain(schema, gref.immediate_target, target_id, visited, chain)
         }
-        TermKind::Element(_) => false,
+        SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => false,
     };
     if found {
         chain.push(curr_id);
@@ -289,7 +292,7 @@ pub(crate) fn collect_enclosing_group_chain(
 fn push_measurement_delim_tokens(
     unparser: &mut UnparserEngine<'_>,
     prop_name: &str,
-    delim_prop: Option<&crate::schema::ir::DfdlProp<alloc::string::String>>,
+    delim_prop: Option<&DfdlProp<alloc::string::String>>,
     props: &crate::schema::ir::ResolvedProperties,
     allow_defer: bool,
 ) -> DFDLResult<()> {
@@ -316,32 +319,27 @@ fn push_measurement_delim_tokens(
 /// Seeds `unparser.active_delimiters` with enclosing and own terminators/separators for delimited measurement.
 fn seed_measurement_active_delimiters<'a>(
     unparser: &mut UnparserEngine<'a>,
-    schema: &'a CompiledSchema,
+    schema: &'a SemanticSchema,
     path: &crate::types::InfosetPath,
-    term: &'a crate::schema::ir::CompiledTerm,
+    term: &'a SemanticTerm,
+    term_props: &'a crate::schema::ir::ResolvedProperties,
 ) -> DFDLResult<()> {
-    let is_complex = matches!(
-        term.kind,
-        TermKind::Element(ref el)
-            if matches!(el.type_ir, crate::schema::ir::CompiledType::Complex(_))
-    );
+    let is_complex = term.complex_child_id().is_some();
     if is_complex
         && matches!(
-            term.properties.length_kind,
-            crate::schema::ir::LengthKind::Explicit
-                | crate::schema::ir::LengthKind::Prefixed
-                | crate::schema::ir::LengthKind::Pattern
+            term.framing.length_kind,
+            LengthKind::Explicit | LengthKind::Prefixed | LengthKind::Pattern
         )
     {
         return Ok(());
     }
-    if !is_complex && term.properties.length_kind != crate::schema::ir::LengthKind::Delimited {
+    if !is_complex && term.framing.length_kind != LengthKind::Delimited {
         return Ok(());
     }
 
     let orig_props = unparser.current_props;
     let orig_namespaces = unparser.current_namespaces;
-    let mut ancestors: alloc::vec::Vec<(crate::types::InfosetPath, &crate::schema::ir::CompiledTerm)> =
+    let mut ancestors: alloc::vec::Vec<(crate::types::InfosetPath, &SemanticTerm)> =
         alloc::vec::Vec::new();
     let mut cur_path = path.clone();
     let mut last_id = term.id;
@@ -361,30 +359,29 @@ fn seed_measurement_active_delimiters<'a>(
             .get(idx.saturating_add(1))
             .map(|(_, t)| t.id)
             .unwrap_or(term.id);
+        let anc_props = schema.cold_format_props_or_err(anc_term.id)?;
         unparser.base_path = anc_path.clone();
         unparser.current_path = anc_path.clone();
-        unparser.current_props = Some(&anc_term.properties);
-        if !anc_term.properties.in_scope_namespaces.is_empty() {
-            unparser.current_namespaces = &anc_term.properties.in_scope_namespaces;
+        unparser.current_props = Some(anc_props);
+        if !anc_props.in_scope_namespaces.is_empty() {
+            unparser.current_namespaces = &anc_props.in_scope_namespaces;
         }
         if matches!(
-            anc_term.properties.length_kind,
-            crate::schema::ir::LengthKind::Explicit
-                | crate::schema::ir::LengthKind::Prefixed
-                | crate::schema::ir::LengthKind::Pattern
+            anc_term.framing.length_kind,
+            LengthKind::Explicit | LengthKind::Prefixed | LengthKind::Pattern
         ) {
             unparser.active_delimiters.clear();
         } else {
             push_measurement_delim_tokens(
                 unparser,
                 "terminator",
-                anc_term.properties.terminator_prop.as_ref(),
-                &anc_term.properties,
+                anc_props.terminator_prop.as_ref(),
+                anc_props,
                 true,
             )?;
         }
-        if let TermKind::Element(ref pe) = anc_term.kind {
-            if let crate::schema::ir::CompiledType::Complex(group_id) = pe.type_ir {
+        if anc_term.is_element() {
+            if let Some(group_id) = anc_term.complex_child_id() {
                 let mut visited = alloc::vec::Vec::new();
                 let mut chain = alloc::vec::Vec::new();
                 if collect_enclosing_group_chain(
@@ -395,31 +392,30 @@ fn seed_measurement_active_delimiters<'a>(
                     &mut chain,
                 ) {
                     for &g_id in chain.iter().rev() {
-                        if let Some(g_term) = schema.get_term(g_id) {
-                            if matches!(g_term.kind, TermKind::Choice(_))
-                                && g_term.properties.choice_length_kind
-                                    == crate::schema::ir::LengthKind::Explicit
+                        if let Some(g_term) = schema.semantic_term(g_id) {
+                            let g_props = schema.cold_format_props_or_err(g_id)?;
+                            if matches!(g_term.kind, SemanticTermKind::Choice(_))
+                                && g_props.choice_length_kind == LengthKind::Explicit
                             {
                                 unparser.active_delimiters.clear();
                                 continue;
                             }
-                            unparser.current_props = Some(&g_term.properties);
-                            if !g_term.properties.in_scope_namespaces.is_empty() {
-                                unparser.current_namespaces =
-                                    &g_term.properties.in_scope_namespaces;
+                            unparser.current_props = Some(g_props);
+                            if !g_props.in_scope_namespaces.is_empty() {
+                                unparser.current_namespaces = &g_props.in_scope_namespaces;
                             }
                             push_measurement_delim_tokens(
                                 unparser,
                                 "separator",
-                                g_term.properties.separator_prop.as_ref(),
-                                &g_term.properties,
-                                true,
+                                g_props.separator_prop.as_ref(),
+                                g_props,
+                               true,
                             )?;
                             push_measurement_delim_tokens(
                                 unparser,
                                 "terminator",
-                                g_term.properties.terminator_prop.as_ref(),
-                                &g_term.properties,
+                                g_props.terminator_prop.as_ref(),
+                                g_props,
                                 true,
                             )?;
                         }
@@ -441,8 +437,8 @@ fn seed_measurement_active_delimiters<'a>(
     push_measurement_delim_tokens(
         unparser,
         "terminator",
-        term.properties.terminator_prop.as_ref(),
-        &term.properties,
+        term_props.terminator_prop.as_ref(),
+        term_props,
         is_complex,
     )?;
     Ok(())
@@ -452,7 +448,7 @@ fn seed_measurement_active_delimiters<'a>(
 fn measure_element_content_core(
     req: &MeasurementRequest<'_>,
     collect_bytes: bool,
-) -> DFDLResult<(usize, alloc::vec::Vec<u8>, crate::encoding::EncodingKind, crate::schema::ir::Utf16Width)> {
+) -> DFDLResult<(usize, alloc::vec::Vec<u8>, crate::encoding::EncodingKind, Utf16Width)> {
     let MeasurementRequest {
         schema,
         doc,
@@ -475,7 +471,7 @@ fn measure_element_content_core(
         .or_else(|| {
             schema
                 .find_term_by_name(&elem.name.local_name)
-                .and_then(|id| schema.get_term(id))
+                .and_then(|id| schema.semantic_term(id))
         })
         .ok_or_else(|| {
             DFDLError::new_static(
@@ -483,12 +479,13 @@ fn measure_element_content_core(
                 "Term not found for measurement",
             )
         })?;
+    let term_props = schema.cold_format_props_or_err(term.id)?;
 
     let sink = VecByteSink::new();
     let mut writer = BitWriter::with_bit_offset(
         sink,
-        term.properties.bit_order,
-        term.properties.byte_order,
+        term_props.bit_order,
+        term_props.byte_order,
         start_bit_offset,
     );
     let mut unparser = UnparserEngine::new(schema, &mut writer);
@@ -497,9 +494,9 @@ fn measure_element_content_core(
     unparser.layer_registry = layer_registry;
     unparser.current_occurs_index = occurs_index;
     unparser.in_array_context = in_array_context;
-    unparser.current_props = Some(&term.properties);
-    unparser.current_namespaces = if !term.properties.in_scope_namespaces.is_empty() {
-        &term.properties.in_scope_namespaces
+    unparser.current_props = Some(term_props);
+    unparser.current_namespaces = if !term_props.in_scope_namespaces.is_empty() {
+        &term_props.in_scope_namespaces
     } else {
         in_scope_namespaces
     };
@@ -517,7 +514,7 @@ fn measure_element_content_core(
     }
     unparser.doc = doc;
     unparser.base_path = path.clone();
-    let has_nvi = !term.properties.new_variable_instances_compiled.is_empty();
+    let has_nvi = !term_props.new_variable_instances_compiled.is_empty();
     if has_nvi {
         let parent_path = path
             .parent_path()
@@ -528,291 +525,196 @@ fn measure_element_content_core(
         unparser.base_path = path.clone();
     }
     unparser.current_path = path.clone();
-    seed_measurement_active_delimiters(&mut unparser, schema, path, term)?;
+    seed_measurement_active_delimiters(&mut unparser, schema, path, term, term_props)?;
 
     let body_res: DFDLResult<crate::encoding::EncodingKind> = (|| {
-        if let TermKind::Element(ref el) = term.kind {
-            let is_simple_non_hex = !matches!(
-                el.type_ir,
-                crate::schema::ir::CompiledType::Simple(
+        match &term.kind {
+            SemanticTermKind::SimpleElement { simple_type, .. } => {
+                let st = *simple_type;
+                let is_simple_non_hex = !matches!(
+                    st,
                     crate::infoset::DfdlSimpleType::HexBinary
                         | crate::infoset::DfdlSimpleType::String
-                )
-            ) && matches!(el.type_ir, crate::schema::ir::CompiledType::Simple(_));
-            let reads_byte_order = term.properties.representation
-                == crate::schema::ir::Representation::Binary
-                && is_simple_non_hex;
-            unparser.evaluate_unparse_dynamic_bo_enc(&term.properties, reads_byte_order)?;
-            let enc = unparser.eff_encoding(&term.properties);
-            match el.type_ir {
-                crate::schema::ir::CompiledType::Complex(child_id) => {
-                    if matches!(elem.state, ElementState::Nil) {
-                        if let Some(nil_val) = term.properties.nil_value_str() {
-                            let mut stripped_nil_props;
-                            let nil_props = if !include_element_unused
-                                && term.properties.nil_kind
-                                    == crate::schema::ir::NilKind::LiteralValue
-                            {
-                                stripped_nil_props = (*term.properties).clone();
-                                stripped_nil_props.text_pad_kind =
-                                    crate::schema::ir::TextPadKind::None;
-                                stripped_nil_props.length_kind =
-                                    crate::schema::ir::LengthKind::Delimited;
-                                stripped_nil_props.length = None;
-                                stripped_nil_props.length_prop = None;
-                                &stripped_nil_props
-                            } else {
-                                &term.properties
-                            };
-                            unparser.unparse_nil_payload_for_term(
-                                Some(term.id),
-                                Some(el),
-                                nil_val,
-                                nil_props,
-                            )?;
-                        } else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
-                                "Element in Nil state but nilValue property is not defined in schema",
-                            ));
-                        }
-                    } else {
-                        unparser.unparse_term(child_id, elem)?;
-                        if include_element_unused
-                            && term.properties.length_kind == crate::schema::ir::LengthKind::Explicit
-                        {
-                            if let Some(l) = unparser.resolve_explicit_length(&term.properties)? {
-                                let explicit_bits = match term.properties.length_units {
-                                    crate::schema::ir::LengthUnits::Bits => l,
-                                    crate::schema::ir::LengthUnits::Bytes => l.saturating_mul(8),
-                                    crate::schema::ir::LengthUnits::Characters => {
-                                        let eff_enc_ref = unparser.eff_encoding_ref(&term.properties);
-                                        l.saturating_mul(crate::encoding::encoding_char_width_bits(
-                                            eff_enc_ref,
-                                        ))
-                                    }
-                                };
-                                let written =
-                                    unparser.writer.position().0.saturating_sub(start_bit_offset);
-                                if written < explicit_bits {
-                                    let pad_bits = explicit_bits.saturating_sub(written);
-                                    let fill = unparser.eff_fill_byte_value(&term.properties)?;
-                                    super::framing::write_fill_padding(
-                                        unparser.writer,
-                                        fill,
-                                        pad_bits,
-                                    )?;
-                                }
-                            }
-                        }
-                    }
-                }
-                crate::schema::ir::CompiledType::Simple(st) => {
-                    let ovc_fallback_val = if term.properties.output_value_calc_prop.is_some() {
-                        let mut meas_ctx = crate::expr::eval::context::ExprContext::new(doc, path, &[]);
-                        meas_ctx.schema = Some(schema);
-                        meas_ctx.is_parsing = false;
-                        meas_ctx.occurs_index = occurs_index;
-                        meas_ctx.in_array_context = in_array_context;
-                        meas_ctx.in_scope_namespaces = unparser.current_namespaces;
-                        meas_ctx.unqualified_path_step_policy = schema.unqualified_path_step_policy();
-                        meas_ctx.ovc_values = ovc_values;
-                        meas_ctx.variable_map = unparser.active_variable_map.as_ref().or(vmap);
-                        meas_ctx.function_registry = function_registry;
-                        meas_ctx.layer_registry = layer_registry;
-                        meas_ctx.unparsed_start_bits = unparsed_start_bits
-                            .map(|_| &unparser.unparsed_start_bits)
-                            .or_else(|| ovc_values.map(|_| &unparser.unparsed_start_bits));
-                        if let Some(found) = ovc_values.and_then(|m| {
-                            crate::expr::eval::navigation::lookup_ovc_map(m, path, &meas_ctx)
-                        }) {
-                            Some(found.clone())
-                        } else if let Some(evaled) =
-                            crate::expr::eval::navigation::eval_ovc_for_path(&meas_ctx, path)
-                        {
-                            Some(evaled)
-                        } else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
-                                "Unparse Error: Unresolved outputValueCalc value during length measurement",
-                            )
-                            .into_suspension_retryable());
-                        }
-                    } else {
-                        None
-                    };
-                    // P1-42 / P1-32 / P1-24: For dfdl:valueLength on text (or xs:string under inherited binary,
-                    // or hexBinary) elements (!include_element_unused), omit explicit padding while preserving
-                    // string truncation when enabled (§13.7, §23.5.3.1).
-                    let mut val_props_opt = None;
-                    if !include_element_unused
-                        && (term.properties.representation == crate::schema::ir::Representation::Text
-                            || st == crate::infoset::DfdlSimpleType::String)
+                );
+                let reads_byte_order =
+                    term_props.representation == Representation::Binary && is_simple_non_hex;
+                unparser.evaluate_unparse_dynamic_bo_enc(term_props, reads_byte_order)?;
+                let enc = unparser.eff_encoding(term_props);
+                let ovc_fallback_val = if term_props.output_value_calc_prop.is_some() {
+                    let mut meas_ctx = crate::expr::eval::context::ExprContext::new(doc, path, &[]);
+                    meas_ctx.schema = Some(schema);
+                    meas_ctx.is_parsing = false;
+                    meas_ctx.occurs_index = occurs_index;
+                    meas_ctx.in_array_context = in_array_context;
+                    meas_ctx.in_scope_namespaces = unparser.current_namespaces;
+                    meas_ctx.unqualified_path_step_policy = schema.unqualified_path_step_policy();
+                    meas_ctx.ovc_values = ovc_values;
+                    meas_ctx.variable_map = unparser.active_variable_map.as_ref().or(vmap);
+                    meas_ctx.function_registry = function_registry;
+                    meas_ctx.layer_registry = layer_registry;
+                    meas_ctx.unparsed_start_bits = unparsed_start_bits
+                        .map(|_| &unparser.unparsed_start_bits)
+                        .or_else(|| ovc_values.map(|_| &unparser.unparsed_start_bits));
+                    if let Some(found) = ovc_values.and_then(|m| {
+                        crate::expr::eval::navigation::lookup_ovc_map(m, path, &meas_ctx)
+                    }) {
+                        Some(found.clone())
+                    } else if let Some(evaled) =
+                        crate::expr::eval::navigation::eval_ovc_for_path(&meas_ctx, path)
                     {
-                        let mut stripped = (*term.properties).clone();
-                        stripped.text_pad_kind = crate::schema::ir::TextPadKind::None;
-                        stripped.length_kind = crate::schema::ir::LengthKind::Delimited;
-                        stripped.length = None;
-                        stripped.length_prop = None;
-                        if st == crate::infoset::DfdlSimpleType::String
-                            && term.properties.truncate_specified_length_string
-                            && matches!(
-                                term.properties.length_kind,
-                                crate::schema::ir::LengthKind::Explicit
-                                    | crate::schema::ir::LengthKind::Implicit
-                            )
-                        {
-                            let trunc_str = match ovc_fallback_val.as_ref() {
-                                Some(DfdlValue::String(s)) => Some(s),
-                                _ => match elem.state {
-                                    ElementState::Value(DfdlValue::String(ref s)) => Some(s),
-                                    _ => None,
-                                },
+                        Some(evaled)
+                    } else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::Unparse,
+                            "Unparse Error: Unresolved outputValueCalc value during length measurement",
+                        )
+                        .into_suspension_retryable());
+                    }
+                } else {
+                    None
+                };
+                // P1-42 / P1-32 / P1-24: For dfdl:valueLength on text (or xs:string under inherited binary,
+                // or hexBinary) elements (!include_element_unused), omit explicit padding while preserving
+                // string truncation when enabled (§13.7, §23.5.3.1).
+                let mut val_props_opt = None;
+                if !include_element_unused
+                    && (term_props.representation == Representation::Text
+                        || st == crate::infoset::DfdlSimpleType::String)
+                {
+                    let mut stripped = term_props.clone();
+                    stripped.text_pad_kind = TextPadKind::None;
+                    stripped.length_kind = LengthKind::Delimited;
+                    stripped.length = None;
+                    stripped.length_prop = None;
+                    if st == crate::infoset::DfdlSimpleType::String
+                        && term_props.truncate_specified_length_string
+                        && matches!(
+                            term_props.length_kind,
+                            LengthKind::Explicit | LengthKind::Implicit
+                        )
+                    {
+                        let trunc_str = match ovc_fallback_val.as_ref() {
+                            Some(DfdlValue::String(s)) => Some(s),
+                            _ => match elem.state {
+                                ElementState::Value(DfdlValue::String(ref s)) => Some(s),
+                                _ => None,
+                            },
+                        };
+                        if let Some(s) = trunc_str {
+                            let target_len = if term_props.length_kind == LengthKind::Explicit {
+                                unparser.resolve_explicit_length(term_props)?
+                            } else {
+                                term_props.implicit_string_length()
                             };
-                            if let Some(s) = trunc_str {
-                                let target_len = if term.properties.length_kind
-                                    == crate::schema::ir::LengthKind::Explicit
-                                {
-                                    unparser.resolve_explicit_length(&term.properties)?
+                            if let Some(tl) = target_len {
+                                let esc_s = if let Some(ref scheme) = term_props.escape_scheme {
+                                    let eff_enc = unparser.eff_encoding(term_props);
+                                    alloc::borrow::Cow::Owned(
+                                        unparser.apply_escape_scheme_with_delims(
+                                            s,
+                                            scheme,
+                                            false,
+                                            Some(&eff_enc),
+                                        )?,
+                                    )
                                 } else {
-                                    term.properties.implicit_string_length()
+                                    alloc::borrow::Cow::Borrowed(s.as_str())
                                 };
-                                if let Some(tl) = target_len {
-                                    let esc_s = if let Some(ref scheme) = term.properties.escape_scheme {
-                                        let eff_enc = unparser.eff_encoding(&term.properties);
-                                        alloc::borrow::Cow::Owned(
-                                            unparser.apply_escape_scheme_with_delims(
-                                                s,
-                                                scheme,
-                                                false,
-                                                Some(&eff_enc),
-                                            )?,
-                                        )
-                                    } else {
-                                        alloc::borrow::Cow::Borrowed(s.as_str())
-                                    };
-                                    let eff_enc_ref = unparser.eff_encoding_ref(&term.properties);
-                                    let cur_len = match term.properties.length_units {
-                                        crate::schema::ir::LengthUnits::Bits => {
-                                            if let Some(cb) = eff_enc_ref.char_bits() {
-                                                esc_s.chars().count().saturating_mul(cb)
-                                            } else {
-                                                crate::encoding::encode_text_string(&esc_s, eff_enc_ref)
-                                                    .len()
-                                                    .saturating_mul(8)
-                                            }
-                                        }
-                                        crate::schema::ir::LengthUnits::Bytes => {
+                                let eff_enc_ref = unparser.eff_encoding_ref(term_props);
+                                let cur_len = match term_props.length_units {
+                                    LengthUnits::Bits => {
+                                        if let Some(cb) = eff_enc_ref.char_bits() {
+                                            esc_s.chars().count().saturating_mul(cb)
+                                        } else {
                                             crate::encoding::encode_text_string(&esc_s, eff_enc_ref)
                                                 .len()
+                                                .saturating_mul(8)
                                         }
-                                        _ => {
-                                            if matches!(
-                                                eff_enc_ref,
-                                                crate::encoding::EncodingKind::Utf16Be
-                                                    | crate::encoding::EncodingKind::Utf16Le
-                                            ) && term.properties.utf16_width()
-                                                == crate::schema::ir::Utf16Width::Fixed
-                                            {
-                                                esc_s.encode_utf16().count()
-                                            } else {
-                                                esc_s.chars().count()
-                                            }
-                                        }
-                                    };
-                                    if cur_len > tl {
-                                        stripped.length_kind = term.properties.length_kind;
-                                        stripped.length = term.properties.length;
-                                        stripped.length_prop = term.properties.length_prop.clone();
                                     }
+                                    LengthUnits::Bytes => {
+                                        crate::encoding::encode_text_string(&esc_s, eff_enc_ref)
+                                            .len()
+                                    }
+                                    _ => {
+                                        if matches!(
+                                            eff_enc_ref,
+                                            crate::encoding::EncodingKind::Utf16Be
+                                                | crate::encoding::EncodingKind::Utf16Le
+                                        ) && term_props.utf16_width() == Utf16Width::Fixed
+                                        {
+                                            esc_s.encode_utf16().count()
+                                        } else {
+                                            esc_s.chars().count()
+                                        }
+                                    }
+                                };
+                                if cur_len > tl {
+                                    stripped.length_kind = term_props.length_kind;
+                                    stripped.length = term_props.length;
+                                    stripped.length_prop = term_props.length_prop.clone();
                                 }
                             }
                         }
-                        val_props_opt = Some(stripped);
-                    } else if !include_element_unused
-                        && st == crate::infoset::DfdlSimpleType::HexBinary
-                    {
-                        let mut stripped = (*term.properties).clone();
-                        if stripped.length_kind == crate::schema::ir::LengthKind::Explicit {
-                            stripped.length_kind = crate::schema::ir::LengthKind::Implicit;
-                            stripped.length = None;
-                            stripped.length_prop = None;
-                        }
-                        stripped.facets.min_length = None;
-                        stripped.facets.length = None;
-                        val_props_opt = Some(stripped);
                     }
-                    let eff_props = val_props_opt.as_ref().unwrap_or(&term.properties);
-                    let wire_codec_plan = schema.codec_plan(term.id).map(|p| match p {
-                        crate::schema::semantic::PhysicalCodecPlan::RepType {
-                            wire_plan, ..
-                        } => wire_plan.as_ref(),
-                        other => other,
-                    });
-                    if let Some(val_ref) = ovc_fallback_val.as_ref().or(match &elem.state {
-                        ElementState::Value(v) => Some(v),
-                        _ => None,
-                    }) {
-                        let coerced = st.coerce_value(val_ref).unwrap_or_else(|| val_ref.clone());
-                        unparser.unparse_simple_payload_with_plan(
-                            wire_codec_plan,
-                            &coerced,
-                            eff_props,
-                            Some(st),
-                            true,
-                        )?;
-                    } else if matches!(elem.state, ElementState::Nil) {
-                        if let Some(nil_val) = term.properties.nil_value_str() {
-                            let nil_props = if term.properties.nil_kind
-                                == crate::schema::ir::NilKind::LiteralCharacter
-                            {
-                                &term.properties
-                            } else {
-                                eff_props
-                            };
-                            unparser.unparse_nil_payload_for_term(
-                                Some(term.id),
-                                Some(el),
-                                nil_val,
-                                nil_props,
-                            )?;
+                    val_props_opt = Some(stripped);
+                } else if !include_element_unused
+                    && st == crate::infoset::DfdlSimpleType::HexBinary
+                {
+                    let mut stripped = term_props.clone();
+                    if stripped.length_kind == LengthKind::Explicit {
+                        stripped.length_kind = LengthKind::Implicit;
+                        stripped.length = None;
+                        stripped.length_prop = None;
+                    }
+                    stripped.facets.min_length = None;
+                    stripped.facets.length = None;
+                    val_props_opt = Some(stripped);
+                }
+                let eff_props = val_props_opt.as_ref().unwrap_or(term_props);
+                let wire_codec_plan = schema.codec_plan(term.id).map(|p| match p {
+                    crate::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
+                        wire_plan.as_ref()
+                    }
+                    other => other,
+                });
+                if let Some(val_ref) = ovc_fallback_val.as_ref().or(match &elem.state {
+                    ElementState::Value(v) => Some(v),
+                    _ => None,
+                }) {
+                    let coerced = st.coerce_value(val_ref).unwrap_or_else(|| val_ref.clone());
+                    unparser.unparse_simple_payload_with_plan(
+                        wire_codec_plan,
+                        &coerced,
+                        eff_props,
+                        Some(st),
+                        true,
+                    )?;
+                } else if matches!(elem.state, ElementState::Nil) {
+                    if let Some(nil_val) = term_props.nil_value_str() {
+                        let nil_props = if term_props.nil_kind == NilKind::LiteralCharacter {
+                            term_props
                         } else {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::Unparse,
-                                "Element in Nil state but nilValue property is not defined in schema",
-                            ));
-                        }
-                    } else if matches!(elem.state, ElementState::Empty | ElementState::NoValue) {
-                        if matches!(elem.state, ElementState::NoValue) {
-                            if let Some(def_val) =
-                                super::effective_default_value(el, &term.properties)
-                            {
-                                let coerced =
-                                    st.coerce_value(def_val).unwrap_or_else(|| def_val.clone());
-                                unparser.unparse_simple_payload_with_plan(
-                                    wire_codec_plan,
-                                    &coerced,
-                                    eff_props,
-                                    Some(st),
-                                    true,
-                                )?;
-                            } else if st == crate::infoset::DfdlSimpleType::String {
-                                unparser.unparse_simple_payload_with_plan(
-                                    wire_codec_plan,
-                                    &DfdlValue::String(alloc::string::String::new()),
-                                    eff_props,
-                                    Some(st),
-                                    true,
-                                )?;
-                            } else if st == crate::infoset::DfdlSimpleType::HexBinary {
-                                unparser.unparse_simple_payload_with_plan(
-                                    wire_codec_plan,
-                                    &DfdlValue::HexBinary(alloc::vec::Vec::new()),
-                                    eff_props,
-                                    Some(st),
-                                    true,
-                                )?;
-                            }
+                            eff_props
+                        };
+                        unparser.unparse_nil_payload_for_term(Some(term), nil_val, nil_props)?;
+                    } else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::Unparse,
+                            "Element in Nil state but nilValue property is not defined in schema",
+                        ));
+                    }
+                } else if matches!(elem.state, ElementState::Empty | ElementState::NoValue) {
+                    if matches!(elem.state, ElementState::NoValue) {
+                        if let Some(def_val) = super::effective_default_value(term, term_props) {
+                            let coerced =
+                                st.coerce_value(def_val).unwrap_or_else(|| def_val.clone());
+                            unparser.unparse_simple_payload_with_plan(
+                                wire_codec_plan,
+                                &coerced,
+                                eff_props,
+                                Some(st),
+                                true,
+                            )?;
                         } else if st == crate::infoset::DfdlSimpleType::String {
                             unparser.unparse_simple_payload_with_plan(
                                 wire_codec_plan,
@@ -829,24 +731,92 @@ fn measure_element_content_core(
                                 Some(st),
                                 true,
                             )?;
-                        } else if let Some(def_val) =
-                            super::effective_default_value(el, &term.properties)
+                        }
+                    } else if st == crate::infoset::DfdlSimpleType::String {
+                        unparser.unparse_simple_payload_with_plan(
+                            wire_codec_plan,
+                            &DfdlValue::String(alloc::string::String::new()),
+                            eff_props,
+                            Some(st),
+                            true,
+                        )?;
+                    } else if st == crate::infoset::DfdlSimpleType::HexBinary {
+                        unparser.unparse_simple_payload_with_plan(
+                            wire_codec_plan,
+                            &DfdlValue::HexBinary(alloc::vec::Vec::new()),
+                            eff_props,
+                            Some(st),
+                            true,
+                        )?;
+                    } else if let Some(def_val) = super::effective_default_value(term, term_props) {
+                        let coerced = st.coerce_value(def_val).unwrap_or_else(|| def_val.clone());
+                        unparser.unparse_simple_payload_with_plan(
+                            wire_codec_plan,
+                            &coerced,
+                            eff_props,
+                            Some(st),
+                            true,
+                        )?;
+                    }
+                }
+                Ok(enc)
+            }
+            SemanticTermKind::ComplexElement { child_id, .. } => {
+                unparser.evaluate_unparse_dynamic_bo_enc(term_props, false)?;
+                let enc = unparser.eff_encoding(term_props);
+                if matches!(elem.state, ElementState::Nil) {
+                    if let Some(nil_val) = term_props.nil_value_str() {
+                        let mut stripped_nil_props;
+                        let nil_props = if !include_element_unused
+                            && term_props.nil_kind == NilKind::LiteralValue
                         {
-                            let coerced = st.coerce_value(def_val).unwrap_or_else(|| def_val.clone());
-                            unparser.unparse_simple_payload_with_plan(
-                                wire_codec_plan,
-                                &coerced,
-                                eff_props,
-                                Some(st),
-                                true,
-                            )?;
+                            stripped_nil_props = term_props.clone();
+                            stripped_nil_props.text_pad_kind = TextPadKind::None;
+                            stripped_nil_props.length_kind = LengthKind::Delimited;
+                            stripped_nil_props.length = None;
+                            stripped_nil_props.length_prop = None;
+                            &stripped_nil_props
+                        } else {
+                            term_props
+                        };
+                        unparser.unparse_nil_payload_for_term(Some(term), nil_val, nil_props)?;
+                    } else {
+                        return Err(DFDLError::new_static(
+                            DFDLErrorKind::Unparse,
+                            "Element in Nil state but nilValue property is not defined in schema",
+                        ));
+                    }
+                } else {
+                    unparser.unparse_term(*child_id, elem)?;
+                    if include_element_unused && term_props.length_kind == LengthKind::Explicit {
+                        if let Some(l) = unparser.resolve_explicit_length(term_props)? {
+                            let explicit_bits = match term_props.length_units {
+                                LengthUnits::Bits => l,
+                                LengthUnits::Bytes => l.saturating_mul(8),
+                                LengthUnits::Characters => {
+                                    let eff_enc_ref = unparser.eff_encoding_ref(term_props);
+                                    l.saturating_mul(crate::encoding::encoding_char_width_bits(
+                                        eff_enc_ref,
+                                    ))
+                                }
+                            };
+                            let written =
+                                unparser.writer.position().0.saturating_sub(start_bit_offset);
+                            if written < explicit_bits {
+                                let pad_bits = explicit_bits.saturating_sub(written);
+                                let fill = unparser.eff_fill_byte_value(term_props)?;
+                                super::framing::write_fill_padding(
+                                    unparser.writer,
+                                    fill,
+                                    pad_bits,
+                                )?;
+                            }
                         }
                     }
                 }
+                Ok(enc)
             }
-            Ok(enc)
-        } else {
-            Ok(term.properties.encoding.clone())
+            _ => Ok(term_props.encoding.clone()),
         }
     })();
     if has_nvi {
@@ -875,7 +845,7 @@ fn measure_element_content_core(
         } else {
             let mut out = alloc::vec::Vec::with_capacity(out_byte_len);
             let is_lsbf =
-                term.properties.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst;
+                term_props.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst;
             let shift_rest = 8usize.saturating_sub(pad);
             for i in 0..out_byte_len {
                 let b0 = all_bytes.get(i).copied().unwrap_or(0);
@@ -903,7 +873,7 @@ fn measure_element_content_core(
     } else {
         alloc::vec::Vec::new()
     };
-    Ok((measured, bytes, eff_enc, term.properties.utf16_width()))
+    Ok((measured, bytes, eff_enc, term_props.utf16_width()))
 }
 
 /// Measures the exact content/value length in bits of `elem` according to schema (§17, §18.5.3).
@@ -929,7 +899,7 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
         .or_else(|| {
             schema
                 .find_term_by_name(&elem.name.local_name)
-                .and_then(|id| schema.get_term(id))
+                .and_then(|id| schema.semantic_term(id))
         })
         .ok_or_else(|| {
             DFDLError::new_static(
@@ -939,18 +909,18 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
         })?;
 
     if let ElementState::Value(ref val) = elem.state {
-        if let TermKind::Element(ref el) = term.kind {
-            if let crate::schema::ir::CompiledType::Simple(st) = el.type_ir {
-                if let Some(exact_bits) = schema
-                    .term_analysis(term.id)
-                    .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits)
-                {
+        if let Some(st) = term.simple_type() {
+            if let Some(exact_bits) = schema
+                .term_analysis(term.id)
+                .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits)
+            {
+                if let Some(props) = schema.cold_format_props(term.id) {
                     let coerced = st.coerce_value(val).unwrap_or_else(|| val.clone());
                     if crate::kernel::unparser::element::binary_value_fits_exact_bits(
                         &coerced,
                         st,
                         exact_bits,
-                        &term.properties,
+                        props,
                         schema.disallow_signed_integer_length_1bit(),
                     ) {
                         return Ok(exact_bits);
@@ -1084,7 +1054,7 @@ mod tests {
         let elem_ok = InfosetElement::simple(QName::local("nibble"), ElementState::Value(DfdlValue::UnsignedInt(9)));
         let doc_ok = InfosetDocument::with_root(elem_ok.clone());
         let req_ok = MeasurementRequest {
-            schema: &schema,
+            schema: schema.semantic(),
             doc: Some(&doc_ok),
             elem: &elem_ok,
             path: &path,

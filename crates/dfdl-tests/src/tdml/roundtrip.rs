@@ -13,7 +13,7 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-use dfdl_core::schema::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 
 use super::upstream_defects::{
     find_stale_expected_infoset, is_upstream_defect, matches_upstream_defect, UpstreamDefectKind,
@@ -41,7 +41,7 @@ impl RoundTripMode {
 
 pub(super) struct RoundtripContext<'a> {
     pub(super) tc: &'a TdmlTestCase,
-    pub(super) schema: &'a CompiledSchema,
+    pub(super) schema: &'a SemanticSchema,
     pub(super) ext_bindings: &'a [(String, String)],
     pub(super) suppressed_warnings: &'a [String],
     pub(super) escalate_warnings: bool,
@@ -53,7 +53,7 @@ pub(super) struct RoundtripContext<'a> {
 }
 
 impl TdmlRunner {
-    pub(super) fn doc_is_lsbf(tc: &TdmlTestCase, schema: &CompiledSchema) -> bool {
+    pub(super) fn doc_is_lsbf(tc: &TdmlTestCase, schema: &SemanticSchema) -> bool {
         tc.document_bit_order
             .as_deref()
             .or_else(|| tc.document_parts.last().and_then(|p| p.bit_order.as_deref()))
@@ -61,13 +61,13 @@ impl TdmlRunner {
             .unwrap_or_else(|| {
                 schema
                     .root_term()
-                    .is_some_and(|t| t.properties.bit_order == BitOrder::LeastSignificantBitFirst)
+                    .is_some_and(|t| t.framing.bit_order == BitOrder::LeastSignificantBitFirst)
             })
     }
 
     /// Runs a schema-bound unparse pass during TDML round-trip verification.
     pub(super) fn run_roundtrip_unparse(
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         doc: &InfosetDocument,
         ext_bindings: &[(String, String)],
         escalate_warnings: bool,
@@ -90,7 +90,7 @@ impl TdmlRunner {
 
     /// Runs a bit-limited re-parse pass during TDML round-trip verification and strips hidden groups.
     pub(super) fn run_roundtrip_parse(
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         bytes: &[u8],
         bit_limit: usize,
         ext_bindings: &[(String, String)],

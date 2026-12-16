@@ -888,7 +888,7 @@ fn test_wave_pu47_domain6_unparser() {
     let vl_doc = InfosetDocument::with_root(vl_r);
     let root_path = crate::types::InfosetPath::parse("/root");
     let mut vl_ctx = crate::expr::eval::ExprContext::new(Some(&vl_doc), &root_path, &[]);
-    vl_ctx.schema = Some(&sch_vl);
+    vl_ctx.schema = Some(sch_vl.semantic());
     assert_eq!(
         crate::expr::eval_expr(&crate::expr::parse_expr("dfdl:valueLength(e, 'bytes')").unwrap(), &mut vl_ctx).unwrap(),
         DfdlValue::Long(2)
@@ -1324,7 +1324,9 @@ fn test_wave_pu18_domain1_unparser() {
     use crate::schema::ir::{
         AlignmentKind, DfdlProp, LengthKind, LengthUnits, NilKind, Representation,
     };
-    use crate::schema::{CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledType, NodeId};
+    use crate::schema::ir::{
+        CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledType, NodeId,
+    };
     use crate::types::QName;
 
     fn add_child(parent: &mut InfosetElement, child: InfosetElement) {

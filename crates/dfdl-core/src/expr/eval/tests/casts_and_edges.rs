@@ -1036,7 +1036,7 @@ use super::*;
             let doc = InfosetDocument::with_root(root);
             let cur = InfosetPath::parse("/root/arr");
             let mut ctx = ExprContext::new(Some(&doc), &cur, &[]);
-            ctx.schema = Some(&sch);
+            ctx.schema = Some(sch.semantic());
             ctx.occurs_index = 1;
             ctx.in_array_context = true;
             let err = eval_expr(&parse_expr("../arr[1] + 1").unwrap(), &mut ctx).unwrap_err();
@@ -1297,7 +1297,7 @@ use super::*;
             (String::from("p"), String::from("urn:inner")),
         ];
         let mut ctx = ExprContext::new(Some(&doc), &cur_a, &[]);
-        ctx.schema = Some(&sch);
+        ctx.schema = Some(sch.semantic());
         ctx.is_parsing = false;
         ctx.ovc_values = Some(&ovc_vals);
         ctx.in_scope_namespaces = &ns_shadow;
@@ -1883,10 +1883,11 @@ use super::*;
         use alloc::vec;
         use crate::expr::parse_expr;
         use crate::infoset::{DfdlSimpleType, ElementState, InfosetBuilder, InfosetDocument, InfosetElement, InfosetNode};
-        use crate::schema::{
-            CompiledElement, CompiledSchema, CompiledSequence, CompiledType, SchemaBuilder, TermKind,
+        use crate::schema::ir::{
+            CompiledElement, CompiledSchema, CompiledSequence, CompiledType, LengthKind,
+            LengthUnits, ResolvedProperties, SimpleTypeFacets, TermKind,
         };
-        use crate::schema::ir::{LengthKind, LengthUnits, ResolvedProperties, SimpleTypeFacets};
+        use crate::schema::SchemaBuilder;
 
         // 1. P1-30 & P2-17: fn:count / fn:exists propagate suspension-retryable predicate errors,
         // and fn:not on empty complex (<c/>) vs empty hexBinary (<h/>).
@@ -1996,7 +1997,7 @@ use super::*;
         let doc = InfosetDocument::with_root(root_node);
         let rp = InfosetPath::parse("/root");
         let mut ctx = ExprContext::new(Some(&doc), &rp, &[]);
-        ctx.schema = Some(&sch);
+        ctx.schema = Some(sch.semantic());
 
         // P2-17: fn:not(c) is false for empty complex, fn:not(h) is FORG0006 for empty hexBinary.
         assert_eq!(

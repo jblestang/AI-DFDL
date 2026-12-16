@@ -136,12 +136,24 @@ impl CompiledSchema {
         parts: CompiledSchemaParts,
     ) -> crate::error::DFDLResult<Self> {
         crate::schema::builder::validate_hir_structural_parts(&parts)?;
-        let semantic = crate::schema::semantic::SemanticSchema::try_lower_with_context(
+        let mut semantic = crate::schema::semantic::SemanticSchema::try_lower_with_context(
             parts.root_element_id,
             &parts.terms,
             &parts.variable_map,
             parts.unqualified_path_step_policy,
         )?;
+        semantic.set_schema_metadata(
+            crate::schema::semantic::RuntimeTunables {
+                disallow_signed_integer_length_1bit: parts.disallow_signed_integer_length_1bit,
+                max_occurs_bounds: parts.max_occurs_bounds,
+                unqualified_path_step_policy: parts.unqualified_path_step_policy,
+                max_hex_binary_length_in_bytes: parts.max_hex_binary_length_in_bytes,
+                max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
+                disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
+            },
+            parts.warnings.clone(),
+            parts.source_name.clone(),
+        );
         semantic.verify_invariants(&parts.terms)?;
         crate::schema::builder::validate_sir_semantic_parts(&parts, &semantic)?;
         Ok(Self {
@@ -453,6 +465,7 @@ impl CompiledSchema {
     }
 
     /// Verifies Semantic IR completeness invariants against this schema's HIR graph.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn verify_sir_invariants(&self) -> crate::error::DFDLResult<()> {
         self.semantic.verify_invariants(&self.terms)
@@ -464,6 +477,7 @@ impl CompiledSchema {
     #[must_use]
     pub fn with_filtered_warnings(mut self, mut keep: impl FnMut(&str) -> bool) -> Self {
         self.warnings.retain(|w| keep(w.as_str()));
+        self.semantic = self.semantic.with_filtered_warnings(keep);
         self
     }
 
@@ -530,7 +544,7 @@ impl CompiledSchema {
         &self,
         profile: crate::schema::semantic::BackendProfile,
     ) -> crate::schema::semantic::CapabilityReport {
-        crate::schema::semantic::analyze_capability(self, self.root_element_id, profile)
+        crate::schema::semantic::analyze_capability(&self.semantic, self.root_element_id, profile)
     }
 
     /// Evaluates backend capability compatibility from lowered Semantic IR for subtree `root_id`.
@@ -541,7 +555,7 @@ impl CompiledSchema {
         root_id: NodeId,
         profile: crate::schema::semantic::BackendProfile,
     ) -> crate::schema::semantic::CapabilityReport {
-        crate::schema::semantic::analyze_capability(self, root_id, profile)
+        crate::schema::semantic::analyze_capability(&self.semantic, root_id, profile)
     }
 
     /// Evaluates backend capability compatibility for a single `xs:choice` branch `branch_id`.
@@ -552,7 +566,7 @@ impl CompiledSchema {
         branch_id: NodeId,
         profile: crate::schema::semantic::BackendProfile,
     ) -> crate::schema::semantic::CapabilityReport {
-        crate::schema::semantic::analyze_choice_branch_capability(self, branch_id, profile)
+        crate::schema::semantic::analyze_choice_branch_capability(&self.semantic, branch_id, profile)
     }
 
     /// Resolves a term by `NodeId` from the schema graph arena.
@@ -619,6 +633,13 @@ impl CompiledSchema {
             .is_some_and(|a| a.has_required_zero_repr_work)
     }
 
+    /// Consumes this schema and returns its lowered [`SemanticSchema`](crate::schema::semantic::SemanticSchema).
+    #[inline]
+    #[must_use]
+    pub fn into_semantic(self) -> crate::schema::semantic::SemanticSchema {
+        self.semantic
+    }
+
     /// Finds a compiled element term by traversing an `InfosetPath` from schema root.
     #[must_use]
     pub fn find_term_by_path(&self, path: &crate::types::InfosetPath) -> Option<&CompiledTerm> {
@@ -678,5 +699,13 @@ impl CompiledSchema {
         }
 
         stack.last().copied()
+    }
+}
+
+#[cfg(any(test, feature = "frontend-hir"))]
+impl AsRef<crate::schema::semantic::SemanticSchema> for CompiledSchema {
+    #[inline]
+    fn as_ref(&self) -> &crate::schema::semantic::SemanticSchema {
+        &self.semantic
     }
 }

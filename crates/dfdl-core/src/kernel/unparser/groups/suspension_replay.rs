@@ -10,7 +10,10 @@ use crate::infoset::tree::InfosetElement;
 use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::VecByteSink;
-use crate::schema::ir::TermKind;
+use crate::schema::semantic::SemanticSchema;
+use crate::schema::types::{
+    DfdlProp, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
+};
 
 use super::{
     is_suspendable_ovc_error, term_is_empty_statement_sequence, EvaluatedSegment,
@@ -83,7 +86,7 @@ fn vars_match_snapshot(
 /// any other unresolved segment's subtree OVCs or variable writes are scheduled first
 /// (preserving relative order) so producer segments resolve ahead of blocked consumers.
 pub(crate) fn order_ready_segments(
-    schema: &crate::schema::CompiledSchema,
+    schema: &SemanticSchema,
     segments: &[suspensions::DeferredSegment],
     resolved: &[bool],
 ) -> Vec<usize> {
@@ -159,7 +162,7 @@ impl<'a> UnparserEngine<'a> {
         } = origin;
         self.writer.rollback(writer_cp)?;
         let start_pos = writer_cp.bit_position.0;
-        let m_props = self.schema.get_term(member_id).map(|m| &m.properties);
+        let m_props = self.schema.cold_format_props(member_id);
         let ovc_term_bo = m_props.map_or(self.writer.bit_order(), |p| p.bit_order);
         let susp_bit_order = if !start_pos.is_multiple_of(8) {
             self.writer.bit_order()
@@ -190,8 +193,10 @@ impl<'a> UnparserEngine<'a> {
         } else {
             self.writer.bit_order()
         };
-        let term_is_non_repr = self.schema.get_term(member_id).is_some_and(|m| {
-            m.properties.input_value_calc_prop.is_some()
+        let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
+            m.analysis
+                .local_effects
+                .contains(crate::schema::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
                 || !self.schema.term_has_representation(member_id)
         });
         let pre_sep_total_count = 0; // filled by caller from `*total_element_count`
@@ -200,7 +205,7 @@ impl<'a> UnparserEngine<'a> {
         let write_leading_postfix = !write_leading_prefix_infix
             && !write_only_postfix
             && !term_is_non_repr
-            && eval_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Postfix;
+            && eval_ctx.sep_pos == SeparatorPosition::Postfix;
         let _ = pre_sep_total_count;
         Ok((
             PreparedTailCapture {
@@ -238,8 +243,10 @@ impl<'a> UnparserEngine<'a> {
         let pre_sep_total_count = *total_element_count;
         let leading_postfix_has_subsequent = origin.leading_postfix_has_subsequent;
         let member_id = origin.member_id;
-        let term_is_non_repr = self.schema.get_term(member_id).is_some_and(|m| {
-            m.properties.input_value_calc_prop.is_some()
+        let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
+            m.analysis
+                .local_effects
+                .contains(crate::schema::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
                 || !self.schema.term_has_representation(member_id)
         });
         let (mut prep, m_idx, pre_sep_cp, write_leading_prefix_infix, write_only_postfix, _) =
@@ -284,17 +291,16 @@ impl<'a> UnparserEngine<'a> {
             sub.child_cursor = self.child_cursor;
             sub.validation_mode = self.validation_mode;
             sub.sequence_depth = self.sequence_depth;
-            sub.current_props = Some(&eval_ctx.term.properties);
+            let eval_term_props = self.term_props(eval_ctx.term.id)?;
+            sub.current_props = Some(eval_term_props);
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
             *sub.content_length_cache.borrow_mut() =
                 core::mem::take(&mut *self.content_length_cache.borrow_mut());
-            let sep_is_dyn = eval_ctx
-                .term
-                .properties
+            let sep_is_dyn = eval_term_props
                 .separator_prop
                 .as_ref()
-                .is_some_and(crate::schema::ir::DfdlProp::is_expression);
+                .is_some_and(DfdlProp::is_expression);
             let mut skipped_leading_postfix = false;
             let r = (|| -> DFDLResult<()> {
                 if prep.write_leading_postfix {
@@ -416,8 +422,10 @@ impl<'a> UnparserEngine<'a> {
         let leading_postfix_has_subsequent = origin.leading_postfix_has_subsequent;
         let member_id = origin.member_id;
         let reserve_omitted = cont.remaining_omitted_slots.is_some();
-        let term_is_non_repr = self.schema.get_term(member_id).is_some_and(|m| {
-            m.properties.input_value_calc_prop.is_some()
+        let term_is_non_repr = self.schema.semantic_term(member_id).is_some_and(|m| {
+            m.analysis
+                .local_effects
+                .contains(crate::schema::semantic::EffectFlags::HAS_INPUT_VALUE_CALC)
                 || !self.schema.term_has_representation(member_id)
         });
         let (prep, m_idx, pre_sep_cp, write_leading_prefix_infix, write_only_postfix, _) =
@@ -553,17 +561,17 @@ impl<'a> UnparserEngine<'a> {
             sub.child_cursor = self.child_cursor;
             sub.validation_mode = self.validation_mode;
             sub.sequence_depth = self.sequence_depth;
-            sub.current_props = Some(&term.properties);
+            let term_props = self.term_props(term.id)?;
+            sub.current_props = Some(term_props);
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
             *sub.content_length_cache.borrow_mut() =
                 core::mem::take(&mut *self.content_length_cache.borrow_mut());
 
-            let sep_is_dyn = term
-                .properties
+            let sep_is_dyn = term_props
                 .separator_prop
                 .as_ref()
-                .is_some_and(crate::schema::ir::DfdlProp::is_expression);
+                .is_some_and(DfdlProp::is_expression);
             let mut skipped_leading_postfix = false;
             let run_res = (|| -> DFDLResult<()> {
                 if write_leading_postfix {
@@ -795,43 +803,39 @@ impl<'a> UnparserEngine<'a> {
         if seg.write_only_postfix || ovc_bits != 0 || seq_args.sep_opt.is_none() {
             return false;
         }
-        let Some(m_term) = self.schema.get_term(seg.suspended.term_id) else {
+        let Some(m_term) = self.schema.semantic_term(seg.suspended.term_id) else {
             return false;
         };
-        match &m_term.kind {
-            TermKind::Element(el) => {
-                let occ_num = seg.suspended.occurs_index.unwrap_or(1);
-                let is_required = matches!(
-                    m_term.properties.occurs_count_kind,
-                    crate::schema::ir::OccursCountKind::Expression
-                        | crate::schema::ir::OccursCountKind::Fixed
-                ) || occ_num <= el.min_occurs;
-                let allow_req_complex_any_empty = seg
-                    .suspended
-                    .child_elem
-                    .as_ref()
-                    .is_some_and(|ce| self.is_non_nil_complex_element(ce, seg.suspended.term_id));
-                match seq_args.term.properties.separator_suppression_policy {
-                    crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
-                    crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => {
-                        !is_required || (is_postfix && allow_req_complex_any_empty)
-                    }
-                    crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                    | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
-                        !is_required && !seg.leading_postfix_has_subsequent
-                    }
+        if m_term.is_element() {
+            let occ_num = seg.suspended.occurs_index.unwrap_or(1);
+            let is_required = matches!(
+                m_term.occurrence().map(|o| o.occurs_count_kind),
+                Some(OccursCountKind::Expression | OccursCountKind::Fixed)
+            ) || occ_num <= m_term.min_occurs();
+            let allow_req_complex_any_empty = seg
+                .suspended
+                .child_elem
+                .as_ref()
+                .is_some_and(|ce| self.is_non_nil_complex_element(ce, seg.suspended.term_id));
+            match seq_args.seq.separator_policy {
+                SeparatorSuppressionPolicy::Never => false,
+                SeparatorSuppressionPolicy::AnyEmpty => {
+                    !is_required || (is_postfix && allow_req_complex_any_empty)
+                }
+                SeparatorSuppressionPolicy::TrailingEmpty
+                | SeparatorSuppressionPolicy::TrailingEmptyStrict => {
+                    !is_required && !seg.leading_postfix_has_subsequent
                 }
             }
-            _ => {
-                let can_suppress = self.schema.term_has_representation(seg.suspended.term_id)
-                    && !term_is_empty_statement_sequence(self.schema, seg.suspended.term_id, 0);
-                match seq_args.term.properties.separator_suppression_policy {
-                    crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
-                    crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => can_suppress,
-                    crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                    | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
-                        can_suppress && !seg.leading_postfix_has_subsequent
-                    }
+        } else {
+            let can_suppress = self.schema.term_has_representation(seg.suspended.term_id)
+                && !term_is_empty_statement_sequence(self.schema, seg.suspended.term_id, 0);
+            match seq_args.seq.separator_policy {
+                SeparatorSuppressionPolicy::Never => false,
+                SeparatorSuppressionPolicy::AnyEmpty => can_suppress,
+                SeparatorSuppressionPolicy::TrailingEmpty
+                | SeparatorSuppressionPolicy::TrailingEmptyStrict => {
+                    can_suppress && !seg.leading_postfix_has_subsequent
                 }
             }
         }
@@ -897,10 +901,10 @@ impl<'a> UnparserEngine<'a> {
 
         let is_nested_group = allow_empty_parent_fallback
             && ovc.child_elem.is_none()
-            && !matches!(
-                self.schema.get_term(ovc.term_id).map(|t| &t.kind),
-                Some(TermKind::Element(_))
-            );
+            && !self
+                .schema
+                .semantic_term(ovc.term_id)
+                .is_some_and(|t| t.is_element());
         let res = (|| -> DFDLResult<()> {
             if seg.write_only_postfix {
                 if let Some(raw_sep) = seq_args.sep_opt {
@@ -910,8 +914,8 @@ impl<'a> UnparserEngine<'a> {
             }
             if seg.write_leading_prefix_infix {
                 if let Some(raw_sep) = seq_args.sep_opt {
-                    if seq_args.sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                        || (seq_args.sep_pos == crate::schema::ir::SeparatorPosition::Infix
+                    if seq_args.sep_pos == SeparatorPosition::Prefix
+                        || (seq_args.sep_pos == SeparatorPosition::Infix
                             && seg.pre_sep_total_count > 0)
                     {
                         sub.write_sequence_separator(seq_args, raw_sep)?;
@@ -1104,8 +1108,7 @@ impl<'a> UnparserEngine<'a> {
             .is_some_and(|(seg0, (_, ovc_bits, ..))| {
                 matches!(
                     seq_args.sep_pos,
-                    crate::schema::ir::SeparatorPosition::Prefix
-                        | crate::schema::ir::SeparatorPosition::Infix
+                    SeparatorPosition::Prefix | SeparatorPosition::Infix
                 ) && !seg0.write_leading_prefix_infix
                     && self.should_suppress_seg_separator(seq_args, seg0, *ovc_bits, false)
             });
@@ -1125,7 +1128,7 @@ impl<'a> UnparserEngine<'a> {
                         seq_args,
                         seg,
                         *bits,
-                        seq_args.sep_pos == crate::schema::ir::SeparatorPosition::Postfix,
+                        seq_args.sep_pos == SeparatorPosition::Postfix,
                     )
                 })
         });
@@ -1187,8 +1190,7 @@ impl<'a> UnparserEngine<'a> {
                     let (ref ovc_bytes, ovc_bits, ovc_pad, ovc_init_bo, ovc_end_bo) = cur_chunk;
                     let suppress_pi = matches!(
                         seq_args.sep_pos,
-                        crate::schema::ir::SeparatorPosition::Prefix
-                            | crate::schema::ir::SeparatorPosition::Infix
+                        SeparatorPosition::Prefix | SeparatorPosition::Infix
                     ) && !seg0.write_leading_prefix_infix
                         && self.should_suppress_seg_separator(seq_args, seg0, ovc_bits, false);
                     let suppress_post = seg0.write_leading_postfix
@@ -1203,8 +1205,8 @@ impl<'a> UnparserEngine<'a> {
                     } else {
                         if rolled_back_pre_sep {
                             if let Some(raw_sep) = seq_args.sep_opt {
-                                if seq_args.sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                                    || (seq_args.sep_pos == crate::schema::ir::SeparatorPosition::Infix
+                                if seq_args.sep_pos == SeparatorPosition::Prefix
+                                    || (seq_args.sep_pos == SeparatorPosition::Infix
                                         && seg0.pre_sep_total_count > 0)
                                 {
                                     self.write_sequence_separator(seq_args, raw_sep)?;

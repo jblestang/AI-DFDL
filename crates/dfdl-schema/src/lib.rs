@@ -38,7 +38,7 @@ mod tests {
     <xs:element name="Header" type="xs:int" dfdl:byteOrder="littleEndian" dfdl:lengthKind="explicit" dfdl:length="4"/>
 </xs:schema>"#;
 
-        let schema = compiler.compile_str(xml).unwrap();
+        let schema = compiler.compile_hir_str(xml).unwrap();
         let root = schema.root_term().unwrap();
         assert_eq!(root.name.local_name, "Header");
         assert_eq!(root.properties.byte_order, ByteOrder::LittleEndian);
@@ -60,7 +60,7 @@ mod tests {
     </xs:element>
 </xs:schema>"#;
 
-        let schema = compiler.compile_str(xml).unwrap();
+        let schema = compiler.compile_hir_str(xml).unwrap();
         let root = schema.root_term().unwrap();
         assert_eq!(root.name.local_name, "Packet");
         if let dfdl_core::schema::ir::TermKind::Element(elem) = &root.kind {

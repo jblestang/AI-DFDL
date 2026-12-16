@@ -10,19 +10,22 @@ use super::super::{ParserEngine, PouKind};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlValue, InfosetBuilder};
 use crate::kernel::parser::element;
-use crate::schema::ir::{CompiledChoice, CompiledTerm, LengthKind, TermKind};
+use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{ChoicePlan, EffectFlags, SemanticTerm};
+use crate::schema::types::{AlignmentKind, LengthKind, TestKind};
 
 impl<'a> ParserEngine<'a> {
-    /// Parses a `TermKind::Choice` term via `choiceDispatchKey` or backtracking branch exploration.
+    /// Parses a `SemanticTermKind::Choice` term via `choiceDispatchKey` or backtracking branch exploration.
     pub(in crate::kernel::parser) fn parse_choice_term(
         &mut self,
-        term: &'a CompiledTerm,
-        choice: &CompiledChoice,
+        term: &'a SemanticTerm,
+        props: &'a ResolvedProperties,
+        choice: &ChoicePlan,
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
     let choice_res: DFDLResult<()> = (|| -> DFDLResult<()> {
-        let eval_init = if let Some(ref init_prop) = term.properties.initiator_prop {
+        let eval_init = if let Some(ref init_prop) = props.initiator_prop {
             let evaluated = self.evaluate_delimiter_prop_cow("initiator", init_prop, builder)?;
             let is_empty_init = evaluated.is_empty()
                 || evaluated
@@ -51,8 +54,8 @@ impl<'a> ParserEngine<'a> {
             let init_is_empty = Self::is_empty_only_delimiter(init);
             let pre_mta_cp = self.reader.checkpoint();
             if !init_is_empty {
-                let enc = self.eff_encoding(&term.properties);
-                self.enforce_mandatory_text_alignment(&enc, term.properties.alignment_kind)?;
+                let enc = self.eff_encoding(props);
+                self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
             }
             let post_mta_pos = self.reader.position().0;
             self.match_literal_delimiter(init)?;
@@ -62,7 +65,7 @@ impl<'a> ParserEngine<'a> {
             self.on_initiator_matched(false, parent_initiated_content);
         }
 
-        let eval_term = if let Some(ref term_prop) = term.properties.terminator_prop {
+        let eval_term = if let Some(ref term_prop) = props.terminator_prop {
             let evaluated = self.evaluate_delimiter_prop("terminator", term_prop, builder)?;
             if evaluated.is_empty() {
                 None
@@ -72,14 +75,13 @@ impl<'a> ParserEngine<'a> {
         } else {
             None
         };
-    let pushed_choice_term = eval_term.is_some()
-        && term.properties.choice_length_kind != LengthKind::Explicit;
+    let pushed_choice_term = eval_term.is_some() && props.choice_length_kind != LengthKind::Explicit;
     if pushed_choice_term {
         if let Some(ref t) = eval_term {
-            let seq_enc = self.eff_encoding(&term.properties);
+            let seq_enc = self.eff_encoding(props);
             self.push_in_scope_terminator_and_delimiter(
                 t.clone(),
-                term.properties.ignore_case,
+                props.ignore_case,
                 seq_enc,
             );
         }
@@ -89,7 +91,7 @@ impl<'a> ParserEngine<'a> {
         let framing = self.require_framing_plan(term.id)?;
         // DFDL §15.1.2: dfdl:choiceLength is always specified in bytes,
         // regardless of any in-scope dfdl:lengthUnits.
-        let explicit_choice_bits = if term.properties.choice_length_kind == LengthKind::Explicit {
+        let explicit_choice_bits = if props.choice_length_kind == LengthKind::Explicit {
             let bits = framing.explicit_bits().ok_or_else(|| {
                 DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
@@ -101,12 +103,9 @@ impl<'a> ParserEngine<'a> {
             None
         };
 
-        if term.properties.choice_dispatch_key_ast.is_some()
-            || term.properties.choice_dispatch_key.is_some()
-        {
+        if props.choice_dispatch_key_ast.is_some() || props.choice_dispatch_key.is_some() {
             let dynamic_ast;
-            let ast = match term
-                .properties
+            let ast = match props
                 .choice_dispatch_key_ast
                 .as_deref()
                 .or_else(|| {
@@ -117,11 +116,7 @@ impl<'a> ParserEngine<'a> {
                 }) {
                 Some(a) => a,
                 None => {
-                    let raw_key = term
-                        .properties
-                        .choice_dispatch_key
-                        .as_deref()
-                        .unwrap_or("");
+                    let raw_key = props.choice_dispatch_key.as_deref().unwrap_or("");
                     let inner = match crate::expr::PropertySyntax::parse(raw_key.trim()) {
                         crate::expr::PropertySyntax::Expression(body) => body,
                         crate::expr::PropertySyntax::UnterminatedExpression(u) => {
@@ -151,7 +146,7 @@ impl<'a> ParserEngine<'a> {
                 None
             } else {
                 let cdk_ns = self.schema.term_origin_namespaces(
-                    term,
+                    term.id,
                     crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
                 );
                 let global_reg = if self.function_registry.is_none() {
@@ -201,7 +196,7 @@ impl<'a> ParserEngine<'a> {
                 let val = self.with_expr_context(
                     builder,
                     &current_path,
-                    Some(&term.properties),
+                    Some(props),
                     dispatch_entry.and_then(|e| e.ns_env.as_deref()),
                     |ctx| match dispatch_entry {
                         Some(entry) => crate::expr::eval_compiled_expr(entry, ctx, force_general),
@@ -271,7 +266,7 @@ impl<'a> ParserEngine<'a> {
                             ));
                         }
                         if consumed < choice_bits {
-                            self.ensure_bit_order(term.properties.bit_order)?;
+                            self.ensure_bit_order(props.bit_order)?;
                             let pad_bits = choice_bits.saturating_sub(consumed);
                             self.reader.skip_bits(pad_bits)?;
                         }
@@ -301,22 +296,26 @@ impl<'a> ParserEngine<'a> {
                 errors.push(msg);
             }
         };
-        let choice_initiated_content = term.properties.initiated_content;
+        let choice_initiated_content = props.initiated_content;
         let pou = self.begin_pou(PouKind::Choice {
             initiated_content: choice_initiated_content,
         });
 
         let loop_res: DFDLResult<()> = (|| {
-            for &branch_id in &choice.branches {
+            for b in &choice.branches {
+                let branch_id = b.branch_id;
                 let cp = self.checkpoint_state(builder);
 
-                let branch_term = match self.schema.get_term(branch_id) {
+                let branch_term = match self.schema.semantic_term(branch_id) {
                     Some(t) => t,
                     None => continue,
                 };
-                if term.properties.initiated_content
-                    && matches!(branch_term.kind, TermKind::Element(_))
-                    && branch_term.properties.input_value_calc_prop.is_some()
+                if props.initiated_content
+                    && branch_term.is_element()
+                    && branch_term
+                        .analysis
+                        .local_effects
+                        .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                 {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::SchemaDefinition,
@@ -357,7 +356,7 @@ impl<'a> ParserEngine<'a> {
                                 continue;
                             }
                             if consumed < choice_bits {
-                                self.ensure_bit_order(term.properties.bit_order)?;
+                                self.ensure_bit_order(props.bit_order)?;
                                 let pad_bits = choice_bits.saturating_sub(consumed);
                                 // DFDL §15.1.2: ChoiceUnused region must exist in the input stream.
                                 // If skipping padding bits fails (e.g. truncated input), propagate error
@@ -436,22 +435,18 @@ impl<'a> ParserEngine<'a> {
             let _ = self.in_scope_delimiters.pop();
         }
         if inner_choice_res.is_ok()
-            && !self.can_omit_document_final_terminator(&term.properties)
+            && !self.can_omit_document_final_terminator(props)
         {
             let term_res = (|| -> DFDLResult<()> {
                 let term_is_empty = Self::is_empty_only_delimiter(t);
                 let pre_mta_cp = self.reader.checkpoint();
                 if !term_is_empty {
-                    let enc = self.eff_encoding(&term.properties);
-                    if term.properties.alignment_kind
-                        == crate::schema::ir::AlignmentKind::Automatic
-                    {
+                    let enc = self.eff_encoding(props);
+                    if props.alignment_kind == AlignmentKind::Automatic {
                         self.align_mandatory_text(&enc)?;
                     }
-                    self.ensure_bit_order(term.properties.bit_order)?;
-                    if term.properties.alignment_kind
-                        == crate::schema::ir::AlignmentKind::Manual
-                    {
+                    self.ensure_bit_order(props.bit_order)?;
+                    if props.alignment_kind == AlignmentKind::Manual {
                         self.check_mandatory_alignment(&enc)?;
                     }
                 }
@@ -472,22 +467,18 @@ impl<'a> ParserEngine<'a> {
     })();
     if choice_res.is_ok() {
         // DFDL §9.5.1: Evaluate expression discriminator and asserts after terminator.
-        if term.properties.discriminator.is_some()
-            && term.properties.discriminator_test_kind
-                != crate::schema::ir::TestKind::Pattern
-        {
-            self.evaluate_discriminator(term, None, builder)?;
+        if props.discriminator.is_some() && props.discriminator_test_kind != TestKind::Pattern {
+            self.evaluate_discriminator(term, props, None, builder)?;
         }
-        if !term.properties.asserts.is_empty() {
-            self.evaluate_asserts(term, None, builder)?;
+        if !props.asserts.is_empty() {
+            self.evaluate_asserts(term, props, None, builder)?;
         }
     } else if let Err(ref orig_err) = choice_res {
         if !orig_err.is_fatal()
-            && term.properties.discriminator.is_some()
-            && term.properties.discriminator_test_kind
-                != crate::schema::ir::TestKind::Pattern
+            && props.discriminator.is_some()
+            && props.discriminator_test_kind != TestKind::Pattern
         {
-            if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
+            if let Err(disc_err) = self.evaluate_discriminator(term, props, None, builder) {
                 if disc_err.is_fatal() {
                     return Err(disc_err);
                 }

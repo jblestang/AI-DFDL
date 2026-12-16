@@ -8,7 +8,10 @@ use alloc::vec::Vec;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::state::ElementState;
 use crate::infoset::tree::{InfosetElement, InfosetNode};
-use crate::schema::ir::TermKind;
+use crate::schema::semantic::EffectFlags;
+use crate::schema::types::{
+    DfdlProp, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
+};
 
 use super::{
     is_suspendable_ovc_error, ReplayMode, SequenceUnparseArgs, TailCaptureOrigin,
@@ -58,16 +61,15 @@ impl<'a> UnparserEngine<'a> {
             seq_in_array_context: _,
             sep_is_evaluated: _,
         } = *eval_ctx;
-        let suppressible = term.properties.separator_suppression_policy
-            != crate::schema::ir::SeparatorSuppressionPolicy::Never;
+        let suppressible = seq.separator_policy != SeparatorSuppressionPolicy::Never;
         let mut sim_counts = counts.to_vec();
         for c_node in parent_elem.children.get(self.child_cursor..).unwrap_or(&[]) {
             let InfosetNode::Element(ref c_elem) = c_node;
-            let matched = seq.members.iter().enumerate().find(|&(_, &m_id)| {
-                let Some(m_term) = self.schema.get_term(m_id) else {
+            let matched = seq.members.iter().enumerate().find(|&(_, m)| {
+                let Some(m_term) = self.schema.semantic_term(m.member_id) else {
                     return false;
                 };
-                if m_term.properties.is_hidden || !matches!(m_term.kind, TermKind::Element(_)) {
+                if m_term.framing.is_hidden || !m_term.is_element() {
                     return false;
                 }
                 match (&m_term.name.namespace, &c_elem.name.namespace) {
@@ -78,32 +80,36 @@ impl<'a> UnparserEngine<'a> {
                     _ => false,
                 }
             });
-            let Some((m_idx, &m_id)) = matched else {
+            let Some((m_idx, matched_member)) = matched else {
                 break;
             };
-            let Some(m_term) = self.schema.get_term(m_id) else {
+            let m_id = matched_member.member_id;
+            let Some(m_term) = self.schema.semantic_term(m_id) else {
                 continue;
             };
             let new_cnt = sim_counts.get(m_idx).copied().unwrap_or(0).saturating_add(1);
             if let Some(slot) = sim_counts.get_mut(m_idx) {
                 *slot = new_cnt;
             }
-            if m_term.properties.input_value_calc_prop.is_some()
+            if m_term
+                .analysis
+                .local_effects
+                .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                 || !self.schema.term_has_representation(m_id)
             {
                 continue;
             }
-            let (is_arr, min_occ) = match &m_term.kind {
-                TermKind::Element(el) => (
-                    el.max_occurs.is_none() || el.max_occurs.is_some_and(|m| m > 1),
-                    el.min_occurs,
-                ),
-                _ => (false, 1),
+            let max_occ = m_term.max_occurs();
+            let min_occ = if m_term.is_element() {
+                m_term.min_occurs()
+            } else {
+                1
             };
+            let is_arr =
+                m_term.is_element() && (max_occ.is_none() || max_occ.is_some_and(|m| m > 1));
             let c_req = matches!(
-                m_term.properties.occurs_count_kind,
-                crate::schema::ir::OccursCountKind::Expression
-                    | crate::schema::ir::OccursCountKind::Fixed
+                m_term.occurrence().map(|o| o.occurs_count_kind),
+                Some(OccursCountKind::Expression | OccursCountKind::Fixed)
             ) || if is_arr {
                 new_cnt <= min_occ
             } else {
@@ -113,33 +119,45 @@ impl<'a> UnparserEngine<'a> {
                 return true;
             }
         }
-        for (m_idx, &m_id) in seq.members.iter().enumerate() {
-            let Some(m_term) = self.schema.get_term(m_id) else {
+        let _ = term;
+        for (m_idx, member) in seq.members.iter().enumerate() {
+            let m_id = member.member_id;
+            let Some(m_term) = self.schema.semantic_term(m_id) else {
                 continue;
             };
-            if m_term.properties.input_value_calc_prop.is_some()
+            if !m_term.is_element()
+                || m_term
+                    .analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                 || !self.schema.term_has_representation(m_id)
             {
                 continue;
             }
-            let TermKind::Element(ref el) = m_term.kind else {
+            let Some(m_props) = self.schema.cold_format_props(m_id) else {
                 continue;
             };
             let cnt = sim_counts.get(m_idx).copied().unwrap_or(0);
-            let can_use_nil_default = el.is_nillable && m_term.properties.use_nil_for_default();
-            let eff_def = crate::kernel::unparser::effective_default_value(el, &m_term.properties);
-            let has_ovc = m_term.properties.output_value_calc_prop.is_some();
+            let can_use_nil_default = m_term.is_nillable() && m_props.use_nil_for_default();
+            let eff_def = crate::kernel::unparser::effective_default_value(m_term, m_props);
+            let has_ovc = m_term
+                .analysis
+                .local_effects
+                .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC);
             let can_def_complex = self.element_can_default_complex(m_term);
-            let target_min = if m_term.properties.is_hidden && has_ovc {
-                el.min_occurs.max(1)
+            let min_occ = m_term.min_occurs();
+            let target_min = if m_term.framing.is_hidden && has_ovc {
+                min_occ.max(1)
             } else {
-                el.min_occurs
+                min_occ
             };
             if !matches!(
-                m_term.properties.occurs_count_kind,
-                crate::schema::ir::OccursCountKind::Parsed
-                    | crate::schema::ir::OccursCountKind::StopValue
-                    | crate::schema::ir::OccursCountKind::Expression
+                m_term.occurrence().map(|o| o.occurs_count_kind),
+                Some(
+                    OccursCountKind::Parsed
+                        | OccursCountKind::StopValue
+                        | OccursCountKind::Expression
+                )
             ) && cnt < target_min
                 && (can_use_nil_default
                     || eff_def.is_some()
@@ -171,20 +189,20 @@ impl<'a> UnparserEngine<'a> {
             seq_in_array_context: _,
             sep_is_evaluated: _,
         } = *eval_ctx;
-        let sep_is_dyn = term
-            .properties
+        let sep_is_dyn = self
+            .term_props(term.id)?
             .separator_prop
             .as_ref()
-            .is_some_and(crate::schema::ir::DfdlProp::is_expression);
+            .is_some_and(DfdlProp::is_expression);
         if run_child_loop {
             while let Some(InfosetNode::Element(ref child_elem)) =
                 parent_elem.children.get(self.child_cursor)
             {
-            let matched = seq.members.iter().enumerate().find(|&(_, &m_id)| {
-                let Some(m_term) = self.schema.get_term(m_id) else {
+            let matched = seq.members.iter().enumerate().find(|&(_, m)| {
+                let Some(m_term) = self.schema.semantic_term(m.member_id) else {
                     return false;
                 };
-                if m_term.properties.is_hidden || !matches!(m_term.kind, TermKind::Element(_)) {
+                if m_term.framing.is_hidden || !m_term.is_element() {
                     return false;
                 }
                 match (&m_term.name.namespace, &child_elem.name.namespace) {
@@ -195,24 +213,21 @@ impl<'a> UnparserEngine<'a> {
                     _ => false,
                 }
             });
-            let Some((idx, &member_id)) = matched else {
+            let Some((idx, matched_member)) = matched else {
                 // Stop so enclosing sequences can consume following siblings; parent end check
                 // still rejects truly unconsumed trailing elements.
                 break;
             };
-            let member_term = self.schema.get_term(member_id);
-            let is_array = member_term.is_some_and(|m_term| match m_term.kind {
-                TermKind::Element(ref el) => {
-                    el.max_occurs.is_none() || el.max_occurs.is_some_and(|m| m > 1)
-                }
-                _ => false,
+            let member_id = matched_member.member_id;
+            let member_term = self.schema.semantic_term(member_id);
+            let is_array = member_term.is_some_and(|m_term| {
+                m_term.is_element()
+                    && (m_term.max_occurs().is_none()
+                        || m_term.max_occurs().is_some_and(|m| m > 1))
             });
             let min_occurs = member_term
-                .and_then(|m_term| match m_term.kind {
-                    TermKind::Element(ref el) => Some(el.min_occurs),
-                    _ => None,
-                })
-                .unwrap_or(1);
+                .filter(|m_term| m_term.is_element())
+                .map_or(1, |m_term| m_term.min_occurs());
 
             let new_count = counts.get(idx).copied().unwrap_or(0).saturating_add(1);
             if let Some(slot) = counts.get_mut(idx) {
@@ -230,7 +245,9 @@ impl<'a> UnparserEngine<'a> {
                 None
             };
             let is_non_repr = member_term.is_some_and(|m| {
-                m.properties.input_value_calc_prop.is_some()
+                m.analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                     || !self.schema.term_has_representation(member_id)
             });
             if is_non_repr {
@@ -274,9 +291,8 @@ out_segs,);
 
             let is_required = member_term.is_some_and(|m_term| {
                 matches!(
-                    m_term.properties.occurs_count_kind,
-                    crate::schema::ir::OccursCountKind::Expression
-                        | crate::schema::ir::OccursCountKind::Fixed
+                    m_term.occurrence().map(|o| o.occurs_count_kind),
+                    Some(OccursCountKind::Expression | OccursCountKind::Fixed)
                 )
             }) || if is_array {
                 new_count <= min_occurs
@@ -295,7 +311,7 @@ out_segs,);
                 && crate::schema::semantic::separator_obligation(
                     crate::schema::semantic::OccurrenceReprState::RepresentedEmpty,
                     sep_ctx,
-                    term.properties.separator_suppression_policy,
+                    seq.separator_policy,
                     eval_ctx.sep_pos,
                 )
                 .is_suppress();
@@ -424,36 +440,35 @@ out_segs,);
             }
             let bits_written = self.writer.position().0.saturating_sub(start_pos);
             let suppress_prefix_infix = bits_written == 0
-                && match term.properties.separator_suppression_policy {
-                    crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
-                    crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => !is_required,
-                    crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                    | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
+                && match seq.separator_policy {
+                    SeparatorSuppressionPolicy::Never => false,
+                    SeparatorSuppressionPolicy::AnyEmpty => !is_required,
+                    SeparatorSuppressionPolicy::TrailingEmpty
+                    | SeparatorSuppressionPolicy::TrailingEmptyStrict => {
                         !is_required && !self.unordered_has_subsequent_output(eval_ctx, counts)
                     }
                 };
             let suppress_postfix = bits_written == 0
-                && match term.properties.separator_suppression_policy {
-                    crate::schema::ir::SeparatorSuppressionPolicy::Never => false,
-                    crate::schema::ir::SeparatorSuppressionPolicy::AnyEmpty => {
+                && match seq.separator_policy {
+                    SeparatorSuppressionPolicy::Never => false,
+                    SeparatorSuppressionPolicy::AnyEmpty => {
                         !is_required || self.is_non_nil_complex_element(child_elem, member_id)
                     }
-                    crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmpty
-                    | crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict => {
+                    SeparatorSuppressionPolicy::TrailingEmpty
+                    | SeparatorSuppressionPolicy::TrailingEmptyStrict => {
                         !is_required && !self.unordered_has_subsequent_output(eval_ctx, counts)
                     }
                 };
             if let Some(sep) = sep_opt {
                 if matches!(
                     sep_pos,
-                    crate::schema::ir::SeparatorPosition::Prefix
-                        | crate::schema::ir::SeparatorPosition::Infix
+                    SeparatorPosition::Prefix | SeparatorPosition::Infix
                 ) && suppress_prefix_infix
                 {
                     self.writer.rollback(pre_sep_cp)?;
                     continue;
                 }
-                if sep_pos == crate::schema::ir::SeparatorPosition::Postfix && !suppress_postfix {
+                if sep_pos == SeparatorPosition::Postfix && !suppress_postfix {
                     let post_cp = self.checkpoint_for_suspension();
                     if let Err(err) = self.write_sequence_separator(eval_ctx, sep) {
                         if sep_is_dyn && is_suspendable_ovc_error(&err) {
@@ -491,33 +506,44 @@ out_segs,);
         }
 
         // Enforce minOccurs/maxOccurs constraints for all unordered sequence members (§14.3).
-        for (idx, &member_id) in seq.members.iter().enumerate().skip(start_missing_m_idx) {
-            let Some(m_term) = self.schema.get_term(member_id) else {
+        for (idx, member) in seq.members.iter().enumerate().skip(start_missing_m_idx) {
+            let member_id = member.member_id;
+            let Some(m_term) = self.schema.semantic_term(member_id) else {
                 continue;
             };
-            let TermKind::Element(ref el) = m_term.kind else {
-                continue;
-            };
-            if m_term.properties.input_value_calc_prop.is_some() {
+            if !m_term.is_element()
+                || m_term
+                    .analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
+            {
                 continue;
             }
+            let m_props = self.term_props(member_id)?;
             let cnt = counts.get(idx).copied().unwrap_or(0);
-            let can_use_nil_default = el.is_nillable && m_term.properties.use_nil_for_default();
-            let eff_def = crate::kernel::unparser::effective_default_value(el, &m_term.properties);
-            let has_ovc = m_term.properties.output_value_calc_prop.is_some();
+            let can_use_nil_default = m_term.is_nillable() && m_props.use_nil_for_default();
+            let eff_def = crate::kernel::unparser::effective_default_value(m_term, m_props);
+            let has_ovc = m_term
+                .analysis
+                .local_effects
+                .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC);
             let can_def_complex = self.element_can_default_complex(m_term);
-            let target_min = if m_term.properties.is_hidden && has_ovc {
-                el.min_occurs.max(1)
+            let min_occ = m_term.min_occurs();
+            let max_occ = m_term.max_occurs();
+            let m_hidden = m_term.framing.is_hidden;
+            let ock = m_term
+                .occurrence()
+                .map_or(OccursCountKind::Implicit, |o| o.occurs_count_kind);
+            let target_min = if m_hidden && has_ovc {
+                min_occ.max(1)
             } else {
-                el.min_occurs
+                min_occ
             };
             if !matches!(
-                m_term.properties.occurs_count_kind,
-                crate::schema::ir::OccursCountKind::Parsed
-                    | crate::schema::ir::OccursCountKind::StopValue
+                ock,
+                OccursCountKind::Parsed | OccursCountKind::StopValue
             ) {
-                let is_expr_ock = m_term.properties.occurs_count_kind
-                    == crate::schema::ir::OccursCountKind::Expression;
+                let is_expr_ock = ock == OccursCountKind::Expression;
                 if cnt < target_min
                     && ((is_expr_ock && cnt == 0)
                         || (!is_expr_ock
@@ -528,7 +554,7 @@ out_segs,);
                 {
                     let msg = alloc::format!(
                         "Unparse Error: Required unordered element '{}' (minOccurs={}) has only {} occurrence(s)",
-                        el.name.clark_notation(), el.min_occurs, cnt
+                        m_term.name.clark_notation(), min_occ, cnt
                     );
                     return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
                 }
@@ -549,34 +575,35 @@ out_segs,);
                         None
                     };
                     if let Some(state_opt) = synth_opt {
-                        let is_arr =
-                            el.max_occurs.is_none() || el.max_occurs.is_some_and(|m| m > 1);
+                        let is_arr = max_occ.is_none() || max_occ.is_some_and(|m| m > 1);
                         let can_suspend = self.schema.term_can_suspend_refined(member_id);
                         for occ in cnt..target_min {
                             let cp = self.checkpoint_for_suspension();
                             let dummy = match state_opt {
                                 Some(ref state) => {
                                     if let ElementState::Value(ref def_val) = state {
-                                        if m_term.properties.is_hidden {
+                                        if m_hidden {
                                             self.record_synth_hidden_value(
-                                                &el.name,
+                                                &m_term.name,
                                                 occ,
                                                 is_arr,
                                                 def_val,
                                             )?;
                                         }
                                     }
-                                    let elem =
-                                        InfosetElement::simple(el.name.clone(), state.clone());
-                                    if m_term.properties.is_hidden {
+                                    let elem = InfosetElement::simple(
+                                        m_term.name.clone(),
+                                        state.clone(),
+                                    );
+                                    if m_hidden {
                                         elem.with_hidden(true)
                                     } else {
                                         elem
                                     }
                                 }
                                 None => {
-                                    let elem = InfosetElement::complex(el.name.clone());
-                                    if m_term.properties.is_hidden {
+                                    let elem = InfosetElement::complex(m_term.name.clone());
+                                    if m_hidden {
                                         elem.with_hidden(true)
                                     } else {
                                         elem
@@ -596,8 +623,8 @@ out_segs,);
                                 });
                             let pre_sep_cp = cp.writer_cp;
                             if let Some(sep) = sep_opt {
-                                if sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                                    || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
+                                if sep_pos == SeparatorPosition::Prefix
+                                    || (sep_pos == SeparatorPosition::Infix
                                         && *total_element_count > 0)
                                 {
                                     let skipped = if self.skip_next_leading_sep {
@@ -611,11 +638,11 @@ out_segs,);
                                             self.rollback_for_suspension(&cp, true)?;
                                             let rem_synth = Some(suspensions::RemainingSynthSlice {
                                                 member_id,
-                                                elem_name: el.name.clone(),
+                                                elem_name: m_term.name.clone(),
                                                 next_occ: occ,
                                                 end_occ: target_min,
                                                 is_array: is_arr,
-                                                is_hidden: m_term.properties.is_hidden,
+                                                is_hidden: m_hidden,
                                                 synth_state_opt: state_opt.clone(),
                                                 has_subsequent_output: false,
                                             });
@@ -662,11 +689,11 @@ out_segs,);
                                     let rem_synth = (occ.saturating_add(1) < target_min).then(|| {
                                         suspensions::RemainingSynthSlice {
                                             member_id,
-                                            elem_name: el.name.clone(),
+                                            elem_name: m_term.name.clone(),
                                             next_occ: occ.saturating_add(1),
                                             end_occ: target_min,
                                             is_array: is_arr,
-                                            is_hidden: m_term.properties.is_hidden,
+                                            is_hidden: m_hidden,
                                             synth_state_opt: state_opt.clone(),
                                             has_subsequent_output: false,
                                         }
@@ -698,7 +725,7 @@ out_segs,);
                                 return Err(err);
                             }
                             if let Some(sep) = sep_opt {
-                                if sep_pos == crate::schema::ir::SeparatorPosition::Postfix {
+                                if sep_pos == SeparatorPosition::Postfix {
                                     let post_cp = self.checkpoint_for_suspension();
                                     if let Err(err) = self.write_sequence_separator(eval_ctx, sep) {
                                         if sep_is_dyn && is_suspendable_ovc_error(&err) {
@@ -707,11 +734,11 @@ out_segs,);
                                                 (occ.saturating_add(1) < target_min).then(|| {
                                                     suspensions::RemainingSynthSlice {
                                                         member_id,
-                                                        elem_name: el.name.clone(),
+                                                        elem_name: m_term.name.clone(),
                                                         next_occ: occ.saturating_add(1),
                                                         end_occ: target_min,
                                                         is_array: is_arr,
-                                                        is_hidden: m_term.properties.is_hidden,
+                                                        is_hidden: m_hidden,
                                                         synth_state_opt: state_opt.clone(),
                                                         has_subsequent_output: false,
                                                     }
@@ -750,21 +777,21 @@ out_segs,);
                 }
                 if is_expr_ock {
                     if self.validation_mode != crate::kernel::ValidationMode::Off {
-                        if cnt < el.min_occurs {
+                        if cnt < m_term.min_occurs() {
                             let msg = alloc::format!(
                                 "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
-                                el.name.local_name, cnt, el.min_occurs
+                                m_term.name.local_name, cnt, m_term.min_occurs()
                             );
                             let _ = crate::util::try_push(
                                 &mut self.validation_errors,
                                 DFDLError::new(DFDLErrorKind::Validation, &msg),
                             );
                         }
-                        if let Some(max) = el.max_occurs {
+                        if let Some(max) = m_term.max_occurs() {
                             if cnt > max {
                                 let msg = alloc::format!(
                                     "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
-                                    el.name.local_name, cnt, max
+                                    m_term.name.local_name, cnt, max
                                 );
                                 let _ = crate::util::try_push(
                                     &mut self.validation_errors,
@@ -773,31 +800,31 @@ out_segs,);
                             }
                         }
                     }
-                } else if let Some(max) = el.max_occurs {
+                } else if let Some(max) = m_term.max_occurs() {
                     if cnt > max {
                         let msg = alloc::format!(
                             "Unparse Error: Element '{}' occurrence count {} exceeds maxOccurs {}",
-                            el.name.clark_notation(), cnt, max
+                            m_term.name.clark_notation(), cnt, max
                         );
                         return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
                     }
                 }
             } else if self.validation_mode != crate::kernel::ValidationMode::Off {
-                if cnt < el.min_occurs {
+                if cnt < m_term.min_occurs() {
                     let msg = alloc::format!(
                         "Validation Error: element '{}' occurs {} times, less than minOccurs {}",
-                        el.name.local_name, cnt, el.min_occurs
+                        m_term.name.local_name, cnt, m_term.min_occurs()
                     );
                     let _ = crate::util::try_push(
                         &mut self.validation_errors,
                         DFDLError::new(DFDLErrorKind::Validation, &msg),
                     );
                 }
-                if let Some(max) = el.max_occurs {
+                if let Some(max) = m_term.max_occurs() {
                     if cnt > max {
                         let msg = alloc::format!(
                             "Validation Error: element '{}' occurs {} times, exceeding maxOccurs {}",
-                            el.name.local_name, cnt, max
+                            m_term.name.local_name, cnt, max
                         );
                         let _ = crate::util::try_push(
                             &mut self.validation_errors,

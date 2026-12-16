@@ -12,7 +12,7 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::{ParserEngine, UnparserEngine, ValidationMode};
-use dfdl_core::schema::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
 
 use super::roundtrip::RoundtripContext;
@@ -54,7 +54,7 @@ impl CaseOutcome {
 
 type SchemaCompileCache = std::collections::BTreeMap<
     SchemaCacheKey,
-    Result<CompiledSchema, (DFDLError, Vec<String>)>,
+    Result<SemanticSchema, (DFDLError, Vec<String>)>,
 >;
 
 impl TdmlRunner {
@@ -283,7 +283,7 @@ impl TdmlRunner {
         resolved_dirs: &mut Vec<std::path::PathBuf>,
         file_cache: &mut std::collections::BTreeMap<std::path::PathBuf, String>,
         schema_cache: &mut SchemaCompileCache,
-    ) -> Result<CompiledSchema, (DFDLError, Vec<String>)> {
+    ) -> Result<SemanticSchema, (DFDLError, Vec<String>)> {
         let cache_key = cfg.to_cache_key(schema_xml, inferred_root, schema_source_name);
         if let Some(res) = schema_cache.get(&cache_key) {
             return res.clone();
@@ -482,7 +482,7 @@ impl TdmlRunner {
 
     fn handle_document_load_error(
         tc: &TdmlTestCase,
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         suppressed_warnings: &[String],
         e: DFDLError,
         allow_missing_fixture_xfail: bool,
@@ -521,7 +521,7 @@ impl TdmlRunner {
     fn run_parser_case(
         suite: &TdmlTestSuite,
         tc: &TdmlTestCase,
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         cfg: &CaseConfig,
         doc_res: Result<(Vec<u8>, usize), DFDLError>,
         allow_byte_pad_for_doc: bool,
@@ -747,7 +747,7 @@ impl TdmlRunner {
     fn run_unparser_case(
         suite: &TdmlTestSuite,
         tc: &TdmlTestCase,
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         cfg: &CaseConfig,
         doc_res: Result<(Vec<u8>, usize), DFDLError>,
         allow_byte_pad_for_doc: bool,
@@ -833,7 +833,7 @@ impl TdmlRunner {
         unparser.set_escalate_warnings(cfg.escalate_warnings);
 
         let root_ns_sde = input_doc.root.as_ref().and_then(|root_elem| {
-            let root_term = schema.get_term(schema.root_element_id())?;
+            let root_term = schema.semantic_term(schema.root_element_id())?;
             match (&root_elem.name.namespace, &root_term.name.namespace) {
                 (Some(actual_ns), expected_ns) if expected_ns.as_ref() != Some(actual_ns) => {
                     Some(DFDLError::new(

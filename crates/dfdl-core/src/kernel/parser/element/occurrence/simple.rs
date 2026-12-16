@@ -10,29 +10,31 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::events::InfosetEvent;
 use crate::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
 use crate::kernel::parser::{ParserEngine, ValidationMode};
-use crate::schema::ir::{CompiledElement, CompiledTerm};
+use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::SemanticTerm;
+use crate::schema::types::{EmptyElementParsePolicy, EmptyValueDelimiterPolicy, LengthKind};
 
 impl<'a> ParserEngine<'a> {
     /// Parses a simple-typed element occurrence body and commits its value/nil state to `builder`.
     pub(super) fn parse_simple_occurrence(
         &mut self,
-        term: &CompiledTerm,
-        elem: &CompiledElement,
-        st: &DfdlSimpleType,
+        term: &SemanticTerm,
+        props: &ResolvedProperties,
+        st: DfdlSimpleType,
         builder: &mut InfosetBuilder,
         simple_term: Option<&String>,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<()> {
         let evdp = state.evdp;
         if let Some(ref t) = simple_term {
-            let eff_enc = self.eff_encoding(&term.properties);
+            let eff_enc = self.eff_encoding(props);
             self.push_in_scope_terminator_and_delimiter(
                 t.to_string(),
-                term.properties.ignore_case,
+                props.ignore_case,
                 eff_enc,
             );
         }
-        let elem_local_name = elem.name.local_name.as_str();
+        let elem_local_name = term.name.local_name.as_str();
         let pre_simple_pos = self.reader.position().0;
         let simple_val_res = if let Some(crate::schema::semantic::PhysicalCodecPlan::RepType {
             rep_simple_type,
@@ -40,13 +42,13 @@ impl<'a> ParserEngine<'a> {
             ..
         }) = self.schema.codec_plan(term.id)
         {
-            let rep_st = rep_simple_type.unwrap_or(*st);
+            let rep_st = rep_simple_type.unwrap_or(st);
             let (wire_res, content_start_bit) = self.parse_simple_value_with_resolved_plan(
                 wire_plan,
                 Some(term.id),
                 rep_st,
                 Some(elem_local_name),
-                &term.properties,
+                props,
                 builder,
             )?;
             let wire_i64 = match &wire_res {
@@ -61,16 +63,13 @@ impl<'a> ParserEngine<'a> {
                 _ => None,
             };
             let mapped: DFDLResult<DfdlValue> = if let Some(num) = wire_i64 {
-                if !term.properties.facets.rep_values_numeric.is_empty() {
-                    if let Ok(idx) = term
-                        .properties
+                if !props.facets.rep_values_numeric.is_empty() {
+                    if let Ok(idx) = props
                         .facets
                         .rep_values_numeric
                         .binary_search_by_key(&num, |(n, _)| *n)
                     {
-                        if let Some((_, enum_val)) =
-                            term.properties.facets.rep_values_numeric.get(idx)
-                        {
+                        if let Some((_, enum_val)) = props.facets.rep_values_numeric.get(idx) {
                             Ok(DfdlValue::String(enum_val.clone()))
                         } else {
                             Err(DFDLError::new_static(
@@ -81,8 +80,7 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         let mut stack_buf = [0u8; 40];
                         let wire_str = crate::util::format_i64_stack(num, &mut stack_buf);
-                        if let Some((enum_str, _)) = term
-                            .properties
+                        if let Some((enum_str, _)) = props
                             .facets
                             .rep_values
                             .iter()
@@ -100,8 +98,7 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     let mut stack_buf = [0u8; 40];
                     let wire_str = crate::util::format_i64_stack(num, &mut stack_buf);
-                    if let Some((enum_str, _)) = term
-                        .properties
+                    if let Some((enum_str, _)) = props
                         .facets
                         .rep_values
                         .iter()
@@ -123,8 +120,7 @@ impl<'a> ParserEngine<'a> {
                     _ => "",
                 };
                 if !wire_str.is_empty() {
-                    if let Some((enum_str, _)) = term
-                        .properties
+                    if let Some((enum_str, _)) = props
                         .facets
                         .rep_values
                         .iter()
@@ -133,8 +129,7 @@ impl<'a> ParserEngine<'a> {
                         Ok(DfdlValue::String(enum_str.clone()))
                     } else {
                         let wire_formatted = alloc::format!("{}", wire_res);
-                        if let Some((enum_str, _)) = term
-                            .properties
+                        if let Some((enum_str, _)) = props
                             .facets
                             .rep_values
                             .iter()
@@ -151,8 +146,7 @@ impl<'a> ParserEngine<'a> {
                     }
                 } else {
                     let wire_formatted = alloc::format!("{}", wire_res);
-                    if let Some((enum_str, _)) = term
-                        .properties
+                    if let Some((enum_str, _)) = props
                         .facets
                         .rep_values
                         .iter()
@@ -172,9 +166,9 @@ impl<'a> ParserEngine<'a> {
         } else {
             self.parse_simple_value_with_plan(
                 term.id,
-                *st,
+                st,
                 Some(elem_local_name),
-                &term.properties,
+                props,
                 builder,
             )
         };
@@ -191,15 +185,14 @@ impl<'a> ParserEngine<'a> {
         let matched_empty_terminator = content_empty_zero
             && matches!(
                 evdp,
-                crate::schema::ir::EmptyValueDelimiterPolicy::Terminator
-                    | crate::schema::ir::EmptyValueDelimiterPolicy::Both
+                EmptyValueDelimiterPolicy::Terminator | EmptyValueDelimiterPolicy::Both
             )
             && simple_term.is_some_and(|t| {
                 !Self::is_empty_only_delimiter(t) && self.peek_literal_delimiter(t)
             });
         let stop_allows_es = state.check_stop_value
             && crate::kernel::parser::element::stop_value_allows_es(
-                term.properties.occurs_stop_value(),
+                props.occurs_stop_value(),
             );
         let known_to_exist = (!state.is_occurrence_pou && !state.check_stop_value)
             || pou_discriminated
@@ -217,21 +210,19 @@ impl<'a> ParserEngine<'a> {
                     && state.matched_physical_initiator
                     && matches!(
                         evdp,
-                        crate::schema::ir::EmptyValueDelimiterPolicy::None
-                            | crate::schema::ir::EmptyValueDelimiterPolicy::Terminator
+                        EmptyValueDelimiterPolicy::None | EmptyValueDelimiterPolicy::Terminator
                     );
                 let is_empty_rep = content_empty_zero && !normal_zero_len_with_init;
                 if is_empty_rep
                     && !stop_allows_es
-                    && term.properties.empty_element_parse_policy
-                        == crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
+                    && props.empty_element_parse_policy == EmptyElementParsePolicy::TreatAsAbsent
                     && (matches!(v, DfdlValue::String(ref s) if s.is_empty())
                         || matches!(v, DfdlValue::HexBinary(ref b) if b.is_empty()))
                 {
                     if !state.is_occurrence_pou || pou_discriminated {
                         let msg = alloc::format!(
                             "Parse Error: Empty element not allowed in this position for required element '{}'",
-                            elem.name.local_name
+                            term.name.local_name
                         );
                         return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                     }
@@ -240,27 +231,24 @@ impl<'a> ParserEngine<'a> {
                     SimpleParsed::TreatAsAbsent
                 } else if is_empty_rep
                     && known_to_exist
-                    && elem.is_nillable
-                    && term.properties.use_nil_for_default()
+                    && term.is_nillable()
+                    && props.use_nil_for_default()
                     && !stop_allows_es
-                    && term.properties.empty_element_parse_policy
-                        != crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
+                    && props.empty_element_parse_policy != EmptyElementParsePolicy::TreatAsAbsent
                 {
                     state.used_empty_rep = true;
                     SimpleParsed::Nil
                 } else if is_empty_rep
                     && known_to_exist
-                    && (elem.default_value.is_some()
-                        || term.properties.fixed_value().is_some())
+                    && (term.default_value().is_some() || props.fixed_value().is_some())
                     && !stop_allows_es
-                    && term.properties.empty_element_parse_policy
-                        != crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
+                    && props.empty_element_parse_policy != EmptyElementParsePolicy::TreatAsAbsent
                 {
                     state.used_empty_rep = true;
-                    match elem
-                        .default_value
-                        .clone()
-                        .or_else(|| term.properties.fixed_value().cloned())
+                    match term
+                        .default_value()
+                        .cloned()
+                        .or_else(|| props.fixed_value().cloned())
                     {
                         Some(def_v) => SimpleParsed::Value(def_v, content_start_bit),
                         None => SimpleParsed::Nil,
@@ -276,43 +264,39 @@ impl<'a> ParserEngine<'a> {
                 let empty_eligible = !e.is_fatal() && content_empty_zero;
                 if empty_eligible
                     && known_to_exist
-                    && elem.is_nillable
-                    && term.properties.use_nil_for_default()
+                    && term.is_nillable()
+                    && props.use_nil_for_default()
                     && !stop_allows_es
-                    && term.properties.empty_element_parse_policy
-                        != crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
+                    && props.empty_element_parse_policy != EmptyElementParsePolicy::TreatAsAbsent
                 {
                     state.used_empty_rep = true;
                     SimpleParsed::Nil
                 } else if empty_eligible
                     && known_to_exist
-                    && (elem.default_value.is_some()
-                        || term.properties.fixed_value().is_some())
+                    && (term.default_value().is_some() || props.fixed_value().is_some())
                     && !stop_allows_es
-                    && term.properties.empty_element_parse_policy
-                        != crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
+                    && props.empty_element_parse_policy != EmptyElementParsePolicy::TreatAsAbsent
                 {
                     state.used_empty_rep = true;
-                    match elem
-                        .default_value
-                        .clone()
-                        .or_else(|| term.properties.fixed_value().cloned())
+                    match term
+                        .default_value()
+                        .cloned()
+                        .or_else(|| props.fixed_value().cloned())
                     {
                         Some(def_v) => SimpleParsed::Value(def_v, pre_simple_pos),
                         None => SimpleParsed::Nil,
                     }
                 } else {
-                    if e.kind == DFDLErrorKind::Parse
-                        && term.properties.length_kind == crate::schema::ir::LengthKind::Delimited
+                    if e.kind == DFDLErrorKind::Parse && props.length_kind == LengthKind::Delimited
                     {
-                        if let Some(ref term_prop) = term.properties.terminator_prop {
+                        if let Some(ref term_prop) = props.terminator_prop {
                             if !term_prop.as_constant().is_some_and(String::is_empty) {
                                 if let Ok(term_str) = self.evaluate_prop_at(
                                     term_prop,
                                     builder,
-                                    Some(&elem.name.local_name),
+                                    Some(&term.name.local_name),
                                     Some(self.schema.term_origin_namespaces(
-                                        term,
+                                        term.id,
                                         crate::schema::semantic::ExprOrigin::DynamicProperty("terminator"),
                                     )),
                                 ) {
@@ -323,7 +307,7 @@ impl<'a> ParserEngine<'a> {
                                         let msg = alloc::format!(
                                             "Parse Error: Terminator '{}' not found (stopped at enclosing Separator before '{}'; {})",
                                             term_str,
-                                            elem.name.local_name,
+                                            term.name.local_name,
                                             e
                                         );
                                         return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
@@ -332,7 +316,7 @@ impl<'a> ParserEngine<'a> {
                             }
                         }
                     }
-                    let qname = term.properties.format_element_qname(&elem.name);
+                    let qname = props.format_element_qname(&term.name);
                     let err = if e.kind == DFDLErrorKind::Parse && !e.has_schema_context() {
                         let msg = alloc::format!("{} (Schema context: {})", e.message.as_str(), qname);
                         e.wrap_message(msg).with_schema_context()
@@ -352,34 +336,32 @@ impl<'a> ParserEngine<'a> {
                     if check_facets || check_fixed {
                         let byte_pos = self.reader.position().0 / 8;
                         if check_facets {
-                            let dropped = term.properties.push_facet_validation_errors(
+                            let dropped = props.push_facet_validation_errors(
                                 &value,
-                                &elem.name,
+                                &term.name,
                                 Some(byte_pos),
                                 &mut self.validation_errors,
                             );
                             self.validation_errors_dropped =
                                 self.validation_errors_dropped.saturating_add(dropped);
                         }
-                        if check_fixed {
-                            if let crate::schema::ir::CompiledType::Simple(st) = &elem.type_ir {
-                                if !term.properties.push_fixed_value_validation_error(
-                                    &value,
-                                    *st,
-                                    &elem.name,
-                                    Some(byte_pos),
-                                    &mut self.validation_errors,
-                                ) {
-                                    self.validation_errors_dropped =
-                                        self.validation_errors_dropped.saturating_add(1);
-                                }
-                            }
+                        if check_fixed
+                            && !props.push_fixed_value_validation_error(
+                                &value,
+                                st,
+                                &term.name,
+                                Some(byte_pos),
+                                &mut self.validation_errors,
+                            )
+                        {
+                            self.validation_errors_dropped =
+                                self.validation_errors_dropped.saturating_add(1);
                         }
                     }
                 }
                 let elem_end_bit = self.reader.position().0;
                 builder.push_simple_value_with_location(
-                    elem.name.clone(),
+                    term.name.clone(),
                     value,
                     state.is_hidden,
                     Some((content_start_bit, elem_end_bit.saturating_sub(content_start_bit))),
@@ -389,12 +371,12 @@ impl<'a> ParserEngine<'a> {
                 let nil_pos = self.reader.position().0;
                 builder.push_event_with_hidden(
                     InfosetEvent::StartElement {
-                        name: elem.name.clone(),
+                        name: term.name.clone(),
                         is_nil: true,
                     },
                     state.is_hidden,
                 )?;
-                builder.end_element(&elem.name)?;
+                builder.end_element(&term.name)?;
                 builder.set_last_element_location(nil_pos, 0);
                 Ok(())
             }

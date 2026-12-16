@@ -44,11 +44,64 @@ const DISALLOWED_CONST_LEN_EFFECTS: EffectFlags = EffectFlags::NONE
     .union(EffectFlags::HAS_LAYER)
     .union(EffectFlags::HAS_REP_TYPE);
 
-/// Kind-specific precomputed Semantic IR plan for a single compiled schema term.
+/// Compact static initiator/terminator delimiter literals lowered into [`SemanticTerm`]
+/// only when a term defines non-empty literal framing delimiters.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StaticDelimiterLiterals {
+    /// Static non-empty `dfdl:initiator` literal/entity specification, if any.
+    pub initiator: Option<alloc::string::String>,
+    /// Static non-empty `dfdl:terminator` literal/entity specification, if any.
+    pub terminator: Option<alloc::string::String>,
+}
+
+/// Global runtime tunables carried on [`SemanticSchema`] independently of HIR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeTunables {
+    /// Inverse of `allowSignedIntegerLength1Bit` (`true` rejects 1-bit signed binary ints).
+    pub disallow_signed_integer_length_1bit: bool,
+    /// `maxOccursBounds` tunable (`None` means unlimited).
+    pub max_occurs_bounds: Option<usize>,
+    /// Policy for resolving unqualified path steps in expressions (§18.4).
+    pub unqualified_path_step_policy: UnqualifiedPathStepPolicy,
+    /// `maxHexBinaryLengthInBytes` tunable (`None` means unlimited).
+    pub max_hex_binary_length_in_bytes: Option<usize>,
+    /// `maxSkipLengthInBytes` tunable.
+    pub max_skip_length_in_bytes: usize,
+    /// Inverse of `allowExpressionResultCoercion`.
+    pub disallow_expression_result_coercion: bool,
+}
+
+impl Default for RuntimeTunables {
+    fn default() -> Self {
+        Self {
+            disallow_signed_integer_length_1bit: false,
+            max_occurs_bounds: None,
+            unqualified_path_step_policy: UnqualifiedPathStepPolicy::NoNamespace,
+            max_hex_binary_length_in_bytes: None,
+            max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
+            disallow_expression_result_coercion: false,
+        }
+    }
+}
+
+impl AsRef<SemanticSchema> for SemanticSchema {
+    #[inline]
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
+/// Kind-specific precomputed Semantic IR plan and structural topology for a single schema term.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SemanticTermKind {
     /// Simple-typed `xs:element` with precomputed physical codec, occurrence, and validation plans.
     SimpleElement {
+        /// Logical XSD simple type.
+        simple_type: DfdlSimpleType,
+        /// Whether `nillable="true"` is declared on the element.
+        is_nillable: bool,
+        /// Optional XSD `default` value.
+        default_value: Option<alloc::boxed::Box<crate::infoset::DfdlValue>>,
         /// Physical wire codec plan.
         codec: PhysicalCodecPlan,
         /// Occurrence / defaulting / representation state plan.
@@ -56,8 +109,14 @@ pub enum SemanticTermKind {
         /// Logical XSD validation and `dfdlx:repType` mapping summary.
         validation: CompiledValidationPlan,
     },
-    /// Complex-typed `xs:element` with precomputed occurrence and validation plans.
+    /// Complex-typed `xs:element` with its model group child [`NodeId`] and occurrence/validation plans.
     ComplexElement {
+        /// Target model-group term [`NodeId`] inside this complex element.
+        child_id: NodeId,
+        /// Whether `nillable="true"` is declared on the element.
+        is_nillable: bool,
+        /// Optional XSD `default` value.
+        default_value: Option<alloc::boxed::Box<crate::infoset::DfdlValue>>,
         /// Occurrence / defaulting / representation state plan.
         occurrence: OccurrencePlan,
         /// Logical XSD validation summary.
@@ -71,9 +130,15 @@ pub enum SemanticTermKind {
     GroupRef(ResolvedGroupRef),
 }
 
-/// Complete algebraic Semantic IR bundle for a single [`CompiledTerm`](crate::schema::ir::CompiledTerm).
+/// Complete algebraic Semantic IR bundle for a single term node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SemanticTerm {
+    /// Stable [`NodeId`] matching this term's slot in [`SemanticSchema`].
+    pub id: NodeId,
+    /// Schema element/group QName metadata.
+    pub name: crate::types::QName,
+    /// Optional non-empty static literal `initiator`/`terminator` strings (absent on non-delimited terms).
+    pub static_delims: Option<alloc::boxed::Box<StaticDelimiterLiterals>>,
     /// Static semantic facts (representation, suspension, presence, bit-length bounds, effects).
     pub analysis: TermAnalysis,
     /// DFDL §12 framing and content-boundary metadata.
@@ -84,16 +149,122 @@ pub struct SemanticTerm {
     pub expr_plan: TermExprPlan,
     /// Conservative suspension and bit-offset dependency summary.
     pub suspension: SuspensionPlan,
-    /// Kind-specific lowered plan aligned with the owning [`TermKind`].
+    /// Kind-specific lowered plan and structural topology aligned with the owning [`TermKind`].
     pub kind: SemanticTermKind,
 }
 
-/// Precomputed Semantic IR terms, expression inventory, and global unparse requirements aligned by `NodeId` slot.
+impl SemanticTerm {
+    /// Returns `true` when this term is a simple or complex element.
+    #[inline]
+    #[must_use]
+    pub const fn is_element(&self) -> bool {
+        matches!(
+            self.kind,
+            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. }
+        )
+    }
+
+    /// Returns the [`DfdlSimpleType`] when this term is a simple element.
+    #[inline]
+    #[must_use]
+    pub const fn simple_type(&self) -> Option<DfdlSimpleType> {
+        match self.kind {
+            SemanticTermKind::SimpleElement { simple_type, .. } => Some(simple_type),
+            _ => None,
+        }
+    }
+
+    /// Returns the child model-group [`NodeId`] when this term is a complex element.
+    #[inline]
+    #[must_use]
+    pub const fn complex_child_id(&self) -> Option<NodeId> {
+        match self.kind {
+            SemanticTermKind::ComplexElement { child_id, .. } => Some(child_id),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when `nillable="true"` is declared on this element (`false` for groups).
+    #[inline]
+    #[must_use]
+    pub const fn is_nillable(&self) -> bool {
+        match self.kind {
+            SemanticTermKind::SimpleElement { is_nillable, .. }
+            | SemanticTermKind::ComplexElement { is_nillable, .. } => is_nillable,
+            _ => false,
+        }
+    }
+
+    /// Returns the optional XSD `default` value declared on this element.
+    #[inline]
+    #[must_use]
+    pub fn default_value(&self) -> Option<&crate::infoset::DfdlValue> {
+        match &self.kind {
+            SemanticTermKind::SimpleElement { default_value, .. }
+            | SemanticTermKind::ComplexElement { default_value, .. } => default_value.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Returns the [`OccurrencePlan`] when this term is an element.
+    #[inline]
+    #[must_use]
+    pub const fn occurrence(&self) -> Option<&OccurrencePlan> {
+        match &self.kind {
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => Some(occurrence),
+            _ => None,
+        }
+    }
+
+    /// Returns the [`CompiledValidationPlan`] when this term is an element.
+    #[inline]
+    #[must_use]
+    pub const fn validation(&self) -> Option<&CompiledValidationPlan> {
+        match &self.kind {
+            SemanticTermKind::SimpleElement { validation, .. }
+            | SemanticTermKind::ComplexElement { validation, .. } => Some(validation),
+            _ => None,
+        }
+    }
+
+    /// Returns `minOccurs` (`0` for non-elements).
+    #[inline]
+    #[must_use]
+    pub const fn min_occurs(&self) -> usize {
+        match &self.kind {
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => occurrence.min_occurs,
+            _ => 0,
+        }
+    }
+
+    /// Returns `maxOccurs` (`None` for unbounded or non-elements).
+    #[inline]
+    #[must_use]
+    pub const fn max_occurs(&self) -> Option<usize> {
+        match &self.kind {
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => occurrence.max_occurs,
+            _ => None,
+        }
+    }
+}
+
+/// Precomputed Semantic IR terms, expression inventory, global context, and cold HIR fallback aligned by `NodeId` slot.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SemanticSchema {
+    root_element_id: NodeId,
     terms: Vec<Option<SemanticTerm>>,
     expr_inventory: Vec<CompiledExprEntry>,
     unparsed_start_bits_req: Requirement,
+    variable_map: VariableMap,
+    tunables: RuntimeTunables,
+    warnings: Vec<alloc::string::String>,
+    source_name: Option<alloc::string::String>,
+    /// Niveau 2 (Strangler-Fig internal escape hatch): shared `Arc<ResolvedProperties>` for cold
+    /// formatting details not yet lowered into dedicated SIR sub-plans (`pub(crate)` access only).
+    cold_props: Vec<Option<alloc::sync::Arc<ResolvedProperties>>>,
 }
 
 impl SemanticSchema {
@@ -321,8 +492,12 @@ impl SemanticSchema {
         }
 
         let mut semantic_terms: Vec<Option<SemanticTerm>> = vec![None; slot_len];
+        let mut cold_props: Vec<Option<alloc::sync::Arc<ResolvedProperties>>> = vec![None; slot_len];
         for term in terms {
             let slot = term.id.0 as usize;
+            if let Some(cp_slot) = cold_props.get_mut(slot) {
+                *cp_slot = Some(alloc::sync::Arc::clone(&term.properties));
+            }
             let Some(analysis) = analyses.get(slot).cloned() else {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::InternalInvariant,
@@ -368,7 +543,7 @@ impl SemanticSchema {
                         ));
                     };
                     match elem.type_ir {
-                        CompiledType::Simple(_) => {
+                        CompiledType::Simple(st) => {
                             let Some(codec) = codecs.get_mut(slot).and_then(Option::take) else {
                                 return Err(DFDLError::new_static(
                                     DFDLErrorKind::InternalInvariant,
@@ -376,12 +551,18 @@ impl SemanticSchema {
                                 ));
                             };
                             SemanticTermKind::SimpleElement {
+                                simple_type: st,
+                                is_nillable: elem.is_nillable,
+                                default_value: elem.default_value.clone().map(alloc::boxed::Box::new),
                                 codec,
                                 occurrence,
                                 validation,
                             }
                         }
-                        CompiledType::Complex(_) => SemanticTermKind::ComplexElement {
+                        CompiledType::Complex(child_id) => SemanticTermKind::ComplexElement {
+                            child_id,
+                            is_nillable: elem.is_nillable,
+                            default_value: elem.default_value.clone().map(alloc::boxed::Box::new),
                             occurrence,
                             validation,
                         },
@@ -415,8 +596,33 @@ impl SemanticSchema {
                     SemanticTermKind::GroupRef(gref_plan)
                 }
             };
+            let init_lit = term
+                .properties
+                .initiator_prop
+                .as_ref()
+                .and_then(|p| p.as_constant())
+                .filter(|s| !s.is_empty())
+                .cloned();
+            let term_lit = term
+                .properties
+                .terminator_prop
+                .as_ref()
+                .and_then(|p| p.as_constant())
+                .filter(|s| !s.is_empty())
+                .cloned();
+            let static_delims = if init_lit.is_some() || term_lit.is_some() {
+                Some(alloc::boxed::Box::new(StaticDelimiterLiterals {
+                    initiator: init_lit,
+                    terminator: term_lit,
+                }))
+            } else {
+                None
+            };
             if let Some(dst) = semantic_terms.get_mut(slot) {
                 *dst = Some(SemanticTerm {
+                    id: term.id,
+                    name: term.name.clone(),
+                    static_delims,
                     analysis,
                     framing,
                     statements,
@@ -428,9 +634,18 @@ impl SemanticSchema {
         }
 
         Ok(Self {
+            root_element_id,
             terms: semantic_terms,
             expr_inventory,
             unparsed_start_bits_req,
+            variable_map: variable_map.clone(),
+            tunables: RuntimeTunables {
+                unqualified_path_step_policy,
+                ..Default::default()
+            },
+            warnings: Vec::new(),
+            source_name: None,
+            cold_props,
         })
     }
 
@@ -715,6 +930,297 @@ impl SemanticSchema {
         Ok(())
     }
 
+    /// Attaches schema-level tunables, warnings, and source name during finalization.
+    pub(crate) fn set_schema_metadata(
+        &mut self,
+        tunables: RuntimeTunables,
+        warnings: Vec<alloc::string::String>,
+        source_name: Option<alloc::string::String>,
+    ) {
+        self.tunables = tunables;
+        self.warnings = warnings;
+        self.source_name = source_name;
+    }
+
+    /// Returns the root entry element [`NodeId`].
+    #[inline]
+    #[must_use]
+    pub const fn root_element_id(&self) -> NodeId {
+        self.root_element_id
+    }
+
+    /// Returns the root [`SemanticTerm`] of the schema graph.
+    #[inline]
+    #[must_use]
+    pub fn root_term(&self) -> Option<&SemanticTerm> {
+        self.semantic_term(self.root_element_id)
+    }
+
+    /// Iterates over every lowered [`SemanticTerm`] present in this schema.
+    #[inline]
+    pub fn terms_iter(&self) -> impl Iterator<Item = &SemanticTerm> {
+        self.terms.iter().filter_map(Option::as_ref)
+    }
+
+    /// Returns the number of populated [`SemanticTerm`] slots in this schema.
+    #[inline]
+    #[must_use]
+    pub fn term_count(&self) -> usize {
+        self.terms.iter().filter(|t| t.is_some()).count()
+    }
+
+    /// Returns the read-only schema-level [`VariableMap`] (§7).
+    #[inline]
+    #[must_use]
+    pub const fn variable_map(&self) -> &VariableMap {
+        &self.variable_map
+    }
+
+    /// Returns global runtime tunables carried on this schema.
+    #[inline]
+    #[must_use]
+    pub const fn tunables(&self) -> RuntimeTunables {
+        self.tunables
+    }
+
+    /// Returns `true` when 1-bit signed binary integers are disallowed (`allowSignedIntegerLength1Bit=false`).
+    #[inline]
+    #[must_use]
+    pub const fn disallow_signed_integer_length_1bit(&self) -> bool {
+        self.tunables.disallow_signed_integer_length_1bit
+    }
+
+    /// Returns the configured `maxOccursBounds` tunable (`None` means unlimited).
+    #[inline]
+    #[must_use]
+    pub const fn max_occurs_bounds(&self) -> Option<usize> {
+        self.tunables.max_occurs_bounds
+    }
+
+    /// Returns the policy for resolving unqualified path steps in expressions (§18.4).
+    #[inline]
+    #[must_use]
+    pub const fn unqualified_path_step_policy(&self) -> UnqualifiedPathStepPolicy {
+        self.tunables.unqualified_path_step_policy
+    }
+
+    /// Returns the configured `maxHexBinaryLengthInBytes` tunable (`None` means unlimited).
+    #[inline]
+    #[must_use]
+    pub const fn max_hex_binary_length_in_bytes(&self) -> Option<usize> {
+        self.tunables.max_hex_binary_length_in_bytes
+    }
+
+    /// Returns the configured `maxSkipLengthInBytes` tunable.
+    #[inline]
+    #[must_use]
+    pub const fn max_skip_length_in_bytes(&self) -> usize {
+        self.tunables.max_skip_length_in_bytes
+    }
+
+    /// Returns `true` when automatic expression result coercion is disallowed.
+    #[inline]
+    #[must_use]
+    pub const fn disallow_expression_result_coercion(&self) -> bool {
+        self.tunables.disallow_expression_result_coercion
+    }
+
+    /// Returns Schema Definition Warnings emitted during schema compilation.
+    #[inline]
+    #[must_use]
+    pub fn warnings(&self) -> &[alloc::string::String] {
+        &self.warnings
+    }
+
+    /// Returns `self` with compilation warnings filtered by `keep`.
+    #[must_use]
+    pub fn with_filtered_warnings(mut self, mut keep: impl FnMut(&str) -> bool) -> Self {
+        self.warnings.retain(|w| keep(w.as_str()));
+        self
+    }
+
+    /// Returns the optional source file or model identifier associated with this schema.
+    #[inline]
+    #[must_use]
+    pub fn source_name(&self) -> Option<&str> {
+        self.source_name.as_deref()
+    }
+
+    /// Finds a term [`NodeId`] by local name.
+    #[must_use]
+    pub fn find_term_by_name(&self, name: &str) -> Option<NodeId> {
+        let clean = name.split(':').next_back().unwrap_or(name);
+        self.terms_iter()
+            .find(|t| t.name.local_name == clean)
+            .map(|t| t.id)
+    }
+
+    /// Determines whether `term_id` has physical representation in the data stream (§9.2, §11.3).
+    #[inline]
+    #[must_use]
+    pub fn term_has_representation(&self, term_id: NodeId) -> bool {
+        self.term_analysis(term_id)
+            .is_some_and(|a| a.has_representation)
+    }
+
+    /// Returns `true` if `term_id` strictly requires consuming non-empty physical representation.
+    #[inline]
+    #[must_use]
+    pub fn term_requires_representation(&self, term_id: NodeId) -> bool {
+        self.term_analysis(term_id)
+            .is_some_and(|a| a.requires_representation)
+    }
+
+    /// Returns `true` if `term_id` contains mandatory zero-representation evaluation work.
+    #[inline]
+    #[must_use]
+    pub fn term_has_required_zero_repr_work(&self, term_id: NodeId) -> bool {
+        self.term_analysis(term_id)
+            .is_some_and(|a| a.has_required_zero_repr_work)
+    }
+
+    /// Evaluates backend capability compatibility from lowered Semantic IR for the root element.
+    #[inline]
+    #[must_use]
+    pub fn check_capability(
+        &self,
+        profile: super::capability::BackendProfile,
+    ) -> super::capability::CapabilityReport {
+        super::capability::analyze_capability(self, self.root_element_id, profile)
+    }
+
+    /// Evaluates backend capability compatibility from lowered Semantic IR for subtree `root_id`.
+    #[inline]
+    #[must_use]
+    pub fn check_subtree_capability(
+        &self,
+        root_id: NodeId,
+        profile: super::capability::BackendProfile,
+    ) -> super::capability::CapabilityReport {
+        super::capability::analyze_capability(self, root_id, profile)
+    }
+
+    /// Evaluates backend capability compatibility for a single `xs:choice` branch `branch_id`.
+    #[inline]
+    #[must_use]
+    pub fn check_choice_branch_capability(
+        &self,
+        branch_id: NodeId,
+        profile: super::capability::BackendProfile,
+    ) -> super::capability::CapabilityReport {
+        super::capability::analyze_choice_branch_capability(self, branch_id, profile)
+    }
+
+    /// Niveau 2 (Strangler-Fig internal escape hatch): returns cold formatting properties for `id`
+    /// strictly inside `dfdl-core` while remaining inaccessible to external backends.
+    #[inline]
+    #[must_use]
+    pub(crate) fn cold_format_props(&self, id: NodeId) -> Option<&ResolvedProperties> {
+        self.cold_props
+            .get(id.0 as usize)
+            .and_then(Option::as_deref)
+    }
+
+    /// Fallible variant of [`Self::cold_format_props`] returning `InternalInvariant` if `id`
+    /// has no lowered cold property slot.
+    #[inline]
+    pub(crate) fn cold_format_props_or_err(&self, id: NodeId) -> DFDLResult<&ResolvedProperties> {
+        self.cold_format_props(id).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::InternalInvariant,
+                "Internal SIR error: missing cold properties for term",
+            )
+        })
+    }
+
+    /// Returns the shared `Arc<ResolvedProperties>` handle for `id` (telemetry & compiler sharing checks).
+    #[allow(dead_code)]
+    #[inline]
+    #[must_use]
+    pub(crate) fn cold_props_arc(
+        &self,
+        id: NodeId,
+    ) -> Option<&alloc::sync::Arc<ResolvedProperties>> {
+        self.cold_props
+            .get(id.0 as usize)
+            .and_then(Option::as_ref)
+    }
+
+    /// Verifies Semantic IR self-consistency directly against `SemanticSchema` without consulting HIR.
+    pub(crate) fn verify_self_invariants(&self) -> DFDLResult<()> {
+        let missing = |msg: &'static str| {
+            DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
+        };
+        if self.semantic_term(self.root_element_id).is_none() {
+            return missing("Internal SIR invariant error: missing root SemanticTerm slot");
+        }
+        for sem in self.terms_iter() {
+            if let Some(max_bits) = sem.analysis.bit_length.max_bits() {
+                if sem.analysis.bit_length.min_bits() > max_bits {
+                    return missing(
+                        "Internal SIR invariant error: TermAnalysis bit_length min > max",
+                    );
+                }
+            }
+            for &eid in &sem.expr_plan.expr_ids {
+                let Some(entry) = self.expr_entry(eid) else {
+                    return missing("Internal SIR invariant error: out-of-bounds ExprId handle");
+                };
+                if entry.id != eid || entry.owner != sem.id {
+                    return missing("Internal SIR invariant error: ExprId entry id/owner mismatch");
+                }
+            }
+            match &sem.kind {
+                SemanticTermKind::SimpleElement {
+                    simple_type,
+                    codec,
+                    ..
+                } => {
+                    if !codec_matches_simple_type(codec, *simple_type) {
+                        return missing(
+                            "Internal SIR invariant error: PhysicalCodecPlan incompatible with element simple type",
+                        );
+                    }
+                }
+                SemanticTermKind::ComplexElement { child_id, .. } => {
+                    if self.semantic_term(*child_id).is_none() {
+                        return missing(
+                            "Internal SIR invariant error: ComplexElement child missing SemanticTerm slot",
+                        );
+                    }
+                }
+                SemanticTermKind::Sequence(seq_plan) => {
+                    for mp in &seq_plan.members {
+                        if self.semantic_term(mp.member_id).is_none() {
+                            return missing(
+                                "Internal SIR invariant error: SequencePlan member missing slot",
+                            );
+                        }
+                    }
+                }
+                SemanticTermKind::Choice(ch_plan) => {
+                    for bp in &ch_plan.branches {
+                        if self.semantic_term(bp.branch_id).is_none() {
+                            return missing(
+                                "Internal SIR invariant error: ChoicePlan branch missing slot",
+                            );
+                        }
+                    }
+                }
+                SemanticTermKind::GroupRef(gr_plan) => {
+                    if self.semantic_term(gr_plan.immediate_target).is_none()
+                        || self.semantic_term(gr_plan.ultimate_target).is_none()
+                    {
+                        return missing(
+                            "Internal SIR invariant error: ResolvedGroupRef target missing slot",
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the complete [`SemanticTerm`] bundle for `id`, if present.
     #[inline]
     #[must_use]
@@ -901,6 +1407,107 @@ impl SemanticSchema {
         self.unparsed_start_bits_req.is_needed()
     }
 
+    /// Returns the effective in-scope namespace slice `(prefix, uri)` for expression `origin`
+    /// declared on `term_id`, matching schema compilation binding scope.
+    #[must_use]
+    pub fn term_origin_namespaces(
+        &self,
+        term_id: NodeId,
+        origin: super::expr_plan::ExprOrigin,
+    ) -> &[(alloc::string::String, alloc::string::String)] {
+        if let Some(entry) = self.term_expr_entry(term_id, origin) {
+            if let Some(ns_env) = entry.ns_env.as_deref() {
+                return ns_env;
+            }
+        }
+        if let Some(props) = self.cold_format_props(term_id) {
+            if let Some(pk) = origin.property_key_name() {
+                let ns = props.binding_namespaces(pk);
+                if !ns.is_empty() {
+                    return ns;
+                }
+            }
+            return &props.in_scope_namespaces;
+        }
+        &[]
+    }
+
+    /// Finds a semantic element term by traversing an [`InfosetPath`](crate::types::InfosetPath)
+    /// from schema root.
+    #[must_use]
+    pub fn find_term_by_path(&self, path: &crate::types::InfosetPath) -> Option<&SemanticTerm> {
+        let steps = path.steps();
+        if steps.is_empty() {
+            return self.root_term();
+        }
+        let root = self.root_term()?;
+        let clean_root = root
+            .name
+            .local_name
+            .split(':')
+            .next_back()
+            .unwrap_or(&root.name.local_name);
+
+        let mut idx = 0;
+        if let Some(first) = steps.first() {
+            let clean_first = first.local_name();
+            if clean_first == clean_root {
+                idx = 1;
+            }
+        }
+
+        let mut stack: Vec<&SemanticTerm> = alloc::vec![root];
+        while idx < steps.len() {
+            let step = steps.get(idx)?;
+            if step.is_self() {
+                idx = idx.saturating_add(1);
+                continue;
+            }
+            if step.is_parent() {
+                if stack.len() <= 1 {
+                    return None;
+                }
+                stack.pop();
+                idx = idx.saturating_add(1);
+                continue;
+            }
+
+            let curr_term = *stack.last()?;
+            let mut match_ids: Vec<NodeId> = Vec::new();
+            let mut visited: Vec<NodeId> = Vec::new();
+            crate::schema::ir::path_match::collect_direct_child_element_ids_semantic(
+                self,
+                curr_term.id,
+                step,
+                &[],
+                self.unqualified_path_step_policy(),
+                true,
+                &mut visited,
+                &mut match_ids,
+            );
+            let found_id = match_ids.first().copied()?;
+            let found = self.semantic_term(found_id)?;
+            stack.push(found);
+            idx = idx.saturating_add(1);
+        }
+
+        stack.last().copied()
+    }
+
+    /// Counts distinct underlying `Arc<ResolvedProperties>` allocations retained by this schema.
+    #[must_use]
+    pub fn unique_cold_props_arcs(&self) -> usize {
+        let mut ptrs: Vec<usize> = self
+            .cold_props
+            .iter()
+            .flatten()
+            .map(|a| alloc::sync::Arc::as_ptr(a) as usize)
+            .collect();
+        ptrs.sort_unstable();
+        ptrs.dedup();
+        ptrs.len()
+    }
+
     /// Test-only helper stripping an entire [`SemanticTerm`] slot to verify fail-fast `InternalInvariant`.
     #[cfg(test)]
     pub(crate) fn clear_term_for_test(&mut self, id: NodeId) {
@@ -914,12 +1521,17 @@ impl SemanticSchema {
     pub(crate) fn clear_codec_plan_for_test(&mut self, id: NodeId) {
         if let Some(Some(term)) = self.terms.get_mut(id.0 as usize) {
             if let SemanticTermKind::SimpleElement {
+                is_nillable,
+                default_value,
                 occurrence,
                 validation,
                 ..
             } = &term.kind
             {
                 term.kind = SemanticTermKind::ComplexElement {
+                    child_id: NodeId(0),
+                    is_nillable: *is_nillable,
+                    default_value: default_value.clone(),
                     occurrence: *occurrence,
                     validation: validation.clone(),
                 };
@@ -931,11 +1543,10 @@ impl SemanticSchema {
     #[must_use]
     pub(crate) fn branch_matches_qname_for_test(
         &self,
-        terms: &[CompiledTerm],
         branch_id: NodeId,
         target: &crate::types::QName,
     ) -> bool {
-        super::choice::branch_matches_qname_for_test(terms, &self.terms, branch_id, target)
+        super::choice::branch_matches_qname_for_test(&self.terms, branch_id, target)
     }
 
     /// Test-only helper mutating a [`SemanticTerm`] slot in place for negative invariant verification.

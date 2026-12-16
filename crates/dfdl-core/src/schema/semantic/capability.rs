@@ -12,9 +12,10 @@ use crate::encoding::EncodingKind;
 use crate::infoset::DfdlSimpleType;
 use crate::io::traits::BitOrder;
 use crate::limits::MAX_COMPILE_GRAPH_DEPTH;
-use crate::schema::ir::{
-    BinaryFloatRep, CompiledSchema, CompiledTerm, CompiledType, DfdlProp, LengthKind, NodeId,
-    OccursCountKind, ParseUnparsePolicy, Representation, SequenceKind, TermKind,
+use crate::schema::ir::DfdlProp;
+use crate::schema::types::{
+    BinaryFloatRep, LengthKind, NodeId, OccursCountKind, ParseUnparsePolicy, Representation,
+    SequenceKind,
 };
 
 use super::analysis::EffectFlags;
@@ -22,6 +23,7 @@ use super::choice::{ChoiceParseDispatch, ChoicePlan};
 use super::codec::PhysicalCodecPlan;
 use super::expr_plan::ExprOrigin;
 use super::framing::{ContentBoundary, DelimiterKind, FramingPlan};
+use super::lowering::{SemanticSchema, SemanticTerm, SemanticTermKind};
 
 /// Maximum fixed element occurrences permitted by the native Cranelift JIT backend.
 const JIT_MAX_SCALAR_ARRAY: usize = 65_536;
@@ -166,7 +168,7 @@ impl core::fmt::Display for CapabilityDiagnostic {
 /// exhaustive DFDL 1.0 runtime coverage).
 #[must_use]
 pub fn analyze_capability(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     root_id: NodeId,
     profile: BackendProfile,
 ) -> CapabilityReport {
@@ -179,7 +181,7 @@ pub fn analyze_capability(
         reasons: Vec::new(),
     };
 
-    let Some(root_term) = schema.get_term(root_id) else {
+    let Some(root_term) = schema.semantic_term(root_id) else {
         report.status = CapabilityStatus::Unsupported;
         report.reasons.push(CapabilityDiagnostic {
             term_id: root_id,
@@ -190,7 +192,7 @@ pub fn analyze_capability(
     };
 
     if matches!(profile, BackendProfile::FullInterpreter) {
-        if schema.verify_sir_invariants().is_err() {
+        if schema.verify_self_invariants().is_err() {
             report.status = CapabilityStatus::Unsupported;
             report.reasons.push(CapabilityDiagnostic {
                 term_id: root_id,
@@ -204,11 +206,11 @@ pub fn analyze_capability(
     }
 
     match &root_term.kind {
-        TermKind::Element(elem) if matches!(elem.type_ir, CompiledType::Complex(_)) => {}
-        TermKind::Element(_) => {
+        SemanticTermKind::ComplexElement { .. } => {}
+        SemanticTermKind::SimpleElement { .. } => {
             let root_len_kind = schema
                 .framing_plan(root_id)
-                .map_or(crate::schema::ir::LengthKind::Implicit, |f| f.length_kind);
+                .map_or(LengthKind::Implicit, |f| f.length_kind);
             report.status = CapabilityStatus::Unsupported;
             report.reasons.push(CapabilityDiagnostic {
                 term_id: root_id,
@@ -260,7 +262,7 @@ pub fn analyze_capability(
 /// (used by `dfdl-jit` partial choice filtering without duplicating common property checks).
 #[must_use]
 pub fn analyze_choice_branch_capability(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     branch_id: NodeId,
     profile: BackendProfile,
 ) -> CapabilityReport {
@@ -295,16 +297,19 @@ pub fn analyze_choice_branch_capability(
     }
 }
 
-fn count_reachable_terms(schema: &CompiledSchema, root_id: NodeId) -> usize {
-    let mut seen = alloc::vec![false; schema.terms().len()];
+fn count_reachable_terms(schema: &SemanticSchema, root_id: NodeId) -> usize {
+    let mut seen = alloc::vec::Vec::new();
     let mut count = 0usize;
     let mut worklist = alloc::vec![root_id];
     while let Some(nid) = worklist.pop() {
         let idx = nid.0 as usize;
+        if idx >= seen.len() {
+            seen.resize(idx.saturating_add(1), false);
+        }
         if seen.get(idx).copied().unwrap_or(true) {
             continue;
         }
-        let Some(term) = schema.get_term(nid) else {
+        let Some(term) = schema.semantic_term(nid) else {
             continue;
         };
         if let Some(flag) = seen.get_mut(idx) {
@@ -312,21 +317,22 @@ fn count_reachable_terms(schema: &CompiledSchema, root_id: NodeId) -> usize {
         }
         count = count.saturating_add(1);
         match &term.kind {
-            TermKind::Element(el) => {
-                if let CompiledType::Complex(cid) = el.type_ir {
-                    worklist.push(cid);
-                }
+            SemanticTermKind::SimpleElement { .. } => {}
+            SemanticTermKind::ComplexElement { child_id, .. } => worklist.push(*child_id),
+            SemanticTermKind::Sequence(seq) => {
+                worklist.extend(seq.members.iter().map(|m| m.member_id));
             }
-            TermKind::Sequence(seq) => worklist.extend_from_slice(&seq.members),
-            TermKind::Choice(ch) => worklist.extend_from_slice(&ch.branches),
-            TermKind::GroupRef(tid) => worklist.push(*tid),
+            SemanticTermKind::Choice(ch) => {
+                worklist.extend(ch.branches.iter().map(|b| b.branch_id));
+            }
+            SemanticTermKind::GroupRef(gr) => worklist.push(gr.immediate_target),
         }
     }
     count
 }
 
 struct WalkState<'a> {
-    schema: &'a CompiledSchema,
+    schema: &'a SemanticSchema,
     profile: BackendProfile,
     reasons: &'a mut Vec<CapabilityDiagnostic>,
     guards: &'a mut Vec<CapabilityGuard>,
@@ -351,21 +357,15 @@ impl WalkState<'_> {
 }
 
 fn check_common_term(
-    term: &CompiledTerm,
+    term: &SemanticTerm,
     allow_framing: bool,
     is_choice_branch_root: bool,
     state: &mut WalkState<'_>,
 ) -> bool {
     let label = term.name.local_name.as_str();
-    let Some(analysis) = state.schema.term_analysis(term.id) else {
-        state.push_reason(term.id, label, UnsupportedReason::MissingSemanticPlan(term.id));
-        return false;
-    };
-    let Some(framing) = state.schema.framing_plan(term.id) else {
-        state.push_reason(term.id, label, UnsupportedReason::MissingSemanticPlan(term.id));
-        return false;
-    };
-    let sp = state.schema.statement_plan(term.id);
+    let analysis = &term.analysis;
+    let framing = &term.framing;
+    let sp = &term.statements;
 
     if framing.has_dynamic_byte_order {
         state.push_reason(
@@ -399,14 +399,13 @@ fn check_common_term(
         state.push_reason(term.id, label, UnsupportedReason::EscapeSchemeUnsupported);
         return false;
     }
-    if sp.is_some_and(|s| {
-        s.has_pattern_asserts
-            || s.has_expr_asserts
-            || s.has_pattern_discriminator
-            || s.has_expr_discriminator
-    }) || analysis
-        .local_effects
-        .contains(EffectFlags::HAS_ASSERTS_OR_DISCRIMINATORS)
+    if sp.has_pattern_asserts
+        || sp.has_expr_asserts
+        || sp.has_pattern_discriminator
+        || sp.has_expr_discriminator
+        || analysis
+            .local_effects
+            .contains(EffectFlags::HAS_ASSERTS_OR_DISCRIMINATORS)
     {
         state.push_reason(
             term.id,
@@ -415,7 +414,8 @@ fn check_common_term(
         );
         return false;
     }
-    if sp.is_some_and(|s| s.has_set_variables || s.has_new_variable_instances)
+    if sp.has_set_variables
+        || sp.has_new_variable_instances
         || analysis.local_effects.intersects(
             EffectFlags::NONE
                 .union(EffectFlags::HAS_SET_VARIABLE)
@@ -468,46 +468,54 @@ fn check_common_term(
     }
 
     if !state.is_jit() {
-        if let TermKind::Element(elem) = &term.kind {
-            if let CompiledType::Simple(st) = elem.type_ir {
-                let has_unsupported_facets = state
-                    .schema
-                    .validation_plan(term.id)
-                    .and_then(|vp| vp.constraints.as_deref())
-                    .is_some_and(super::validation::LoweredValidationConstraints::has_unsupported_simple_facets);
-                if has_unsupported_facets {
-                    state.push_reason(
-                        term.id,
-                        label,
-                        UnsupportedReason::UnsupportedSimpleType(st),
-                    );
-                    return false;
-                }
+        if let SemanticTermKind::SimpleElement {
+            simple_type,
+            validation,
+            ..
+        } = &term.kind
+        {
+            let has_unsupported_facets = validation
+                .constraints
+                .as_deref()
+                .is_some_and(super::validation::LoweredValidationConstraints::has_unsupported_simple_facets);
+            if has_unsupported_facets {
+                state.push_reason(
+                    term.id,
+                    label,
+                    UnsupportedReason::UnsupportedSimpleType(*simple_type),
+                );
+                return false;
             }
         }
     }
 
-    if let TermKind::Element(elem) = &term.kind {
-        let count_ok = if let Some(occ) = state.schema.occurrence_plan(term.id) {
-            if occ.min_occurs == 1 && occ.max_occurs == Some(1) {
-                Some(1usize)
-            } else if occ.min_occurs > 1
-                && occ.max_occurs == Some(occ.min_occurs)
-                && matches!(
-                    occ.occurs_count_kind,
-                    OccursCountKind::Fixed | OccursCountKind::Implicit
-                )
-            {
-                Some(occ.min_occurs)
-            } else {
-                None
-            }
-        } else if elem.min_occurs == 1 && elem.max_occurs == Some(1) {
+    if let Some((occ, is_nillable, is_complex)) = match &term.kind {
+        SemanticTermKind::SimpleElement {
+            is_nillable,
+            occurrence,
+            ..
+        } => Some((occurrence, *is_nillable, false)),
+        SemanticTermKind::ComplexElement {
+            is_nillable,
+            occurrence,
+            ..
+        } => Some((occurrence, *is_nillable, true)),
+        _ => None,
+    } {
+        let count_ok = if occ.min_occurs == 1 && occ.max_occurs == Some(1) {
             Some(1usize)
+        } else if occ.min_occurs > 1
+            && occ.max_occurs == Some(occ.min_occurs)
+            && matches!(
+                occ.occurs_count_kind,
+                OccursCountKind::Fixed | OccursCountKind::Implicit
+            )
+        {
+            Some(occ.min_occurs)
         } else {
             None
         };
-        if elem.is_nillable {
+        if is_nillable {
             state.push_reason(term.id, label, UnsupportedReason::NillableUnsupported);
             return false;
         }
@@ -516,7 +524,7 @@ fn check_common_term(
             return false;
         };
         if state.is_jit() {
-            let cap = if matches!(elem.type_ir, CompiledType::Complex(_)) {
+            let cap = if is_complex {
                 JIT_MAX_COMPLEX_ARRAY
             } else {
                 JIT_MAX_SCALAR_ARRAY
@@ -525,7 +533,7 @@ fn check_common_term(
                 state.push_reason(term.id, label, UnsupportedReason::VariableOrDynamicOccurs);
                 return false;
             }
-            if count > 1 && matches!(elem.type_ir, CompiledType::Simple(_)) && framing.leading_skip_bits > 0 {
+            if count > 1 && !is_complex && framing.leading_skip_bits > 0 {
                 state.push_reason(term.id, label, UnsupportedReason::UnalignedFramingOrSkip);
                 return false;
             }
@@ -585,7 +593,7 @@ fn check_common_term(
 }
 
 fn check_simple_codec(
-    term: &CompiledTerm,
+    term: &SemanticTerm,
     simple_type: DfdlSimpleType,
     framing: &FramingPlan,
     codec: &PhysicalCodecPlan,
@@ -812,58 +820,35 @@ fn walk_subtree(
         state.push_reason(node_id, "<cycle>", UnsupportedReason::GraphCycleOrDepth);
         return false;
     }
-    let Some(term) = state.schema.get_term(node_id) else {
+    let Some(term) = state.schema.semantic_term(node_id) else {
         state.push_reason(node_id, "<missing>", UnsupportedReason::MissingTerm(node_id));
         return false;
     };
 
-    if !check_common_term(
-        term,
-        matches!(term.kind, TermKind::Element(_)),
-        is_choice_branch_root,
-        state,
-    ) {
+    let is_element = matches!(
+        term.kind,
+        SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. }
+    );
+    if !check_common_term(term, is_element, is_choice_branch_root, state) {
         return false;
     }
 
-    let Some(framing) = state.schema.framing_plan(node_id) else {
-        state.push_reason(
-            node_id,
-            &term.name.local_name,
-            UnsupportedReason::MissingSemanticPlan(node_id),
-        );
-        return false;
-    };
+    let framing = &term.framing;
 
     visiting.push(node_id);
     let next_depth = depth.saturating_add(1);
     let ok = match &term.kind {
-        TermKind::Element(elem) => match &elem.type_ir {
-            CompiledType::Complex(cid) => {
-                if !is_root_elem && is_choice_branch_root && state.is_jit() {
-                    // Valid choice branch complex element root.
-                }
-                walk_subtree(*cid, next_depth, false, false, visiting, state)
+        SemanticTermKind::ComplexElement { child_id, .. } => {
+            if !is_root_elem && is_choice_branch_root && state.is_jit() {
+                // Valid choice branch complex element root.
             }
-            CompiledType::Simple(st) => {
-                if let Some(codec) = state.schema.codec_plan(node_id) {
-                    check_simple_codec(term, *st, framing, codec, state)
-                } else {
-                    state.push_reason(
-                        node_id,
-                        &elem.name.local_name,
-                        UnsupportedReason::MissingSemanticPlan(node_id),
-                    );
-                    false
-                }
-            }
-        },
-        TermKind::Sequence(seq) => {
-            let seq_kind = state
-                .schema
-                .sequence_plan(node_id)
-                .map_or(SequenceKind::Ordered, |sp| sp.kind);
-            let mut all_ok = if seq_kind != SequenceKind::Ordered {
+            walk_subtree(*child_id, next_depth, false, false, visiting, state)
+        }
+        SemanticTermKind::SimpleElement {
+            simple_type, codec, ..
+        } => check_simple_codec(term, *simple_type, framing, codec, state),
+        SemanticTermKind::Sequence(seq_plan) => {
+            let mut all_ok = if seq_plan.kind != SequenceKind::Ordered {
                 state.push_reason(
                     node_id,
                     &term.name.local_name,
@@ -873,23 +858,14 @@ fn walk_subtree(
             } else {
                 true
             };
-            for &member_id in &seq.members {
-                if !walk_subtree(member_id, next_depth, false, false, visiting, state) {
+            for m in &seq_plan.members {
+                if !walk_subtree(m.member_id, next_depth, false, false, visiting, state) {
                     all_ok = false;
                 }
             }
             all_ok
         }
-        TermKind::Choice(_) => {
-            let Some(choice_plan) = state.schema.choice_plan(node_id) else {
-                state.push_reason(
-                    node_id,
-                    &term.name.local_name,
-                    UnsupportedReason::MissingSemanticPlan(node_id),
-                );
-                visiting.pop();
-                return false;
-            };
+        SemanticTermKind::Choice(choice_plan) => {
             if framing.explicit_bits().is_some() {
                 state.push_reason(
                     node_id,
@@ -978,12 +954,12 @@ fn walk_subtree(
                 all_ok
             }
         }
-        TermKind::GroupRef(target_id) => {
-            let eff_target = state
-                .schema
-                .group_ref_plan(node_id)
-                .filter(|g| g.is_transparent)
-                .map_or(*target_id, |g| g.ultimate_target);
+        SemanticTermKind::GroupRef(gref) => {
+            let eff_target = if gref.is_transparent {
+                gref.ultimate_target
+            } else {
+                gref.immediate_target
+            };
             walk_subtree(eff_target, next_depth, false, is_choice_branch_root, visiting, state)
         }
     };
@@ -1001,7 +977,7 @@ mod tests {
     use crate::schema::builder::SchemaBuilder;
     use crate::schema::ir::{
         AlignmentKind, AlignmentUnits, CompiledAssert, CompiledElement, CompiledSequence,
-        FailureType, ResolvedProperties, TestKind,
+        CompiledType, FailureType, ResolvedProperties, TermKind, TestKind,
     };
     use crate::types::QName;
 

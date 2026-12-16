@@ -380,7 +380,7 @@ use super::*;
         );
 
         let path = InfosetPath::parse("/z");
-        let len = calc_elem_value_length(&elem, Some(&schema), &path, None);
+        let len = calc_elem_value_length(&elem, Some(schema.semantic()), &path, None);
         // "$5Z0" has 4 bytes
         assert_eq!(len, 4);
     }

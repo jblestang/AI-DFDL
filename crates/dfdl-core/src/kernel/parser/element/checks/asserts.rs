@@ -9,7 +9,8 @@ use alloc::vec::Vec;
 use super::super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlSimpleType, InfosetBuilder};
-use crate::schema::ir::CompiledTerm;
+use crate::schema::semantic::SemanticTerm;
+use crate::schema::types::{FailureType, TestKind};
 use crate::util::try_push;
 
 fn eval_statement_message(
@@ -318,20 +319,21 @@ impl<'a> ParserEngine<'a> {
 
     pub(crate) fn evaluate_pattern_asserts(
         &mut self,
-        term: &CompiledTerm,
+        term: &SemanticTerm,
+        props: &crate::schema::ir::ResolvedProperties,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        if term.properties.asserts.is_empty() {
+        if props.asserts.is_empty() {
             return Ok(());
         }
-        for (assert_idx, assert_item) in term.properties.asserts.iter().enumerate() {
-            if assert_item.test_kind != crate::schema::ir::TestKind::Pattern {
+        for (assert_idx, assert_item) in props.asserts.iter().enumerate() {
+            if assert_item.test_kind != TestKind::Pattern {
                 continue;
             }
             let pat = assert_item.test_expr.as_str();
-            let enc_for_pattern = self.eff_encoding(&term.properties);
-            let err_policy = term.properties.encoding_error_policy_error;
+            let enc_for_pattern = self.eff_encoding(props);
+            let err_policy = props.encoding_error_policy_error;
             let msg_ast = self.schema.term_expr_ast(
                 term.id,
                 crate::schema::semantic::ExprOrigin::AssertMessage(assert_idx),
@@ -341,7 +343,7 @@ impl<'a> ParserEngine<'a> {
                 Ok(this.with_expr_context(
                     builder,
                     &full_path,
-                    Some(&term.properties),
+                    Some(props),
                     None,
                     |msg_ctx| eval_statement_message(raw_m, msg_ast, msg_ctx, "Assertion"),
                 ))
@@ -355,7 +357,7 @@ impl<'a> ParserEngine<'a> {
                         Some(m) => eval_pat_msg(self, m)?,
                         None => String::from("unexpected EOF or line terminator for pattern '.'"),
                     };
-                    if assert_item.failure_type == crate::schema::ir::FailureType::RecoverableError {
+                    if assert_item.failure_type == FailureType::RecoverableError {
                         let vmsg = alloc::format!("Validation Error: Assertion failed: {}", msg);
                         let _ = crate::util::try_push(
                             &mut self.validation_errors,
@@ -383,7 +385,7 @@ impl<'a> ParserEngine<'a> {
                     Some(m) => eval_pat_msg(self, m)?,
                     None => alloc::format!("for pattern '{}'", assert_item.test_expr),
                 };
-                if assert_item.failure_type == crate::schema::ir::FailureType::RecoverableError {
+                if assert_item.failure_type == FailureType::RecoverableError {
                     let vmsg = alloc::format!("Validation Error: Assertion failed: {}", msg);
                     let _ = crate::util::try_push(
                         &mut self.validation_errors,
@@ -399,17 +401,17 @@ impl<'a> ParserEngine<'a> {
 
     pub(crate) fn evaluate_discriminator(
         &mut self,
-        term: &CompiledTerm,
+        term: &SemanticTerm,
+        props: &crate::schema::ir::ResolvedProperties,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        if let Some(ref disc_expr) = term.properties.discriminator {
+        if let Some(ref disc_expr) = props.discriminator {
             // Pattern discriminators match against the input data stream (reader), not the XML infoset.
             // Only expression discriminators with path navigation require building the active document.
             let dynamic_ast;
-            let ast_opt = if term.properties.discriminator_test_kind == crate::schema::ir::TestKind::Expression {
-                if let Some(a) = term
-                    .properties
+            let ast_opt = if props.discriminator_test_kind == TestKind::Expression {
+                if let Some(a) = props
                     .discriminator_ast
                     .as_deref()
                     .or_else(|| {
@@ -436,11 +438,11 @@ impl<'a> ParserEngine<'a> {
                 crate::types::InfosetPath::root()
             };
             let mut eval_cause: Option<String> = None;
-            let is_true = match term.properties.discriminator_test_kind {
-                crate::schema::ir::TestKind::Expression => {
+            let is_true = match props.discriminator_test_kind {
+                TestKind::Expression => {
                     if let Some(ast) = ast_opt {
                         let allow_coercion = self.allow_expression_result_coercion;
-                        let collect_diag_on_fail = term.properties.discriminator_message.is_some()
+                        let collect_diag_on_fail = props.discriminator_message.is_some()
                             || self.pou_stack.is_empty();
                         let force_general =
                             self.force_general_exec || self.is_general_expr_eval_forced();
@@ -451,7 +453,7 @@ impl<'a> ParserEngine<'a> {
                         let res = self.with_expr_context(
                             builder,
                             &current_path,
-                            Some(&term.properties),
+                            Some(props),
                             disc_entry.and_then(|e| e.ns_env.as_deref()),
                             |ctx| -> DFDLResult<Result<bool, DFDLError>> {
                                 let eval_res = match disc_entry {
@@ -551,31 +553,31 @@ impl<'a> ParserEngine<'a> {
                         true
                     }
                 }
-                crate::schema::ir::TestKind::Pattern => {
+                TestKind::Pattern => {
                     let disc_pat = disc_expr.as_str();
                     if disc_pat.is_empty() {
                         false
                     } else if disc_pat == "." || disc_pat == "^." {
-                        let enc_for_pattern = self.eff_encoding(&term.properties);
+                        let enc_for_pattern = self.eff_encoding(props);
                         self.peek_first_pattern_char(
                             &enc_for_pattern,
-                            term.properties.encoding_error_policy_error,
+                            props.encoding_error_policy_error,
                         )?
                         .is_some_and(|c| !matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
                     } else {
                         // DFDL §7.4: testKind="pattern" matches strictly against the input bitstream.
-                        let enc_for_pattern = self.eff_encoding(&term.properties);
-                        if let Some(ref re) = term.properties.discriminator_regex {
+                        let enc_for_pattern = self.eff_encoding(props);
+                        if let Some(ref re) = props.discriminator_regex {
                             self.evaluate_pattern_match(
                                 re,
                                 &enc_for_pattern,
-                                term.properties.encoding_error_policy_error,
+                                props.encoding_error_policy_error,
                             )?
                         } else if let Ok(re) = crate::pattern::DfdlRegex::new(disc_pat) {
                             self.evaluate_pattern_match(
                                 &re,
                                 &enc_for_pattern,
-                                term.properties.encoding_error_policy_error,
+                                props.encoding_error_policy_error,
                             )?
                         } else {
                             false
@@ -585,7 +587,7 @@ impl<'a> ParserEngine<'a> {
             };
 
             if !is_true {
-                if term.properties.discriminator_message.is_none()
+                if props.discriminator_message.is_none()
                     && eval_cause.is_none()
                     && !self.pou_stack.is_empty()
                 {
@@ -594,7 +596,7 @@ impl<'a> ParserEngine<'a> {
                         "Parse Error: Assertion failed: Discriminator failed (expression evaluated to false)",
                     ));
                 }
-                let raw_msg = if let Some(ref m_str) = term.properties.discriminator_message {
+                let raw_msg = if let Some(ref m_str) = props.discriminator_message {
                     let msg_ast = self.schema.term_expr_ast(
                         term.id,
                         crate::schema::semantic::ExprOrigin::DiscriminatorMessage,
@@ -603,7 +605,7 @@ impl<'a> ParserEngine<'a> {
                     self.with_expr_context(
                         builder,
                         &full_path,
-                        Some(&term.properties),
+                        Some(props),
                         None,
                         |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Discriminator"),
                     )
@@ -622,15 +624,16 @@ impl<'a> ParserEngine<'a> {
 
     pub(crate) fn evaluate_asserts(
         &mut self,
-        term: &CompiledTerm,
+        term: &SemanticTerm,
+        props: &crate::schema::ir::ResolvedProperties,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        if term.properties.asserts.is_empty() {
+        if props.asserts.is_empty() {
             return Ok(());
         }
-        for (assert_idx, assert_item) in term.properties.asserts.iter().enumerate() {
-            if assert_item.test_kind == crate::schema::ir::TestKind::Pattern {
+        for (assert_idx, assert_item) in props.asserts.iter().enumerate() {
+            if assert_item.test_kind == TestKind::Pattern {
                 continue;
             }
 
@@ -659,7 +662,7 @@ impl<'a> ParserEngine<'a> {
             let (is_true, precomputed_msg) = self.with_expr_context(
                 builder,
                 &current_path,
-                Some(&term.properties),
+                Some(props),
                 None,
                 |ctx| -> DFDLResult<(bool, Option<String>)> {
                     match crate::expr::eval_expr(ast, ctx) {
@@ -682,8 +685,7 @@ impl<'a> ParserEngine<'a> {
                             Ok((b, msg))
                         }
                         Err(e) => {
-                            if assert_item.failure_type
-                                != crate::schema::ir::FailureType::RecoverableError
+                            if assert_item.failure_type != FailureType::RecoverableError
                                 && e.kind == DFDLErrorKind::ExpressionError
                                 && e.code == Some(crate::error::DFDLErrorCode::MissingNode)
                             {
@@ -713,7 +715,7 @@ impl<'a> ParserEngine<'a> {
                     self.with_expr_context(
                         builder,
                         &full_path,
-                        Some(&term.properties),
+                        Some(props),
                         None,
                         |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Assertion"),
                     )
@@ -733,7 +735,7 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     alloc::format!("Assertion failed: {}", msg)
                 };
-                if assert_item.failure_type == crate::schema::ir::FailureType::RecoverableError {
+                if assert_item.failure_type == FailureType::RecoverableError {
                     let vmsg = alloc::format!("Validation Error: {}", with_elem);
                     let _ = crate::util::try_push(
                         &mut self.validation_errors,

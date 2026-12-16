@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::infoset::DfdlSimpleType;
+use crate::schema::ir::CompiledSchema;
 use alloc::vec;
 
     /// Verifies escape scheme unparsing for both EscapeCharacter and EscapeBlock.

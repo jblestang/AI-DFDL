@@ -7,18 +7,23 @@ extern crate alloc;
 use super::super::{ParserEngine, ValidationMode};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::ir::{CompiledElement, CompiledTerm, OccursCountKind, TermKind};
+use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{EffectFlags, SemanticSchema, SemanticTerm, SemanticTermKind, SequencePlan};
+use crate::schema::types::{
+    AlignmentKind, EmptyElementParsePolicy, NodeId, OccursCountKind, SeparatorPosition,
+    SeparatorSuppressionPolicy,
+};
 
 impl<'a> ParserEngine<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_single_unordered_element_occurrence(
         &mut self,
-        term: &'a CompiledTerm,
-        elem: &CompiledElement,
+        term: &'a SemanticTerm,
+        props: &'a ResolvedProperties,
         builder: &mut InfosetBuilder,
         sep_opt: Option<&str>,
-        sep_pos: crate::schema::ir::SeparatorPosition,
-        seq_alignment_kind: crate::schema::ir::AlignmentKind,
+        sep_pos: SeparatorPosition,
+        seq_alignment_kind: AlignmentKind,
         seq_bit_order: crate::io::traits::BitOrder,
         total_element_count: usize,
         cur_count: usize,
@@ -26,14 +31,13 @@ impl<'a> ParserEngine<'a> {
         treat_as_absent_out: &mut bool,
     ) -> DFDLResult<()> {
         let prev_props = self.current_props;
-        self.current_props = Some(&term.properties);
+        self.current_props = Some(props);
         *treat_as_absent_out = false;
         let res = (|| -> DFDLResult<()> {
         if let Some(sep) = sep_opt {
             if !Self::is_empty_only_delimiter(sep)
-                && (sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                    || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
-                        && total_element_count > 0))
+                && (sep_pos == SeparatorPosition::Prefix
+                    || (sep_pos == SeparatorPosition::Infix && total_element_count > 0))
             {
                 let d_enc = self.delim_encoding.clone();
                 self.match_sequence_separator(
@@ -45,24 +49,24 @@ impl<'a> ParserEngine<'a> {
                         encoding: &d_enc,
                     },
                     builder,
-                    Some((term, elem)),
+                    Some((term, props)),
                 )?;
             }
         }
 
         let prev_occurs_index = self.current_occurs_index;
         let prev_in_array = self.in_array_context;
-        if elem.max_occurs != Some(1) {
+        if term.max_occurs() != Some(1) {
             self.current_occurs_index = cur_count.saturating_add(1);
             self.in_array_context = true;
         }
         let occ_res = self
-            .evaluate_element_pattern_statements(term, elem, builder)
+            .evaluate_element_pattern_statements(term, props, builder)
             .and_then(|()| {
                 let mut unused_stop = false;
                 self.parse_single_element_occurrence_with_stop(
                     term,
-                    elem,
+                    props,
                     builder,
                     true,
                     parent_initiated_content,
@@ -77,9 +81,7 @@ impl<'a> ParserEngine<'a> {
         occ_res?;
 
         if let Some(sep) = sep_opt {
-            if sep_pos == crate::schema::ir::SeparatorPosition::Postfix
-                && !Self::is_empty_only_delimiter(sep)
-            {
+            if sep_pos == SeparatorPosition::Postfix && !Self::is_empty_only_delimiter(sep) {
                 let d_enc = self.delim_encoding.clone();
                 self.match_sequence_separator(
                     super::SeparatorMatchSpec {
@@ -90,7 +92,7 @@ impl<'a> ParserEngine<'a> {
                         encoding: &d_enc,
                     },
                     builder,
-                    Some((term, elem)),
+                    Some((term, props)),
                 )?;
             }
         }
@@ -104,81 +106,92 @@ impl<'a> ParserEngine<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_unordered_sequence(
         &mut self,
-        seq_term: &CompiledTerm,
-        seq: &crate::schema::ir::CompiledSequence,
+        seq_props: &ResolvedProperties,
+        seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         sep_opt: Option<&str>,
-        sep_pos: crate::schema::ir::SeparatorPosition,
-        sep_policy: crate::schema::ir::SeparatorSuppressionPolicy,
+        sep_pos: SeparatorPosition,
+        sep_policy: SeparatorSuppressionPolicy,
         outer_delims_len: usize,
     ) -> DFDLResult<()> {
-        let initiated_content = seq_term.properties.initiated_content;
+        let initiated_content = seq_props.initiated_content;
         let initial_child_count = builder.current_child_count();
         let mut counts = alloc::vec![0usize; seq.members.len()];
         let mut total_element_count: usize = 0;
 
         fn collect_member_elem_names(
-            schema: &crate::schema::ir::CompiledSchema,
-            node_id: crate::schema::ir::NodeId,
-            visited: &mut alloc::vec::Vec<crate::schema::ir::NodeId>,
+            schema: &SemanticSchema,
+            node_id: NodeId,
+            visited: &mut alloc::vec::Vec<NodeId>,
             out: &mut alloc::vec::Vec<(Option<crate::types::Namespace>, alloc::string::String)>,
         ) {
             if visited.contains(&node_id) {
                 return;
             }
             visited.push(node_id);
-            let Some(t) = schema.get_term(node_id) else {
+            let Some(t) = schema.semantic_term(node_id) else {
                 return;
             };
             match &t.kind {
-                TermKind::Element(elem) => {
-                    out.push((elem.name.namespace.clone(), elem.name.local_name.clone()));
+                SemanticTermKind::SimpleElement { .. }
+                | SemanticTermKind::ComplexElement { .. } => {
+                    out.push((t.name.namespace.clone(), t.name.local_name.clone()));
                 }
-                TermKind::Sequence(s) => {
-                    for &m_id in &s.members {
-                        collect_member_elem_names(schema, m_id, visited, out);
+                SemanticTermKind::Sequence(s) => {
+                    for m in &s.members {
+                        collect_member_elem_names(schema, m.member_id, visited, out);
                     }
                 }
-                TermKind::Choice(c) => {
-                    for &b_id in &c.branches {
-                        collect_member_elem_names(schema, b_id, visited, out);
+                SemanticTermKind::Choice(c) => {
+                    for b in &c.branches {
+                        collect_member_elem_names(schema, b.branch_id, visited, out);
                     }
                 }
-                TermKind::GroupRef(g_id) => {
-                    collect_member_elem_names(schema, *g_id, visited, out);
+                SemanticTermKind::GroupRef(g) => {
+                    collect_member_elem_names(schema, g.immediate_target, visited, out);
                 }
             }
         }
         let mut schema_names = alloc::vec::Vec::with_capacity(seq.members.len());
         let mut visited_names = alloc::vec::Vec::new();
-        for &member_id in &seq.members {
-            collect_member_elem_names(self.schema, member_id, &mut visited_names, &mut schema_names);
+        for member in &seq.members {
+            collect_member_elem_names(
+                self.schema,
+                member.member_id,
+                &mut visited_names,
+                &mut schema_names,
+            );
         }
 
         loop {
             let at_eof = self.reader.is_eof();
             let mut matched_any = false;
-            for (idx, &member_id) in seq.members.iter().enumerate() {
-                let member_term = match self.schema.get_term(member_id) {
+            for (idx, member) in seq.members.iter().enumerate() {
+                let member_id = member.member_id;
+                let member_term = match self.schema.semantic_term(member_id) {
                     Some(t) => t,
                     None => continue,
                 };
 
                 match &member_term.kind {
-                    TermKind::Element(elem) => {
-                        if !self.schema.term_has_representation(member_term.id) {
+                    SemanticTermKind::SimpleElement { occurrence, .. }
+                    | SemanticTermKind::ComplexElement { occurrence, .. } => {
+                        if !self.schema.term_has_representation(member_id) {
                             continue;
                         }
-                        let is_scalar = elem.min_occurs == 1 && elem.max_occurs == Some(1);
+                        let member_props = self.term_props(member_id)?;
+                        let min_occurs = occurrence.min_occurs;
+                        let max_occ_opt = occurrence.max_occurs;
+                        let is_scalar = min_occurs == 1 && max_occ_opt == Some(1);
                         let max_occurs = if !is_scalar
-                            && member_term.properties.occurs_count_kind == OccursCountKind::Parsed
+                            && occurrence.occurs_count_kind == OccursCountKind::Parsed
                         {
                             usize::MAX
                         } else {
-                            elem.max_occurs.unwrap_or(usize::MAX)
+                            max_occ_opt.unwrap_or(usize::MAX)
                         };
                         let cur_count = counts.get(idx).copied().unwrap_or(0);
-                        if cur_count >= max_occurs || (at_eof && cur_count >= elem.min_occurs) {
+                        if cur_count >= max_occurs || (at_eof && cur_count >= min_occurs) {
                             continue;
                         }
 
@@ -190,12 +203,12 @@ impl<'a> ParserEngine<'a> {
                         let mut treat_as_absent = false;
                         let parse_res = self.parse_single_unordered_element_occurrence(
                             member_term,
-                            elem,
+                            member_props,
                             builder,
                             sep_opt,
                             sep_pos,
-                            seq_term.properties.alignment_kind,
-                            seq_term.properties.bit_order,
+                            seq_props.alignment_kind,
+                            seq_props.bit_order,
                             total_element_count,
                             cur_count,
                             initiated_content,
@@ -210,14 +223,16 @@ impl<'a> ParserEngine<'a> {
                                     && builder
                                         .last_child_element()
                                         .is_some_and(|e| e.state.is_nil() || e.nil_attribute.is_some());
-                                let is_simple_repr =
-                                    matches!(elem.type_ir, crate::schema::ir::CompiledType::Simple(_))
-                                        && member_term.properties.input_value_calc_prop.is_none();
+                                let is_simple_repr = member_term.simple_type().is_some()
+                                    && !member_term
+                                        .analysis
+                                        .local_effects
+                                        .contains(EffectFlags::HAS_INPUT_VALUE_CALC);
                                 let empty_treat_as_absent = treat_as_absent
                                     || (is_simple_repr
                                         && !last_is_nilled
-                                        && member_term.properties.empty_element_parse_policy
-                                            == crate::schema::ir::EmptyElementParsePolicy::TreatAsAbsent
+                                        && member_props.empty_element_parse_policy
+                                            == EmptyElementParsePolicy::TreatAsAbsent
                                         && (new_reader_cp.bit_position == cp.reader_cp.bit_position
                                             || (pushed_elem
                                                 && builder.last_child_element().is_some_and(|e| {
@@ -239,10 +254,9 @@ impl<'a> ParserEngine<'a> {
                                 if empty_treat_as_absent
                                     || (!discriminated
                                         && new_reader_cp.bit_position == cp.reader_cp.bit_position
-                                        && cur_count >= elem.min_occurs
+                                        && cur_count >= min_occurs
                                         && ((!last_is_nilled
-                                            && sep_policy
-                                                != crate::schema::ir::SeparatorSuppressionPolicy::Never)
+                                            && sep_policy != SeparatorSuppressionPolicy::Never)
                                             || (cur_count > 0 && !has_next_sep)))
                                 {
                                     let _ = self.rollback_state(builder, &cp);
@@ -252,7 +266,7 @@ impl<'a> ParserEngine<'a> {
                                     if cur_count >= bound {
                                         let msg = alloc::format!(
                                             "Tunable Limit Exceeded Error: maxOccursBounds limit of {} exceeded for element '{}'",
-                                            bound, elem.name.local_name
+                                            bound, member_term.name.local_name
                                         );
                                         return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                                     }
@@ -286,17 +300,17 @@ impl<'a> ParserEngine<'a> {
                         let group_res = (|| -> DFDLResult<()> {
                             if let Some(sep) = sep_opt {
                                 if !Self::is_empty_only_delimiter(sep)
-                                    && (sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                                        || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
+                                    && (sep_pos == SeparatorPosition::Prefix
+                                        || (sep_pos == SeparatorPosition::Infix
                                             && total_element_count > 0))
                                 {
-                                    let seq_enc = self.eff_encoding(&seq_term.properties);
+                                    let seq_enc = self.eff_encoding(seq_props);
                                     self.match_sequence_separator(
                                         super::SeparatorMatchSpec {
                                             sep,
                                             pos: sep_pos,
-                                            alignment_kind: seq_term.properties.alignment_kind,
-                                            bit_order: seq_term.properties.bit_order,
+                                            alignment_kind: seq_props.alignment_kind,
+                                            bit_order: seq_props.bit_order,
                                             encoding: &seq_enc,
                                         },
                                         builder,
@@ -311,15 +325,15 @@ impl<'a> ParserEngine<'a> {
                             )?;
                             if let Some(sep) = sep_opt {
                                 if !Self::is_empty_only_delimiter(sep)
-                                    && sep_pos == crate::schema::ir::SeparatorPosition::Postfix
+                                    && sep_pos == SeparatorPosition::Postfix
                                 {
-                                    let seq_enc = self.eff_encoding(&seq_term.properties);
+                                    let seq_enc = self.eff_encoding(seq_props);
                                     self.match_sequence_separator(
                                         super::SeparatorMatchSpec {
                                             sep,
                                             pos: sep_pos,
-                                            alignment_kind: seq_term.properties.alignment_kind,
-                                            bit_order: seq_term.properties.bit_order,
+                                            alignment_kind: seq_props.alignment_kind,
+                                            bit_order: seq_props.bit_order,
                                             encoding: &seq_enc,
                                         },
                                         builder,
@@ -355,7 +369,7 @@ impl<'a> ParserEngine<'a> {
             }
         }
 
-        if sep_policy == crate::schema::ir::SeparatorSuppressionPolicy::TrailingEmptyStrict {
+        if sep_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict {
             if let Some(sep) = sep_opt {
                 if !sep.is_empty()
                     && !self.reader.is_eof()
@@ -363,7 +377,7 @@ impl<'a> ParserEngine<'a> {
                     && self.peek_literal_delimiter(sep)
                 {
                     let allow_outer_sep = self.has_following_enclosing_sibling
-                        && sep_pos != crate::schema::ir::SeparatorPosition::Postfix
+                        && sep_pos != SeparatorPosition::Postfix
                         && self.peek_outer_in_scope_delimiter(outer_delims_len);
                     if !allow_outer_sep {
                         return Err(DFDLError::new_static(
@@ -376,40 +390,42 @@ impl<'a> ParserEngine<'a> {
         }
 
         // Process non-represented (e.g. inputValueCalc) elements with full minOccurs/maxOccurs/occursCount support.
-        for (idx, &member_id) in seq.members.iter().enumerate() {
-            let member_term = match self.schema.get_term(member_id) {
+        for (idx, member) in seq.members.iter().enumerate() {
+            let member_id = member.member_id;
+            let member_term = match self.schema.semantic_term(member_id) {
                 Some(t) => t,
                 None => continue,
             };
-            if let TermKind::Element(elem) = &member_term.kind {
-                if !self.schema.term_has_representation(member_term.id) {
-                    let (occurrences_parsed, _) = self.parse_element_with_separators(
-                        member_term,
-                        elem,
-                        builder,
-                        super::SeparatorParseContext {
-                            sep_opt: None,
-                            sep_pos,
-                            sep_policy,
-                            seq_alignment_kind: seq_term.properties.alignment_kind,
-                            seq_bit_order: seq_term.properties.bit_order,
-                            total_element_count,
-                            member_idx: idx,
-                            is_last_member: idx == seq.members.len().saturating_sub(1),
-                            parent_initiated_content: false,
-                        },
-                    )?;
-                    if let Some(c) = counts.get_mut(idx) {
-                        *c = occurrences_parsed;
-                    }
+            if member_term.is_element() && !self.schema.term_has_representation(member_id) {
+                let member_props = self.term_props(member_id)?;
+                let (occurrences_parsed, _) = self.parse_element_with_separators(
+                    member_term,
+                    member_props,
+                    builder,
+                    super::SeparatorParseContext {
+                        sep_opt: None,
+                        sep_pos,
+                        sep_policy,
+                        seq_alignment_kind: seq_props.alignment_kind,
+                        seq_bit_order: seq_props.bit_order,
+                        total_element_count,
+                        member_idx: idx,
+                        is_last_member: idx == seq.members.len().saturating_sub(1),
+                        parent_initiated_content: false,
+                    },
+                )?;
+                if let Some(c) = counts.get_mut(idx) {
+                    *c = occurrences_parsed;
                 }
             }
         }
 
-        let all_min_satisfied = seq.members.iter().enumerate().all(|(idx, &member_id)| {
-            self.schema.get_term(member_id).is_none_or(|m_term| match &m_term.kind {
-                TermKind::Element(elem) => counts.get(idx).copied().unwrap_or(0) >= elem.min_occurs,
-                _ => {
+        let all_min_satisfied = seq.members.iter().enumerate().all(|(idx, member)| {
+            let member_id = member.member_id;
+            self.schema.semantic_term(member_id).is_none_or(|m_term| {
+                if m_term.is_element() {
+                    counts.get(idx).copied().unwrap_or(0) >= m_term.min_occurs()
+                } else {
                     counts.get(idx).copied().unwrap_or(0) >= 1
                         || !self.schema.term_requires_representation(member_id)
                 }
@@ -424,17 +440,19 @@ impl<'a> ParserEngine<'a> {
         {
             // Probe already-satisfied scalar members (maxOccurs=1) so duplicate scalar
             // occurrences report a clear Scalar Element Error instead of Left Over Data (§14.3).
-            for (idx, &member_id) in seq.members.iter().enumerate() {
-                let Some(member_term) = self.schema.get_term(member_id) else {
+            for (idx, member) in seq.members.iter().enumerate() {
+                let member_id = member.member_id;
+                let Some(member_term) = self.schema.semantic_term(member_id) else {
                     continue;
                 };
-                if let TermKind::Element(elem) = &member_term.kind {
+                if member_term.is_element() {
                     let cur_count = counts.get(idx).copied().unwrap_or(0);
-                    if elem.min_occurs == 1
-                        && elem.max_occurs == Some(1)
+                    if member_term.min_occurs() == 1
+                        && member_term.max_occurs() == Some(1)
                         && cur_count >= 1
-                        && self.schema.term_has_representation(member_term.id)
+                        && self.schema.term_has_representation(member_id)
                     {
+                        let member_props = self.term_props(member_id)?;
                         let cp = self.checkpoint_state(builder);
                         let saved_pou_stack = core::mem::replace(
                             &mut self.pou_stack,
@@ -448,12 +466,12 @@ impl<'a> ParserEngine<'a> {
                         let mut unused_taa = false;
                         let probe_res = self.parse_single_unordered_element_occurrence(
                             member_term,
-                            elem,
+                            member_props,
                             builder,
                             sep_opt,
                             sep_pos,
-                            seq_term.properties.alignment_kind,
-                            seq_term.properties.bit_order,
+                            seq_props.alignment_kind,
+                            seq_props.bit_order,
                             total_element_count,
                             cur_count,
                             initiated_content,
@@ -471,7 +489,7 @@ impl<'a> ParserEngine<'a> {
                                 DFDLErrorKind::Parse,
                                 &alloc::format!(
                                     "Parse Error: Scalar Element Error: Multiple instances detected for scalar element '{}'",
-                                    elem.name.local_name
+                                    member_term.name.local_name
                                 ),
                             ));
                         }
@@ -481,32 +499,36 @@ impl<'a> ParserEngine<'a> {
         }
 
         // Validate minOccurs and maxOccurs constraints (§14.3 & §16.1.4)
-        for (idx, &member_id) in seq.members.iter().enumerate() {
-            let member_term = match self.schema.get_term(member_id) {
+        for (idx, member) in seq.members.iter().enumerate() {
+            let member_id = member.member_id;
+            let member_term = match self.schema.semantic_term(member_id) {
                 Some(t) => t,
                 None => continue,
             };
             match &member_term.kind {
-                TermKind::Element(elem) => {
+                SemanticTermKind::SimpleElement { occurrence, .. }
+                | SemanticTermKind::ComplexElement { occurrence, .. } => {
+                    let min_occurs = occurrence.min_occurs;
+                    let max_occurs = occurrence.max_occurs;
                     let parsed_cnt = counts.get(idx).copied().unwrap_or(0);
-                    if parsed_cnt < elem.min_occurs {
-                        let is_required_scalar = elem.min_occurs == 1 && elem.max_occurs == Some(1);
+                    if parsed_cnt < min_occurs {
+                        let is_required_scalar = min_occurs == 1 && max_occurs == Some(1);
                         if !is_required_scalar
-                            && member_term.properties.occurs_count_kind == OccursCountKind::Parsed
+                            && occurrence.occurs_count_kind == OccursCountKind::Parsed
                         {
                             if self.validation_mode != ValidationMode::Off {
-                                let display_name = if let Some(ref pfx) = elem.name.prefix {
-                                    alloc::format!("{}:{}", pfx, elem.name.local_name)
+                                let display_name = if let Some(ref pfx) = member_term.name.prefix {
+                                    alloc::format!("{}:{}", pfx, member_term.name.local_name)
                                 } else {
-                                    elem.name.local_name.clone()
+                                    member_term.name.local_name.clone()
                                 };
                                 let msg = alloc::format!(
                                     "Validation Error: Invalid content: element '{}' occurs {} times, less than minOccurs {} (occurred {} times, expected minimum of '{}')",
                                     display_name,
                                     parsed_cnt,
-                                    elem.min_occurs,
+                                    min_occurs,
                                     parsed_cnt,
-                                    elem.min_occurs
+                                    min_occurs
                                 );
                                 let _ = crate::util::try_push(
                                     &mut self.validation_errors,
@@ -516,18 +538,18 @@ impl<'a> ParserEngine<'a> {
                         } else {
                             let msg = alloc::format!(
                                 "Unordered sequence member '{}' failed to meet minOccurs constraint: parsed {} < minOccurs {}",
-                                elem.name.local_name, parsed_cnt, elem.min_occurs
+                                member_term.name.local_name, parsed_cnt, min_occurs
                             );
                             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                         }
                     }
                     if self.validation_mode != ValidationMode::Off {
-                        if let Some(max_occ) = elem.max_occurs {
+                        if let Some(max_occ) = max_occurs {
                             if parsed_cnt > max_occ {
-                                let display_name = if let Some(ref pfx) = elem.name.prefix {
-                                    alloc::format!("{}:{}", pfx, elem.name.local_name)
+                                let display_name = if let Some(ref pfx) = member_term.name.prefix {
+                                    alloc::format!("{}:{}", pfx, member_term.name.local_name)
                                 } else {
-                                    elem.name.local_name.clone()
+                                    member_term.name.local_name.clone()
                                 };
                                 let msg = alloc::format!(
                                     "Validation Error: Element '{}' failed check: occurrence count {} exceeds maxOccurs {}",

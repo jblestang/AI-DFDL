@@ -8,9 +8,7 @@
 //! - W5: Speculative `xs:choice` backtracking (4 branches, discriminators, array of 4 choices)
 //! - W6: Forward-dependent `dfdl:outputValueCalc` unparse suspension (`contentLength`)
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
 use std::time::Instant;
 
 /// Global flag enabling heap allocation counting in the binary `#[global_allocator]`.
@@ -43,7 +41,7 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::{IndexedValueStore, ParserEngine, UnparserEngine};
-use dfdl_core::schema::ir::{CompiledSchema, CompiledTerm, ResolvedProperties};
+use dfdl_core::schema::ResolvedProperties;
 use dfdl_core::schema::semantic::{CompiledExprEntry, SemanticSchema, SemanticTerm, TermExprPlan};
 use dfdl_schema::SchemaCompiler;
 
@@ -230,7 +228,7 @@ pub struct CompiledWorkload {
     /// Schema compilation duration in milliseconds.
     pub compile_ms: f64,
     /// Compiled immutable schema.
-    pub schema: CompiledSchema,
+    pub schema: SemanticSchema,
     /// Canonical wire bytes for parse/roundtrip benchmarking.
     pub input: Vec<u8>,
     /// Pre-parsed infoset document for unparse benchmarking.
@@ -238,7 +236,7 @@ pub struct CompiledWorkload {
 }
 
 fn parse_bytes_mode(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     bytes: &[u8],
     force_general: bool,
 ) -> DFDLResult<(InfosetDocument, (usize, usize))> {
@@ -255,7 +253,7 @@ fn parse_bytes_mode(
 }
 
 fn unparse_doc_mode(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     doc: &InfosetDocument,
     force_general: bool,
 ) -> DFDLResult<(Vec<u8>, (usize, usize))> {
@@ -272,11 +270,11 @@ fn unparse_doc_mode(
     Ok((writer.into_sink().into_vec(), stats))
 }
 
-fn parse_bytes(schema: &CompiledSchema, bytes: &[u8]) -> DFDLResult<InfosetDocument> {
+fn parse_bytes(schema: &SemanticSchema, bytes: &[u8]) -> DFDLResult<InfosetDocument> {
     parse_bytes_mode(schema, bytes, false).map(|(doc, _)| doc)
 }
 
-fn unparse_doc(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+fn unparse_doc(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
     unparse_doc_mode(schema, doc, false).map(|(bytes, _)| bytes)
 }
 
@@ -329,14 +327,6 @@ fn build_w6_payload() -> Vec<u8> {
 pub fn collect_type_sizes() -> Vec<TypeSizeSnapshot> {
     vec![
         TypeSizeSnapshot {
-            name: "CompiledSchema",
-            bytes: core::mem::size_of::<CompiledSchema>(),
-        },
-        TypeSizeSnapshot {
-            name: "CompiledTerm",
-            bytes: core::mem::size_of::<CompiledTerm>(),
-        },
-        TypeSizeSnapshot {
             name: "ResolvedProperties",
             bytes: core::mem::size_of::<ResolvedProperties>(),
         },
@@ -375,17 +365,13 @@ pub fn collect_type_sizes() -> Vec<TypeSizeSnapshot> {
 #[must_use]
 pub fn summarize_schema_footprint(
     label: &'static str,
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
 ) -> SchemaFootprintSummary {
-    let mut unique_ptrs = BTreeSet::new();
-    for term in schema.terms() {
-        unique_ptrs.insert(Arc::as_ptr(&term.properties) as usize);
-    }
     SchemaFootprintSummary {
         label,
-        term_count: schema.terms().len(),
+        term_count: schema.term_count(),
         expr_inventory_len: schema.expr_inventory().len(),
-        unique_props_arcs: unique_ptrs.len(),
+        unique_props_arcs: schema.unique_cold_props_arcs(),
     }
 }
 

@@ -1174,7 +1174,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
         CompiledType, DfdlProp, EmptyValueDelimiterPolicy, LengthKind, LengthUnits,
         OccursCountKind, Representation, SeparatorPosition, SeparatorSuppressionPolicy,
     };
-    use dfdl_core::schema::{CompiledSchema, NodeId};
+    use dfdl_core::schema::ir::{CompiledSchema, NodeId};
     use dfdl_core::types::QName;
     use alloc::vec::Vec;
 

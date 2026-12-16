@@ -28,7 +28,7 @@ impl<'a> UnparserEngine<'a> {
             .as_ref()
             .unwrap_or_else(|| self.eff_encoding_ref(props));
         if desc.is_text()
-            && props.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
+            && props.alignment_kind == crate::schema::types::AlignmentKind::Automatic
         {
             let pfx_mta = crate::encoding::encoding_mandatory_alignment_bits(eff_enc);
             if pfx_mta > 1 {
@@ -83,7 +83,7 @@ impl<'a> UnparserEngine<'a> {
         payload_bits: usize,
         props: &crate::schema::ir::ResolvedProperties,
     ) -> DFDLResult<()> {
-        if props.length_units == crate::schema::ir::LengthUnits::Bytes
+        if props.length_units == crate::schema::types::LengthUnits::Bytes
             && !payload_bits.is_multiple_of(8)
         {
             let pad_bits = 8usize.saturating_sub(payload_bits % 8);
@@ -177,17 +177,17 @@ impl<'a> UnparserEngine<'a> {
                 && self.raw_stop_bytes_override.is_none()
                 && !has_nested_prefix
                 && match props.length_units {
-                    crate::schema::ir::LengthUnits::Bits => true,
-                    crate::schema::ir::LengthUnits::Bytes => payload_bits.is_multiple_of(8),
-                    crate::schema::ir::LengthUnits::Characters => false,
+                    crate::schema::types::LengthUnits::Bits => true,
+                    crate::schema::types::LengthUnits::Bytes => payload_bits.is_multiple_of(8),
+                    crate::schema::types::LengthUnits::Characters => false,
                 };
             if can_direct_emit {
                 let val_len = match props.length_units {
-                    crate::schema::ir::LengthUnits::Bits => payload_bits,
-                    crate::schema::ir::LengthUnits::Bytes => {
+                    crate::schema::types::LengthUnits::Bits => payload_bits,
+                    crate::schema::types::LengthUnits::Bytes => {
                         payload_bits.checked_div(8).unwrap_or(0)
                     }
-                    crate::schema::ir::LengthUnits::Characters => 0,
+                    crate::schema::types::LengthUnits::Characters => 0,
                 };
                 self.write_prefix_length(val_len, props)?;
                 if self.schema.needs_unparsed_start_bits() {

@@ -530,7 +530,7 @@ fn test_custom_namespace_type_resolution() {
     <xs:element name="myNumber" type="custom:string"/>
 </xs:schema>"#;
     let compiler = SchemaCompiler::new();
-    let schema = compiler.compile_str(xml);
+    let schema = compiler.compile_hir_str(xml);
     assert!(matches!(
         schema.as_ref().ok().and_then(|s| s.root_term()),
         Some(term) if matches!(&term.kind, TermKind::Element(elem) if elem.type_ir == CompiledType::Simple(DfdlSimpleType::Int))
@@ -1106,7 +1106,7 @@ fn test_long_form_hidden_group_ref_and_custom_dfdl_prefix() {
             </xs:complexType>
         </xs:element>
     </xs:schema>"#;
-    let compiled = compiler.compile_str(long_form_ok).unwrap();
+    let compiled = compiler.compile_hir_str(long_form_ok).unwrap();
     let root_id = compiled.root_element_id();
     let root_term = compiled.get_term(root_id).unwrap();
     if let dfdl_core::schema::ir::TermKind::Element(e) = &root_term.kind {
@@ -1191,7 +1191,7 @@ fn test_long_form_hidden_group_ref_and_custom_dfdl_prefix() {
         </xs:annotation>
         <xs:element name="root" type="xs:string" d:length="4"/>
     </xs:schema>"#;
-    let compiled_custom = compiler.compile_str(custom_prefix_xml).unwrap();
+    let compiled_custom = compiler.compile_hir_str(custom_prefix_xml).unwrap();
     let custom_root = compiled_custom.get_term(compiled_custom.root_element_id()).unwrap();
     assert_eq!(custom_root.properties.length, Some(4));
     assert_eq!(
@@ -1224,7 +1224,7 @@ fn test_p1_group_annotation_and_ref_overlap_and_choice_branch_key() {
             </xs:sequence></xs:complexType>
         </xs:element>
     </xs:schema>"#;
-    let compiled = compiler.compile_str(group_ann_ok).unwrap();
+    let compiled = compiler.compile_hir_str(group_ann_ok).unwrap();
     assert!(matches!(
         &compiled.get_term(compiled.root_element_id()).unwrap().kind,
         dfdl_core::schema::ir::TermKind::Element(e)
@@ -1536,7 +1536,7 @@ fn test_hir03_imported_define_format_prefix_collision_preserves_provenance() {
         }
     };
     let compiled = SchemaCompiler::new()
-        .compile_str_with_resolver_and_root(main_xsd, resolver, Some("root"));
+        .compile_hir_str_with_resolver_and_root(main_xsd, resolver, Some("root"));
     assert!(compiled.is_ok(), "imported defineFormat prefix collision compile failed: {:?}", compiled.err());
     if let Ok(schema) = compiled {
         if let Some(root) = schema.root_term() {

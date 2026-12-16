@@ -8,12 +8,13 @@
 )]
 
 use super::*;
+use crate::schema::ir::CompiledSchema;
 #[allow(unused_imports)]
 use alloc::boxed::Box;
 
 #[test]
 fn test_wave_pu12_domain1_unparser() {
-    use crate::schema::{CompiledElement, CompiledSequence, CompiledType};
+    use crate::schema::ir::{CompiledElement, CompiledSequence, CompiledType};
     use crate::schema::ir::{
         AlignmentKind, BinaryNumberRep, LengthKind, LengthUnits, PrefixLengthDescriptor,
         Representation, TextJustification, TextPadKind,
@@ -1389,10 +1390,10 @@ fn test_wave_pu32_domain3_unparser() {
         b.set_root(root);
         let sch = b.build().unwrap();
         let path = crate::types::InfosetPath::parse("/root/mid/leaf");
-        let leaf_term = sch.get_term(leaf).unwrap();
+        let leaf_term = sch.semantic().semantic_term(leaf).unwrap();
         let esc = crate::expr::eval::navigation::apply_escape_scheme_for_elem(
             "a,b;END OUTER",
-            Some(&sch),
+            Some(sch.semantic()),
             leaf_term,
             &path,
             None,

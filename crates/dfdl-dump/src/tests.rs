@@ -463,7 +463,7 @@ fn test_benchmark_decode_speed() {
 
         let (bit_order, byte_order) = schema.root_term().map_or(
             (BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian),
-            |term| (term.properties.bit_order, term.properties.byte_order),
+            |term| (term.framing.bit_order, term.framing.byte_order),
         );
 
         for _ in 0..iterations {
@@ -640,7 +640,7 @@ fn test_benchmark_pure_parse_unparse() {
 
         let (bit_order, byte_order) = schema.root_term().map_or(
             (BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian),
-            |term| (term.properties.bit_order, term.properties.byte_order),
+            |term| (term.framing.bit_order, term.framing.byte_order),
         );
 
         // Warmup parse

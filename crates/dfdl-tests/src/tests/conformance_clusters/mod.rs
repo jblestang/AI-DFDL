@@ -10,10 +10,7 @@ pub(super) use dfdl_core::io::sink::{FixedSliceByteSink, VecByteSink};
 pub(super) use dfdl_core::io::source::{BoundedSource, SliceByteSource};
 pub(super) use dfdl_core::io::traits::{BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};
 pub(super) use dfdl_core::limits::ResourceLimits;
-pub(super) use dfdl_core::schema::builder::SchemaBuilder;
-pub(super) use dfdl_core::schema::ir::{
-    CompiledElement, CompiledSequence, CompiledType, NodeId, TermKind,
-};
+pub(super) use dfdl_core::schema::types::NodeId;
 pub(super) use dfdl_core::spec::{ConformanceLevel, FeatureProfile, DFDL_1_0_BASELINE};
 pub(super) use dfdl_core::types::{BitOffset, ByteOffset, InfosetPath, QName, SourceLocation};
 pub(super) use dfdl_core::util::{

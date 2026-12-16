@@ -12,14 +12,13 @@ use alloc::vec::Vec;
 use crate::infoset::{DfdlSimpleType, DfdlValue};
 use crate::io::traits::{BitOrder, ByteOrder};
 use crate::kernel::state::ValueSlotId;
-use crate::schema::ir::{
-    AlignmentKind, BinaryBooleanRep, CompiledSchema, CompiledTerm, CompiledType, DfdlProp,
-    NodeId, OccursCountKind, TermKind,
-};
 use crate::schema::semantic::{
     BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus, ChoiceParseDispatch,
     CompiledValidationPlan, ExprOrigin, FramingPlan, LoweredValidationConstraints,
-    PhysicalCodecPlan, UnsupportedReason,
+    PhysicalCodecPlan, SemanticSchema, SemanticTerm, SemanticTermKind, UnsupportedReason,
+};
+use crate::schema::types::{
+    AlignmentKind, BinaryBooleanRep, DfdlProp, LengthKind, NodeId, OccursCountKind,
 };
 
 /// Wire decoding strategy for a validated scalar field.
@@ -203,7 +202,7 @@ impl ValidatorPlan {
     /// # Errors
     /// Returns [`CapabilityReport`] if the root subtree uses constructs outside the
     /// [`BackendProfile::PortableBinaryValidator`] capability subset.
-    pub fn compile(schema: &CompiledSchema) -> Result<Self, CapabilityReport> {
+    pub fn compile(schema: &SemanticSchema) -> Result<Self, CapabilityReport> {
         Self::compile_subtree(schema, schema.root_element_id())
     }
 
@@ -212,7 +211,7 @@ impl ValidatorPlan {
     /// # Errors
     /// Returns [`CapabilityReport`] if `root_id` or its descendants cannot be lowered safely.
     pub fn compile_subtree(
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         root_id: NodeId,
     ) -> Result<Self, CapabilityReport> {
         let report = schema.check_subtree_capability(root_id, BackendProfile::PortableBinaryValidator);
@@ -222,22 +221,20 @@ impl ValidatorPlan {
 
         let live_slots = collect_live_dispatch_slots(schema);
         let root_term = schema
-            .get_term(root_id)
+            .semantic_term(root_id)
             .ok_or_else(|| single_reason_report(root_id, "<missing>", UnsupportedReason::MissingTerm(root_id)))?;
         let child_id = match &root_term.kind {
-            TermKind::Element(el) => match el.type_ir {
-                CompiledType::Complex(cid) => cid,
-                CompiledType::Simple(_) => {
-                    let root_len_kind = schema
-                        .framing_plan(root_id)
-                        .map_or(crate::schema::ir::LengthKind::Implicit, |f| f.length_kind);
-                    return Err(single_reason_report(
-                        root_id,
-                        &el.name.local_name,
-                        UnsupportedReason::UnsupportedLengthKind(root_len_kind),
-                    ));
-                }
-            },
+            SemanticTermKind::ComplexElement { child_id, .. } => *child_id,
+            SemanticTermKind::SimpleElement { .. } => {
+                let root_len_kind = schema
+                    .framing_plan(root_id)
+                    .map_or(LengthKind::Implicit, |f| f.length_kind);
+                return Err(single_reason_report(
+                    root_id,
+                    &root_term.name.local_name,
+                    UnsupportedReason::UnsupportedLengthKind(root_len_kind),
+                ));
+            }
             _ => {
                 return Err(single_reason_report(
                     root_id,
@@ -352,7 +349,7 @@ fn single_reason_report(
     }
 }
 
-fn collect_live_dispatch_slots(schema: &CompiledSchema) -> BTreeMap<u32, ValueSlotId> {
+fn collect_live_dispatch_slots(schema: &SemanticSchema) -> BTreeMap<u32, ValueSlotId> {
     let mut map = BTreeMap::new();
     for entry in schema.expr_inventory() {
         if entry.origin == ExprOrigin::ChoiceDispatchKey && entry.parsed {
@@ -428,7 +425,7 @@ fn apply_alignment(
 }
 
 fn lower_term(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     node_id: NodeId,
     live_slots: &BTreeMap<u32, ValueSlotId>,
     cursor: &mut usize,
@@ -436,24 +433,40 @@ fn lower_term(
     skipped_count: &mut usize,
     checked_count: &mut usize,
 ) -> Result<(), CapabilityDiagnostic> {
-    let term = schema.get_term(node_id).ok_or_else(|| CapabilityDiagnostic {
+    let term = schema.semantic_term(node_id).ok_or_else(|| CapabilityDiagnostic {
         term_id: node_id,
         term_name: alloc::string::String::from("<missing>"),
         reason: UnsupportedReason::MissingTerm(node_id),
     })?;
-    let framing = schema.framing_plan(node_id).ok_or_else(|| CapabilityDiagnostic {
-        term_id: node_id,
-        term_name: term.name.local_name.clone(),
-        reason: UnsupportedReason::MissingSemanticPlan(node_id),
-    })?;
+    let framing = &term.framing;
+
+    let count_for_occ = |occ: &crate::schema::semantic::OccurrencePlan| -> Result<usize, CapabilityDiagnostic> {
+        if occ.min_occurs == 1 && occ.max_occurs == Some(1) {
+            Ok(1usize)
+        } else if occ.min_occurs > 1
+            && occ.max_occurs == Some(occ.min_occurs)
+            && matches!(
+                occ.occurs_count_kind,
+                OccursCountKind::Fixed | OccursCountKind::Implicit
+            )
+        {
+            Ok(occ.min_occurs)
+        } else {
+            Err(CapabilityDiagnostic {
+                term_id: node_id,
+                term_name: term.name.local_name.clone(),
+                reason: UnsupportedReason::VariableOrDynamicOccurs,
+            })
+        }
+    };
 
     match &term.kind {
-        TermKind::Sequence(seq) => {
+        SemanticTermKind::Sequence(seq_plan) => {
             apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
-            for &member_id in &seq.members {
+            for mp in &seq_plan.members {
                 lower_term(
                     schema,
-                    member_id,
+                    mp.member_id,
                     live_slots,
                     cursor,
                     out_ops,
@@ -463,15 +476,13 @@ fn lower_term(
             }
             Ok(())
         }
-        TermKind::GroupRef(tid) => {
-            let target = schema
-                .group_ref_plan(node_id)
-                .filter(|g| g.is_transparent)
-                .map_or(*tid, |g| g.ultimate_target);
-            if !schema
-                .group_ref_plan(node_id)
-                .is_some_and(|g| g.is_transparent)
-            {
+        SemanticTermKind::GroupRef(gref) => {
+            let target = if gref.is_transparent {
+                gref.ultimate_target
+            } else {
+                gref.immediate_target
+            };
+            if !gref.is_transparent {
                 apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
             }
             lower_term(
@@ -484,130 +495,108 @@ fn lower_term(
                 checked_count,
             )
         }
-        TermKind::Element(elem) => {
-            let count = if let Some(occ) = schema.occurrence_plan(node_id) {
-                if occ.min_occurs == 1 && occ.max_occurs == Some(1) {
-                    1usize
-                } else if occ.min_occurs > 1
-                    && occ.max_occurs == Some(occ.min_occurs)
-                    && matches!(
-                        occ.occurs_count_kind,
-                        OccursCountKind::Fixed | OccursCountKind::Implicit
-                    )
-                {
-                    occ.min_occurs
-                } else {
-                    return Err(CapabilityDiagnostic {
+        SemanticTermKind::ComplexElement {
+            child_id,
+            occurrence,
+            ..
+        } => {
+            let count = count_for_occ(occurrence)?;
+            for _ in 0..count {
+                if framing.leading_skip_bits > 0 {
+                    *cursor = cursor.saturating_add(framing.leading_skip_bits);
+                }
+                apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
+                lower_term(
+                    schema,
+                    *child_id,
+                    live_slots,
+                    cursor,
+                    out_ops,
+                    skipped_count,
+                    checked_count,
+                )?;
+            }
+            Ok(())
+        }
+        SemanticTermKind::SimpleElement {
+            simple_type,
+            codec,
+            occurrence,
+            validation,
+            ..
+        } => {
+            let count = count_for_occ(occurrence)?;
+            if framing.leading_skip_bits > 0 {
+                *cursor = cursor.saturating_add(framing.leading_skip_bits);
+            }
+            apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
+
+            let retain_slot = live_slots.get(&node_id.0).copied();
+            let scalar_template = build_scalar_op(
+                term,
+                *simple_type,
+                framing,
+                codec,
+                validation,
+                *cursor,
+                retain_slot,
+            )?;
+            let bit_len = scalar_template.bit_length;
+            let can_skip = retain_slot.is_none()
+                && matches!(
+                    scalar_template.wire_kind,
+                    WireKind::Int { .. } | WireKind::HexBinary
+                )
+                && scalar_template.fixed.is_none()
+                && scalar_template.enumeration.is_none()
+                && scalar_template.range.is_none()
+                && scalar_template.rep_values.is_none();
+
+            if count == 1 {
+                if can_skip {
+                    out_ops.push(ValidatorOp::SkipCheckedBits {
                         term_id: node_id,
-                        term_name: elem.name.local_name.clone(),
-                        reason: UnsupportedReason::VariableOrDynamicOccurs,
+                        bit_offset: *cursor,
+                        bit_length: bit_len,
                     });
+                    *skipped_count = skipped_count.saturating_add(1);
+                } else {
+                    out_ops.push(ValidatorOp::CheckScalar(scalar_template));
+                    *checked_count = checked_count.saturating_add(1);
                 }
+                *cursor = cursor.saturating_add(bit_len);
+                Ok(())
+            } else if can_skip && framing.is_aligned((*cursor).saturating_add(bit_len)) {
+                let total_bits = bit_len.saturating_mul(count);
+                out_ops.push(ValidatorOp::SkipCheckedBits {
+                    term_id: node_id,
+                    bit_offset: *cursor,
+                    bit_length: total_bits,
+                });
+                *skipped_count = skipped_count.saturating_add(1);
+                *cursor = cursor.saturating_add(total_bits);
+                Ok(())
             } else {
-                elem.min_occurs.max(1)
-            };
-
-            match &elem.type_ir {
-                CompiledType::Complex(cid) => {
-                    for _ in 0..count {
-                        if framing.leading_skip_bits > 0 {
-                            *cursor = cursor.saturating_add(framing.leading_skip_bits);
-                        }
-                        apply_alignment(cursor, framing, node_id, &elem.name.local_name)?;
-                        lower_term(
-                            schema,
-                            *cid,
-                            live_slots,
-                            cursor,
-                            out_ops,
-                            skipped_count,
-                            checked_count,
-                        )?;
-                    }
-                    Ok(())
-                }
-                CompiledType::Simple(st) => {
-                    if framing.leading_skip_bits > 0 {
-                        *cursor = cursor.saturating_add(framing.leading_skip_bits);
-                    }
-                    apply_alignment(cursor, framing, node_id, &elem.name.local_name)?;
-
-                    let codec = schema.codec_plan(node_id).ok_or_else(|| CapabilityDiagnostic {
-                        term_id: node_id,
-                        term_name: elem.name.local_name.clone(),
-                        reason: UnsupportedReason::MissingSemanticPlan(node_id),
-                    })?;
-                    let vplan = schema.validation_plan(node_id).ok_or_else(|| CapabilityDiagnostic {
-                        term_id: node_id,
-                        term_name: elem.name.local_name.clone(),
-                        reason: UnsupportedReason::MissingSemanticPlan(node_id),
-                    })?;
-                    let retain_slot = live_slots.get(&node_id.0).copied();
-                    let scalar_template =
-                        build_scalar_op(term, *st, framing, codec, vplan, *cursor, retain_slot)?;
-                    let bit_len = scalar_template.bit_length;
-                    let can_skip = retain_slot.is_none()
-                        && matches!(
-                            scalar_template.wire_kind,
-                            WireKind::Int { .. } | WireKind::HexBinary
-                        )
-                        && scalar_template.fixed.is_none()
-                        && scalar_template.enumeration.is_none()
-                        && scalar_template.range.is_none()
-                        && scalar_template.rep_values.is_none();
-
-                    if count == 1 {
-                        if can_skip {
-                            out_ops.push(ValidatorOp::SkipCheckedBits {
-                                term_id: node_id,
-                                bit_offset: *cursor,
-                                bit_length: bit_len,
-                            });
-                            *skipped_count = skipped_count.saturating_add(1);
-                        } else {
-                            out_ops.push(ValidatorOp::CheckScalar(scalar_template));
-                            *checked_count = checked_count.saturating_add(1);
-                        }
-                        *cursor = cursor.saturating_add(bit_len);
-                        Ok(())
-                    } else if can_skip && framing.is_aligned((*cursor).saturating_add(bit_len)) {
-                        let total_bits = bit_len.saturating_mul(count);
-                        out_ops.push(ValidatorOp::SkipCheckedBits {
-                            term_id: node_id,
-                            bit_offset: *cursor,
-                            bit_length: total_bits,
-                        });
-                        *skipped_count = skipped_count.saturating_add(1);
-                        *cursor = cursor.saturating_add(total_bits);
-                        Ok(())
-                    } else {
-                        // Compute uniform per-element stride matching alignment if automatic.
-                        let mut elem_end = (*cursor).saturating_add(bit_len);
-                        apply_alignment(&mut elem_end, framing, node_id, &elem.name.local_name)?;
-                        let elem_stride = elem_end.saturating_sub(*cursor);
-                        let mut rel_template = scalar_template;
-                        rel_template.bit_offset = 0;
-                        out_ops.push(ValidatorOp::FixedArrayLoop {
-                            term_id: node_id,
-                            count,
-                            start_bit_offset: *cursor,
-                            elem_bit_stride: elem_stride,
-                            elem_op: rel_template,
-                        });
-                        *checked_count = checked_count.saturating_add(1);
-                        *cursor = (*cursor).saturating_add(elem_stride.saturating_mul(count));
-                        Ok(())
-                    }
-                }
+                // Compute uniform per-element stride matching alignment if automatic.
+                let mut elem_end = (*cursor).saturating_add(bit_len);
+                apply_alignment(&mut elem_end, framing, node_id, &term.name.local_name)?;
+                let elem_stride = elem_end.saturating_sub(*cursor);
+                let mut rel_template = scalar_template;
+                rel_template.bit_offset = 0;
+                out_ops.push(ValidatorOp::FixedArrayLoop {
+                    term_id: node_id,
+                    count,
+                    start_bit_offset: *cursor,
+                    elem_bit_stride: elem_stride,
+                    elem_op: rel_template,
+                });
+                *checked_count = checked_count.saturating_add(1);
+                *cursor = (*cursor).saturating_add(elem_stride.saturating_mul(count));
+                Ok(())
             }
         }
-        TermKind::Choice(_) => {
+        SemanticTermKind::Choice(choice_plan) => {
             apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
-            let choice_plan = schema.choice_plan(node_id).ok_or_else(|| CapabilityDiagnostic {
-                term_id: node_id,
-                term_name: term.name.local_name.clone(),
-                reason: UnsupportedReason::MissingSemanticPlan(node_id),
-            })?;
 
             let tag_source = match &choice_plan.parse_dispatch {
                 ChoiceParseDispatch::Direct {
@@ -724,7 +713,7 @@ fn lower_term(
 }
 
 fn build_scalar_op(
-    term: &CompiledTerm,
+    term: &SemanticTerm,
     logical_type: DfdlSimpleType,
     framing: &FramingPlan,
     codec: &PhysicalCodecPlan,

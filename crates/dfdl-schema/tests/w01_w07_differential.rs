@@ -1,7 +1,5 @@
 //! Differential and independent normative wire-vector tests covering architecture fixes W01-W07.
 
-use std::sync::Arc;
-
 use dfdl_core::error::DFDLErrorKind;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetNode};
 use dfdl_core::infoset::{DfdlValue, ElementState};
@@ -10,18 +8,18 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-use dfdl_core::schema::ir::{CompiledSchema, TermKind};
-use dfdl_core::schema::semantic::{BoundExprOp, FixedBinaryIneligibilityReason};
+use dfdl_core::schema::semantic::{BoundExprOp, FixedBinaryIneligibilityReason, SemanticTermKind};
+use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
 
-fn compile_xsd(xsd: &str) -> Result<CompiledSchema, String> {
+fn compile_xsd(xsd: &str) -> Result<SemanticSchema, String> {
     SchemaCompiler::new()
         .compile_str(xsd)
         .map_err(|e| format!("compile failed: {e}"))
 }
 
 fn parse_with_stats(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     bytes: &[u8],
     force_general: bool,
 ) -> Result<(InfosetDocument, (usize, usize)), String> {
@@ -39,7 +37,7 @@ fn parse_with_stats(
 }
 
 fn unparse_with_stats(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     doc: &InfosetDocument,
     force_general: bool,
 ) -> Result<(Vec<u8>, (usize, usize)), String> {
@@ -96,12 +94,13 @@ fn w01_wrapper_alignment_differential_and_folded() -> Result<(), String> {
 </xs:schema>"#;
 
     let sch_rej = compile_xsd(xsd_rejected)?;
-    let has_wrapper_reason = sch_rej.terms().iter().any(|t| {
-        matches!(t.kind, TermKind::Sequence(_))
-            && sch_rej
-                .sequence_plan(t.id)
-                .and_then(|sp| sp.fixed_binary_ineligibility)
-                == Some(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
+    let has_wrapper_reason = sch_rej.terms_iter().any(|t| {
+        matches!(
+            &t.kind,
+            SemanticTermKind::Sequence(sp)
+                if sp.fixed_binary_ineligibility
+                    == Some(FixedBinaryIneligibilityReason::WrapperAlignmentRequired)
+        )
     });
     assert!(
         has_wrapper_reason,
@@ -171,10 +170,13 @@ fn w02_negative_contract_parity() -> Result<(), String> {
   </xs:element>
 </xs:schema>"#;
     let sch = compile_xsd(xsd_parse_only)?;
-    let has_contract = sch.terms().iter().any(|t| {
-        matches!(t.kind, TermKind::Sequence(_))
-            && sch.sequence_plan(t.id).and_then(|sp| sp.fixed_binary_ineligibility)
-                == Some(FixedBinaryIneligibilityReason::UnsupportedElementContract)
+    let has_contract = sch.terms_iter().any(|t| {
+        matches!(
+            &t.kind,
+            SemanticTermKind::Sequence(sp)
+                if sp.fixed_binary_ineligibility
+                    == Some(FixedBinaryIneligibilityReason::UnsupportedElementContract)
+        )
     });
     assert!(has_contract);
     let (df, sf) = parse_with_stats(&sch, &[0x2A, 0x3B], false)?;
@@ -413,19 +415,12 @@ fn w07_implicit_alignment_arc_dedup_via_xsd() -> Result<(), String> {
   </xs:element>
 </xs:schema>"#;
     let sch = compile_xsd(xsd)?;
-    let a = sch
-        .terms()
-        .iter()
-        .find(|t| t.name.local_name == "a")
-        .ok_or_else(|| String::from("missing term 'a'"))?;
-    let b = sch
-        .terms()
-        .iter()
-        .find(|t| t.name.local_name == "b")
-        .ok_or_else(|| String::from("missing term 'b'"))?;
+    assert_eq!(sch.term_count(), 4);
     assert!(
-        Arc::ptr_eq(&a.properties, &b.properties),
-        "identical implicit-alignment simple elements must share Arc<ResolvedProperties>"
+        sch.unique_cold_props_arcs() < sch.term_count(),
+        "identical implicit-alignment simple elements must share Arc<ResolvedProperties> (unique={}, terms={})",
+        sch.unique_cold_props_arcs(),
+        sch.term_count()
     );
     Ok(())
 }

@@ -20,7 +20,7 @@ use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::ParserEngine;
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::resolver::SchemaResolver;
 use dfdl_schema::SchemaCompiler;
 
@@ -317,7 +317,7 @@ impl SchemaResolver for FilesystemResolver {
 pub fn compile_schema_file(
     schema_path: &Path,
     root_element: Option<&str>,
-) -> Result<CompiledSchema, DumpError> {
+) -> Result<SemanticSchema, DumpError> {
     dfdl_layers::init();
 
     let schema_xml = fs::read_to_string(schema_path).map_err(|source| DumpError::Io {
@@ -344,7 +344,7 @@ pub fn compile_schema_file(
 /// # Errors
 /// Returns [`DumpError::Dfdl`] if binary parsing, variable binding, or DFDL validation fails.
 pub fn parse_bytes_to_xml_with_options(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     payload: &[u8],
     variables: &[(String, String)],
     allow_leftover_data: bool,
@@ -353,7 +353,7 @@ pub fn parse_bytes_to_xml_with_options(
 
     let (bit_order, byte_order) = schema.root_term().map_or(
         (BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian),
-        |term| (term.properties.bit_order, term.properties.byte_order),
+        |term| (term.framing.bit_order, term.framing.byte_order),
     );
 
     let source = SliceByteSource::new(payload);
@@ -407,7 +407,7 @@ pub fn parse_bytes_to_xml_with_options(
 /// # Errors
 /// Returns [`DumpError::Dfdl`] if binary parsing, variable binding, or DFDL validation fails.
 pub fn parse_bytes_to_xml_with_variables(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     payload: &[u8],
     variables: &[(String, String)],
 ) -> Result<String, DumpError> {
@@ -420,7 +420,7 @@ pub fn parse_bytes_to_xml_with_variables(
 ///
 /// # Errors
 /// Returns [`DumpError::Dfdl`] if binary parsing or DFDL validation fails.
-pub fn parse_bytes_to_xml(schema: &CompiledSchema, payload: &[u8]) -> Result<String, DumpError> {
+pub fn parse_bytes_to_xml(schema: &SemanticSchema, payload: &[u8]) -> Result<String, DumpError> {
     parse_bytes_to_xml_with_variables(schema, payload, &[])
 }
 

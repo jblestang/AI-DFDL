@@ -7,7 +7,7 @@ const FMT: &str = r#"<dfdl:format byteOrder="bigEndian" bitOrder="mostSignifican
 /// Compiles `body` wrapped in a standard DFDL schema header.
 fn compile_std(body: &str) -> DFDLResult<CompiledSchema> {
     let doc = alloc::format!("<xs:schema {HDR}>\n{FMT}\n{body}\n</xs:schema>");
-    SchemaCompiler::new().compile_str(&doc)
+    SchemaCompiler::new().compile_hir_str(&doc)
 }
 
 /// Asserts that `schema` fails compilation with `SchemaDefinition`.
@@ -816,7 +816,7 @@ fn test_wave_s3_p1_24_to_p1_26_groups_subsets_and_reptype() {
         "P1-26 unresolved repType",
     );
 
-    let rep_res = SchemaCompiler::new().compile_str(&alloc::format!(
+    let rep_res = SchemaCompiler::new().compile_hir_str(&alloc::format!(
         r#"<xs:schema {HDR} xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
             <dfdl:format byteOrder="bigEndian" bitOrder="mostSignificantBitFirst" encoding="UTF-8"
               representation="text" lengthKind="delimited" textNumberRep="standard"

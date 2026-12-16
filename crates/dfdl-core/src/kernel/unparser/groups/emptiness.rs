@@ -9,7 +9,14 @@ use crate::error::DFDLResult;
 use crate::infoset::state::ElementState;
 use crate::infoset::tree::{InfosetElement, InfosetNode};
 use crate::infoset::value::DfdlValue;
-use crate::schema::ir::{NodeId, TermKind};
+use crate::schema::semantic::{
+    EffectFlags, SemanticSchema, SemanticTermKind, SequenceMemberPlan,
+};
+use crate::schema::types::{
+    DfdlProp, EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits,
+    NilKind, NilValueDelimiterPolicy, NodeId, OccursCountKind, Representation,
+    SeparatorSuppressionPolicy, SequenceKind,
+};
 
 use crate::kernel::unparser::UnparserEngine;
 
@@ -36,18 +43,22 @@ impl<'a> UnparserEngine<'a> {
         if visited.contains(&term_id) {
             return cursor;
         }
-        let Some(term) = self.schema.get_term(term_id) else {
+        let Some(term) = self.schema.semantic_term(term_id) else {
             return cursor;
         };
         visited.push(term_id);
         let next_cursor = match &term.kind {
-            TermKind::Element(el) => {
-                if term.properties.is_hidden {
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => {
+                if term.framing.is_hidden {
                     cursor
                 } else {
                     let mut c = cursor;
                     while let Some(InfosetNode::Element(ref elem)) = parent.children.get(c) {
-                        if el.max_occurs.is_some_and(|cap| c.saturating_sub(cursor) >= cap) {
+                        if occurrence
+                            .max_occurs
+                            .is_some_and(|cap| c.saturating_sub(cursor) >= cap)
+                        {
                             break;
                         }
                         let same_name = elem.name.local_name == term.name.local_name
@@ -65,14 +76,14 @@ impl<'a> UnparserEngine<'a> {
                     c
                 }
             }
-            TermKind::Sequence(seq) => {
+            SemanticTermKind::Sequence(seq) => {
                 let mut c = cursor;
-                if term.properties.sequence_kind == crate::schema::ir::SequenceKind::Unordered {
+                if seq.kind == SequenceKind::Unordered {
                     while let Some(InfosetNode::Element(ref elem)) = parent.children.get(c) {
-                        let matched_any = seq.members.iter().any(|&m_id| {
-                            self.schema.get_term(m_id).is_some_and(|m_term| {
-                                !m_term.properties.is_hidden
-                                    && matches!(m_term.kind, TermKind::Element(_))
+                        let matched_any = seq.members.iter().any(|m| {
+                            self.schema.semantic_term(m.member_id).is_some_and(|m_term| {
+                                !m_term.framing.is_hidden
+                                    && m_term.is_element()
                                     && m_term.name.local_name == elem.name.local_name
                                     && match (&m_term.name.namespace, &elem.name.namespace) {
                                         (Some(m_ns), Some(c_ns)) => m_ns == c_ns,
@@ -88,13 +99,13 @@ impl<'a> UnparserEngine<'a> {
                         }
                     }
                 } else {
-                    for &m_id in &seq.members {
-                        c = self.skip_term_children_visited(m_id, parent, c, visited);
+                    for m in &seq.members {
+                        c = self.skip_term_children_visited(m.member_id, parent, c, visited);
                     }
                 }
                 c
             }
-            TermKind::Choice(_) => {
+            SemanticTermKind::Choice(_) => {
                 if let Some(InfosetNode::Element(ref elem)) = parent.children.get(cursor) {
                     if let Some(m) = self
                         .schema
@@ -109,8 +120,8 @@ impl<'a> UnparserEngine<'a> {
                     cursor
                 }
             }
-            TermKind::GroupRef(target_id) => {
-                self.skip_term_children_visited(*target_id, parent, cursor, visited)
+            SemanticTermKind::GroupRef(gref) => {
+                self.skip_term_children_visited(gref.immediate_target, parent, cursor, visited)
             }
         };
         let _ = visited.pop();
@@ -125,17 +136,18 @@ impl<'a> UnparserEngine<'a> {
         elem: &InfosetElement,
         occurs_index: Option<usize>,
     ) -> DFDLResult<()> {
-        let Some(term) = self.schema.get_term(member_id) else {
+        let Some(term) = self.schema.semantic_term(member_id) else {
             return Ok(());
         };
+        let props = self.term_props(member_id)?;
         let prev_ns = self.current_namespaces;
         let prev_props = self.current_props;
-        if !term.properties.in_scope_namespaces.is_empty() {
-            self.current_namespaces = &term.properties.in_scope_namespaces;
+        if !props.in_scope_namespaces.is_empty() {
+            self.current_namespaces = &props.in_scope_namespaces;
         }
-        self.current_props = Some(&term.properties);
+        self.current_props = Some(props);
         let has_nvi = !self.suppress_stop_value_side_effects
-            && !term.properties.new_variable_instances_compiled.is_empty();
+            && !props.new_variable_instances_compiled.is_empty();
         if has_nvi {
             if let Err(e) = self.execute_new_variable_instances(term) {
                 self.current_namespaces = prev_ns;
@@ -149,42 +161,45 @@ impl<'a> UnparserEngine<'a> {
             occurs_index,
         ));
         let res = (|| -> DFDLResult<()> {
-            if let TermKind::Element(ref el) = term.kind {
+            if term.is_element() {
                 let eff_val: Option<alloc::borrow::Cow<'_, DfdlValue>> = match &elem.state {
                     ElementState::Value(val) => Some(alloc::borrow::Cow::Borrowed(val)),
-                    ElementState::Empty => match el.type_ir {
-                        crate::schema::ir::CompiledType::Simple(
-                            crate::infoset::DfdlSimpleType::String,
-                        ) => Some(alloc::borrow::Cow::Owned(DfdlValue::String(
-                            alloc::string::String::new(),
-                        ))),
-                        crate::schema::ir::CompiledType::Simple(
-                            crate::infoset::DfdlSimpleType::HexBinary,
-                        ) => Some(alloc::borrow::Cow::Owned(DfdlValue::HexBinary(alloc::vec![]))),
+                    ElementState::Empty => match term.simple_type() {
+                        Some(crate::infoset::DfdlSimpleType::String) => {
+                            Some(alloc::borrow::Cow::Owned(DfdlValue::String(
+                                alloc::string::String::new(),
+                            )))
+                        }
+                        Some(crate::infoset::DfdlSimpleType::HexBinary) => {
+                            Some(alloc::borrow::Cow::Owned(DfdlValue::HexBinary(alloc::vec![])))
+                        }
                         _ => None,
                     },
                     _ => None,
                 };
                 if let Some(val_ref) = eff_val {
-                    if let crate::schema::ir::CompiledType::Simple(ref st) = el.type_ir {
+                    if let Some(ref st) = term.simple_type() {
                         crate::kernel::unparser::element::validate_unparse_value(
                             val_ref.as_ref(),
                             st,
-                            &term.properties,
+                            props,
                             self.schema.max_hex_binary_length_in_bytes(),
                         )?;
                     }
                     let is_nil = elem.nil_attribute == Some(true) || elem.state.is_nil();
                     self.validate_unparse_facets_and_fixed(
                         term,
-                        &term.properties,
+                        props,
                         val_ref.as_ref(),
                         &elem.name,
                         is_nil,
                     )?;
                 }
             }
-            if term.properties.output_value_calc_prop.is_none()
+            if !term
+                .analysis
+                .local_effects
+                .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
                 && !self.suppress_stop_value_side_effects
             {
                 self.execute_set_variables(term)?;
@@ -208,12 +223,12 @@ impl<'a> UnparserEngine<'a> {
         term_id: NodeId,
         max_count: Option<usize>,
     ) -> (usize, usize) {
-        let term = match self.schema.get_term(term_id) {
+        let term = match self.schema.semantic_term(term_id) {
             Some(t) => t,
             None => return (self.child_cursor, self.child_cursor),
         };
         // Hidden elements are not in the infoset per DFDL §14.4
-        if term.properties.is_hidden {
+        if term.framing.is_hidden {
             return (self.child_cursor, self.child_cursor);
         }
         let matches_term = |name: &crate::types::QName| -> bool {
@@ -257,12 +272,13 @@ impl<'a> UnparserEngine<'a> {
             return false;
         }
         visited.push(term_id);
-        let Some(term) = self.schema.get_term(term_id) else {
+        let Some(term) = self.schema.semantic_term(term_id) else {
             return false;
         };
         match &term.kind {
-            TermKind::Element(_) => {
-                !term.properties.is_hidden
+            SemanticTermKind::SimpleElement { .. }
+            | SemanticTermKind::ComplexElement { .. } => {
+                !term.framing.is_hidden
                     && term.name.local_name == target_name.local_name
                     && match (&term.name.namespace, &target_name.namespace) {
                         (Some(ns1), Some(ns2)) => ns1 == ns2,
@@ -270,16 +286,16 @@ impl<'a> UnparserEngine<'a> {
                         _ => false,
                     }
             }
-            TermKind::Sequence(seq) => seq
+            SemanticTermKind::Sequence(seq) => seq
                 .members
                 .iter()
-                .any(|&m| self.term_can_match_element_name(m, target_name, visited)),
-            TermKind::Choice(ch) => ch
+                .any(|m| self.term_can_match_element_name(m.member_id, target_name, visited)),
+            SemanticTermKind::Choice(ch) => ch
                 .branches
                 .iter()
-                .any(|&b| self.term_can_match_element_name(b, target_name, visited)),
-            TermKind::GroupRef(target_id) => {
-                self.term_can_match_element_name(*target_id, target_name, visited)
+                .any(|b| self.term_can_match_element_name(b.branch_id, target_name, visited)),
+            SemanticTermKind::GroupRef(gref) => {
+                self.term_can_match_element_name(gref.immediate_target, target_name, visited)
             }
         }
     }
@@ -292,23 +308,31 @@ impl<'a> UnparserEngine<'a> {
         term_id: NodeId,
         start_cursor: usize,
     ) -> bool {
-        let term = match self.schema.get_term(term_id) {
+        let term = match self.schema.semantic_term(term_id) {
             Some(t) => t,
             None => return false,
         };
-        if term.properties.input_value_calc_prop.is_some()
+        if term
+            .analysis
+            .local_effects
+            .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
             || !self.schema.term_has_representation(term_id)
         {
             return false;
         }
         match &term.kind {
-            TermKind::Element(el) => {
-                if term.properties.is_hidden {
-                    if let crate::schema::ir::CompiledType::Complex(child_id) = el.type_ir {
-                        return (el.min_occurs > 0 || term.properties.output_value_calc_prop.is_some())
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => {
+                let has_ovc = term
+                    .analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC);
+                if term.framing.is_hidden {
+                    if let Some(child_id) = term.complex_child_id() {
+                        return (occurrence.min_occurs > 0 || has_ovc)
                             && self.sequence_member_has_output_from(parent, child_id, start_cursor);
                     }
-                    return el.min_occurs > 0 || term.properties.output_value_calc_prop.is_some();
+                    return occurrence.min_occurs > 0 || has_ovc;
                 }
                 let matches_term = |name: &crate::types::QName| -> bool {
                     name.local_name == term.name.local_name
@@ -326,34 +350,33 @@ impl<'a> UnparserEngine<'a> {
                     .any(|c| match c {
                         InfosetNode::Element(e) => matches_term(&e.name),
                     });
-                let eff_def = crate::kernel::unparser::effective_default_value(el, &term.properties);
-                let can_def_complex = matches!(
-                    el.type_ir,
-                    crate::schema::ir::CompiledType::Complex(cid) if self.branch_can_be_empty(cid)
-                );
-                let synthesizes = el.min_occurs > 0
-                    && term.properties.occurs_count_kind
-                        != crate::schema::ir::OccursCountKind::Parsed
-                    && term.properties.occurs_count_kind
-                        != crate::schema::ir::OccursCountKind::Expression
+                let props_opt = self.schema.cold_format_props(term_id);
+                let eff_def = props_opt
+                    .and_then(|p| crate::kernel::unparser::effective_default_value(term, p));
+                let can_def_complex = term
+                    .complex_child_id()
+                    .is_some_and(|cid| self.branch_can_be_empty(cid));
+                let use_nil_default = props_opt.is_some_and(|p| p.use_nil_for_default());
+                let synthesizes = occurrence.min_occurs > 0
+                    && occurrence.occurs_count_kind != OccursCountKind::Parsed
+                    && occurrence.occurs_count_kind != OccursCountKind::Expression
                     && (eff_def.is_some()
-                        || term.properties.output_value_calc_prop.is_some()
-                        || (el.is_nillable && term.properties.use_nil_for_default())
+                        || has_ovc
+                        || (term.is_nillable() && use_nil_default)
                         || can_def_complex);
-                let is_stop = term.properties.occurs_count_kind
-                    == crate::schema::ir::OccursCountKind::StopValue;
+                let is_stop = occurrence.occurs_count_kind == OccursCountKind::StopValue;
                 has_child || synthesizes || is_stop
             }
-            TermKind::Sequence(seq) => seq
+            SemanticTermKind::Sequence(seq) => seq
                 .members
                 .iter()
-                .any(|&m| self.sequence_member_has_output_from(parent, m, start_cursor)),
-            TermKind::Choice(choice) => choice
+                .any(|m| self.sequence_member_has_output_from(parent, m.member_id, start_cursor)),
+            SemanticTermKind::Choice(choice) => choice
                 .branches
                 .iter()
-                .any(|&b| self.sequence_member_has_output_from(parent, b, start_cursor)),
-            TermKind::GroupRef(target_id) => {
-                self.sequence_member_has_output_from(parent, *target_id, start_cursor)
+                .any(|b| self.sequence_member_has_output_from(parent, b.branch_id, start_cursor)),
+            SemanticTermKind::GroupRef(gref) => {
+                self.sequence_member_has_output_from(parent, gref.immediate_target, start_cursor)
             }
         }
     }
@@ -364,26 +387,29 @@ impl<'a> UnparserEngine<'a> {
         &self,
         parent: &InfosetElement,
         member_id: NodeId,
-        following: &[NodeId],
+        following: &[SequenceMemberPlan],
         sim_cursor: &mut usize,
-        sep_supp_policy: crate::schema::ir::SeparatorSuppressionPolicy,
+        sep_supp_policy: SeparatorSuppressionPolicy,
         visited: &mut Vec<NodeId>,
     ) -> bool {
         if visited.contains(&member_id) {
             return false;
         }
-        let Some(m_term) = self.schema.get_term(member_id) else {
+        let Some(m_term) = self.schema.semantic_term(member_id) else {
             return false;
         };
-        let suppressible = sep_supp_policy != crate::schema::ir::SeparatorSuppressionPolicy::Never;
+        let suppressible = sep_supp_policy != SeparatorSuppressionPolicy::Never;
         visited.push(member_id);
         let produces = match &m_term.kind {
-            TermKind::Element(el) if !m_term.properties.is_hidden => {
-                let cap = el.max_occurs.filter(|_| {
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. }
+                if !m_term.framing.is_hidden =>
+            {
+                let cap = occurrence.max_occurs.filter(|_| {
                     let mut v = Vec::new();
-                    following.iter().any(|&next_id| {
+                    following.iter().any(|next| {
                         v.clear();
-                        self.term_can_match_element_name(next_id, &m_term.name, &mut v)
+                        self.term_can_match_element_name(next.member_id, &m_term.name, &mut v)
                     })
                 });
                 let start = *sim_cursor;
@@ -403,13 +429,14 @@ impl<'a> UnparserEngine<'a> {
                         break;
                     }
                 }
-                if m_term.properties.input_value_calc_prop.is_some()
+                if m_term
+                    .analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                     || !self.schema.term_has_representation(member_id)
                 {
                     false
-                } else if m_term.properties.occurs_count_kind
-                    == crate::schema::ir::OccursCountKind::StopValue
-                {
+                } else if occurrence.occurs_count_kind == OccursCountKind::StopValue {
                     true
                 } else if *sim_cursor > start {
                     if suppressible {
@@ -419,11 +446,11 @@ impl<'a> UnparserEngine<'a> {
                             .is_some_and(|slice| {
                                 slice.iter().enumerate().any(|(idx, node)| match node {
                                     InfosetNode::Element(ref e) => {
-                                        idx < el.min_occurs
+                                        idx < occurrence.min_occurs
                                             || matches!(
-                                                m_term.properties.occurs_count_kind,
-                                                crate::schema::ir::OccursCountKind::Expression
-                                                    | crate::schema::ir::OccursCountKind::Fixed
+                                                occurrence.occurs_count_kind,
+                                                OccursCountKind::Expression
+                                                    | OccursCountKind::Fixed
                                             )
                                             || !self.is_empty_infoset_element(e, member_id)
                                     }
@@ -433,49 +460,60 @@ impl<'a> UnparserEngine<'a> {
                         true
                     }
                 } else {
-                    let eff_def = crate::kernel::unparser::effective_default_value(el, &m_term.properties);
-                    let can_def_complex = matches!(
-                        el.type_ir,
-                        crate::schema::ir::CompiledType::Complex(cid)
-                            if self.branch_can_be_empty(cid)
-                    );
-                    el.min_occurs > 0
-                        && m_term.properties.occurs_count_kind
-                            != crate::schema::ir::OccursCountKind::Parsed
-                        && m_term.properties.occurs_count_kind
-                            != crate::schema::ir::OccursCountKind::Expression
+                    let props_opt = self.schema.cold_format_props(member_id);
+                    let eff_def = props_opt
+                        .and_then(|p| crate::kernel::unparser::effective_default_value(m_term, p));
+                    let can_def_complex = m_term
+                        .complex_child_id()
+                        .is_some_and(|cid| self.branch_can_be_empty(cid));
+                    let has_ovc = m_term
+                        .analysis
+                        .local_effects
+                        .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC);
+                    let use_nil_default = props_opt.is_some_and(|p| p.use_nil_for_default());
+                    occurrence.min_occurs > 0
+                        && occurrence.occurs_count_kind != OccursCountKind::Parsed
+                        && occurrence.occurs_count_kind != OccursCountKind::Expression
                         && (eff_def.is_some()
-                            || m_term.properties.output_value_calc_prop.is_some()
-                            || (el.is_nillable && m_term.properties.use_nil_for_default())
+                            || has_ovc
+                            || (m_term.is_nillable() && use_nil_default)
                             || can_def_complex)
                 }
             }
-            TermKind::Element(el) => {
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => {
                 // Hidden element consumes 0 infoset children.
-                if m_term.properties.input_value_calc_prop.is_some()
+                let has_ovc = m_term
+                    .analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC);
+                if m_term
+                    .analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                     || !self.schema.term_has_representation(member_id)
                 {
                     false
-                } else if let crate::schema::ir::CompiledType::Complex(child_id) = el.type_ir {
-                    (el.min_occurs > 0 || m_term.properties.output_value_calc_prop.is_some())
+                } else if let Some(child_id) = m_term.complex_child_id() {
+                    (occurrence.min_occurs > 0 || has_ovc)
                         && self.sequence_member_has_output_from(parent, child_id, *sim_cursor)
                 } else {
-                    el.min_occurs > 0 || m_term.properties.output_value_calc_prop.is_some()
+                    occurrence.min_occurs > 0 || has_ovc
                 }
             }
-            TermKind::Sequence(seq) => {
+            SemanticTermKind::Sequence(seq) => {
                 let start_c = *sim_cursor;
-                if m_term.properties.sequence_kind == crate::schema::ir::SequenceKind::Unordered {
+                if seq.kind == SequenceKind::Unordered {
                     *sim_cursor =
                         self.skip_term_children_visited(member_id, parent, start_c, visited);
                     self.sequence_member_has_output_from(parent, member_id, start_c)
                 } else {
                     let mut any = false;
-                    for (j, &nested_id) in seq.members.iter().enumerate() {
+                    for (j, nested) in seq.members.iter().enumerate() {
                         let rem = seq.members.get(j.saturating_add(1)..).unwrap_or(&[]);
                         if self.member_has_output_and_advance(
                             parent,
-                            nested_id,
+                            nested.member_id,
                             rem,
                             sim_cursor,
                             sep_supp_policy,
@@ -487,7 +525,7 @@ impl<'a> UnparserEngine<'a> {
                     any
                 }
             }
-            TermKind::Choice(_) => {
+            SemanticTermKind::Choice(_) => {
                 if let Some(InfosetNode::Element(ref elem)) = parent.children.get(*sim_cursor) {
                     if let Some(b_id) = self
                         .schema
@@ -523,9 +561,9 @@ impl<'a> UnparserEngine<'a> {
                     false
                 }
             }
-            TermKind::GroupRef(target_id) => self.member_has_output_and_advance(
+            SemanticTermKind::GroupRef(gref) => self.member_has_output_and_advance(
                 parent,
-                *target_id,
+                gref.immediate_target,
                 following,
                 sim_cursor,
                 sep_supp_policy,
@@ -541,20 +579,20 @@ impl<'a> UnparserEngine<'a> {
     pub(super) fn compute_subsequent_output_flags(
         &self,
         parent: &InfosetElement,
-        members: &[NodeId],
+        members: &[SequenceMemberPlan],
         initial_cursor: usize,
-        sep_supp_policy: crate::schema::ir::SeparatorSuppressionPolicy,
+        sep_supp_policy: SeparatorSuppressionPolicy,
     ) -> Vec<bool> {
         let mut has_output = alloc::vec![false; members.len()];
         let mut sim_cursor = initial_cursor;
         let mut visited = Vec::new();
 
-        for (i, &member_id) in members.iter().enumerate() {
+        for (i, member) in members.iter().enumerate() {
             visited.clear();
             let following = members.get(i.saturating_add(1)..).unwrap_or(&[]);
             let produces = self.member_has_output_and_advance(
                 parent,
-                member_id,
+                member.member_id,
                 following,
                 &mut sim_cursor,
                 sep_supp_policy,
@@ -581,41 +619,39 @@ impl<'a> UnparserEngine<'a> {
     }
 
     /// Returns exact fixed wire bit width for constant-size binary scalar OVC elements, if known.
-    pub(super) fn fixed_term_bit_width(schema: &crate::schema::CompiledSchema, term_id: NodeId) -> Option<usize> {
-        let term = schema.get_term(term_id)?;
-        let props = &term.properties;
-        if let TermKind::Element(ref el) = term.kind {
-            if props.representation == crate::schema::ir::Representation::Binary
+    pub(super) fn fixed_term_bit_width(schema: &SemanticSchema, term_id: NodeId) -> Option<usize> {
+        let term = schema.semantic_term(term_id)?;
+        let props = schema.cold_format_props(term_id)?;
+        if let Some(st) = term.simple_type() {
+            if term.framing.representation == Representation::Binary
                 && props.initiator_str().is_none_or(str::is_empty)
                 && props.terminator_str().is_none_or(str::is_empty)
             {
-                if props.length_kind == crate::schema::ir::LengthKind::Explicit {
+                if term.framing.length_kind == LengthKind::Explicit {
                     if let Some(len) = props.length {
                         return Some(match props.length_units {
-                            crate::schema::ir::LengthUnits::Bits => len,
-                            crate::schema::ir::LengthUnits::Bytes => len.saturating_mul(8),
-                            crate::schema::ir::LengthUnits::Characters => len.saturating_mul(
+                            LengthUnits::Bits => len,
+                            LengthUnits::Bytes => len.saturating_mul(8),
+                            LengthUnits::Characters => len.saturating_mul(
                                 props.encoding_char_bits.unwrap_or(props.encoding_unit_bits),
                             ),
                         });
                     }
-                } else if props.length_kind == crate::schema::ir::LengthKind::Implicit {
-                    if let crate::schema::ir::CompiledType::Simple(ref st) = el.type_ir {
-                        return match st {
-                            crate::infoset::DfdlSimpleType::Boolean
-                            | crate::infoset::DfdlSimpleType::Byte
-                            | crate::infoset::DfdlSimpleType::UnsignedByte => Some(8),
-                            crate::infoset::DfdlSimpleType::Short
-                            | crate::infoset::DfdlSimpleType::UnsignedShort => Some(16),
-                            crate::infoset::DfdlSimpleType::Int
-                            | crate::infoset::DfdlSimpleType::UnsignedInt
-                            | crate::infoset::DfdlSimpleType::Float => Some(32),
-                            crate::infoset::DfdlSimpleType::Long
-                            | crate::infoset::DfdlSimpleType::UnsignedLong
-                            | crate::infoset::DfdlSimpleType::Double => Some(64),
-                            _ => None,
-                        };
-                    }
+                } else if term.framing.length_kind == LengthKind::Implicit {
+                    return match st {
+                        crate::infoset::DfdlSimpleType::Boolean
+                        | crate::infoset::DfdlSimpleType::Byte
+                        | crate::infoset::DfdlSimpleType::UnsignedByte => Some(8),
+                        crate::infoset::DfdlSimpleType::Short
+                        | crate::infoset::DfdlSimpleType::UnsignedShort => Some(16),
+                        crate::infoset::DfdlSimpleType::Int
+                        | crate::infoset::DfdlSimpleType::UnsignedInt
+                        | crate::infoset::DfdlSimpleType::Float => Some(32),
+                        crate::infoset::DfdlSimpleType::Long
+                        | crate::infoset::DfdlSimpleType::UnsignedLong
+                        | crate::infoset::DfdlSimpleType::Double => Some(64),
+                        _ => None,
+                    };
                 }
             }
         }
@@ -641,26 +677,35 @@ impl<'a> UnparserEngine<'a> {
         if visited.contains(&group_id) {
             return false;
         }
-        let Some(term) = self.schema.get_term(group_id) else {
+        let Some(term) = self.schema.semantic_term(group_id) else {
             return false;
         };
-        if term.properties.initiator_str().is_some_and(|s| !s.is_empty())
-            || term.properties.terminator_str().is_some_and(|s| !s.is_empty())
+        let Some(props) = self.schema.cold_format_props(group_id) else {
+            return false;
+        };
+        if props.initiator_str().is_some_and(|s| !s.is_empty())
+            || props.terminator_str().is_some_and(|s| !s.is_empty())
         {
             return false;
         }
         visited.push(group_id);
         let ok = match &term.kind {
-            TermKind::Element(el) => {
-                let is_stop = term.properties.occurs_count_kind
-                    == crate::schema::ir::OccursCountKind::StopValue;
-                let can_def = el.min_occurs == 0
-                    || term.properties.input_value_calc_prop.is_some()
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => {
+                let is_stop = occurrence.occurs_count_kind == OccursCountKind::StopValue;
+                let can_def = occurrence.min_occurs == 0
+                    || term
+                        .analysis
+                        .local_effects
+                        .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                     || !self.schema.term_has_representation(group_id);
-                if !term.properties.is_hidden {
+                if !term.framing.is_hidden {
                     let start = *cursor;
                     while let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
-                        if el.max_occurs.is_some_and(|m| cursor.saturating_sub(start) >= m) {
+                        if occurrence
+                            .max_occurs
+                            .is_some_and(|m| cursor.saturating_sub(start) >= m)
+                        {
                             break;
                         }
                         let same_name = c.name.local_name == term.name.local_name
@@ -693,22 +738,19 @@ impl<'a> UnparserEngine<'a> {
                     !is_stop && can_def
                 }
             }
-            TermKind::Sequence(seq) => {
-                if term.properties.separator_str().is_some_and(|s| !s.is_empty())
-                    && term.properties.separator_suppression_policy
-                        == crate::schema::ir::SeparatorSuppressionPolicy::Never
+            SemanticTermKind::Sequence(seq) => {
+                if props.separator_str().is_some_and(|s| !s.is_empty())
+                    && seq.separator_policy == SeparatorSuppressionPolicy::Never
                 {
                     false
-                } else if term.properties.sequence_kind
-                    == crate::schema::ir::SequenceKind::Unordered
-                {
+                } else if seq.kind == SequenceKind::Unordered {
                     let mut counts = alloc::vec![0usize; seq.members.len()];
                     let mut ok_u = true;
                     while let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
-                        let matched = seq.members.iter().enumerate().find(|&(_, &mid)| {
-                            self.schema.get_term(mid).is_some_and(|mt| {
-                                !mt.properties.is_hidden
-                                    && matches!(mt.kind, TermKind::Element(_))
+                        let matched = seq.members.iter().enumerate().find(|&(_, m)| {
+                            self.schema.semantic_term(m.member_id).is_some_and(|mt| {
+                                !mt.framing.is_hidden
+                                    && mt.is_element()
                                     && mt.name.local_name == c.name.local_name
                                     && match (&mt.name.namespace, &c.name.namespace) {
                                         (Some(m_ns), Some(c_ns)) => m_ns == c_ns,
@@ -717,9 +759,10 @@ impl<'a> UnparserEngine<'a> {
                                     }
                             })
                         });
-                        let Some((idx, &mid)) = matched else {
+                        let Some((idx, matched_member)) = matched else {
                             break;
                         };
+                        let mid = matched_member.member_id;
                         if let Some(slot) = counts.get_mut(idx) {
                             *slot = slot.saturating_add(1);
                         }
@@ -729,24 +772,29 @@ impl<'a> UnparserEngine<'a> {
                             break;
                         }
                     }
-                    ok_u && seq.members.iter().enumerate().all(|(idx, &mid)| {
+                    ok_u && seq.members.iter().enumerate().all(|(idx, m)| {
+                        let mid = m.member_id;
                         let cnt = counts.get(idx).copied().unwrap_or(0);
-                        self.schema.get_term(mid).is_some_and(|mt| match &mt.kind {
-                            TermKind::Element(el) => {
-                                cnt >= el.min_occurs
-                                    || mt.properties.input_value_calc_prop.is_some()
+                        self.schema.semantic_term(mid).is_some_and(|mt| {
+                            if mt.is_element() {
+                                cnt >= mt.min_occurs()
+                                    || mt
+                                        .analysis
+                                        .local_effects
+                                        .contains(EffectFlags::HAS_INPUT_VALUE_CALC)
                                     || !self.schema.term_has_representation(mid)
+                            } else {
+                                true
                             }
-                            _ => true,
                         })
                     })
                 } else {
-                    seq.members.iter().all(|&mid| {
-                        self.group_children_are_empty(parent, mid, cursor, visited)
+                    seq.members.iter().all(|m| {
+                        self.group_children_are_empty(parent, m.member_id, cursor, visited)
                     })
                 }
             }
-            TermKind::Choice(_) => {
+            SemanticTermKind::Choice(_) => {
                 if let Some(InfosetNode::Element(ref c)) = parent.children.get(*cursor) {
                     if let Some(b_id) = self
                         .schema
@@ -764,8 +812,8 @@ impl<'a> UnparserEngine<'a> {
                         .is_some_and(|cp| cp.default_empty_branch.is_some())
                 }
             }
-            TermKind::GroupRef(tid) => {
-                self.group_children_are_empty(parent, *tid, cursor, visited)
+            SemanticTermKind::GroupRef(gref) => {
+                self.group_children_are_empty(parent, gref.immediate_target, cursor, visited)
             }
         };
         let _ = visited.pop();
@@ -774,20 +822,21 @@ impl<'a> UnparserEngine<'a> {
 
     /// Determines whether an infoset element is considered empty for separator suppression per DFDL §14.2.3.
     pub(crate) fn is_empty_infoset_element(&self, elem: &InfosetElement, term_id: NodeId) -> bool {
-        let term = match self.schema.get_term(term_id) {
-            Some(t) => t,
-            None => return false,
+        let Some(term) = self.schema.semantic_term(term_id) else {
+            return false;
         };
-        let props = &term.properties;
-        if props.length_kind == crate::schema::ir::LengthKind::Prefixed
+        let Some(props) = self.schema.cold_format_props(term_id) else {
+            return false;
+        };
+        if props.length_kind == LengthKind::Prefixed
             || props.leading_skip > 0
             || props.trailing_skip > 0
             || props.output_value_calc_prop.is_some()
-            || (props.length_kind == crate::schema::ir::LengthKind::Explicit
+            || (props.length_kind == LengthKind::Explicit
                 && props
                     .length_prop
                     .as_ref()
-                    .is_some_and(crate::schema::ir::DfdlProp::is_expression))
+                    .is_some_and(DfdlProp::is_expression))
         {
             return false;
         }
@@ -796,33 +845,28 @@ impl<'a> UnparserEngine<'a> {
 
         if elem.nil_attribute == Some(true) || elem.state.is_nil() {
             let has_delims = match props.nil_value_delimiter_policy {
-                crate::schema::ir::NilValueDelimiterPolicy::Initiator => has_initiator,
-                crate::schema::ir::NilValueDelimiterPolicy::Terminator => has_terminator,
-                crate::schema::ir::NilValueDelimiterPolicy::Both => {
-                    has_initiator || has_terminator
-                }
-                crate::schema::ir::NilValueDelimiterPolicy::None => false,
+                NilValueDelimiterPolicy::Initiator => has_initiator,
+                NilValueDelimiterPolicy::Terminator => has_terminator,
+                NilValueDelimiterPolicy::Both => has_initiator || has_terminator,
+                NilValueDelimiterPolicy::None => false,
             };
             if has_delims {
                 return false;
             }
-            if Self::element_will_pad_unparse(term) {
+            if Self::element_will_pad_unparse(term, props) {
                 return false;
             }
-            if props.length_kind == crate::schema::ir::LengthKind::Explicit
-                && props.length.is_some_and(|l| l > 0)
-            {
+            if props.length_kind == LengthKind::Explicit && props.length.is_some_and(|l| l > 0) {
                 return false;
             }
-            if props.length_kind == crate::schema::ir::LengthKind::Implicit {
-                if let TermKind::Element(el) = &term.kind {
-                    if crate::kernel::shared::coercion::effective_nil_representation(
-                        Some(&el.type_ir),
+            if props.length_kind == LengthKind::Implicit {
+                if let Some(st) = term.simple_type() {
+                    if crate::kernel::shared::coercion::effective_nil_representation_simple(
+                        Some(st),
                         props,
-                    ) == crate::schema::ir::Representation::Binary
-                        && crate::kernel::shared::coercion::implicit_binary_nil_bytes(
-                            &el.type_ir,
-                            props,
+                    ) == Representation::Binary
+                        && crate::kernel::shared::coercion::implicit_binary_nil_bytes_simple(
+                            st, props,
                         )
                         .is_some_and(|b| b > 0)
                     {
@@ -835,19 +879,15 @@ impl<'a> UnparserEngine<'a> {
                 .map(crate::kernel::shared::delimiters::first_delimiter_alternative)
                 .is_none_or(crate::kernel::shared::delimiters::delim_token_matches_empty);
             return match props.nil_kind {
-                crate::schema::ir::NilKind::LiteralValue => first_nv_es,
-                crate::schema::ir::NilKind::LiteralCharacter => props.length == Some(0),
-                crate::schema::ir::NilKind::LogicalValue => {
+                NilKind::LiteralValue => first_nv_es,
+                NilKind::LiteralCharacter => props.length == Some(0),
+                NilKind::LogicalValue => {
                     matches!(
-                        &term.kind,
-                        TermKind::Element(el)
-                            if matches!(
-                                el.type_ir,
-                                crate::schema::ir::CompiledType::Simple(
-                                    crate::infoset::DfdlSimpleType::String
-                                        | crate::infoset::DfdlSimpleType::HexBinary
-                                )
-                            )
+                        term.simple_type(),
+                        Some(
+                            crate::infoset::DfdlSimpleType::String
+                                | crate::infoset::DfdlSimpleType::HexBinary
+                        )
                     ) && first_nv_es
                 }
             };
@@ -856,17 +896,10 @@ impl<'a> UnparserEngine<'a> {
         // DFDL §13.2.1 & §14.2.3: An xs:string element with escapeBlock + generateEscapeBlock="always"
         // always writes escapeBlockStart + escapeBlockEnd (even for empty content), so it is never empty.
         if !matches!(elem.state, ElementState::Absent)
-            && matches!(
-                &term.kind,
-                TermKind::Element(el)
-                    if matches!(
-                        el.type_ir,
-                        crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::String)
-                    )
-            )
+            && term.simple_type() == Some(crate::infoset::DfdlSimpleType::String)
             && props.escape_scheme.as_deref().is_some_and(|s| {
-                s.escape_kind == crate::schema::ir::EscapeKind::EscapeBlock
-                    && s.generate_escape_block == crate::schema::ir::GenerateEscapeBlock::Always
+                s.escape_kind == EscapeKind::EscapeBlock
+                    && s.generate_escape_block == GenerateEscapeBlock::Always
                     && s.escape_block_start.as_deref().is_some_and(|st| !st.is_empty())
                     && s.escape_block_end.as_deref().is_some_and(|en| !en.is_empty())
             })
@@ -876,31 +909,31 @@ impl<'a> UnparserEngine<'a> {
         // Per DFDL §14.2.3 & §12.3.1: "if padding or filling is output, the element does not have
         // empty representation." Delimiters count as empty representation only if emitted under
         // `dfdl:emptyValueDelimiterPolicy`.
-        if Self::element_will_pad_unparse(term) {
+        if Self::element_will_pad_unparse(term, props) {
             return false;
         }
         let has_empty_delims = match props.empty_value_delimiter_policy {
-            crate::schema::ir::EmptyValueDelimiterPolicy::Initiator => has_initiator,
-            crate::schema::ir::EmptyValueDelimiterPolicy::Terminator => has_terminator,
-            crate::schema::ir::EmptyValueDelimiterPolicy::Both => has_initiator || has_terminator,
-            crate::schema::ir::EmptyValueDelimiterPolicy::None => false,
+            EmptyValueDelimiterPolicy::Initiator => has_initiator,
+            EmptyValueDelimiterPolicy::Terminator => has_terminator,
+            EmptyValueDelimiterPolicy::Both => has_initiator || has_terminator,
+            EmptyValueDelimiterPolicy::None => false,
         };
 
         match &elem.state {
             ElementState::Empty => {
-                if let TermKind::Element(el) = &term.kind {
-                    if let crate::schema::ir::CompiledType::Complex(cid) = el.type_ir {
-                        return !(has_initiator || has_terminator)
-                            && self.complex_element_is_empty(elem, cid);
-                    }
+                if let Some(cid) = term.complex_child_id() {
+                    return !(has_initiator || has_terminator)
+                        && self.complex_element_is_empty(elem, cid);
+                }
+                if term.is_element() {
                     if has_empty_delims {
                         return false;
                     }
                     matches!(
-                        el.type_ir,
-                        crate::schema::ir::CompiledType::Simple(
+                        term.simple_type(),
+                        Some(
                             crate::infoset::DfdlSimpleType::String
-                                | crate::infoset::DfdlSimpleType::HexBinary,
+                                | crate::infoset::DfdlSimpleType::HexBinary
                         )
                     )
                 } else {
@@ -908,12 +941,14 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
             ElementState::NoValue => {
-                if let TermKind::Element(ref el) = term.kind {
-                    if let crate::schema::ir::CompiledType::Complex(cid) = el.type_ir {
-                        return !(has_initiator || has_terminator)
-                            && self.complex_element_is_empty(elem, cid);
-                    }
-                    if let Some(def_val) = crate::kernel::unparser::effective_default_value(el, &term.properties) {
+                if let Some(cid) = term.complex_child_id() {
+                    return !(has_initiator || has_terminator)
+                        && self.complex_element_is_empty(elem, cid);
+                }
+                if term.is_element() {
+                    if let Some(def_val) =
+                        crate::kernel::unparser::effective_default_value(term, props)
+                    {
                         let def_is_empty = match def_val {
                             DfdlValue::String(s) => s.is_empty(),
                             DfdlValue::HexBinary(b) => b.is_empty(),

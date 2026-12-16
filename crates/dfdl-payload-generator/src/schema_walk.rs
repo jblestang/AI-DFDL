@@ -9,11 +9,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use dfdl_core::expr::ast::ExprAst;
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
-use dfdl_core::schema::ir::{
-    CompiledElement, CompiledSchema, CompiledTerm, CompiledType, LengthKind,
-    NodeId, TermKind,
+use dfdl_core::schema::semantic::{
+    ChoiceParseDispatch, CompiledValidationPlan, ContentBoundary, ExprOrigin, OccurrencePlan,
+    SemanticSchema, SemanticTerm, SemanticTermKind,
 };
-use dfdl_core::schema::semantic::ChoiceParseDispatch;
+use dfdl_core::schema::types::{LengthKind, NodeId};
 
 use dfdl_core::types::StepTarget;
 
@@ -91,6 +91,15 @@ pub fn extract_target_element_from_expr(expr: &str) -> Option<String> {
     }
 }
 
+/// Logical element type classification derived from SIR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalyzedElementType {
+    /// Simple scalar element with its DFDL simple type.
+    Simple(DfdlSimpleType),
+    /// Complex container element referencing its child model-group term.
+    Complex(NodeId),
+}
+
 /// Summary of a schema element's properties and constraints.
 #[derive(Debug, Clone)]
 pub struct ElementFieldInfo {
@@ -99,7 +108,7 @@ pub struct ElementFieldInfo {
     /// Local XML element name.
     pub name: String,
     /// Element simple or complex type.
-    pub element_type: CompiledType,
+    pub element_type: AnalyzedElementType,
     /// Minimum allowed occurrences.
     pub min_occurs: usize,
     /// Maximum allowed occurrences.
@@ -163,13 +172,13 @@ pub struct SchemaAnalysis {
 }
 
 impl SchemaAnalysis {
-    /// Analyzes a compiled schema starting from its root element.
-    pub fn analyze(schema: &CompiledSchema) -> Self {
+    /// Analyzes a compiled semantic schema starting from its root element.
+    pub fn analyze(schema: &SemanticSchema) -> Self {
         let mut analysis = Self::default();
         let mut visited = BTreeSet::new();
         let mut current_offset = 0usize;
 
-        if let Some(root_term) = schema.get_term(schema.root_element_id()) {
+        if let Some(root_term) = schema.root_term() {
             analysis.traverse_term(schema, root_term, &mut visited, &mut current_offset);
         }
 
@@ -272,7 +281,11 @@ impl SchemaAnalysis {
 
         // Fallback: pick the first leaf simple element as constant target
         if constants.is_empty() {
-            if let Some(first) = self.all_elements.iter().find(|e| matches!(e.element_type, CompiledType::Simple(_))) {
+            if let Some(first) = self
+                .all_elements
+                .iter()
+                .find(|e| matches!(e.element_type, AnalyzedElementType::Simple(_)))
+            {
                 constants.push((first.clone(), DfdlValue::UnsignedByte(0)));
             }
         }
@@ -283,8 +296,8 @@ impl SchemaAnalysis {
     /// Recursively traverses schema terms to collect constraints, offsets, and branches.
     fn traverse_term(
         &mut self,
-        schema: &CompiledSchema,
-        term: &CompiledTerm,
+        schema: &SemanticSchema,
+        term: &SemanticTerm,
         visited: &mut BTreeSet<NodeId>,
         current_offset: &mut usize,
     ) {
@@ -293,87 +306,108 @@ impl SchemaAnalysis {
         }
 
         match &term.kind {
-            TermKind::Element(elem) => {
-                let width = Self::estimate_element_width(schema, term, elem);
+            SemanticTermKind::SimpleElement {
+                simple_type,
+                default_value,
+                occurrence,
+                validation,
+                ..
+            } => {
+                let width = Self::estimate_element_width(term, Some(*simple_type));
                 let offset = *current_offset;
                 if width > 0 {
                     *current_offset = current_offset.saturating_add(width);
                 }
 
-                let info = Self::extract_element_info(term, elem, offset, width);
-                self.all_elements.push(info.clone());
+                let info = Self::extract_element_info(
+                    schema,
+                    term,
+                    AnalyzedElementType::Simple(*simple_type),
+                    default_value.as_deref(),
+                    occurrence,
+                    validation,
+                    offset,
+                    width,
+                );
+                self.record_element_info(info);
+            }
+            SemanticTermKind::ComplexElement {
+                child_id,
+                default_value,
+                occurrence,
+                validation,
+                ..
+            } => {
+                let width = Self::estimate_element_width(term, None);
+                let offset = *current_offset;
+                if width > 0 {
+                    *current_offset = current_offset.saturating_add(width);
+                }
 
-                if !info.enumerations.is_empty() {
-                    self.enum_fields.push(info.clone());
-                }
-                if info.min_inclusive.is_some() || info.max_inclusive.is_some() {
-                    self.bounded_fields.push(info.clone());
-                }
-                if info.length_kind == LengthKind::Explicit {
-                    self.explicit_length_fields.push(info.clone());
-                }
+                let info = Self::extract_element_info(
+                    schema,
+                    term,
+                    AnalyzedElementType::Complex(*child_id),
+                    default_value.as_deref(),
+                    occurrence,
+                    validation,
+                    offset,
+                    width,
+                );
+                self.record_element_info(info);
 
-                if let CompiledType::Complex(child_id) = elem.type_ir {
-                    if let Some(child_term) = schema.get_term(child_id) {
-                        self.traverse_term(schema, child_term, visited, current_offset);
+                if let Some(child_term) = schema.semantic_term(*child_id) {
+                    self.traverse_term(schema, child_term, visited, current_offset);
+                }
+            }
+            SemanticTermKind::Sequence(seq_plan) => {
+                for member in &seq_plan.members {
+                    if let Some(member_term) = schema.semantic_term(member.member_id) {
+                        self.traverse_term(schema, member_term, visited, current_offset);
                     }
                 }
             }
-            TermKind::Sequence(seq) => {
-                for &member_id in &seq.members {
-                    if let Some(member) = schema.get_term(member_id) {
-                        self.traverse_term(schema, member, visited, current_offset);
-                    }
-                }
-            }
-            TermKind::Choice(choice) => {
-                let dispatch_expr = term.properties.choice_dispatch_key.clone();
-                let disc_name = schema
-                    .term_expr_entry(
-                        term.id,
-                        dfdl_core::schema::semantic::ExprOrigin::ChoiceDispatchKey,
-                    )
-                    .and_then(|entry| entry.ast.as_ref().and_then(walk_expr_ast_target))
-                    .or_else(|| {
-                        dispatch_expr
-                            .as_deref()
-                            .and_then(extract_target_element_from_expr)
-                    });
-                let choice_plan = schema.choice_plan(term.id);
+            SemanticTermKind::Choice(choice_plan) => {
+                let dispatch_entry = schema.term_expr_entry(term.id, ExprOrigin::ChoiceDispatchKey);
+                let dispatch_expr = dispatch_entry.map(|e| {
+                    e.ast
+                        .as_ref()
+                        .map_or_else(|| format!("expr#{}", e.id.0), |ast| format!("{ast:?}"))
+                });
+                let disc_name = dispatch_entry
+                    .and_then(|entry| entry.ast.as_ref().and_then(walk_expr_ast_target));
 
-                for (idx, &branch_id) in choice.branches.iter().enumerate() {
-                    let sir_branch_key = choice_plan.and_then(|cp| {
-                        if let ChoiceParseDispatch::Direct {
-                            ref exact_keys,
-                            ref key_ranges,
-                            ..
-                        } = cp.parse_dispatch
-                        {
-                            exact_keys
-                                .iter()
-                                .find(|(_, bid)| **bid == branch_id)
-                                .map(|(k, _)| k.clone())
-                                .or_else(|| {
-                                    key_ranges
-                                        .iter()
-                                        .find(|r| r.branch_id == branch_id)
-                                        .map(|r| r.min.to_string())
-                                })
-                        } else {
-                            None
-                        }
-                    });
-                    let (branch_key, branch_name) = if let Some(b_term) = schema.get_term(branch_id) {
-                        let name = match b_term.kind {
-                            TermKind::Element(ref e) => e.name.local_name.clone(),
-                            _ => format!("branch_{}", idx),
-                        };
-                        (
-                            sir_branch_key.or_else(|| b_term.properties.choice_branch_key.clone()),
-                            name,
-                        )
+                for (idx, branch) in choice_plan.branches.iter().enumerate() {
+                    let branch_id = branch.branch_id;
+                    let branch_key = if let ChoiceParseDispatch::Direct {
+                        ref exact_keys,
+                        ref key_ranges,
+                        ..
+                    } = choice_plan.parse_dispatch
+                    {
+                        exact_keys
+                            .iter()
+                            .find(|(_, bid)| **bid == branch_id)
+                            .map(|(k, _)| k.clone())
+                            .or_else(|| {
+                                key_ranges
+                                    .iter()
+                                    .find(|r| r.branch_id == branch_id)
+                                    .map(|r| r.min.to_string())
+                            })
                     } else {
-                        (sir_branch_key, format!("branch_{}", idx))
+                        None
+                    };
+                    let branch_name = if let Some(b_term) = schema.semantic_term(branch_id) {
+                        match b_term.kind {
+                            SemanticTermKind::SimpleElement { .. }
+                            | SemanticTermKind::ComplexElement { .. } => {
+                                b_term.name.local_name.clone()
+                            }
+                            _ => format!("branch_{idx}"),
+                        }
+                    } else {
+                        format!("branch_{idx}")
                     };
 
                     self.choice_branches.push(ChoiceBranchTarget {
@@ -386,84 +420,107 @@ impl SchemaAnalysis {
                         discriminator_name: disc_name.clone(),
                     });
 
-                    if let Some(branch_term) = schema.get_term(branch_id) {
+                    if let Some(branch_term) = schema.semantic_term(branch_id) {
                         self.traverse_term(schema, branch_term, visited, current_offset);
                     }
                 }
             }
-            TermKind::GroupRef(target) => {
-                let resolved_target = schema
-                    .group_ref_plan(term.id)
-                    .map_or(*target, |g| g.ultimate_target);
-                if let Some(target_term) = schema.get_term(resolved_target) {
+            SemanticTermKind::GroupRef(gref) => {
+                if let Some(target_term) = schema.semantic_term(gref.ultimate_target) {
                     self.traverse_term(schema, target_term, visited, current_offset);
                 }
             }
         }
     }
 
-    /// Estimates element byte width using SIR [`TermAnalysis`] and [`FramingPlan`] first,
-    /// falling back to explicit property length or simple-type defaults.
-    fn estimate_element_width(
-        schema: &CompiledSchema,
-        term: &CompiledTerm,
-        elem: &CompiledElement,
-    ) -> usize {
-        if let Some(bits) = schema
-            .term_analysis(term.id)
-            .and_then(|a| a.bit_length.exact())
-            .filter(|&b| b > 0)
-        {
-            return bits.div_ceil(8);
+    fn record_element_info(&mut self, info: ElementFieldInfo) {
+        self.all_elements.push(info.clone());
+
+        if !info.enumerations.is_empty() {
+            self.enum_fields.push(info.clone());
         }
-        if let Some(bits) = schema
-            .framing_plan(term.id)
-            .and_then(|f| f.explicit_bits())
-            .filter(|&b| b > 0)
-        {
-            return bits.div_ceil(8);
+        if info.min_inclusive.is_some() || info.max_inclusive.is_some() {
+            self.bounded_fields.push(info.clone());
         }
-        if let Some(len) = term.properties.length {
-            return len;
-        }
-        match elem.type_ir {
-            CompiledType::Simple(simple_type) => match simple_type {
-                DfdlSimpleType::Boolean | DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => 1,
-                DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => 2,
-                DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt | DfdlSimpleType::Float => 4,
-                DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong | DfdlSimpleType::Double => 8,
-                DfdlSimpleType::Decimal
-                | DfdlSimpleType::Integer
-                | DfdlSimpleType::NonNegativeInteger => 8,
-                DfdlSimpleType::String | DfdlSimpleType::HexBinary => 4,
-                DfdlSimpleType::Time | DfdlSimpleType::Date | DfdlSimpleType::DateTime => 8,
-            },
-            CompiledType::Complex(_) => 0,
+        if info.length_kind == LengthKind::Explicit {
+            self.explicit_length_fields.push(info);
         }
     }
 
-    /// Extracts facet and framing constraints for an element term.
+    /// Estimates element byte width using SIR [`TermAnalysis`] and [`FramingPlan`] first,
+    /// falling back to simple-type defaults.
+    fn estimate_element_width(
+        term: &SemanticTerm,
+        simple_type: Option<DfdlSimpleType>,
+    ) -> usize {
+        if let Some(bits) = term.analysis.bit_length.exact().filter(|&b| b > 0) {
+            return bits.div_ceil(8);
+        }
+        if let Some(bits) = term.framing.explicit_bits().filter(|&b| b > 0) {
+            return bits.div_ceil(8);
+        }
+        if let ContentBoundary::FixedChars(chars) = term.framing.content_boundary {
+            if chars > 0 {
+                return chars;
+            }
+        }
+        match simple_type {
+            Some(DfdlSimpleType::Boolean | DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte) => 1,
+            Some(DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort) => 2,
+            Some(DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt | DfdlSimpleType::Float) => 4,
+            Some(DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong | DfdlSimpleType::Double) => 8,
+            Some(
+                DfdlSimpleType::Decimal | DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger,
+            ) => 8,
+            Some(DfdlSimpleType::String | DfdlSimpleType::HexBinary) => 4,
+            Some(DfdlSimpleType::Time | DfdlSimpleType::Date | DfdlSimpleType::DateTime) => 8,
+            None => 0,
+        }
+    }
+
+    /// Extracts facet and framing constraints for an element term from SIR plans.
+    #[allow(clippy::too_many_arguments)]
     fn extract_element_info(
-        term: &CompiledTerm,
-        elem: &CompiledElement,
+        schema: &SemanticSchema,
+        term: &SemanticTerm,
+        element_type: AnalyzedElementType,
+        default_value: Option<&DfdlValue>,
+        occurrence: &OccurrencePlan,
+        validation: &CompiledValidationPlan,
         estimated_offset: usize,
         estimated_width: usize,
     ) -> ElementFieldInfo {
+        let constraints = validation.constraints.as_ref();
+        let length = match term.framing.content_boundary {
+            ContentBoundary::FixedBits(bits) => Some(bits.div_ceil(8)),
+            ContentBoundary::FixedChars(chars) => Some(chars),
+            _ => None,
+        };
         ElementFieldInfo {
             node_id: term.id,
-            name: elem.name.local_name.clone(),
-            element_type: elem.type_ir.clone(),
-            min_occurs: elem.min_occurs,
-            max_occurs: elem.max_occurs,
-            min_inclusive: term.properties.facets.min_inclusive.clone(),
-            max_inclusive: term.properties.facets.max_inclusive.clone(),
-            enumerations: term.properties.facets.enumeration.clone(),
-            default_value: elem.default_value.clone(),
-            length: term.properties.length,
-            length_expr: term.properties.length_expr_str().map(str::to_owned),
-            length_kind: term.properties.length_kind,
-            initiator: term.properties.initiator_str().map(str::to_owned),
-            terminator: term.properties.terminator_str().map(str::to_owned),
+            name: term.name.local_name.clone(),
+            element_type,
+            min_occurs: occurrence.min_occurs,
+            max_occurs: occurrence.max_occurs,
+            min_inclusive: constraints.and_then(|c| c.min_inclusive.clone()),
+            max_inclusive: constraints.and_then(|c| c.max_inclusive.clone()),
+            enumerations: constraints.map_or_else(Vec::new, |c| c.enumeration.clone()),
+            default_value: default_value.cloned(),
+            length,
+            length_expr: schema.term_expr_entry(term.id, ExprOrigin::Length).map(|e| {
+                e.ast
+                    .as_ref()
+                    .map_or_else(|| format!("expr#{}", e.id.0), |ast| format!("{ast:?}"))
+            }),
+            length_kind: term.framing.length_kind,
+            initiator: term
+                .static_delims
+                .as_deref()
+                .and_then(|d| d.initiator.clone()),
+            terminator: term
+                .static_delims
+                .as_deref()
+                .and_then(|d| d.terminator.clone()),
             estimated_offset,
             estimated_width,
         }

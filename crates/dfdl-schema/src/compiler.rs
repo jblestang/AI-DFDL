@@ -1,4 +1,4 @@
-//! Main Schema Compiler implementation transforming XSD XML into CompiledSchema IR.
+//! Main Schema Compiler implementation transforming XSD XML into [`SemanticSchema`].
 //!
 //! Conforms strictly to DFDL 1.0 Specification §4, §5, §6, §7. Panic-free  + .
 //!
@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 use dfdl_core::types::UnqualifiedPathStepPolicy;
 use dfdl_xml::limits::XmlReaderLimits;
 use dfdl_xml::XmlReader;
@@ -376,8 +377,8 @@ impl<'a> SchemaCompiler<'a> {
         })
     }
 
-    /// Compiles an XSD schema document XML string into a [`CompiledSchema`].
-    pub fn compile_str(&self, schema_xml: &str) -> DFDLResult<CompiledSchema> {
+    /// Compiles an XSD schema document XML string into a [`SemanticSchema`].
+    pub fn compile_str(&self, schema_xml: &str) -> DFDLResult<SemanticSchema> {
         self.compile_str_with_resolver(schema_xml, crate::resolver::NullResolver)
     }
 
@@ -386,7 +387,7 @@ impl<'a> SchemaCompiler<'a> {
         &self,
         schema_xml: &str,
         target_root: Option<&str>,
-    ) -> DFDLResult<CompiledSchema> {
+    ) -> DFDLResult<SemanticSchema> {
         self.compile_str_with_resolver_and_root(
             schema_xml,
             crate::resolver::NullResolver,
@@ -399,7 +400,7 @@ impl<'a> SchemaCompiler<'a> {
         &self,
         schema_xml: &str,
         resolver: R,
-    ) -> DFDLResult<CompiledSchema>
+    ) -> DFDLResult<SemanticSchema>
     where
         R: crate::resolver::SchemaResolver,
     {
@@ -412,7 +413,7 @@ impl<'a> SchemaCompiler<'a> {
         schema_xml: &str,
         resolver: R,
         target_root: Option<&str>,
-    ) -> DFDLResult<CompiledSchema>
+    ) -> DFDLResult<SemanticSchema>
     where
         R: crate::resolver::SchemaResolver,
     {
@@ -420,9 +421,62 @@ impl<'a> SchemaCompiler<'a> {
             .0
     }
 
-    /// Compiles an XSD schema document, returning the result alongside any non-fatal warnings
-    /// accumulated prior to an error or after successful compilation.
+    /// Compiles an XSD schema document, returning the lowered [`SemanticSchema`] alongside any
+    /// non-fatal warnings accumulated prior to an error or after successful compilation.
     pub fn compile_str_with_resolver_root_and_warnings<R>(
+        &self,
+        schema_xml: &str,
+        resolver: R,
+        target_root: Option<&str>,
+    ) -> (DFDLResult<SemanticSchema>, Vec<alloc::string::String>)
+    where
+        R: crate::resolver::SchemaResolver,
+    {
+        let (res, warnings) =
+            self.compile_hir_with_resolver_root_and_warnings(schema_xml, resolver, target_root);
+        (res.map(CompiledSchema::into_semantic), warnings)
+    }
+
+    /// Compiles an XSD schema document into raw HIR [`CompiledSchema`] for internal frontend tests.
+    #[cfg(test)]
+    pub(crate) fn compile_hir_str(&self, schema_xml: &str) -> DFDLResult<CompiledSchema> {
+        self.compile_hir_str_with_resolver_and_root(
+            schema_xml,
+            crate::resolver::NullResolver,
+            None,
+        )
+    }
+
+    /// Compiles an XSD schema document with a specific target root into raw HIR [`CompiledSchema`].
+    #[cfg(test)]
+    pub(crate) fn compile_hir_str_with_root(
+        &self,
+        schema_xml: &str,
+        target_root: Option<&str>,
+    ) -> DFDLResult<CompiledSchema> {
+        self.compile_hir_str_with_resolver_and_root(
+            schema_xml,
+            crate::resolver::NullResolver,
+            target_root,
+        )
+    }
+
+    /// Compiles an XSD schema document with resolver and optional root into raw HIR [`CompiledSchema`].
+    #[cfg(test)]
+    pub(crate) fn compile_hir_str_with_resolver_and_root<R>(
+        &self,
+        schema_xml: &str,
+        resolver: R,
+        target_root: Option<&str>,
+    ) -> DFDLResult<CompiledSchema>
+    where
+        R: crate::resolver::SchemaResolver,
+    {
+        self.compile_hir_with_resolver_root_and_warnings(schema_xml, resolver, target_root)
+            .0
+    }
+
+    fn compile_hir_with_resolver_root_and_warnings<R>(
         &self,
         schema_xml: &str,
         mut resolver: R,

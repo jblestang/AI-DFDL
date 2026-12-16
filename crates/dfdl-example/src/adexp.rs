@@ -4,7 +4,7 @@
 
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 
 use crate::{parse_adexp_message, ExampleError};
 
@@ -890,7 +890,7 @@ pub fn validate_adexp_occurrences(doc: &InfosetDocument) -> Result<(), AdexpOccu
 /// Returns [`ExampleError`] if binary parsing fails, if tag occurrences violate EUROCONTROL constraints,
 /// or if structured blocks like `RTEPTS` contain invalid internal elements.
 pub fn parse_and_validate_adexp_message(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     data: &[u8],
 ) -> Result<AdexpMessageView, ExampleError> {
     let doc = parse_adexp_message(schema, data)?;

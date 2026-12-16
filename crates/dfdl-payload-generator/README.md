@@ -59,7 +59,7 @@ use dfdl_payload_generator::{
     NetworkConfig, PayloadGenerator, TransportProtocol,
 };
 
-fn generate_valid_capture(schema: &dfdl_core::schema::ir::CompiledSchema) -> Result<(), Box<dyn std::error::Error>> {
+fn generate_valid_capture(schema: &dfdl_core::schema::SemanticSchema) -> Result<(), Box<dyn std::error::Error>> {
     let seed = 42;
     let mut generator = PayloadGenerator::new(schema, seed);
 
@@ -103,7 +103,7 @@ use dfdl_payload_generator::{
 };
 use dfdl_core::infoset::value::DfdlValue;
 
-fn generate_anomaly_capture(schema: &dfdl_core::schema::ir::CompiledSchema) -> Result<(), Box<dyn std::error::Error>> {
+fn generate_anomaly_capture(schema: &dfdl_core::schema::SemanticSchema) -> Result<(), Box<dyn std::error::Error>> {
     let mut generator = PayloadGenerator::new(schema, 42);
     let net_cfg = NetworkConfig::default();
     let transport = TransportProtocol::default();

@@ -20,8 +20,8 @@
     pub(super) use crate::schema::builder::SchemaBuilder;
     pub(super) use crate::schema::ir::{
         CalendarCheckPolicy, CalendarFirstDayOfWeek, CompiledChoice, CompiledElement,
-        CompiledSequence, CompiledType, LengthKind, OccursCountKind, Representation,
-        ResolvedProperties, SeparatorPosition, TermKind, TextTrimKind,
+        CompiledSchema, CompiledSequence, CompiledType, LengthKind, OccursCountKind,
+        Representation, ResolvedProperties, SeparatorPosition, TermKind, TextTrimKind,
     };
     pub(super) use crate::types::QName;
     pub(super) use alloc::string::ToString;
@@ -114,17 +114,16 @@ mod internal_scalars_and_framing;
             .unwrap();
         builder.set_root(root_id);
         let schema = builder.build().unwrap();
-        let a_term = schema.get_term(a_id).unwrap();
-        let TermKind::Element(ref a_elem) = a_term.kind else {
-            panic!("expected element term");
-        };
+        let sem = schema.semantic();
+        let a_term = sem.semantic_term(a_id).unwrap();
+        let a_props = sem.cold_format_props(a_id).unwrap();
         let src = SliceByteSource::new(b"foo,,");
         let mut reader = crate::io::bitstream::BitReader::new(
             src,
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut engine = ParserEngine::new(&schema, &mut reader);
+        let mut engine = ParserEngine::new(sem, &mut reader);
         engine
             .in_scope_terminators
             .push(crate::schema::ir::InScopeDelimiter::new(
@@ -137,7 +136,7 @@ mod internal_scalars_and_framing;
         let err = engine
             .parse_single_unordered_element_occurrence(
                 a_term,
-                a_elem,
+                a_props,
                 &mut ib,
                 Some(","),
                 SeparatorPosition::Postfix,

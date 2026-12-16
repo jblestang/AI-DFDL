@@ -672,7 +672,7 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
         )
         .unwrap();
     sb.set_root(root_id);
-    let schema = sb.build().unwrap();
+    let schema = sb.build().unwrap().into_semantic();
     let mut gen = PayloadGenerator::new(&schema, 99);
     let payload = gen.generate_valid().unwrap();
     assert_eq!(&payload.bytes[..16], b"I6ABCDEFGHIJKLMN");
@@ -722,7 +722,7 @@ fn test_generic_i6_payload_not_corrupted_and_cyclic_schema_safe() {
             .unwrap();
     }
     csb.set_root(cur_child);
-    let deep_schema = csb.build().unwrap();
+    let deep_schema = csb.build().unwrap().into_semantic();
     let analysis = dfdl_payload_generator::SchemaAnalysis::analyze(&deep_schema);
     let mut builder = dfdl_payload_generator::ValidPayloadBuilder::new(
         &deep_schema,

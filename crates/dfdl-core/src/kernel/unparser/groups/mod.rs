@@ -9,13 +9,14 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::state::ElementState;
 use crate::infoset::tree::InfosetElement;
 use crate::infoset::value::DfdlValue;
-use crate::schema::ir::{NodeId, TermKind};
+use crate::schema::semantic::{SemanticSchema, SemanticTerm, SequencePlan};
+use crate::schema::types::{DfdlProp, NodeId, OccursCountKind, SeparatorPosition};
 
 use crate::kernel::unparser::{suspensions, UnparserEngine};
 
 /// Returns `true` if `term_id` (or its `GroupRef` target) is a zero-member statement-carrier sequence (§14.2).
 fn term_is_empty_statement_sequence(
-    schema: &crate::schema::CompiledSchema,
+    schema: &SemanticSchema,
     term_id: NodeId,
     _depth: usize,
 ) -> bool {
@@ -53,11 +54,11 @@ enum MissingSynthSuspCtx<'a, 'b> {
 /// Context describing a sequence term and its separator configuration during unparsing.
 #[derive(Clone, Copy)]
 pub(crate) struct SequenceUnparseArgs<'a> {
-    pub(crate) term: &'a crate::schema::CompiledTerm,
-    pub(crate) seq: &'a crate::schema::ir::CompiledSequence,
+    pub(crate) term: &'a SemanticTerm,
+    pub(crate) seq: &'a SequencePlan,
     pub(crate) parent_elem: &'a InfosetElement,
     pub(crate) sep_opt: Option<&'a str>,
-    pub(crate) sep_pos: crate::schema::ir::SeparatorPosition,
+    pub(crate) sep_pos: SeparatorPosition,
     /// `dfdl:occursIndex()` active on the enclosing sequence itself (`P1-43`).
     pub(crate) seq_occurs_index: usize,
     /// Whether the enclosing sequence is in an array context for `dfdl:occursIndex()` (`P1-43`).
@@ -195,11 +196,11 @@ impl<'a> UnparserEngine<'a> {
             synth_state_opt,
         } = req;
         let can_suspend = self.schema.term_can_suspend_refined(member_id);
-        let sep_is_dyn = seq_term
-            .properties
+        let sep_is_dyn = self
+            .term_props(seq_term.id)?
             .separator_prop
             .as_ref()
-            .is_some_and(crate::schema::ir::DfdlProp::is_expression);
+            .is_some_and(DfdlProp::is_expression);
         for occ in start_occ..end_occ {
             let cp = self.checkpoint_for_suspension();
             let dummy = match synth_state_opt {
@@ -226,9 +227,8 @@ impl<'a> UnparserEngine<'a> {
             };
             let pre_sep_cp = cp.writer_cp;
             if let Some(sep) = sep_opt {
-                if sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                    || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
-                        && *total_element_count > 0)
+                if sep_pos == SeparatorPosition::Prefix
+                    || (sep_pos == SeparatorPosition::Infix && *total_element_count > 0)
                 {
                     if self.skip_next_leading_sep {
                         self.skip_next_leading_sep = false;
@@ -428,7 +428,7 @@ out_segs,)?;
             }
             let post_cp = self.checkpoint_for_suspension();
             if let Some(sep) = sep_opt {
-                if sep_pos == crate::schema::ir::SeparatorPosition::Postfix {
+                if sep_pos == SeparatorPosition::Postfix {
                     if let Err(err) = self.write_sequence_separator(seq_args, sep) {
                         if sep_is_dyn && susp_ctx.is_some() && is_suspendable_ovc_error(&err) {
                             self.rollback_for_suspension(&post_cp, true)?;
@@ -552,10 +552,11 @@ out_segs,)?;
     /// Emits a synthetic `dfdl:occursStopValue` element with `execute_set_variables` and
     /// facet validation side effects suppressed (§16.1.5).
     pub(crate) fn emit_direct_stop_value(&mut self, member_id: NodeId) -> DFDLResult<()> {
-        let Some(m_term) = self.schema.get_term(member_id) else {
+        let Some(m_term) = self.schema.semantic_term(member_id) else {
             return Ok(());
         };
-        let Some(raw_stop) = m_term.properties.occurs_stop_value() else {
+        let m_props = self.term_props(member_id)?;
+        let Some(raw_stop) = m_props.occurs_stop_value() else {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Unparse,
                 "Unparse Error: occursCountKind='stopValue' requires dfdl:occursStopValue",
@@ -563,76 +564,59 @@ out_segs,)?;
         };
         let first_tok = raw_stop.split_whitespace().next().unwrap_or("");
         let prev_raw_stop = self.raw_stop_bytes_override.take();
+        let m_simple_type = m_term.simple_type();
         let stop_val = if first_tok == "%ES;" {
             let empty = alloc::string::String::new();
-            match &m_term.kind {
-                TermKind::Element(el) => match el.type_ir {
-                    crate::schema::ir::CompiledType::Simple(st) => match st {
-                        crate::infoset::DfdlSimpleType::Date => DfdlValue::Date(empty),
-                        crate::infoset::DfdlSimpleType::Time => DfdlValue::Time(empty),
-                        crate::infoset::DfdlSimpleType::DateTime => DfdlValue::DateTime(empty),
-                        _ => crate::kernel::shared::coercion::parse_typed_literal_token(
-                            &empty,
-                            st,
-                            &m_term.properties,
+            match m_simple_type {
+                Some(st) => match st {
+                    crate::infoset::DfdlSimpleType::Date => DfdlValue::Date(empty),
+                    crate::infoset::DfdlSimpleType::Time => DfdlValue::Time(empty),
+                    crate::infoset::DfdlSimpleType::DateTime => DfdlValue::DateTime(empty),
+                    _ => crate::kernel::shared::coercion::parse_typed_literal_token(
+                        &empty, st, m_props,
+                    )
+                    .ok_or_else(|| {
+                        DFDLError::new(
+                            DFDLErrorKind::Unparse,
+                            &alloc::format!(
+                                "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
+                                first_tok, st
+                            ),
                         )
-                        .ok_or_else(|| {
-                            DFDLError::new(
-                                DFDLErrorKind::Unparse,
-                                &alloc::format!(
-                                    "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
-                                    first_tok, st
-                                ),
-                            )
-                        })?,
-                    },
-                    crate::schema::ir::CompiledType::Complex(_) => DfdlValue::String(empty),
+                    })?,
                 },
-                _ => DfdlValue::String(empty),
+                None => DfdlValue::String(empty),
             }
         } else if super::framing::delimiter_has_raw_byte_entity(first_tok) {
-            let raw_bytes = self.encode_unparse_delimiter_bytes(first_tok, &m_term.properties)?;
-            let is_hex_binary = matches!(
-                &m_term.kind,
-                TermKind::Element(el)
-                    if matches!(
-                        el.type_ir,
-                        crate::schema::ir::CompiledType::Simple(
-                            crate::infoset::DfdlSimpleType::HexBinary
-                        )
-                    )
-            );
+            let raw_bytes = self.encode_unparse_delimiter_bytes(first_tok, m_props)?;
+            let is_hex_binary =
+                m_simple_type == Some(crate::infoset::DfdlSimpleType::HexBinary);
             if is_hex_binary {
                 DfdlValue::HexBinary(raw_bytes)
             } else {
                 self.raw_stop_bytes_override = Some(raw_bytes);
-                match &m_term.kind {
-                    TermKind::Element(el) => match el.type_ir {
-                        crate::schema::ir::CompiledType::Simple(
-                            crate::infoset::DfdlSimpleType::Int
-                            | crate::infoset::DfdlSimpleType::Long
-                            | crate::infoset::DfdlSimpleType::Short
-                            | crate::infoset::DfdlSimpleType::Byte
-                            | crate::infoset::DfdlSimpleType::Integer,
-                        ) => DfdlValue::Int(0),
-                        crate::schema::ir::CompiledType::Simple(
-                            crate::infoset::DfdlSimpleType::UnsignedInt
-                            | crate::infoset::DfdlSimpleType::UnsignedLong
-                            | crate::infoset::DfdlSimpleType::UnsignedShort
-                            | crate::infoset::DfdlSimpleType::UnsignedByte
-                            | crate::infoset::DfdlSimpleType::NonNegativeInteger,
-                        ) => DfdlValue::UnsignedInt(0),
-                        crate::schema::ir::CompiledType::Simple(
-                            crate::infoset::DfdlSimpleType::Boolean,
-                        ) => DfdlValue::Boolean(false),
-                        _ => DfdlValue::String(alloc::string::String::new()),
-                    },
+                match m_simple_type {
+                    Some(
+                        crate::infoset::DfdlSimpleType::Int
+                        | crate::infoset::DfdlSimpleType::Long
+                        | crate::infoset::DfdlSimpleType::Short
+                        | crate::infoset::DfdlSimpleType::Byte
+                        | crate::infoset::DfdlSimpleType::Integer,
+                    ) => DfdlValue::Int(0),
+                    Some(
+                        crate::infoset::DfdlSimpleType::UnsignedInt
+                        | crate::infoset::DfdlSimpleType::UnsignedLong
+                        | crate::infoset::DfdlSimpleType::UnsignedShort
+                        | crate::infoset::DfdlSimpleType::UnsignedByte
+                        | crate::infoset::DfdlSimpleType::NonNegativeInteger,
+                    ) => DfdlValue::UnsignedInt(0),
+                    Some(crate::infoset::DfdlSimpleType::Boolean) => DfdlValue::Boolean(false),
                     _ => DfdlValue::String(alloc::string::String::new()),
                 }
             }
         } else {
             let nl = if first_tok.contains("%NL;") {
-                self.resolve_output_new_line(&m_term.properties)?
+                self.resolve_output_new_line(m_props)?
             } else {
                 alloc::string::String::from("\n")
             };
@@ -642,30 +626,25 @@ out_segs,)?;
                     stop_str.push_str(&t);
                 }
             }
-            match &m_term.kind {
-                TermKind::Element(el) => match el.type_ir {
-                    crate::schema::ir::CompiledType::Simple(st) => match st {
-                        crate::infoset::DfdlSimpleType::Date => DfdlValue::Date(stop_str),
-                        crate::infoset::DfdlSimpleType::Time => DfdlValue::Time(stop_str),
-                        crate::infoset::DfdlSimpleType::DateTime => DfdlValue::DateTime(stop_str),
-                        _ => crate::kernel::shared::coercion::parse_typed_literal_token(
-                            &stop_str,
-                            st,
-                            &m_term.properties,
+            match m_simple_type {
+                Some(st) => match st {
+                    crate::infoset::DfdlSimpleType::Date => DfdlValue::Date(stop_str),
+                    crate::infoset::DfdlSimpleType::Time => DfdlValue::Time(stop_str),
+                    crate::infoset::DfdlSimpleType::DateTime => DfdlValue::DateTime(stop_str),
+                    _ => crate::kernel::shared::coercion::parse_typed_literal_token(
+                        &stop_str, st, m_props,
+                    )
+                    .ok_or_else(|| {
+                        DFDLError::new(
+                            DFDLErrorKind::Unparse,
+                            &alloc::format!(
+                                "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
+                                first_tok, st
+                            ),
                         )
-                        .ok_or_else(|| {
-                            DFDLError::new(
-                                DFDLErrorKind::Unparse,
-                                &alloc::format!(
-                                    "Unparse Error: Invalid dfdl:occursStopValue '{}' for {:?}",
-                                    first_tok, st
-                                ),
-                            )
-                        })?,
-                    },
-                    crate::schema::ir::CompiledType::Complex(_) => DfdlValue::String(stop_str),
+                    })?,
                 },
-                _ => DfdlValue::String(stop_str),
+                None => DfdlValue::String(stop_str),
             }
         };
         let stop_elem = InfosetElement::simple(
@@ -690,29 +669,27 @@ out_segs,)?;
         total_element_count: &mut usize,
         out_segments: Option<&mut Vec<suspensions::DeferredSegment>>,
     ) -> DFDLResult<bool> {
-        let Some(m_term) = self.schema.get_term(member_id) else {
+        let Some(m_term) = self.schema.semantic_term(member_id) else {
             return Ok(false);
         };
-        if m_term.properties.occurs_count_kind != crate::schema::ir::OccursCountKind::StopValue {
+        if m_term.occurrence().map(|o| o.occurs_count_kind) != Some(OccursCountKind::StopValue) {
             return Ok(false);
         }
-        let sep_is_dyn = eval_ctx
-            .term
-            .properties
+        let sep_is_dyn = self
+            .term_props(eval_ctx.term.id)?
             .separator_prop
             .as_ref()
-            .is_some_and(crate::schema::ir::DfdlProp::is_expression);
+            .is_some_and(DfdlProp::is_expression);
         if let Some(sep) = eval_ctx.sep_opt {
-            if eval_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                || (eval_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Infix
-                    && *total_element_count > 0)
+            if eval_ctx.sep_pos == SeparatorPosition::Prefix
+                || (eval_ctx.sep_pos == SeparatorPosition::Infix && *total_element_count > 0)
             {
                 self.write_sequence_separator(eval_ctx, sep)?;
             }
         }
         self.emit_direct_stop_value(member_id)?;
         if let Some(sep) = eval_ctx.sep_opt {
-            if eval_ctx.sep_pos == crate::schema::ir::SeparatorPosition::Postfix {
+            if eval_ctx.sep_pos == SeparatorPosition::Postfix {
                 let post_cp = self.checkpoint_for_suspension();
                 if let Err(err) = self.write_sequence_separator(eval_ctx, sep) {
                     if let Some(segs) = out_segments {
@@ -755,13 +732,10 @@ segs,)?;
     pub(super) fn is_non_nil_complex_element(&self, child_elem: &InfosetElement, member_id: NodeId) -> bool {
         !child_elem.state.is_nil()
             && child_elem.nil_attribute != Some(true)
-            && self.schema.get_term(member_id).is_some_and(|mt| {
-                matches!(
-                    mt.kind,
-                    TermKind::Element(ref el)
-                        if matches!(el.type_ir, crate::schema::ir::CompiledType::Complex(_))
-                )
-            })
+            && self
+                .schema
+                .semantic_term(member_id)
+                .is_some_and(|mt| mt.complex_child_id().is_some())
     }
 
 }

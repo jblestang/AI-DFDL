@@ -692,21 +692,21 @@ fn test_wave_pu19_domain2_parser() {
             .unwrap();
         b.set_root(child);
         let sch = b.build().unwrap();
-        let term = sch.get_term(child).unwrap();
-        assert!(matches!(term.kind, TermKind::Element(_)));
-        if let TermKind::Element(elem) = &term.kind {
-            let mut rd = BitReader::new(
-                SliceByteSource::new(b""),
-                BitOrder::MostSignificantBitFirst,
-                ByteOrder::BigEndian,
-            );
-            let mut builder = crate::infoset::InfosetBuilder::new();
-            let err = ParserEngine::new(&sch, &mut rd)
-                .parse_element(term, elem, &mut builder, false)
-                .unwrap_err();
-            assert_eq!(err.kind, DFDLErrorKind::Parse);
-            assert!(builder.document().root.is_none());
-        }
+        let sem = sch.semantic();
+        let term = sem.semantic_term(child).unwrap();
+        let props = sem.cold_format_props(child).unwrap();
+        assert!(term.is_element());
+        let mut rd = BitReader::new(
+            SliceByteSource::new(b""),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut builder = crate::infoset::InfosetBuilder::new();
+        let err = ParserEngine::new(sem, &mut rd)
+            .parse_element(term, props, &mut builder, false)
+            .unwrap_err();
+        assert_eq!(err.kind, DFDLErrorKind::Parse);
+        assert!(builder.document().root.is_none());
     }
 
     // P1-6: testKind="pattern" on Sequence runs BEFORE leadingSkip (sees byte 'A' skipped by leadingSkip=1).
@@ -1463,7 +1463,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         EmptyElementParsePolicy, LengthKind, NilKind, OccursCountKind, Representation,
         SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TestKind,
     };
-    use crate::schema::{CompiledElement, CompiledSequence, CompiledType};
+    use crate::schema::ir::{CompiledElement, CompiledSequence, CompiledType};
 
     // P0-4: Discriminated zero-length optional element at EOF stays in infoset & keeps setVariable.
     let mut b4 = SchemaBuilder::new();

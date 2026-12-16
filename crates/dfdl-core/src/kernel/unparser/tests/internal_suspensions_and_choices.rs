@@ -1422,7 +1422,7 @@ use alloc::boxed::Box;
         let pu_ch = bch_pu
             .add_term(
                 crate::types::QName::local("ch"),
-                TermKind::Choice(crate::schema::CompiledChoice {
+                TermKind::Choice(crate::schema::ir::CompiledChoice {
                     branches: alloc::vec![expr_def_el, br_unord_seq],
                 }),
             )
@@ -1678,7 +1678,7 @@ fn test_wave_pu35_domain6_unparser() {
         assert_eq!(
             crate::kernel::unparser::element::measure_element_content_bits_ex(
                 &crate::kernel::unparser::measure::MeasurementRequest {
-                    schema: &sch,
+                    schema: sch.semantic(),
                     doc: Some(&doc),
                     elem: s_el,
                     path: &crate::types::InfosetPath::parse("/root/s"),
@@ -1701,7 +1701,7 @@ fn test_wave_pu35_domain6_unparser() {
         assert_eq!(
             crate::kernel::unparser::element::measure_element_content_bits_ex(
                 &crate::kernel::unparser::measure::MeasurementRequest {
-                    schema: &sch,
+                    schema: sch.semantic(),
                     doc: Some(&doc),
                     elem: n_el,
                     path: &crate::types::InfosetPath::parse("/root/n"),
@@ -1910,8 +1910,9 @@ fn test_wave_pu35_domain6_unparser() {
         );
         let mut eng = UnparserEngine::new(&sch, &mut bw);
         let _ = eng.variable_map().get_variable_validated_qname(&v_qn, false).unwrap();
-        let term_same = sch.get_term(t_same).unwrap();
-        let term_diff = sch.get_term(t_diff).unwrap();
+        let sem = sch.semantic();
+        let term_same = sem.semantic_term(t_same).unwrap();
+        let term_diff = sem.semantic_term(t_diff).unwrap();
         assert_eq!(
             eng.execute_set_variables(term_same).unwrap_err().kind,
             DFDLErrorKind::SchemaDefinition
@@ -2030,7 +2031,7 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
         let doc = InfosetDocument::with_root(r);
         let rp = crate::types::InfosetPath::parse("/r");
         let mut ctx = crate::expr::eval::ExprContext::new(Some(&doc), &rp, &[]);
-        ctx.schema = Some(&sch);
+        ctx.schema = Some(sch.semantic());
         assert_eq!(
             crate::expr::eval_expr(&crate::expr::parse_expr("dfdl:valueLength(s, 'bytes')").unwrap(), &mut ctx).unwrap(),
             DfdlValue::Long(2)
@@ -2412,7 +2413,7 @@ fn test_gate4_zero_suspension_backward_ovc_and_dependency_guided_chain() {
             pre_tail_warn_len: 0,
         };
         let order = crate::kernel::unparser::groups::order_ready_segments(
-            &sch,
+            sch.semantic(),
             &[mk_seg(ovc_a), mk_seg(ovc_b)],
             &[false, false],
         );

@@ -13,7 +13,8 @@ use crate::infoset::tree::InfosetElement;
 use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::traits::{BitOrder, ByteOrder, ByteSink};
-use crate::schema::{CompiledTerm, NodeId};
+use crate::schema::semantic::SemanticTerm;
+use crate::schema::types::{DfdlProp, NodeId};
 use crate::types::InfosetPath;
 use super::UnparserEngine;
 
@@ -344,7 +345,7 @@ impl<'a> UnparserEngine<'a> {
     }
 
     /// Runs `dfdl:setVariable` bindings for `term` normally (non-OVC elements).
-    pub(crate) fn execute_set_variables(&mut self, term: &CompiledTerm) -> DFDLResult<()> {
+    pub(crate) fn execute_set_variables(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
         self.execute_set_variables_inner(term, false)
     }
 
@@ -352,18 +353,19 @@ impl<'a> UnparserEngine<'a> {
     /// an already-`Read` variable with the same coerced value as a no-op (TDML parity P2-22
     /// excluded: required by `test_dfdlschema_pcap` where `dfdl:byteOrder` is read before
     /// `MagicNumber` OVC re-asserts it).
-    pub(crate) fn execute_set_variables_after_ovc(&mut self, term: &CompiledTerm) -> DFDLResult<()> {
+    pub(crate) fn execute_set_variables_after_ovc(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
         self.execute_set_variables_inner(term, true)
     }
 
-    fn execute_set_variables_inner(&mut self, term: &CompiledTerm, allow_idempotent_read: bool) -> DFDLResult<()> {
-        if !term.properties.set_variables_compiled.is_empty() {
+    fn execute_set_variables_inner(&mut self, term: &SemanticTerm, allow_idempotent_read: bool) -> DFDLResult<()> {
+        let props = self.term_props(term.id)?;
+        if !props.set_variables_compiled.is_empty() {
             let set_var_slots = self
                 .schema
                 .expr_plan(term.id)
                 .map(|p| p.set_var_slots.as_slice());
             for (idx, (var_name, ast_opt, raw_str)) in
-                term.properties.set_variables_compiled.iter().enumerate()
+                props.set_variables_compiled.iter().enumerate()
             {
                 let slot_opt = set_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
                 let vmap = self.variable_map();
@@ -416,8 +418,9 @@ impl<'a> UnparserEngine<'a> {
 
     /// Executes `dfdl:newVariableInstance` statements attached to `term` (§7.7),
     /// rolling back already-pushed instances if a later instance fails.
-    pub(crate) fn execute_new_variable_instances(&mut self, term: &CompiledTerm) -> DFDLResult<()> {
-        if term.properties.new_variable_instances_compiled.is_empty() {
+    pub(crate) fn execute_new_variable_instances(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
+        let props = self.term_props(term.id)?;
+        if props.new_variable_instances_compiled.is_empty() {
             return Ok(());
         }
         let nvi_var_slots = self
@@ -425,7 +428,7 @@ impl<'a> UnparserEngine<'a> {
             .expr_plan(term.id)
             .map(|p| p.nvi_var_slots.as_slice());
         for (idx, (var_name, ast_opt, raw_str_opt)) in
-            term.properties.new_variable_instances_compiled.iter().enumerate()
+            props.new_variable_instances_compiled.iter().enumerate()
         {
             let slot_opt = nvi_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
             let vmap = self.variable_map();
@@ -472,13 +475,16 @@ impl<'a> UnparserEngine<'a> {
     }
 
     /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
-    fn pop_new_variable_instances_up_to(&mut self, term: &CompiledTerm, limit: usize) {
-        let count = limit.min(term.properties.new_variable_instances_compiled.len());
+    fn pop_new_variable_instances_up_to(&mut self, term: &SemanticTerm, limit: usize) {
+        let Some(props) = self.schema.cold_format_props(term.id) else {
+            return;
+        };
+        let count = limit.min(props.new_variable_instances_compiled.len());
         if count == 0 {
             return;
         }
         let slice = crate::util::get_slice_checked(
-            &term.properties.new_variable_instances_compiled,
+            &props.new_variable_instances_compiled,
             0,
             count,
         )
@@ -512,26 +518,27 @@ impl<'a> UnparserEngine<'a> {
 
     /// Pops `dfdl:newVariableInstance` statements attached to `term` (§7.7).
     #[inline]
-    pub(crate) fn pop_new_variable_instances(&mut self, term: &CompiledTerm) {
-        if term.properties.new_variable_instances_compiled.is_empty() {
+    pub(crate) fn pop_new_variable_instances(&mut self, term: &SemanticTerm) {
+        let len = self
+            .schema
+            .cold_format_props(term.id)
+            .map_or(0, |p| p.new_variable_instances_compiled.len());
+        if len == 0 {
             return;
         }
-        self.pop_new_variable_instances_up_to(
-            term,
-            term.properties.new_variable_instances_compiled.len(),
-        );
+        self.pop_new_variable_instances_up_to(term, len);
     }
 
 
     /// Evaluates a dynamic `DfdlProp<String>` runtime property with in-scope namespaces, propagating expression errors (§9.7, §18.6).
     pub(crate) fn eval_runtime_dfdl_prop<'p>(
         &mut self,
-        prop: &'p crate::schema::ir::DfdlProp<String>,
+        prop: &'p DfdlProp<String>,
         ns: &[(alloc::string::String, alloc::string::String)],
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
         match prop {
-            crate::schema::ir::DfdlProp::Constant(c) => Ok(alloc::borrow::Cow::Borrowed(c.as_str())),
-            crate::schema::ir::DfdlProp::Expression(expr) => {
+            DfdlProp::Constant(c) => Ok(alloc::borrow::Cow::Borrowed(c.as_str())),
+            DfdlProp::Expression(expr) => {
                 let mut ctx = self.try_make_expr_context()?;
                 ctx.in_scope_namespaces = ns;
                 let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
@@ -580,9 +587,8 @@ mod tests {
     use super::*;
     use crate::infoset::DfdlSimpleType;
     use crate::io::{BitOrder, BitWriter, ByteOrder, VecByteSink};
-    use crate::schema::CompiledSchema;
     use crate::schema::builder::SchemaBuilder;
-    use crate::schema::ir::{CompiledElement, CompiledType, TermKind};
+    use crate::schema::ir::{CompiledElement, CompiledSchema, CompiledType, TermKind};
     use crate::types::QName;
 
     fn minimal_unparse_schema() -> CompiledSchema {

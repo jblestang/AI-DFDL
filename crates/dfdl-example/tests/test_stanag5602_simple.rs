@@ -314,44 +314,51 @@ fn test_stanag5602_simple_facet_restrictions() {
     let schema = compile_simple_schema(Some("SimplePacket")).expect("compile schema");
 
     let mut checked_fields = 0;
-    for term in schema.terms() {
+    for term in schema.terms_iter() {
+        let constraints = term.validation().and_then(|v| v.constraints.as_deref());
         match term.name.local_name.as_str() {
             "sync1" => {
-                assert_eq!(term.properties.facets.enumeration, vec!["73"]);
+                assert_eq!(constraints.unwrap().enumeration, vec!["73"]);
                 checked_fields += 1;
             }
             "sync2" => {
-                assert_eq!(term.properties.facets.enumeration, vec!["54"]);
+                assert_eq!(constraints.unwrap().enumeration, vec!["54"]);
                 checked_fields += 1;
             }
             "length" => {
-                assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("16"));
-                assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("517"));
+                let c = constraints.unwrap();
+                assert_eq!(c.min_inclusive.as_deref(), Some("16"));
+                assert_eq!(c.max_inclusive.as_deref(), Some("517"));
                 checked_fields += 1;
             }
             "sequenceNumber" => {
-                assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("65535"));
+                let c = constraints.unwrap();
+                assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
                 checked_fields += 1;
             }
             "sourceNode" => {
-                assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("255"));
+                let c = constraints.unwrap();
+                assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                assert_eq!(c.max_inclusive.as_deref(), Some("255"));
                 checked_fields += 1;
             }
             "sourceSubnode" => {
-                assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("255"));
+                let c = constraints.unwrap();
+                assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                assert_eq!(c.max_inclusive.as_deref(), Some("255"));
                 checked_fields += 1;
             }
             "packetSize" => {
-                assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("4"));
-                assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("255"));
+                let c = constraints.unwrap();
+                assert_eq!(c.min_inclusive.as_deref(), Some("4"));
+                assert_eq!(c.max_inclusive.as_deref(), Some("255"));
                 checked_fields += 1;
             }
             "transitTime" => {
-                assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("65535"));
+                let c = constraints.unwrap();
+                assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
                 checked_fields += 1;
             }
             _ => {}

@@ -101,7 +101,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
 
     // 1. Valid simple element with xs:fixed sets default_value in compiled IR.
     let fixed_ok = wrap_ogf_schema(r#"<xs:element name="f" type="xs:int" fixed="42"/>"#);
-    let compiled = compiler.compile_str(&fixed_ok).unwrap();
+    let compiled = compiler.compile_hir_str(&fixed_ok).unwrap();
     let root_term = compiled.get_term(compiled.root_element_id()).unwrap();
     let is_fixed_42 = matches!(
         &root_term.kind,
@@ -116,7 +116,8 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
-    let mut parser_limited = dfdl_core::kernel::parser::ParserEngine::new(&compiled, &mut reader_bad);
+    let mut parser_limited =
+        dfdl_core::kernel::parser::ParserEngine::new(compiled.semantic(), &mut reader_bad);
     parser_limited.set_validation_mode(dfdl_core::kernel::ValidationMode::Limited);
     let parse_err = parser_limited.parse_document().unwrap_err();
     assert!(alloc::format!("{}", parse_err).contains("fixed value '42'"));
@@ -126,7 +127,8 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
-    let mut parser_off = dfdl_core::kernel::parser::ParserEngine::new(&compiled, &mut reader_off);
+    let mut parser_off =
+        dfdl_core::kernel::parser::ParserEngine::new(compiled.semantic(), &mut reader_off);
     parser_off.set_validation_mode(dfdl_core::kernel::ValidationMode::Off);
     let doc_bad = parser_off.parse_document().unwrap();
     assert!(parser_off.validation_errors().is_empty());
@@ -136,7 +138,8 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::BitOrder::MostSignificantBitFirst,
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
-    let mut unparser = dfdl_core::kernel::unparser::UnparserEngine::new(&compiled, &mut writer);
+    let mut unparser =
+        dfdl_core::kernel::unparser::UnparserEngine::new(compiled.semantic(), &mut writer);
     unparser.set_validation_mode(dfdl_core::kernel::ValidationMode::Full);
     let unparse_res = unparser.unparse_document(&doc_bad);
     let unparse_err_msg = unparse_res
@@ -193,7 +196,7 @@ fn test_wave_s1_p0_3_type_namespace_and_qname_resolution() {
     let local_xsd_ns = wrap_ogf_schema(
         r#"<xs:element name="n" xmlns:p="http://www.w3.org/2001/XMLSchema" type="p:int"/>"#,
     );
-    let compiled = compiler.compile_str(&local_xsd_ns).unwrap();
+    let compiled = compiler.compile_hir_str(&local_xsd_ns).unwrap();
     let root_kind = &compiled.get_term(compiled.root_element_id()).unwrap().kind;
     let is_int = matches!(
         root_kind,
@@ -248,7 +251,7 @@ fn test_wave_s1_p0_11_and_p1_7_documentation_and_appinfo_source() {
       </xs:element>
     </xs:schema>"#;
 
-    let compiled = compiler.compile_str(schema).unwrap();
+    let compiled = compiler.compile_hir_str(schema).unwrap();
     let root_props = &compiled.get_term(compiled.root_element_id()).unwrap().properties;
     // The binary representation from the non-DFDL appinfo source must NOT apply.
     assert_eq!(root_props.representation, Representation::Text);
@@ -295,7 +298,7 @@ fn test_wave_s1_p0_13_and_p0_14_escape_property_and_define_variable_type() {
         </xs:annotation>
         <xs:element name="r" type="xs:string" dfdl:escapeSchemeRef="esProp"/>"#,
     );
-    let compiled = compiler.compile_str(&es_prop_schema).unwrap();
+    let compiled = compiler.compile_hir_str(&es_prop_schema).unwrap();
     let es_opt = compiled
         .get_term(compiled.root_element_id())
         .unwrap()
@@ -348,7 +351,7 @@ fn test_wave_s1_p0_16_to_p0_18_structure_boundaries() {
           </xs:simpleType>
         </xs:element>"#,
     );
-    let compiled = compiler.compile_str(&named_restriction).unwrap();
+    let compiled = compiler.compile_hir_str(&named_restriction).unwrap();
     let term = compiled.get_term(compiled.root_element_id()).unwrap();
     assert_eq!(term.name.local_name, "restriction");
 

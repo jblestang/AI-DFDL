@@ -7,6 +7,7 @@
 )]
 
 use super::*;
+use crate::schema::ir::CompiledSchema;
 
 
 mod framing_basic;

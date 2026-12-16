@@ -23,9 +23,9 @@ use dfdl_core::kernel::parser::{ParserEngine, ValidationMode};
 use dfdl_core::kernel::unparser::UnparserEngine;
 use dfdl_core::schema::builder::SchemaBuilder;
 use dfdl_core::schema::ir::{
-    CompiledElement, CompiledSequence, CompiledType, NodeId, ResolvedProperties, TermKind,
+    CompiledElement, CompiledSchema, CompiledSequence, CompiledType, NodeId, ResolvedProperties,
+    TermKind,
 };
-use dfdl_core::schema::CompiledSchema;
 use dfdl_core::types::QName;
 
 /// Adds a simple scalar element term to `builder` and returns its [`TermId`].

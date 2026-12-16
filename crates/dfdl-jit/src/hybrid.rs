@@ -1,6 +1,6 @@
 //! Hybrid JIT + Interpreter execution runtime for DFDL schemas.
 //!
-//! Compiles every `JIT_ELIGIBLE` complex element subtree in a [`CompiledSchema`] into native
+//! Compiles every `JIT_ELIGIBLE` complex element subtree in a [`SemanticSchema`] into native
 //! Cranelift machine code ([`JitDecoder`] + [`JitEncoder`]) while routing non-JIT subtrees,
 //! variable-length framing, expressions, and choices seamlessly through [`ParserEngine`] and
 //! [`UnparserEngine`].
@@ -15,7 +15,8 @@ use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::parser::ParserEngine;
 use dfdl_core::kernel::unparser::UnparserEngine;
-use dfdl_core::schema::ir::{CompiledSchema, CompiledType, NodeId, TermKind};
+use dfdl_core::schema::semantic::{SemanticSchema, SemanticTermKind};
+use dfdl_core::schema::types::NodeId;
 use dfdl_core::types::QName;
 
 use crate::compiler::{
@@ -51,7 +52,7 @@ pub enum JitEligibility {
 /// Per-subtree eligibility entry recorded by [`HybridRuntime::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubtreeEligibility {
-    /// Compiled term node identifier in the [`CompiledSchema`].
+    /// Compiled term node identifier in the [`SemanticSchema`].
     pub node_id: NodeId,
     /// Local element name of the subtree root.
     pub name: String,
@@ -68,7 +69,7 @@ struct CompiledSubtree {
 /// Hybrid execution runtime pairing compiled Cranelift codecs for every JIT-eligible subtree
 /// with full [`ParserEngine`] / [`UnparserEngine`] fallback for interpreter-only constructs.
 pub struct HybridRuntime<'a> {
-    schema: &'a CompiledSchema,
+    schema: &'a SemanticSchema,
     reports: Vec<SubtreeEligibility>,
     subtrees: Vec<Option<CompiledSubtree>>,
 }
@@ -77,14 +78,13 @@ impl<'a> HybridRuntime<'a> {
     /// Analyzes every complex element subtree in `schema` and precompiles all `JIT_ELIGIBLE`
     /// subtrees into native decoders and encoders.
     #[must_use]
-    pub fn new(schema: &'a CompiledSchema) -> Self {
+    pub fn new(schema: &'a SemanticSchema) -> Self {
         let max_id = schema
-            .terms()
-            .iter()
+            .terms_iter()
             .map(|t| t.id.0 as usize)
             .max()
             .unwrap_or(0);
-        let slot_len = if schema.terms().is_empty() {
+        let slot_len = if schema.term_count() == 0 {
             0
         } else {
             max_id.saturating_add(1)
@@ -93,14 +93,11 @@ impl<'a> HybridRuntime<'a> {
         subtrees.resize_with(slot_len, || None);
         let mut reports = Vec::new();
 
-        for term in schema.terms() {
-            let TermKind::Element(ref elem) = term.kind else {
-                continue;
-            };
-            if !matches!(elem.type_ir, CompiledType::Complex(_)) {
+        for term in schema.terms_iter() {
+            if term.complex_child_id().is_none() {
                 continue;
             }
-            let name = elem.name.local_name.clone();
+            let name = term.name.local_name.clone();
             let layout = match JitRecordLayout::from_subtree(schema, term.id) {
                 Ok(l) => l,
                 Err(err) => {
@@ -261,36 +258,29 @@ impl<'a> HybridRuntime<'a> {
 
 /// Returns `true` only when `root_id` has a flat direct-child sequence of JIT numeric/boolean/`hexBinary`
 /// elements and arrays whose infoset representation matches [`ParserEngine`] 1:1.
-fn is_direct_doc_eligible(schema: &CompiledSchema, root_id: NodeId, layout: &JitRecordLayout) -> bool {
+fn is_direct_doc_eligible(schema: &SemanticSchema, root_id: NodeId, layout: &JitRecordLayout) -> bool {
     if !layout.choice_branches.is_empty() {
         return false;
     }
-    let Some(root_term) = schema.get_term(root_id) else {
+    let Some(root_term) = schema.semantic_term(root_id) else {
         return false;
     };
-    let TermKind::Element(ref elem) = root_term.kind else {
+    let Some(seq_id) = root_term.complex_child_id() else {
         return false;
     };
-    let CompiledType::Complex(seq_id) = elem.type_ir else {
+    let Some(seq_term) = schema.semantic_term(seq_id) else {
         return false;
     };
-    let Some(seq_term) = schema.get_term(seq_id) else {
-        return false;
-    };
-    let TermKind::Sequence(ref seq) = seq_term.kind else {
+    let SemanticTermKind::Sequence(ref seq) = seq_term.kind else {
         return false;
     };
     let mut seq_terms_ok = true;
-    for &mid in &seq.members {
-        let Some(mterm) = schema.get_term(mid) else {
+    for mp in &seq.members {
+        let Some(mterm) = schema.semantic_term(mp.member_id) else {
             seq_terms_ok = false;
             break;
         };
-        let TermKind::Element(ref child_el) = mterm.kind else {
-            seq_terms_ok = false;
-            break;
-        };
-        let CompiledType::Simple(st) = child_el.type_ir else {
+        let Some(st) = mterm.simple_type() else {
             seq_terms_ok = false;
             break;
         };
@@ -318,45 +308,35 @@ fn is_direct_doc_eligible(schema: &CompiledSchema, root_id: NodeId, layout: &Jit
         && layout.arrays.iter().all(|a| !a.name.contains('.'))
 }
 
-fn direct_child_qname<'a>(schema: &'a CompiledSchema, root_id: NodeId, local_name: &str) -> Option<&'a QName> {
-    let root_term = schema.get_term(root_id)?;
-    let TermKind::Element(ref elem) = root_term.kind else {
+fn direct_child_qname<'a>(schema: &'a SemanticSchema, root_id: NodeId, local_name: &str) -> Option<&'a QName> {
+    let root_term = schema.semantic_term(root_id)?;
+    let seq_id = root_term.complex_child_id()?;
+    let SemanticTermKind::Sequence(ref seq) = schema.semantic_term(seq_id)?.kind else {
         return None;
     };
-    let CompiledType::Complex(seq_id) = elem.type_ir else {
-        return None;
-    };
-    let TermKind::Sequence(ref seq) = schema.get_term(seq_id)?.kind else {
-        return None;
-    };
-    seq.members.iter().find_map(|&mid| {
-        let mterm = schema.get_term(mid)?;
-        if let TermKind::Element(ref child_el) = mterm.kind {
-            if child_el.name.local_name == local_name {
-                return Some(&child_el.name);
-            }
+    seq.members.iter().find_map(|mp| {
+        let mterm = schema.semantic_term(mp.member_id)?;
+        if mterm.is_element() && mterm.name.local_name == local_name {
+            return Some(&mterm.name);
         }
         None
     })
 }
 
 fn try_jit_parse_flat_doc(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     root_id: NodeId,
     decoder: &JitDecoder,
     input: &[u8],
 ) -> DFDLResult<Option<InfosetDocument>> {
-    let root_term = match schema.get_term(root_id) {
+    let root_term = match schema.semantic_term(root_id) {
         Some(t) => t,
         None => return Ok(None),
     };
-    let CompiledType::Complex(seq_id) = (match root_term.kind {
-        TermKind::Element(ref el) => &el.type_ir,
-        _ => return Ok(None),
-    }) else {
+    let Some(seq_id) = root_term.complex_child_id() else {
         return Ok(None);
     };
-    let Some(TermKind::Sequence(ref seq)) = schema.get_term(*seq_id).map(|t| &t.kind) else {
+    let Some(SemanticTermKind::Sequence(ref seq)) = schema.semantic_term(seq_id).map(|t| &t.kind) else {
         return Ok(None);
     };
 
@@ -366,23 +346,20 @@ fn try_jit_parse_flat_doc(
         .map_err(|_| DFDLError::new_static(DFDLErrorKind::Parse, "JIT decode failed"))?;
 
     let mut root_el = InfosetElement::complex(root_term.name.clone());
-    for &mid in &seq.members {
-        let Some(mterm) = schema.get_term(mid) else {
+    for mp in &seq.members {
+        let Some(mterm) = schema.semantic_term(mp.member_id) else {
             return Ok(None);
         };
-        let TermKind::Element(ref child_el) = mterm.kind else {
+        let Some(st) = mterm.simple_type() else {
             return Ok(None);
         };
-        let CompiledType::Simple(st) = child_el.type_ir else {
-            return Ok(None);
-        };
-        let qn = direct_child_qname(schema, root_id, &child_el.name.local_name)
+        let qn = direct_child_qname(schema, root_id, &mterm.name.local_name)
             .cloned()
-            .unwrap_or_else(|| child_el.name.clone());
+            .unwrap_or_else(|| mterm.name.clone());
         if let Some(arr) = decoder
             .arrays()
             .iter()
-            .find(|a| a.name == child_el.name.local_name)
+            .find(|a| a.name == mterm.name.local_name)
         {
             for idx in 0..arr.count {
                 let Some(val) = read_array_dfdl_value(decoder, &dst, arr.name.as_str(), idx, st) else {
@@ -393,7 +370,7 @@ fn try_jit_parse_flat_doc(
                     ElementState::Value(val),
                 )))?;
             }
-        } else if let Some(val) = read_field_dfdl_value(decoder, &dst, child_el.name.local_name.as_str(), st) {
+        } else if let Some(val) = read_field_dfdl_value(decoder, &dst, mterm.name.local_name.as_str(), st) {
             root_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
                 qn,
                 ElementState::Value(val),
@@ -465,23 +442,18 @@ fn read_array_dfdl_value(
 }
 
 fn try_jit_unparse_flat_doc(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     root_id: NodeId,
     encoder: &JitEncoder,
     doc: &InfosetDocument,
 ) -> Option<Vec<u8>> {
-    let root_term = schema.get_term(root_id)?;
-    let TermKind::Element(ref elem) = root_term.kind else {
-        return None;
-    };
+    let root_term = schema.semantic_term(root_id)?;
+    let seq_id = root_term.complex_child_id()?;
     let doc_root = doc.root.as_ref()?;
-    if doc_root.name.local_name != elem.name.local_name {
+    if doc_root.name.local_name != root_term.name.local_name {
         return None;
     }
-    let CompiledType::Complex(seq_id) = elem.type_ir else {
-        return None;
-    };
-    let TermKind::Sequence(ref seq) = schema.get_term(seq_id)?.kind else {
+    let SemanticTermKind::Sequence(ref seq) = schema.semantic_term(seq_id)?.kind else {
         return None;
     };
 
@@ -489,22 +461,17 @@ fn try_jit_unparse_flat_doc(
     let mut cursor = 0usize;
     let children = &doc_root.children;
 
-    for &mid in &seq.members {
-        let mterm = schema.get_term(mid)?;
-        let TermKind::Element(ref child_el) = mterm.kind else {
-            return None;
-        };
-        let CompiledType::Simple(st) = child_el.type_ir else {
-            return None;
-        };
+    for mp in &seq.members {
+        let mterm = schema.semantic_term(mp.member_id)?;
+        let st = mterm.simple_type()?;
         if let Some(arr) = encoder
             .arrays()
             .iter()
-            .find(|a| a.name == child_el.name.local_name)
+            .find(|a| a.name == mterm.name.local_name)
         {
             for idx in 0..arr.count {
                 let InfosetNode::Element(el) = children.get(cursor)?;
-                if el.name.local_name != child_el.name.local_name {
+                if el.name.local_name != mterm.name.local_name {
                     return None;
                 }
                 let ElementState::Value(ref val) = el.state else {
@@ -517,13 +484,13 @@ fn try_jit_unparse_flat_doc(
             }
         } else {
             let InfosetNode::Element(el) = children.get(cursor)?;
-            if el.name.local_name != child_el.name.local_name {
+            if el.name.local_name != mterm.name.local_name {
                 return None;
             }
             let ElementState::Value(ref val) = el.state else {
                 return None;
             };
-            if !write_field_dfdl_value(encoder, &mut src, child_el.name.local_name.as_str(), st, val) {
+            if !write_field_dfdl_value(encoder, &mut src, mterm.name.local_name.as_str(), st, val) {
                 return None;
             }
             cursor = cursor.saturating_add(1);

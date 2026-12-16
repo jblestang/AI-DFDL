@@ -8,10 +8,7 @@ use dfdl_core::io::sink::{FixedSliceByteSink, VecByteSink};
 use dfdl_core::io::source::{BoundedSource, SliceByteSource};
 use dfdl_core::io::traits::{BitOrder, ByteOrder, ByteSink, ByteSource, Checkpoint};
 use dfdl_core::limits::ResourceLimits;
-use dfdl_core::schema::builder::SchemaBuilder;
-use dfdl_core::schema::ir::{
-    CompiledElement, CompiledSequence, CompiledType, NodeId, TermKind,
-};
+use dfdl_core::schema::types::NodeId;
 use dfdl_core::spec::{ConformanceLevel, FeatureProfile, DFDL_1_0_BASELINE};
 use dfdl_core::types::{BitOffset, ByteOffset, InfosetPath, QName, SourceLocation};
 use dfdl_core::util::{
@@ -37,7 +34,7 @@ use dfdl_xml::{XmlEvent, XmlReader};
     fn test_section_g_property_resolution_inheritance() {
         use dfdl_core::expr::PropertyStore;
         use dfdl_core::io::traits::{BitOrder, ByteOrder};
-        use dfdl_core::schema::ir::{LengthKind, Representation};
+        use dfdl_core::schema::types::{LengthKind, Representation};
 
         let mut format_defaults = PropertyStore::new();
         format_defaults
@@ -81,8 +78,8 @@ use dfdl_xml::{XmlEvent, XmlReader};
         let schema = compiler.compile_str(xml).unwrap();
         let root = schema.root_term().unwrap();
         assert_eq!(root.name.local_name, "PacketLength");
-        assert_eq!(root.properties.byte_order, ByteOrder::LittleEndian);
-        assert_eq!(root.properties.length, Some(2));
+        assert_eq!(root.framing.byte_order, ByteOrder::LittleEndian);
+        assert_eq!(root.analysis.bit_length.exact(), Some(16));
     }
 
     #[test]

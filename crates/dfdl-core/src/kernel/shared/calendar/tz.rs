@@ -1,19 +1,20 @@
-//! Generic IANA/Olson timezone and DST resolution backed by `chrono-tz`.
+//! Generic IANA/Olson timezone and DST resolution backed by `jiff`.
 //!
 //! Replaces hardcoded zone/offset lookup tables and manual DST transition formulas
-//! with the official IANA TZDB (`chrono_tz::Tz`) while keeping a small alias map
-//! for non-IANA CLDR/ICU/DFDL abbreviations (`EDT`, `EST`, `Eastern Time`, `usnyc`, ...).
+//! with the bundled IANA rearguard TZDB (`jiff::tz::TimeZoneDatabase::bundled`)
+//! while keeping a small alias map for non-IANA CLDR/ICU/DFDL abbreviations
+//! (`EDT`, `EST`, `Eastern Time`, `usnyc`, ...).
 //!
 //! Normative reference: [DFDL 1.0 §13.11](https://daffodil.apache.org/docs/dfdl/#_Toc62570173), [IANA Time Zone Database](https://www.iana.org/time-zones).
 
-use chrono::{LocalResult, NaiveDate, TimeZone};
-use chrono_tz::{OffsetComponents, Tz};
+use jiff::civil::{Date, DateTime};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone, TimeZoneDatabase};
 
 /// Resolved time zone descriptor: either an official IANA zone (with historical/future DST rules)
 /// or a fixed-offset non-IANA abbreviation/display name in minutes from UTC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ResolvedTz {
-    Iana(Tz),
+    Iana(TimeZone),
     FixedMinutes(i32),
 }
 
@@ -34,6 +35,16 @@ pub(crate) const MULTI_WORD_TZ_ALIASES: &[&str] = &[
     "Pacific Time",
 ];
 
+/// Looks up an IANA time zone from `jiff`'s bundled rearguard TZDB using exact-case
+/// matching and rejecting synthetic `Etc/Unknown`.
+fn lookup_bundled_iana(name: &str) -> Option<TimeZone> {
+    let tz = TimeZoneDatabase::bundled().get(name).ok()?;
+    if tz.is_unknown() || tz.iana_name() != Some(name) {
+        return None;
+    }
+    Some(tz)
+}
+
 /// Resolves an IANA time zone identifier or CLDR/DFDL timezone alias.
 pub(crate) fn resolve_tz_name(name: &str) -> Option<ResolvedTz> {
     let trimmed = name.trim();
@@ -41,128 +52,120 @@ pub(crate) fn resolve_tz_name(name: &str) -> Option<ResolvedTz> {
         return None;
     }
     if trimmed == "Z" {
-        return Some(ResolvedTz::Iana(Tz::UTC));
+        return Some(ResolvedTz::Iana(TimeZone::UTC));
     }
-    if let Ok(iana) = trimmed.parse::<Tz>() {
+    if let Some(iana) = lookup_bundled_iana(trimmed) {
         return Some(ResolvedTz::Iana(iana));
     }
     // Small alias table only for non-IANA CLDR metazone / DFDL abbreviations & display names.
-    Some(match trimmed {
-        "ET" | "Eastern Time" | "usnyc" => ResolvedTz::Iana(Tz::America__New_York),
-        "CT" | "Central Time" => ResolvedTz::Iana(Tz::America__Chicago),
-        "MT" | "Mountain Time" => ResolvedTz::Iana(Tz::America__Denver),
-        "PT" | "Pacific Time" | "uslax" | "Los Angeles Time" => {
-            ResolvedTz::Iana(Tz::America__Los_Angeles)
+    match trimmed {
+        "ET" | "Eastern Time" | "usnyc" => {
+            lookup_bundled_iana("America/New_York").map(ResolvedTz::Iana)
         }
-        "EDT" | "Eastern Daylight Time" => ResolvedTz::FixedMinutes(-240),
+        "CT" | "Central Time" => lookup_bundled_iana("America/Chicago").map(ResolvedTz::Iana),
+        "MT" | "Mountain Time" => lookup_bundled_iana("America/Denver").map(ResolvedTz::Iana),
+        "PT" | "Pacific Time" | "uslax" | "Los Angeles Time" => {
+            lookup_bundled_iana("America/Los_Angeles").map(ResolvedTz::Iana)
+        }
+        "EDT" | "Eastern Daylight Time" => Some(ResolvedTz::FixedMinutes(-240)),
         "CDT" | "Eastern Standard Time" | "Central Daylight Time" => {
-            ResolvedTz::FixedMinutes(-300)
+            Some(ResolvedTz::FixedMinutes(-300))
         }
         "MDT" | "CST" | "Central Standard Time" | "Mountain Daylight Time" => {
-            ResolvedTz::FixedMinutes(-360)
+            Some(ResolvedTz::FixedMinutes(-360))
         }
         "PDT" | "Mountain Standard Time" | "Pacific Daylight Time" => {
-            ResolvedTz::FixedMinutes(-420)
+            Some(ResolvedTz::FixedMinutes(-420))
         }
-        "AKDT" | "PST" | "Pacific Standard Time" => ResolvedTz::FixedMinutes(-480),
-        "AKST" => ResolvedTz::FixedMinutes(-540),
-        "BST" => ResolvedTz::FixedMinutes(60),
-        "CEST" => ResolvedTz::FixedMinutes(120),
-        "IST" => ResolvedTz::FixedMinutes(330),
-        "JST" | "KST" => ResolvedTz::FixedMinutes(540),
-        "AEST" => ResolvedTz::FixedMinutes(600),
-        "AEDT" => ResolvedTz::FixedMinutes(660),
-        "NZST" => ResolvedTz::FixedMinutes(720),
-        _ => return None,
-    })
-}
-
-/// Resolves `tz.offset_from_local_datetime` at a civil date `(year, month, day, hour, minute, second)`.
-///
-/// When `reject_gap` is true, non-existent spring-forward wall times return `None`.
-/// Otherwise (Lax policy), probes 2 hours later via `offset_from_local_datetime` to resolve
-/// uniformly to the post-gap offset (matching Java/ICU lenient gap advancement across all
-/// UTC offsets) rather than re-interpreting the local wall time as UTC.
-#[allow(clippy::too_many_arguments)]
-fn iana_local_offset(
-    tz: Tz,
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-    reject_gap: bool,
-) -> Option<chrono_tz::TzOffset> {
-    let naive_dt = NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(
-        hour.min(23),
-        minute.min(59),
-        second.min(59),
-    )?;
-    match tz.offset_from_local_datetime(&naive_dt) {
-        LocalResult::Single(off) | LocalResult::Ambiguous(off, _) => Some(off),
-        LocalResult::None => {
-            if reject_gap {
-                return None;
-            }
-            if let Some(after) = naive_dt.checked_add_signed(chrono::TimeDelta::hours(2)) {
-                match tz.offset_from_local_datetime(&after) {
-                    LocalResult::Single(off) | LocalResult::Ambiguous(off, _) => return Some(off),
-                    LocalResult::None => {}
-                }
-            }
-            Some(tz.offset_from_utc_datetime(&naive_dt))
-        }
+        "AKDT" | "PST" | "Pacific Standard Time" => Some(ResolvedTz::FixedMinutes(-480)),
+        "AKST" => Some(ResolvedTz::FixedMinutes(-540)),
+        "BST" => Some(ResolvedTz::FixedMinutes(60)),
+        "CEST" => Some(ResolvedTz::FixedMinutes(120)),
+        "IST" => Some(ResolvedTz::FixedMinutes(330)),
+        "JST" | "KST" => Some(ResolvedTz::FixedMinutes(540)),
+        "AEST" => Some(ResolvedTz::FixedMinutes(600)),
+        "AEDT" => Some(ResolvedTz::FixedMinutes(660)),
+        "NZST" => Some(ResolvedTz::FixedMinutes(720)),
+        _ => None,
     }
 }
 
-/// Computes the total UTC offset (standard base + DST offset) in minutes for `tz` at a civil date/time.
-#[allow(clippy::too_many_arguments)]
-fn iana_total_offset_minutes(
-    tz: Tz,
-    year: i32,
-    month: u32,
-    day: u32,
+/// Converts a `jiff::tz::Offset` to whole minutes from UTC without unchecked arithmetic.
+#[inline]
+fn offset_to_minutes(offset: Offset) -> i32 {
+    offset.seconds().checked_div(60).unwrap_or(0)
+}
+
+/// Builds a civil `DateTime` from `(year, month, day, hour, minute, second)`,
+/// clamping time-of-day components to valid HMS bounds.
+#[inline]
+fn build_civil_datetime(
+    year: i16,
+    month: i8,
+    day: i8,
     hour: u32,
     minute: u32,
     second: u32,
-    reject_gap: bool,
-) -> Option<i32> {
-    let off = iana_local_offset(tz, year, month, day, hour, minute, second, reject_gap)?;
-    let base_m = i32::try_from(off.base_utc_offset().num_minutes()).ok()?;
-    let dst_m = i32::try_from(off.dst_offset().num_minutes()).ok()?;
-    Some(base_m.saturating_add(dst_m))
+) -> Option<DateTime> {
+    let h = i8::try_from(hour.min(23)).ok()?;
+    let m = i8::try_from(minute.min(59)).ok()?;
+    let s = i8::try_from(second.min(59)).ok()?;
+    DateTime::new(year, month, day, h, m, s, 0).ok()
+}
+
+/// Computes the total UTC offset (standard base + DST offset) in minutes for `tz` at a civil date/time.
+///
+/// When `reject_gap` is true, non-existent spring-forward wall times return `None`.
+/// Otherwise (Lax policy), resolves spring-forward gaps to the post-gap offset and
+/// fall-back folds to the earlier (pre-fold) offset.
+fn iana_total_offset_minutes(tz: &TimeZone, dt: DateTime, reject_gap: bool) -> Option<i32> {
+    let offset = match tz.to_ambiguous_timestamp(dt).offset() {
+        AmbiguousOffset::Unambiguous { offset } => offset,
+        // Fall-back fold: pick earlier (pre-fold) offset, matching previous chrono behavior.
+        AmbiguousOffset::Fold { before, .. } => before,
+        // Spring-forward gap: reject in Strict mode, or resolve to post-gap offset in Lax mode.
+        AmbiguousOffset::Gap { after, .. } => {
+            if reject_gap {
+                return None;
+            }
+            after
+        }
+    };
+    Some(offset_to_minutes(offset))
 }
 
 /// Computes the standard (non-DST) UTC offset in minutes for `tz` at `(year, month, day)`.
 ///
-/// Uses the target civil date's `base_utc_offset()` (capturing mid-year permanent shifts such as
-/// Russia 2014-10-26) and adjusts by negative `dst_offset` when a zone models winter as negative DST
-/// (such as `Europe/Dublin` Irish Standard Time).
-fn iana_standard_offset_minutes_at(tz: Tz, year: i32, month: u32, day: u32) -> i32 {
-    let Some(off_at) = iana_local_offset(tz, year, month, day, 12, 0, 0, false) else {
+/// Uses `jiff`'s bundled rearguard TZDB so `Dst::No` accurately reflects standard time
+/// even for zones that legally model winter as GMT (`Europe/Dublin`), and checks
+/// neighboring transitions when the target civil date falls inside a DST period.
+fn iana_standard_offset_minutes_at(tz: &TimeZone, year: i16, month: i8, day: i8) -> i32 {
+    let Some(dt) = build_civil_datetime(year, month, day, 12, 0, 0) else {
         return 0;
     };
-    let base_m = i32::try_from(off_at.base_utc_offset().num_minutes()).unwrap_or(0);
-    let jan_dst = iana_local_offset(tz, year, 1, 15, 12, 0, 0, false)
-        .and_then(|o| i32::try_from(o.dst_offset().num_minutes()).ok())
-        .unwrap_or(0);
-    let jul_dst = iana_local_offset(tz, year, 7, 15, 12, 0, 0, false)
-        .and_then(|o| i32::try_from(o.dst_offset().num_minutes()).ok())
-        .unwrap_or(0);
-    let min_dst = jan_dst.min(jul_dst);
-    if min_dst < 0 {
-        base_m.saturating_add(min_dst)
-    } else {
-        base_m
+    let Ok(ts) = tz.to_timestamp(dt) else {
+        return 0;
+    };
+    let info = tz.to_offset_info(ts);
+    if info.dst().is_std() {
+        return offset_to_minutes(info.offset());
     }
+    if let Some(trans) = tz
+        .preceding(ts)
+        .take(4)
+        .find(|t| t.dst().is_std())
+        .or_else(|| tz.following(ts).take(4).find(|t| t.dst().is_std()))
+    {
+        return offset_to_minutes(trans.offset());
+    }
+    offset_to_minutes(info.offset())
 }
 
 /// Looks up the standard (non-DST) UTC offset in minutes for a named IANA zone or alias.
 pub(crate) fn lookup_tz_standard_offset_minutes(name: &str) -> Option<i32> {
     match resolve_tz_name(name)? {
         ResolvedTz::FixedMinutes(mins) => Some(mins),
-        ResolvedTz::Iana(tz) => Some(iana_standard_offset_minutes_at(tz, 2020, 1, 15)),
+        ResolvedTz::Iana(tz) => Some(iana_standard_offset_minutes_at(&tz, 2020, 1, 15)),
     }
 }
 
@@ -188,30 +191,23 @@ pub(crate) fn effective_tz_offset_minutes_at_hms(
         return match resolved {
             ResolvedTz::FixedMinutes(mins) => Some(mins),
             ResolvedTz::Iana(tz) => {
-                let y32 = i32::try_from(year).unwrap_or(if year < 0 { 1900 } else { 2100 });
-                let m32 = u32::try_from(month).unwrap_or(1).clamp(1, 12);
-                let d32 = u32::try_from(day).unwrap_or(1).clamp(1, 31);
+                let m8 = i8::try_from(month.clamp(1, 12)).unwrap_or(1);
+                let d8 = i8::try_from(day.clamp(1, 31)).unwrap_or(1);
                 if !observe_dst {
-                    return Some(iana_standard_offset_minutes_at(
-                        tz,
-                        y32.clamp(1900, 2100),
-                        m32,
-                        d32,
-                    ));
+                    let y_std = i16::try_from(year.clamp(1900, 2100)).unwrap_or(2020);
+                    return Some(iana_standard_offset_minutes_at(&tz, y_std, m8, d8));
                 }
-                if NaiveDate::from_ymd_opt(y32, m32, d32).is_none() {
-                    return Some(iana_standard_offset_minutes_at(tz, 2020, 1, 15));
+                let Some(y16) = i16::try_from(year).ok().filter(|y| (-9999..=9999).contains(y))
+                else {
+                    return Some(iana_standard_offset_minutes_at(&tz, 2020, 1, 15));
+                };
+                if Date::new(y16, m8, d8).is_err() {
+                    return Some(iana_standard_offset_minutes_at(&tz, 2020, 1, 15));
                 }
-                iana_total_offset_minutes(
-                    tz,
-                    y32,
-                    m32,
-                    d32,
-                    hour.min(23),
-                    minute.min(59),
-                    second.min(59),
-                    reject_gap,
-                )
+                let Some(dt) = build_civil_datetime(y16, m8, d8, hour, minute, second) else {
+                    return Some(iana_standard_offset_minutes_at(&tz, 2020, 1, 15));
+                };
+                iana_total_offset_minutes(&tz, dt, reject_gap)
             }
         };
     }
@@ -219,7 +215,7 @@ pub(crate) fn effective_tz_offset_minutes_at_hms(
 }
 
 /// Computes the effective UTC offset in minutes for `tz_str` at civil date/hour
-/// `(year, month, day, hour)`, honoring `observe_dst` (`dfdl:calendarObserveDST`) via `chrono-tz`.
+/// `(year, month, day, hour)`, honoring `observe_dst` (`dfdl:calendarObserveDST`) via `jiff`.
 #[cfg(test)]
 pub(crate) fn effective_tz_offset_minutes_at(
     tz_str: &str,
@@ -287,5 +283,160 @@ mod tests {
         assert_eq!(lookup_tz_standard_offset_minutes("usnyc"), Some(-300));
         assert_eq!(lookup_tz_standard_offset_minutes("Eastern Standard Time"), Some(-300));
         assert_eq!(lookup_tz_standard_offset_minutes("Invalid/Zone"), None);
+    }
+
+    #[test]
+    fn jiff_rejects_unknown_preserves_case_and_handles_gaps_folds_and_bounds() {
+        // Synthetic Etc/Unknown must not be accepted as a valid IANA zone.
+        assert!(resolve_tz_name("Etc/Unknown").is_none());
+        assert_eq!(lookup_tz_standard_offset_minutes("Etc/Unknown"), None);
+
+        // Exact-case IANA matching must be preserved.
+        assert!(resolve_tz_name("america/new_york").is_none());
+        assert!(resolve_tz_name("America/New_York").is_some());
+
+        // Spring-forward gaps: Strict rejects (None), Lax resolves to post-gap offset.
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms("Europe/Paris", 2023, 3, 26, 2, 30, 0, true, true),
+            None
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms("Europe/Paris", 2023, 3, 26, 2, 30, 0, true, false),
+            Some(120)
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms(
+                "America/New_York",
+                2023,
+                3,
+                12,
+                2,
+                30,
+                0,
+                true,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms(
+                "America/New_York",
+                2023,
+                3,
+                12,
+                2,
+                30,
+                0,
+                true,
+                false
+            ),
+            Some(-240)
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms(
+                "Australia/Lord_Howe",
+                2023,
+                10,
+                1,
+                2,
+                15,
+                0,
+                true,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms(
+                "Australia/Lord_Howe",
+                2023,
+                10,
+                1,
+                2,
+                15,
+                0,
+                true,
+                false
+            ),
+            Some(660)
+        );
+
+        // Fall-back fold disambiguation chooses the earlier (pre-fold) offset.
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms(
+                "America/New_York",
+                2023,
+                11,
+                5,
+                1,
+                30,
+                0,
+                true,
+                true
+            ),
+            Some(-240)
+        );
+
+        // Standard offsets when observe_dst = false, including southern hemisphere & historical shift.
+        assert_eq!(
+            effective_tz_offset_minutes_at("Pacific/Auckland", 2023, 1, 15, 12, false),
+            Some(720)
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at("Australia/Lord_Howe", 2023, 1, 15, 12, false),
+            Some(630)
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at("Europe/Moscow", 2014, 5, 15, 12, false),
+            Some(240)
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at("Europe/Moscow", 2014, 11, 15, 12, false),
+            Some(180)
+        );
+
+        // Invalid civil dates and out-of-range years fall back cleanly without panicking.
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms(
+                "America/New_York",
+                2023,
+                2,
+                30,
+                12,
+                0,
+                0,
+                true,
+                true
+            ),
+            Some(-300)
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms(
+                "America/New_York",
+                10_000,
+                7,
+                15,
+                12,
+                0,
+                0,
+                true,
+                false
+            ),
+            Some(-300)
+        );
+        assert_eq!(
+            effective_tz_offset_minutes_at_hms(
+                "America/New_York",
+                -10_000,
+                7,
+                15,
+                12,
+                0,
+                0,
+                true,
+                false
+            ),
+            Some(-300)
+        );
     }
 }

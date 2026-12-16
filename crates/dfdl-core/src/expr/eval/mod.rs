@@ -331,7 +331,11 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                         && ctx
                             .schema
                             .and_then(|s| s.find_term_by_path(&norm))
-                            .is_some_and(|t| t.properties.output_value_calc_prop.is_some())
+                            .is_some_and(|t| {
+                                t.analysis
+                                    .local_effects
+                                    .contains(crate::schema::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                            })
                     {
                         Err(DFDLError::new_static(
                             DFDLErrorKind::Unparse,
@@ -355,7 +359,11 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                             && ctx
                                 .schema
                                 .and_then(|s| s.find_term_by_path(&norm))
-                                .is_some_and(|t| t.properties.output_value_calc_prop.is_some())
+                                .is_some_and(|t| {
+                                    t.analysis
+                                        .local_effects
+                                        .contains(crate::schema::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                                })
                         {
                             Err(DFDLError::new_static(
                                 DFDLErrorKind::Unparse,
@@ -376,7 +384,11 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                             && ctx
                                 .schema
                                 .and_then(|s| s.find_term_by_path(&norm))
-                                .is_some_and(|t| t.properties.output_value_calc_prop.is_some())
+                                .is_some_and(|t| {
+                                    t.analysis
+                                        .local_effects
+                                        .contains(crate::schema::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                                })
                         {
                             Err(DFDLError::new_static(
                                 DFDLErrorKind::Unparse,
@@ -388,11 +400,7 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                                 Some(t)
                                     if matches!(
                                         &t.kind,
-                                        crate::schema::ir::TermKind::Element(el)
-                                            if matches!(
-                                                el.type_ir,
-                                                crate::schema::ir::CompiledType::Complex(_)
-                                            )
+                                        crate::schema::semantic::SemanticTermKind::ComplexElement { .. }
                                     ) =>
                                 {
                                     Ok(true)
@@ -400,13 +408,10 @@ fn eval_expr_ebv(ast: &ExprAst, ctx: &mut ExprContext) -> DFDLResult<bool> {
                                 Some(t)
                                     if matches!(
                                         &t.kind,
-                                        crate::schema::ir::TermKind::Element(el)
-                                            if matches!(
-                                                el.type_ir,
-                                                crate::schema::ir::CompiledType::Simple(
-                                                    crate::infoset::DfdlSimpleType::HexBinary
-                                                )
-                                            )
+                                        crate::schema::semantic::SemanticTermKind::SimpleElement {
+                                            simple_type: crate::infoset::DfdlSimpleType::HexBinary,
+                                            ..
+                                        }
                                     ) =>
                                 {
                                     Err(DFDLError::new_static(
@@ -587,15 +592,18 @@ fn eval_expr_fn_call<'a>(
                             if matches!(elem.state, ElementState::Empty) && elem.children.is_empty()
                             {
                                 match ctx.schema.and_then(|s| s.find_term_by_path(&norm)) {
-                                    Some(t) => match &t.kind {
-                                        crate::schema::ir::TermKind::Element(el) => match el.type_ir {
-                                            crate::schema::ir::CompiledType::Simple(
-                                                crate::infoset::DfdlSimpleType::HexBinary,
-                                            ) => return Ok(DfdlValue::HexBinary(alloc::vec![])),
-                                            crate::schema::ir::CompiledType::Simple(
-                                                crate::infoset::DfdlSimpleType::String,
-                                            ) => return Ok(DfdlValue::String(String::new())),
-                                            crate::schema::ir::CompiledType::Simple(_) => {
+                                    Some(t) => match t.kind {
+                                        crate::schema::semantic::SemanticTermKind::SimpleElement {
+                                            simple_type,
+                                            ..
+                                        } => match simple_type {
+                                            crate::infoset::DfdlSimpleType::HexBinary => {
+                                                return Ok(DfdlValue::HexBinary(alloc::vec![]));
+                                            }
+                                            crate::infoset::DfdlSimpleType::String => {
+                                                return Ok(DfdlValue::String(String::new()));
+                                            }
+                                            _ => {
                                                 let elem_name =
                                                     norm.last_step().map(|s| s.raw_target()).unwrap_or("");
                                                 let msg = alloc::format!(
@@ -607,8 +615,10 @@ fn eval_expr_fn_call<'a>(
                                                     &msg,
                                                 ));
                                             }
-                                            crate::schema::ir::CompiledType::Complex(_) => {}
                                         },
+                                        crate::schema::semantic::SemanticTermKind::ComplexElement {
+                                            ..
+                                        } => {}
                                         _ => return Ok(DfdlValue::String(String::new())),
                                     },
                                     None => return Ok(DfdlValue::String(String::new())),
@@ -882,6 +892,7 @@ fn eval_expr_fn_call<'a>(
                 if let Some(sch) = ctx.schema {
                     if let Some(term) = sch.find_term_by_path(&norm) {
                         return Ok(DfdlValue::Boolean(functions::check_term_constraints(
+                            sch,
                             term,
                             &target_val,
                         )));
@@ -956,7 +967,7 @@ pub(crate) fn eval_prop_str_with_ctx(
 /// Resolves the enclosing schema targetNamespace URI from `tns` or the root term (`P1-48`).
 pub(crate) fn schema_target_namespace<'a>(
     in_scope_namespaces: &'a [(String, String)],
-    schema: Option<&'a crate::schema::CompiledSchema>,
+    schema: Option<&'a crate::schema::semantic::SemanticSchema>,
 ) -> Option<&'a str> {
     in_scope_namespaces
         .iter()
@@ -966,7 +977,7 @@ pub(crate) fn schema_target_namespace<'a>(
         .filter(|uri| !uri.is_empty())
         .or_else(|| {
             schema
-                .and_then(|s| s.get_term(s.root_element_id()))
+                .and_then(|s| s.root_term())
                 .and_then(|r| r.name.namespace.as_deref())
                 .filter(|uri| !uri.is_empty())
         })

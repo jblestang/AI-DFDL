@@ -56,8 +56,8 @@ pub struct ExprContext<'a> {
     pub variables: &'a [(&'a str, DfdlValue)],
     /// Optional DFDL schema variable map (`VariableMap`).
     pub variable_map: Option<&'a crate::expr::variables::VariableMap>,
-    /// Optional compiled schema for property lookups.
-    pub schema: Option<&'a crate::schema::ir::CompiledSchema>,
+    /// Optional compiled semantic schema for property lookups and path resolution.
+    pub schema: Option<&'a crate::schema::semantic::SemanticSchema>,
     /// Current recursion depth.
     pub depth: usize,
     /// Current 1-based array iteration index (DFDL §18.5.3 `dfdl:occursIndex()`).
@@ -69,7 +69,7 @@ pub struct ExprContext<'a> {
     /// Optional lookahead function to read bits from the bitstream without advancing position.
     pub lookahead_fn: Option<&'a (dyn Fn(usize, usize) -> DFDLResult<u128> + 'a)>,
     /// Enclosing complex elements and their known lengths, length units, and encodings during parsing.
-    pub enclosing_lengths: &'a [(String, usize, crate::schema::ir::LengthUnits, crate::encoding::EncodingKind)],
+    pub enclosing_lengths: &'a [(String, usize, crate::schema::types::LengthUnits, crate::encoding::EncodingKind)],
     /// Policy for resolving unqualified path steps in expressions (§18.4).
     pub unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
     /// In-scope namespaces at the expression evaluation point (`[(prefix, uri)]`).
@@ -299,7 +299,11 @@ impl<'a> ExprContext<'a> {
 
     /// Attaches an active compiled schema for element property lookups and inherits its policy.
     #[must_use]
-    pub fn with_schema(mut self, schema: &'a crate::schema::ir::CompiledSchema) -> Self {
+    pub fn with_schema<S: AsRef<crate::schema::semantic::SemanticSchema> + ?Sized>(
+        mut self,
+        schema: &'a S,
+    ) -> Self {
+        let schema = schema.as_ref();
         self.unqualified_path_step_policy = schema.unqualified_path_step_policy();
         self.schema = Some(schema);
         self

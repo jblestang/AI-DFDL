@@ -779,7 +779,7 @@ fn test_section8_1_local_property_non_leakage_and_policy_check() {
             </xs:complexType>
         </xs:element>
     </xs:schema>"#;
-    let compiled = compiler.compile_str(schema_xml).unwrap();
+    let compiled = compiler.compile_hir_str(schema_xml).unwrap();
     let root_id = compiled.root_element_id();
     let child_term = compiled
         .terms()

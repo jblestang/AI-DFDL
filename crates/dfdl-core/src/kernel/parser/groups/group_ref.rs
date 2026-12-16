@@ -7,19 +7,22 @@ extern crate alloc;
 use super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::ir::{CompiledTerm, NodeId};
+use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::SemanticTerm;
+use crate::schema::types::{AlignmentKind, NodeId, TestKind};
 
 impl<'a> ParserEngine<'a> {
-    /// Parses a `TermKind::GroupRef` term referencing `target_id`.
+    /// Parses a `GroupRef` term referencing `target_id`.
     pub(in crate::kernel::parser) fn parse_group_ref_term(
         &mut self,
-        term: &'a CompiledTerm,
+        term: &'a SemanticTerm,
+        props: &'a ResolvedProperties,
         target_id: NodeId,
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
     let g_res: DFDLResult<()> = (|| -> DFDLResult<()> {
-        let eval_init = if let Some(ref init_prop) = term.properties.initiator_prop {
+        let eval_init = if let Some(ref init_prop) = props.initiator_prop {
             if init_prop.as_constant().is_some_and(|s| s.trim().is_empty()) {
                 None
             } else {
@@ -48,8 +51,8 @@ impl<'a> ParserEngine<'a> {
             let init_is_empty = Self::is_empty_only_delimiter(init);
             let pre_mta_cp = self.reader.checkpoint();
             if !init_is_empty {
-                let enc = self.eff_encoding(&term.properties);
-                self.enforce_mandatory_text_alignment(&enc, term.properties.alignment_kind)?;
+                let enc = self.eff_encoding(props);
+                self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
             }
             let post_mta_pos = self.reader.position().0;
             self.match_literal_delimiter(init)?;
@@ -59,7 +62,7 @@ impl<'a> ParserEngine<'a> {
             self.on_initiator_matched(false, parent_initiated_content);
         }
 
-        let eval_term = if let Some(ref term_prop) = term.properties.terminator_prop {
+        let eval_term = if let Some(ref term_prop) = props.terminator_prop {
             let evaluated =
                 self.evaluate_delimiter_prop("terminator", term_prop, builder)?;
             if evaluated.is_empty() {
@@ -71,10 +74,10 @@ impl<'a> ParserEngine<'a> {
             None
         };
         if let Some(ref t) = eval_term {
-            let grp_enc = self.eff_encoding(&term.properties);
+            let grp_enc = self.eff_encoding(props);
             self.push_in_scope_terminator_and_delimiter(
                 t.clone(),
-                term.properties.ignore_case,
+                props.ignore_case,
                 grp_enc,
             );
         }
@@ -91,23 +94,17 @@ impl<'a> ParserEngine<'a> {
         if let Some(ref t) = eval_term {
             let _ = self.in_scope_terminators.pop();
             let _ = self.in_scope_delimiters.pop();
-            if inner_g_res.is_ok()
-                && !self.can_omit_document_final_terminator(&term.properties)
-            {
+            if inner_g_res.is_ok() && !self.can_omit_document_final_terminator(props) {
                 let term_res = (|| -> DFDLResult<()> {
                     let term_is_empty = Self::is_empty_only_delimiter(t);
                     let pre_mta_cp = self.reader.checkpoint();
                     if !term_is_empty {
-                        let enc = self.eff_encoding(&term.properties);
-                        if term.properties.alignment_kind
-                            == crate::schema::ir::AlignmentKind::Automatic
-                        {
+                        let enc = self.eff_encoding(props);
+                        if props.alignment_kind == AlignmentKind::Automatic {
                             self.align_mandatory_text(&enc)?;
                         }
-                        self.ensure_bit_order(term.properties.bit_order)?;
-                        if term.properties.alignment_kind
-                            == crate::schema::ir::AlignmentKind::Manual
-                        {
+                        self.ensure_bit_order(props.bit_order)?;
+                        if props.alignment_kind == AlignmentKind::Manual {
                             self.check_mandatory_alignment(&enc)?;
                         }
                     }
@@ -128,22 +125,18 @@ impl<'a> ParserEngine<'a> {
     })();
     if g_res.is_ok() {
         // DFDL §9.5.1: Expression discriminators run before expression asserts.
-        if term.properties.discriminator.is_some()
-            && term.properties.discriminator_test_kind
-                != crate::schema::ir::TestKind::Pattern
-        {
-            self.evaluate_discriminator(term, None, builder)?;
+        if props.discriminator.is_some() && props.discriminator_test_kind != TestKind::Pattern {
+            self.evaluate_discriminator(term, props, None, builder)?;
         }
-        if !term.properties.asserts.is_empty() {
-            self.evaluate_asserts(term, None, builder)?;
+        if !props.asserts.is_empty() {
+            self.evaluate_asserts(term, props, None, builder)?;
         }
     } else if let Err(ref orig_err) = g_res {
         if !orig_err.is_fatal()
-            && term.properties.discriminator.is_some()
-            && term.properties.discriminator_test_kind
-                != crate::schema::ir::TestKind::Pattern
+            && props.discriminator.is_some()
+            && props.discriminator_test_kind != TestKind::Pattern
         {
-            if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
+            if let Err(disc_err) = self.evaluate_discriminator(term, props, None, builder) {
                 if disc_err.is_fatal() {
                     return Err(disc_err);
                 }

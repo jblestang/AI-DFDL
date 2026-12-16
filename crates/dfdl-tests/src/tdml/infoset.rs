@@ -10,7 +10,8 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::infoset::state::ElementState;
 use dfdl_core::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use dfdl_core::infoset::value::{DfdlSimpleType, DfdlValue};
-use dfdl_core::schema::ir::{CompiledSchema, CompiledType, NodeId, TermKind};
+use dfdl_core::schema::semantic::{SemanticSchema, SemanticTermKind};
+use dfdl_core::schema::types::NodeId;
 use dfdl_core::types::QName;
 use dfdl_xml::{XmlEvent, XmlReader};
 
@@ -112,7 +113,7 @@ impl TdmlRunner {
     pub(super) fn verify_infoset_with_schema(
         doc: &InfosetDocument,
         expected_xml: &str,
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         expected_root_ns: Option<&str>,
     ) -> bool {
         Self::verify_infoset_internal(
@@ -127,7 +128,7 @@ impl TdmlRunner {
     pub(super) fn verify_infoset_with_schema_ignoring_root_ns(
         doc: &InfosetDocument,
         expected_xml: &str,
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         expected_root_ns: Option<&str>,
     ) -> bool {
         Self::verify_infoset_internal(
@@ -145,7 +146,7 @@ impl TdmlRunner {
     pub(super) fn verify_infoset_with_schema_allowing_unsigned_zero(
         doc: &InfosetDocument,
         expected_xml: &str,
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         expected_root_ns: Option<&str>,
     ) -> bool {
         Self::verify_infoset_internal(
@@ -163,7 +164,7 @@ impl TdmlRunner {
     fn verify_infoset_internal(
         doc: &InfosetDocument,
         expected_xml: &str,
-        schema: Option<&CompiledSchema>,
+        schema: Option<&SemanticSchema>,
         expected_root_ns: Option<&str>,
         opts: InfosetVerifyOptions,
     ) -> bool {
@@ -222,7 +223,7 @@ impl TdmlRunner {
     }
 
     fn collect_child_term_candidates(
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         group_id: NodeId,
         child_name: &QName,
         out: &mut Vec<NodeId>,
@@ -231,47 +232,47 @@ impl TdmlRunner {
         if depth > 64 {
             return;
         }
-        let Some(term) = schema.get_term(group_id) else {
+        let Some(term) = schema.semantic_term(group_id) else {
             return;
         };
-        if term.properties.is_hidden {
+        if term.framing.is_hidden {
             return;
         }
         match &term.kind {
-            TermKind::Element(el) => {
-                if el.name.local_name == child_name.local_name
-                    && el.name.namespace == child_name.namespace
+            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
+                if term.name.local_name == child_name.local_name
+                    && term.name.namespace == child_name.namespace
                     && !out.contains(&term.id)
                 {
                     out.push(term.id);
                 }
             }
-            TermKind::Sequence(seq) => {
-                for &m in &seq.members {
+            SemanticTermKind::Sequence(seq) => {
+                for m in &seq.members {
                     Self::collect_child_term_candidates(
                         schema,
-                        m,
+                        m.member_id,
                         child_name,
                         out,
                         depth.saturating_add(1),
                     );
                 }
             }
-            TermKind::Choice(ch) => {
-                for &b in &ch.branches {
+            SemanticTermKind::Choice(ch) => {
+                for b in &ch.branches {
                     Self::collect_child_term_candidates(
                         schema,
-                        b,
+                        b.branch_id,
                         child_name,
                         out,
                         depth.saturating_add(1),
                     );
                 }
             }
-            TermKind::GroupRef(target) => {
+            SemanticTermKind::GroupRef(gr) => {
                 Self::collect_child_term_candidates(
                     schema,
-                    *target,
+                    gr.immediate_target,
                     child_name,
                     out,
                     depth.saturating_add(1),
@@ -414,7 +415,7 @@ impl TdmlRunner {
     fn compare_infoset_elements_inner(
         actual: &InfosetElement,
         expected: &InfosetElement,
-        schema: Option<&CompiledSchema>,
+        schema: Option<&SemanticSchema>,
         schema_cands: &[NodeId],
         check_namespaces: bool,
         is_root: bool,
@@ -504,17 +505,17 @@ impl TdmlRunner {
         if let Some(sch) = schema {
             let mut schema_matched = false;
             for &cid in schema_cands {
-                if let Some(term) = sch.get_term(cid) {
-                    if let TermKind::Element(ref el) = term.kind {
-                        if el.name.namespace != actual.name.namespace {
+                if let Some(term) = sch.semantic_term(cid) {
+                    if term.is_element() {
+                        if term.name.namespace != actual.name.namespace {
                             continue;
                         }
                         let val_ok = match actual.state {
-                            ElementState::Value(ref a_val) => matches!(
-                                el.type_ir,
-                                CompiledType::Simple(expected_st)
-                                    if value_matches_expected_simple_type(a_val, expected_st)
-                            ),
+                            ElementState::Value(ref a_val) => term
+                                .simple_type()
+                                .is_some_and(|expected_st| {
+                                    value_matches_expected_simple_type(a_val, expected_st)
+                                }),
                             _ => true,
                         };
                         if val_ok {
@@ -537,13 +538,8 @@ impl TdmlRunner {
 
         let schema_is_complex = schema.is_some_and(|sch| {
             schema_cands.iter().any(|&cid| {
-                sch.get_term(cid).is_some_and(|t| {
-                    matches!(
-                        &t.kind,
-                        TermKind::Element(el)
-                            if el.name.namespace == actual.name.namespace
-                                && matches!(el.type_ir, CompiledType::Complex(_))
-                    )
+                sch.semantic_term(cid).is_some_and(|t| {
+                    t.name.namespace == actual.name.namespace && t.complex_child_id().is_some()
                 })
             })
         });
@@ -769,17 +765,15 @@ impl TdmlRunner {
             let mut child_cands = Vec::new();
             if let Some(sch) = schema {
                 for &cid in schema_cands {
-                    if let Some(term) = sch.get_term(cid) {
-                        if let TermKind::Element(ref el) = term.kind {
-                            if let CompiledType::Complex(group_id) = el.type_ir {
-                                Self::collect_child_term_candidates(
-                                    sch,
-                                    group_id,
-                                    &a_child.name,
-                                    &mut child_cands,
-                                    0,
-                                );
-                            }
+                    if let Some(term) = sch.semantic_term(cid) {
+                        if let Some(group_id) = term.complex_child_id() {
+                            Self::collect_child_term_candidates(
+                                sch,
+                                group_id,
+                                &a_child.name,
+                                &mut child_cands,
+                                0,
+                            );
                         }
                     }
                 }

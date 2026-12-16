@@ -8,40 +8,51 @@ use alloc::vec::Vec;
 use super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::ir::{
-    CompiledSchema, CompiledSequence, CompiledTerm, NodeId, SeparatorPosition, TermKind,
+use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{
+    SemanticSchema, SemanticTerm, SemanticTermKind, SequenceMemberPlan, SequencePlan,
 };
+use crate::schema::types::SeparatorPosition;
 
 fn first_required_leaf_name<'b>(
-    schema: &'b CompiledSchema,
-    members: &[NodeId],
+    schema: &'b SemanticSchema,
+    members: &[SequenceMemberPlan],
     depth: usize,
 ) -> Option<&'b str> {
     if depth > 8 {
         return None;
     }
-    for &mid in members {
-        let Some(t) = schema.get_term(mid) else { continue };
+    for m in members {
+        let Some(t) = schema.semantic_term(m.member_id) else {
+            continue;
+        };
         match &t.kind {
-            TermKind::Element(el) => {
-                if let crate::schema::ir::CompiledType::Complex(cid) = el.type_ir {
-                    if let Some(ct) = schema.get_term(cid) {
-                        if let TermKind::Sequence(cseq) = &ct.kind {
-                            if let Some(found) = first_required_leaf_name(
-                                schema,
-                                &cseq.members,
-                                depth.saturating_add(1),
-                            ) {
-                                return Some(found);
-                            }
+            SemanticTermKind::ComplexElement {
+                child_id,
+                occurrence,
+                ..
+            } => {
+                if let Some(ct) = schema.semantic_term(*child_id) {
+                    if let SemanticTermKind::Sequence(cseq) = &ct.kind {
+                        if let Some(found) = first_required_leaf_name(
+                            schema,
+                            &cseq.members,
+                            depth.saturating_add(1),
+                        ) {
+                            return Some(found);
                         }
                     }
                 }
-                if el.min_occurs > 0 {
-                    return Some(el.name.local_name.as_str());
+                if occurrence.min_occurs > 0 {
+                    return Some(t.name.local_name.as_str());
                 }
             }
-            TermKind::Sequence(s) => {
+            SemanticTermKind::SimpleElement { occurrence, .. } => {
+                if occurrence.min_occurs > 0 {
+                    return Some(t.name.local_name.as_str());
+                }
+            }
+            SemanticTermKind::Sequence(s) => {
                 if let Some(found) =
                     first_required_leaf_name(schema, &s.members, depth.saturating_add(1))
                 {
@@ -68,13 +79,14 @@ impl<'a> ParserEngine<'a> {
     /// Executes a `dfdlx:layer`-wrapped sequence body (transformed or in-place).
     pub(super) fn parse_layered_sequence_body(
         &mut self,
-        term: &CompiledTerm,
-        seq: &CompiledSequence,
+        term: &SemanticTerm,
+        props: &ResolvedProperties,
+        seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         layer_name: &str,
         sep_opt: Option<&str>,
-        sep_pos: SeparatorPosition,
     ) -> DFDLResult<Option<usize>> {
+        let sep_pos = props.separator_position;
         let Some(layer) = self.find_layer(layer_name) else {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
@@ -174,6 +186,7 @@ impl<'a> ParserEngine<'a> {
                 data_bit_limit,
             } => self.run_transformed_layer_sequence(
                 term,
+                props,
                 seq,
                 builder,
                 layer.as_ref(),
@@ -209,14 +222,14 @@ impl<'a> ParserEngine<'a> {
                 let saved_following = self.has_following_enclosing_sibling;
                 self.has_following_enclosing_sibling = false;
                 if let Some(sep) = sep_opt {
-                    let seq_enc = self.eff_encoding(&term.properties);
+                    let seq_enc = self.eff_encoding(props);
                     self.push_in_scope_delimiter(
                         alloc::string::String::from(sep),
-                        term.properties.ignore_case,
+                        props.ignore_case,
                         seq_enc,
                     );
                 }
-                let res = self.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0);
+                let res = self.parse_sequence_members(term, props, seq, builder, sep_opt, sep_pos, 0);
                 self.layer_bit_origin = saved_layer_origin;
                 self.in_scope_delimiters = saved_delims;
                 self.in_scope_terminators = saved_terms;
@@ -251,8 +264,9 @@ impl<'a> ParserEngine<'a> {
 
     fn run_transformed_layer_sequence(
         &mut self,
-        term: &CompiledTerm,
-        seq: &CompiledSequence,
+        term: &SemanticTerm,
+        props: &ResolvedProperties,
+        seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         layer: &dyn crate::kernel::layer::Layer,
         payload: TransformedLayerPayload<'_>,
@@ -270,7 +284,7 @@ impl<'a> ParserEngine<'a> {
         let mut sub_reader = crate::io::BitReader::new(
             sub_source,
             self.reader.bit_order(),
-            self.eff_byte_order(&term.properties),
+            self.eff_byte_order(props),
         );
         if let Some(bits) = data_bit_limit {
             sub_reader.set_bit_limit(Some(bits));
@@ -287,14 +301,14 @@ impl<'a> ParserEngine<'a> {
         }
         let res = self.run_sub_engine(&mut sub_reader, |sub| {
             if let Some(sep) = sep_opt {
-                let seq_enc = sub.eff_encoding(&term.properties);
+                let seq_enc = sub.eff_encoding(props);
                 sub.push_in_scope_delimiter(
                     alloc::string::String::from(sep),
-                    term.properties.ignore_case,
+                    props.ignore_case,
                     seq_enc,
                 );
             }
-            sub.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0)
+            sub.parse_sequence_members(term, props, seq, builder, sep_opt, sep_pos, 0)
         });
         if res.is_ok() {
             if let Some(offsets) = orig_byte_offsets {

@@ -22,26 +22,26 @@ pub use hybrid::{HybridRuntime, JitEligibility, SubtreeEligibility};
 pub use layout::{JitArrayMeta, JitBranchLayout, JitFieldMeta, JitRecordLayout};
 pub use optimizer::{JitOptimizationLevel, JitOptimizer, OptimizedOp, OptimizedPlan};
 
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::schema::semantic::SemanticSchema;
 
 /// High-level JIT compiler interface.
 pub struct JitCompiler;
 
 impl JitCompiler {
-    /// Compiles a binary [`CompiledSchema`] into an executable native [`JitDecoder`] with aggressive optimizations.
+    /// Compiles a binary [`SemanticSchema`] into an executable native [`JitDecoder`] with aggressive optimizations.
     ///
     /// # Errors
     /// Returns [`JitError`] if schema analysis or machine code compilation fails.
-    pub fn compile(schema: &CompiledSchema, root_name: Option<&str>) -> JitResult<JitDecoder> {
+    pub fn compile(schema: &SemanticSchema, root_name: Option<&str>) -> JitResult<JitDecoder> {
         Self::compile_with_options(schema, root_name, JitOptimizationLevel::Aggressive)
     }
 
-    /// Compiles a binary [`CompiledSchema`] into an executable native [`JitDecoder`] with specified optimization level.
+    /// Compiles a binary [`SemanticSchema`] into an executable native [`JitDecoder`] with specified optimization level.
     ///
     /// # Errors
     /// Returns [`JitError`] if schema analysis or machine code compilation fails.
     pub fn compile_with_options(
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         root_name: Option<&str>,
         opt_level: JitOptimizationLevel,
     ) -> JitResult<JitDecoder> {
@@ -49,23 +49,23 @@ impl JitCompiler {
         compile_record_with_options(layout, opt_level)
     }
 
-    /// Compiles a binary [`CompiledSchema`] into an executable native [`JitEncoder`] with aggressive optimizations.
+    /// Compiles a binary [`SemanticSchema`] into an executable native [`JitEncoder`] with aggressive optimizations.
     ///
     /// # Errors
     /// Returns [`JitError`] if schema analysis or machine code compilation fails.
     pub fn compile_encoder(
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         root_name: Option<&str>,
     ) -> JitResult<JitEncoder> {
         Self::compile_encoder_with_options(schema, root_name, JitOptimizationLevel::Aggressive)
     }
 
-    /// Compiles a binary [`CompiledSchema`] into an executable native [`JitEncoder`] with specified optimization level.
+    /// Compiles a binary [`SemanticSchema`] into an executable native [`JitEncoder`] with specified optimization level.
     ///
     /// # Errors
     /// Returns [`JitError`] if schema analysis or machine code compilation fails.
     pub fn compile_encoder_with_options(
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         root_name: Option<&str>,
         opt_level: JitOptimizationLevel,
     ) -> JitResult<JitEncoder> {

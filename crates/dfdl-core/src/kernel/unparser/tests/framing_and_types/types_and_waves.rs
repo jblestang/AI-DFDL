@@ -1174,7 +1174,7 @@ use alloc::vec;
         assert_eq!(pe_p11.reader_position(), 6);
         let doc_p11 = b_p11.build().unwrap();
         assert_eq!(doc_p11.root.as_ref().unwrap().state, ElementState::Nil);
-        if let TermKind::Element(ref c_el) = sch_p11.get_term(c_nil).unwrap().kind {
+        if let Some(c_term) = sch_p11.semantic().semantic_term(c_nil) {
             let mut w_p11_lit = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::LeastSignificantBitFirst,
@@ -1187,7 +1187,7 @@ use alloc::vec;
             lit_props.terminator_prop = None;
             lit_props.nil_value_prop = Some("NIL".into());
             UnparserEngine::new(&sch_p11, &mut w_p11_lit)
-                .unparse_nil_payload(Some(c_el), "NIL", &lit_props)
+                .unparse_nil_payload(Some(c_term), "NIL", &lit_props)
                 .unwrap();
             assert_eq!(w_p11_lit.position().0, 24);
             let bytes_lit = w_p11_lit.into_sink().into_vec();
@@ -1199,7 +1199,7 @@ use alloc::vec;
             );
             lit_props.nil_value_prop = Some("%ES;".into());
             UnparserEngine::new(&sch_p11, &mut w_p11_es)
-                .unparse_nil_payload(Some(c_el), "%ES;", &lit_props)
+                .unparse_nil_payload(Some(c_term), "%ES;", &lit_props)
                 .unwrap();
             assert_eq!(w_p11_es.position().0, 24);
         }

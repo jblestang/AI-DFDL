@@ -199,6 +199,7 @@ pub(crate) fn builtin_fn_arity(ns: FnNamespace<'_>, local: &str) -> Option<(usiz
 /// Differs from [`builtin_fn_arity`] for `fn:string-length`, which requires 1 argument per
 /// DFDL 1.0 §18.5.2 static expression rules while runtime evaluation retains 0-arg context support.
 #[must_use]
+#[cfg_attr(not(feature = "frontend-hir"), allow(dead_code))]
 pub(crate) fn static_builtin_fn_arity(ns: FnNamespace<'_>, local: &str) -> Option<(usize, usize)> {
     if ns == FnNamespace::Fn && local == "string-length" {
         return Some((1, 1));

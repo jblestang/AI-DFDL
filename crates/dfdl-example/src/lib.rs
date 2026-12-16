@@ -26,7 +26,7 @@ use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::ParserEngine;
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
 
 /// Standard error type for dfdl-example operations and CLI examples.
@@ -98,7 +98,7 @@ pub const SAMPLE_CAT_034_048_PCAP: &[u8] = include_bytes!("../data/cat_034_048.p
 ///
 /// # Errors
 /// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
-pub fn compile_asterix_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
+pub fn compile_asterix_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("AsterixRecord");
     compiler.compile_str_with_root(ASTERIX_DFDL_XSD, Some(root))
@@ -108,7 +108,7 @@ pub fn compile_asterix_schema(root_element: Option<&str>) -> DFDLResult<Compiled
 ///
 /// # Errors
 /// Returns [`dfdl_core::error::DFDLError`] if the binary input violates schema constraints or unexpected EOF occurs.
-pub fn parse_asterix_record(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
+pub fn parse_asterix_record(schema: &SemanticSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(
         source,
@@ -136,7 +136,7 @@ pub const STANAG5602_CONTROL_DFDL_XSD: &str = include_str!("../schemas/stanag560
 ///
 /// # Errors
 /// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
-pub fn compile_simple_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
+pub fn compile_simple_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("SimplePacket");
     compiler.compile_str_with_resolver_and_root(
@@ -162,7 +162,7 @@ pub fn compile_simple_schema(root_element: Option<&str>) -> DFDLResult<CompiledS
 ///
 /// # Errors
 /// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
-pub fn compile_link16_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
+pub fn compile_link16_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("Link16Message");
     compiler.compile_str_with_root(LINK16_DFDL_XSD, Some(root))
@@ -175,7 +175,7 @@ pub fn compile_link16_schema(root_element: Option<&str>) -> DFDLResult<CompiledS
 ///
 /// # Errors
 /// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
-pub fn compile_control_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
+pub fn compile_control_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("SimpleTerminalStatus");
     compiler.compile_str_with_root(STANAG5602_CONTROL_DFDL_XSD, Some(root))
@@ -185,7 +185,7 @@ pub fn compile_control_schema(root_element: Option<&str>) -> DFDLResult<Compiled
 ///
 /// # Errors
 /// Returns [`dfdl_core::error::DFDLError`] if binary parsing fails.
-pub fn parse_simple_packet(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
+pub fn parse_simple_packet(schema: &SemanticSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(
         source,
@@ -206,7 +206,7 @@ pub const ADEXP_DFDL_XSD: &str = include_str!("../schemas/adexp.dfdl.xsd");
 ///
 /// # Errors
 /// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
-pub fn compile_adexp_schema(root_element: Option<&str>) -> DFDLResult<CompiledSchema> {
+pub fn compile_adexp_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("AdexpMessage");
     compiler.compile_str_with_root(ADEXP_DFDL_XSD, Some(root))
@@ -216,7 +216,7 @@ pub fn compile_adexp_schema(root_element: Option<&str>) -> DFDLResult<CompiledSc
 ///
 /// # Errors
 /// Returns [`dfdl_core::error::DFDLError`] if parsing fails or input violates ADEXP syntax.
-pub fn parse_adexp_message(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
+pub fn parse_adexp_message(schema: &SemanticSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(
         source,
@@ -343,41 +343,49 @@ mod tests {
     fn test_asterix_numerical_facets() {
         let schema = compile_asterix_schema(Some("Cat034Record")).unwrap();
         let mut checked_fields = 0;
-        for term in schema.terms() {
+        for term in schema.terms_iter() {
+            let constraints = term.validation().and_then(|v| v.constraints.as_deref());
             match term.name.local_name.as_str() {
                 "category" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("255"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("255"));
                     checked_fields += 1;
                 }
                 "length" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("3"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("65535"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("3"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
                     checked_fields += 1;
                 }
                 "sac" | "sic" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("255"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("255"));
                     checked_fields += 1;
                 }
                 "timeOfDay" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("16777215"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("16777215"));
                     checked_fields += 1;
                 }
                 "antennaRotationPeriod" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("65535"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
                     checked_fields += 1;
                 }
                 "height" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("-32768"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("32767"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("-32768"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("32767"));
                     checked_fields += 1;
                 }
                 "latitude" | "longitude" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("-8388608"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("8388607"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("-8388608"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("8388607"));
                     checked_fields += 1;
                 }
                 _ => {}
@@ -414,31 +422,37 @@ mod tests {
         // 2. Compile Cat048Record schema and verify new simpleTypes and facets
         let schema48 = compile_asterix_schema(Some("Cat048Record")).unwrap();
         let mut checked_cat48_facets = 0;
-        for term in schema48.terms() {
+        for term in schema48.terms_iter() {
+            let constraints = term.validation().and_then(|v| v.constraints.as_deref());
             match term.name.local_name.as_str() {
                 "rho" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("65535"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
                 "theta" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("65535"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
                 "flightLevel" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("65535"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
                 "srl" | "srr" | "sam" | "prl" | "pam" | "rpd" | "apd" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("255"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("255"));
                     checked_cat48_facets += 1;
                 }
                 "height3d" => {
-                    assert_eq!(term.properties.facets.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(term.properties.facets.max_inclusive.as_deref(), Some("65535"));
+                    let c = constraints.unwrap();
+                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
+                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
                 _ => {}

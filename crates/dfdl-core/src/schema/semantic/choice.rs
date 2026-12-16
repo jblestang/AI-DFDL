@@ -359,6 +359,9 @@ impl ChoicePlan {
 /// Mirrors the exact recursion and hidden-group rules of unparser choice matching so
 /// hidden terms are skipped across ordered sequences, non-hidden IVC elements stop scanning,
 /// and cycles terminate safely.
+/// Mirrors the exact recursion and hidden-group rules of unparser choice matching so
+/// hidden terms are skipped across ordered sequences, non-hidden IVC elements stop scanning,
+/// and cycles terminate safely.
 fn collect_branch_first_qnames(
     terms: &[CompiledTerm],
     term_id: NodeId,
@@ -425,50 +428,145 @@ fn find_term(terms: &[CompiledTerm], id: NodeId) -> Option<&CompiledTerm> {
 }
 
 #[cfg(test)]
+fn collect_branch_first_qnames_semantic(
+    semantic_terms: &[Option<super::lowering::SemanticTerm>],
+    term_id: NodeId,
+    skippable: &[bool],
+    visited: &mut Vec<NodeId>,
+    out: &mut BTreeSet<(Option<String>, String)>,
+) {
+    use super::lowering::SemanticTermKind;
+
+    if visited.contains(&term_id) {
+        return;
+    }
+    let Some(Some(term)) = semantic_terms.get(term_id.0 as usize) else {
+        return;
+    };
+    if term.framing.is_hidden {
+        return;
+    }
+    visited.push(term_id);
+    match &term.kind {
+        SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
+            out.insert((
+                term.name.namespace.as_ref().map(|ns| String::from(ns.as_str())),
+                term.name.local_name.clone(),
+            ));
+        }
+        SemanticTermKind::Sequence(seq) => {
+            if seq.kind == SequenceKind::Unordered {
+                for m in &seq.members {
+                    collect_branch_first_qnames_semantic(
+                        semantic_terms,
+                        m.member_id,
+                        skippable,
+                        visited,
+                        out,
+                    );
+                }
+            } else {
+                for m in &seq.members {
+                    collect_branch_first_qnames_semantic(
+                        semantic_terms,
+                        m.member_id,
+                        skippable,
+                        visited,
+                        out,
+                    );
+                    let m_slot = m.member_id.0 as usize;
+                    let m_skip = skippable.get(m_slot).copied().unwrap_or(false);
+                    let m_empty = semantic_terms
+                        .get(m_slot)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|st| st.analysis.can_be_empty_on_unparse);
+                    if !m_skip && !m_empty {
+                        break;
+                    }
+                }
+            }
+        }
+        SemanticTermKind::Choice(ch) => {
+            for b in &ch.branches {
+                collect_branch_first_qnames_semantic(
+                    semantic_terms,
+                    b.branch_id,
+                    skippable,
+                    visited,
+                    out,
+                );
+            }
+        }
+        SemanticTermKind::GroupRef(gref) => {
+            collect_branch_first_qnames_semantic(
+                semantic_terms,
+                gref.immediate_target,
+                skippable,
+                visited,
+                out,
+            );
+        }
+    }
+    let _ = visited.pop();
+}
+
+#[cfg(test)]
 pub(crate) fn branch_matches_qname_for_test(
-    terms: &[CompiledTerm],
     semantic_terms: &[Option<super::lowering::SemanticTerm>],
     branch_id: NodeId,
     target: &QName,
 ) -> bool {
+    use super::lowering::SemanticTermKind;
+
     let slot_len = semantic_terms.len();
-    let can_be_empty: Vec<bool> = semantic_terms
-        .iter()
-        .map(|st| st.as_ref().is_some_and(|s| s.analysis.can_be_empty_on_unparse))
-        .collect();
     let mut skippable = alloc::vec![false; slot_len];
     let mut visited = Vec::new();
-    for term in terms {
+    for term_opt in semantic_terms {
+        let Some(term) = term_opt else {
+            continue;
+        };
         let mut stack = Vec::new();
-        fn is_skip(terms: &[CompiledTerm], id: NodeId, stack: &mut Vec<NodeId>) -> bool {
+        fn is_skip(
+            semantic_terms: &[Option<super::lowering::SemanticTerm>],
+            id: NodeId,
+            stack: &mut Vec<NodeId>,
+        ) -> bool {
             if stack.contains(&id) {
                 return false;
             }
-            let Some(t) = find_term(terms, id) else {
+            let Some(Some(t)) = semantic_terms.get(id.0 as usize) else {
                 return false;
             };
-            if t.properties.is_hidden {
+            if t.framing.is_hidden {
                 return true;
             }
             stack.push(id);
             let res = match &t.kind {
-                TermKind::Element(_) => false,
-                TermKind::Sequence(s) => s.members.iter().all(|&m| is_skip(terms, m, stack)),
-                TermKind::Choice(c) => c.branches.iter().any(|&b| is_skip(terms, b, stack)),
-                TermKind::GroupRef(g) => is_skip(terms, *g, stack),
+                SemanticTermKind::SimpleElement { .. }
+                | SemanticTermKind::ComplexElement { .. } => false,
+                SemanticTermKind::Sequence(s) => s
+                    .members
+                    .iter()
+                    .all(|m| is_skip(semantic_terms, m.member_id, stack)),
+                SemanticTermKind::Choice(c) => c
+                    .branches
+                    .iter()
+                    .any(|b| is_skip(semantic_terms, b.branch_id, stack)),
+                SemanticTermKind::GroupRef(g) => {
+                    is_skip(semantic_terms, g.immediate_target, stack)
+                }
             };
             let _ = stack.pop();
             res
         }
         if let Some(s) = skippable.get_mut(term.id.0 as usize) {
-            *s = is_skip(terms, term.id, &mut stack);
+            *s = is_skip(semantic_terms, term.id, &mut stack);
         }
     }
     let mut qnames = BTreeSet::new();
-    collect_branch_first_qnames(
-        terms,
+    collect_branch_first_qnames_semantic(
+        semantic_terms,
         branch_id,
-        &can_be_empty,
         &skippable,
         &mut visited,
         &mut qnames,

@@ -112,9 +112,10 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
     let props = ctx
         .current_props
         .or_else(|| {
-            ctx.schema
-                .and_then(|s| s.find_term_by_path(ctx.current_path))
-                .map(|t| t.properties.as_ref())
+            ctx.schema.and_then(|s| {
+                let term = s.find_term_by_path(ctx.current_path)?;
+                s.cold_format_props(term.id)
+            })
         })
         .ok_or_else(|| {
             DFDLError::new_static(
@@ -164,27 +165,32 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
 
 /// Evaluates XSD facet constraints and primitive integer bounds on `target_val` for `term`.
 pub(crate) fn check_term_constraints(
-    term: &crate::schema::ir::CompiledTerm,
+    schema: &crate::schema::semantic::SemanticSchema,
+    term: &crate::schema::semantic::SemanticTerm,
     target_val: &DfdlValue,
 ) -> bool {
-    let mut is_valid = term.properties.facets.validate_value(target_val);
+    let mut is_valid = schema
+        .cold_format_props(term.id)
+        .is_none_or(|p| p.facets.validate_value(target_val));
     if is_valid {
-        if let crate::schema::ir::TermKind::Element(ref elem) = term.kind {
-            if let crate::schema::ir::CompiledType::Simple(ref st) = elem.type_ir {
-                if let Some(expected_fixed) = term.properties.fixed_value() {
-                    if !crate::kernel::shared::coercion::dfdl_values_logically_equal(
-                        target_val,
-                        expected_fixed,
-                        *st,
-                        false,
-                    ) {
-                        is_valid = false;
-                    }
+        if let Some(st) = term.simple_type() {
+            if let Some(expected_fixed) = schema
+                .cold_format_props(term.id)
+                .and_then(|p| p.fixed_value())
+            {
+                if !crate::kernel::shared::coercion::dfdl_values_logically_equal(
+                    target_val,
+                    expected_fixed,
+                    st,
+                    false,
+                ) {
+                    is_valid = false;
                 }
-                if is_valid {
-                    if let Some(v) = target_val.as_i128() {
-                        let is_neg = target_val.is_negative();
-                        match st {
+            }
+            if is_valid {
+                if let Some(v) = target_val.as_i128() {
+                    let is_neg = target_val.is_negative();
+                    match st {
                             crate::infoset::DfdlSimpleType::Int => {
                                 is_valid = i32::try_from(v).is_ok();
                             }
@@ -236,7 +242,7 @@ pub(crate) fn check_term_constraints(
                                 .split_once('.')
                                 .is_some_and(|(_, f)| f.chars().any(|c| c != '0'));
                             if has_non_zero_frac
-                                || (*st == crate::infoset::DfdlSimpleType::NonNegativeInteger
+                                || (st == crate::infoset::DfdlSimpleType::NonNegativeInteger
                                     && s.starts_with('-'))
                             {
                                 is_valid = false;
@@ -245,7 +251,6 @@ pub(crate) fn check_term_constraints(
                     }
                 }
             }
-        }
     }
     is_valid
 }
@@ -281,8 +286,8 @@ pub(super) fn eval(
                         .filter(|s| !s.is_empty())?;
                     let tid = sch.find_term_by_name(clean)?;
                     Some(
-                        sch.get_term(tid)?.properties.representation
-                            == crate::schema::ir::Representation::Text,
+                        sch.framing_plan(tid)?.representation
+                            == crate::schema::types::Representation::Text,
                     )
                 })
                 .unwrap_or(false);
@@ -360,13 +365,16 @@ pub(super) fn eval(
                         .last_step()
                         .map(|s| s.local_name())
                         .and_then(|last_name| {
-                            sch.terms()
-                                .iter()
+                            sch.terms_iter()
                                 .find(|t| t.name.local_name.as_str() == last_name)
                         })
                 });
                 if let Some(term) = term_opt {
-                    return Ok(Some(DfdlValue::Boolean(check_term_constraints(term, &target_val))));
+                    return Ok(Some(DfdlValue::Boolean(check_term_constraints(
+                        sch,
+                        term,
+                        &target_val,
+                    ))));
                 }
             }
             Ok(DfdlValue::Boolean(true))

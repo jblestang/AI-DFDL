@@ -4,12 +4,13 @@
 
 use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_core::schema::ir::{
-    AlignmentKind, BinaryBooleanRep, BinaryFloatRep, CompiledSchema, CompiledType, DfdlProp,
-    NodeId, OccursCountKind, SequenceKind, TermKind,
-};
 use dfdl_core::schema::semantic::{
-    ContentBoundary, DelimiterKind, EffectFlags, FramingPlan, PhysicalCodecPlan, Presence,
+    ContentBoundary, DelimiterKind, EffectFlags, FramingPlan, PhysicalCodecPlan, SemanticSchema,
+    SemanticTermKind,
+};
+use dfdl_core::schema::types::{
+    AlignmentKind, BinaryBooleanRep, BinaryFloatRep, DfdlProp, NodeId, OccursCountKind,
+    SequenceKind,
 };
 
 use crate::error::{JitError, JitResult};
@@ -137,12 +138,12 @@ impl JitRecordLayout {
         }
     }
 
-    /// Computes the JIT layout from a [`CompiledSchema`].
+    /// Computes the JIT layout from a [`SemanticSchema`].
     ///
     /// # Errors
     /// Returns [`JitError::UnsupportedSchema`] if the schema contains dynamic text formatting,
     /// variable delimiters, or unsupported complex expressions.
-    pub fn from_schema(schema: &CompiledSchema, root_name_opt: Option<&str>) -> JitResult<Self> {
+    pub fn from_schema(schema: &SemanticSchema, root_name_opt: Option<&str>) -> JitResult<Self> {
         let root_id = if let Some(name) = root_name_opt {
             schema.find_term_by_name(name).ok_or_else(|| {
                 JitError::UnsupportedSchema(format!("root element '{name}' not found in schema"))
@@ -157,7 +158,7 @@ impl JitRecordLayout {
     ///
     /// # Errors
     /// Returns [`JitError::UnsupportedSchema`] if `root_id` or its descendants are not JIT-eligible.
-    pub fn from_subtree(schema: &CompiledSchema, root_id: NodeId) -> JitResult<Self> {
+    pub fn from_subtree(schema: &SemanticSchema, root_id: NodeId) -> JitResult<Self> {
         let cap_report = schema.check_subtree_capability(
             root_id,
             dfdl_core::schema::semantic::BackendProfile::NativeJitDecoder,
@@ -170,19 +171,17 @@ impl JitRecordLayout {
             return Err(JitError::UnsupportedSchema(reason));
         }
 
-        let root_term = schema.get_term(root_id).ok_or_else(|| {
+        let root_term = schema.semantic_term(root_id).ok_or_else(|| {
             JitError::UnsupportedSchema("root term not found in schema".to_string())
         })?;
 
-        let (root_elem, child_id) = match &root_term.kind {
-            TermKind::Element(elem) => match &elem.type_ir {
-                CompiledType::Complex(cid) => (elem, *cid),
-                _ => {
-                    return Err(JitError::UnsupportedSchema(
-                        "root element must be a complex type".to_string(),
-                    ));
-                }
-            },
+        let child_id = match &root_term.kind {
+            SemanticTermKind::ComplexElement { child_id, .. } => *child_id,
+            SemanticTermKind::SimpleElement { .. } => {
+                return Err(JitError::UnsupportedSchema(
+                    "root element must be a complex type".to_string(),
+                ));
+            }
             _ => {
                 return Err(JitError::UnsupportedSchema(
                     "root term must be an element".to_string(),
@@ -190,9 +189,8 @@ impl JitRecordLayout {
             }
         };
 
-        let root_framing = schema.framing_plan(root_id).ok_or_else(|| {
-            JitError::UnsupportedSchema("root element missing framing plan".to_string())
-        })?;
+        let root_name = root_term.name.local_name.clone();
+        let root_framing = &root_term.framing;
 
         let mut fields = Vec::new();
         let mut arrays = Vec::new();
@@ -240,7 +238,7 @@ impl JitRecordLayout {
         };
 
         let layout = Self {
-            root_name: root_elem.name.local_name.clone(),
+            root_name,
             fields,
             arrays,
             choice_branches: branches,
@@ -629,7 +627,7 @@ impl JitRecordLayout {
 
     #[allow(clippy::too_many_arguments)]
     fn flatten_term(
-        schema: &CompiledSchema,
+        schema: &SemanticSchema,
         node_id: NodeId,
         fields: &mut Vec<JitFieldMeta>,
         arrays: &mut Vec<JitArrayMeta>,
@@ -640,25 +638,18 @@ impl JitRecordLayout {
         record_fill_byte: &mut Option<u8>,
         name_prefix: &str,
     ) -> JitResult<()> {
-        let term = schema.get_term(node_id).ok_or_else(|| {
+        let term = schema.semantic_term(node_id).ok_or_else(|| {
             JitError::UnsupportedSchema("node not found in schema graph".to_string())
         })?;
-        let analysis = schema.term_analysis(node_id).ok_or_else(|| {
-            JitError::UnsupportedSchema("term missing semantic analysis".to_string())
-        })?;
-        let framing = schema.framing_plan(node_id).ok_or_else(|| {
-            JitError::UnsupportedSchema("term missing framing plan".to_string())
-        })?;
+        let analysis = &term.analysis;
+        let framing = &term.framing;
 
         if framing.fill_byte_defined {
             Self::record_fill_byte(record_fill_byte, framing.fill_byte)?;
         }
 
         match &term.kind {
-            TermKind::Sequence(seq) => {
-                let seq_plan = schema.sequence_plan(node_id).ok_or_else(|| {
-                    JitError::UnsupportedSchema("sequence missing SequencePlan".to_string())
-                })?;
+            SemanticTermKind::Sequence(seq_plan) => {
                 if seq_plan.kind != SequenceKind::Ordered {
                     return Err(JitError::UnsupportedSchema(
                         "sequenceKind='unordered' requires interpreter".to_string(),
@@ -670,7 +661,7 @@ impl JitRecordLayout {
                     "sequence",
                     record_fill_byte,
                 )?;
-                for &member_id in &seq.members {
+                for mp in &seq_plan.members {
                     if !branches.is_empty() {
                         return Err(JitError::UnsupportedSchema(
                             "fields after choice require interpreter".to_string(),
@@ -678,7 +669,7 @@ impl JitRecordLayout {
                     }
                     Self::flatten_term(
                         schema,
-                        member_id,
+                        mp.member_id,
                         fields,
                         arrays,
                         branches,
@@ -691,46 +682,50 @@ impl JitRecordLayout {
                 }
                 Ok(())
             }
-            TermKind::Element(elem) => {
-                let occ = schema.occurrence_plan(node_id);
-                let fixed_array_count: Option<usize> = if let Some(occ_plan) = occ {
-                    if elem.is_nillable {
-                        None
-                    } else if occ_plan.min_occurs == 1 && occ_plan.max_occurs == Some(1) {
-                        Some(1)
-                    } else if occ_plan.min_occurs > 1
-                        && occ_plan.max_occurs == Some(occ_plan.min_occurs)
-                        && matches!(
-                            occ_plan.occurs_count_kind,
-                            OccursCountKind::Fixed | OccursCountKind::Implicit
-                        )
-                        && occ_plan.min_occurs <= MAX_JIT_ARRAY_ELEMENTS
-                    {
-                        Some(occ_plan.min_occurs)
-                    } else {
-                        None
-                    }
-                } else if analysis.presence == Presence::RequiredSingle {
+            SemanticTermKind::SimpleElement {
+                is_nillable,
+                occurrence,
+                ..
+            }
+            | SemanticTermKind::ComplexElement {
+                is_nillable,
+                occurrence,
+                ..
+            } => {
+                let elem_name = term.name.local_name.as_str();
+                let is_complex = matches!(term.kind, SemanticTermKind::ComplexElement { .. });
+                let fixed_array_count: Option<usize> = if *is_nillable {
+                    None
+                } else if occurrence.min_occurs == 1 && occurrence.max_occurs == Some(1) {
                     Some(1)
+                } else if occurrence.min_occurs > 1
+                    && occurrence.max_occurs == Some(occurrence.min_occurs)
+                    && matches!(
+                        occurrence.occurs_count_kind,
+                        OccursCountKind::Fixed | OccursCountKind::Implicit
+                    )
+                    && occurrence.min_occurs <= MAX_JIT_ARRAY_ELEMENTS
+                {
+                    Some(occurrence.min_occurs)
                 } else {
                     None
                 };
                 let count: usize = fixed_array_count.ok_or_else(|| {
                     JitError::UnsupportedSchema(format!(
                         "element '{}' requires single or fixed-count non-nillable occurrence (requires interpreter)",
-                        elem.name.local_name
+                        elem_name
                     ))
                 })?;
                 if analysis.local_effects.contains(EffectFlags::HAS_OUTPUT_VALUE_CALC) {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' uses calculated values (requires interpreter)",
-                        elem.name.local_name
+                        elem_name
                     )));
                 }
                 if framing.bit_order != BitOrder::MostSignificantBitFirst {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' uses non-MSBF bitOrder (requires interpreter)",
-                        elem.name.local_name
+                        elem_name
                     )));
                 }
                 if !matches!(
@@ -742,7 +737,7 @@ impl JitRecordLayout {
                 ) {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' uses non-fixed lengthKind {:?} (requires interpreter)",
-                        elem.name.local_name, framing.length_kind
+                        elem_name, framing.length_kind
                     )));
                 }
                 let init_ok = match framing.initiator {
@@ -755,28 +750,28 @@ impl JitRecordLayout {
                 if !init_ok {
                     return Err(JitError::UnsupportedSchema(format!(
                         "element '{}' uses initiator framing (requires interpreter)",
-                        elem.name.local_name
+                        elem_name
                     )));
                 }
 
                 let full_name = if name_prefix.is_empty() {
-                    elem.name.local_name.clone()
+                    term.name.local_name.clone()
                 } else {
-                    format!("{name_prefix}{}", elem.name.local_name)
+                    format!("{name_prefix}{elem_name}")
                 };
 
                 if count > 1 {
                     if is_choice_branch_root {
                         return Err(JitError::UnsupportedSchema(format!(
                             "fixed array '{}' directly as choice branch root requires interpreter",
-                            elem.name.local_name
+                            elem_name
                         )));
                     }
-                    if let CompiledType::Complex(cid) = elem.type_ir {
+                    if let SemanticTermKind::ComplexElement { child_id, .. } = &term.kind {
                         if count > MAX_JIT_COMPLEX_ARRAY_ELEMENTS {
                             return Err(JitError::UnsupportedSchema(format!(
                                 "complex array '{}' count {} exceeds {} limit (requires interpreter)",
-                                elem.name.local_name, count, MAX_JIT_COMPLEX_ARRAY_ELEMENTS
+                                elem_name, count, MAX_JIT_COMPLEX_ARRAY_ELEMENTS
                             )));
                         }
                         for i in 0..count {
@@ -788,13 +783,13 @@ impl JitRecordLayout {
                             Self::apply_framing_alignment(
                                 wire_bit_cursor,
                                 framing,
-                                &elem.name.local_name,
+                                elem_name,
                                 record_fill_byte,
                             )?;
                             let child_prefix = format!("{full_name}[{i}].");
                             Self::flatten_term(
                                 schema,
-                                cid,
+                                *child_id,
                                 fields,
                                 arrays,
                                 branches,
@@ -807,10 +802,10 @@ impl JitRecordLayout {
                         }
                         return Ok(());
                     }
-                    if framing.leading_skip_bits > 0 {
+                    if framing.leading_skip_bits > 0 && !is_complex {
                         return Err(JitError::UnsupportedSchema(format!(
                             "array '{}' with leadingSkip requires interpreter",
-                            elem.name.local_name
+                            elem_name
                         )));
                     }
                 }
@@ -824,7 +819,7 @@ impl JitRecordLayout {
                 Self::apply_framing_alignment(
                     wire_bit_cursor,
                     framing,
-                    &elem.name.local_name,
+                    elem_name,
                     record_fill_byte,
                 )?;
 
@@ -833,14 +828,12 @@ impl JitRecordLayout {
                         wire_bit_cursor.saturating_add(byte_len.saturating_mul(8));
                 }
 
-                match &elem.type_ir {
-                    CompiledType::Simple(st) => {
-                        let codec = schema.codec_plan(node_id).ok_or_else(|| {
-                            JitError::UnsupportedSchema(format!(
-                                "element '{}' missing codec plan (requires interpreter)",
-                                elem.name.local_name
-                            ))
-                        })?;
+                match &term.kind {
+                    SemanticTermKind::SimpleElement {
+                        simple_type: st,
+                        codec,
+                        ..
+                    } => {
                         let (bit_len, wire_byte_order) = match codec {
                             PhysicalCodecPlan::BinaryStandardInt {
                                 implicit_bits,
@@ -853,19 +846,19 @@ impl JitRecordLayout {
                                 if *dynamic_length {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses non-fixed binary integer length (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 if *bit_order != BitOrder::MostSignificantBitFirst {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses non-MSBF bitOrder (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 let DfdlProp::Constant(bo) = *byte_order else {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses dynamic byteOrder expression (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 };
                                 (explicit_bits.unwrap_or(*implicit_bits as usize), bo)
@@ -881,25 +874,25 @@ impl JitRecordLayout {
                                 if *dynamic_length {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses non-fixed float length (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 if !matches!(float_rep, DfdlProp::Constant(BinaryFloatRep::Ieee)) {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses non-IEEE binaryFloatRep (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 if *bit_order != BitOrder::MostSignificantBitFirst {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses non-MSBF bitOrder (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 let DfdlProp::Constant(bo) = *byte_order else {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses dynamic byteOrder expression (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 };
                                 (explicit_bits.unwrap_or(if *is_double { 64 } else { 32 }), bo)
@@ -925,32 +918,32 @@ impl JitRecordLayout {
                                 if !valid_true || !valid_false {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "boolean element '{}' uses custom binaryBooleanTrueRep/FalseRep (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 if *dynamic_length {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "boolean element '{}' uses non-fixed length (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 if *bit_order != BitOrder::MostSignificantBitFirst {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses non-MSBF bitOrder (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 let DfdlProp::Constant(bo) = *byte_order else {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses dynamic byteOrder expression (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 };
                                 let b_len = explicit_bits.unwrap_or(32);
                                 if b_len == 0 || b_len > 64 {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "boolean element '{}' bit length {} out of range (requires interpreter)",
-                                        elem.name.local_name, b_len
+                                        elem_name, b_len
                                     )));
                                 }
                                 (b_len, bo)
@@ -963,19 +956,19 @@ impl JitRecordLayout {
                                 if *dynamic_length {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' of type hexBinary missing fixed explicit length",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 let DfdlProp::Constant(bo) = *byte_order else {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses dynamic byteOrder (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 };
                                 let b_len = explicit_bits.ok_or_else(|| {
                                     JitError::UnsupportedSchema(format!(
                                         "element '{}' of type hexBinary missing explicit length",
-                                        elem.name.local_name
+                                        elem_name
                                     ))
                                 })?;
                                 (b_len, bo)
@@ -989,13 +982,13 @@ impl JitRecordLayout {
                                 if !*is_plain_raw_text || !encoding.is_constant() {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "string element '{}' text formatting/encoding requires interpreter",
-                                        elem.name.local_name
+                                        elem_name
                                     )));
                                 }
                                 let b_len = fixed_bit_length.ok_or_else(|| {
                                     JitError::UnsupportedSchema(format!(
                                         "string element '{}' missing explicit length (requires interpreter)",
-                                        elem.name.local_name
+                                        elem_name
                                     ))
                                 })?;
                                 (b_len, framing.byte_order)
@@ -1012,7 +1005,7 @@ impl JitRecordLayout {
                             | PhysicalCodecPlan::RepType { .. } => {
                                 return Err(JitError::UnsupportedSchema(format!(
                                     "simple type '{:?}' on element '{}' not supported for fixed binary JIT layout",
-                                    st, elem.name.local_name
+                                    st, elem_name
                                 )));
                             }
                         };
@@ -1030,21 +1023,21 @@ impl JitRecordLayout {
                             ) {
                                 return Err(JitError::UnsupportedSchema(format!(
                                     "non-byte-aligned {:?} element '{}' requires interpreter",
-                                    st, elem.name.local_name
+                                    st, elem_name
                                 )));
                             }
                             let bit_in_byte = *wire_bit_cursor % 8;
                             if bit_in_byte.saturating_add(bit_len) > 64 {
                                 return Err(JitError::UnsupportedSchema(format!(
                                     "sub-byte element '{}' spans {} bits (>64, requires interpreter)",
-                                    elem.name.local_name,
+                                    elem_name,
                                     bit_in_byte.saturating_add(bit_len)
                                 )));
                             }
                             if wire_byte_order != ByteOrder::BigEndian {
                                 return Err(JitError::UnsupportedSchema(format!(
                                     "little-endian sub-byte element '{}' requires interpreter",
-                                    elem.name.local_name
+                                    elem_name
                                 )));
                             }
                         }
@@ -1054,7 +1047,7 @@ impl JitRecordLayout {
                         {
                             return Err(JitError::UnsupportedSchema(format!(
                                 "byte-aligned boolean element '{}' bit length {} requires interpreter",
-                                elem.name.local_name, bit_len
+                                elem_name, bit_len
                             )));
                         }
                         if st.is_numeric() {
@@ -1071,7 +1064,7 @@ impl JitRecordLayout {
                             if !width_ok {
                                 return Err(JitError::UnsupportedSchema(format!(
                                     "numeric element '{}' width {} bits requires interpreter",
-                                    elem.name.local_name, bit_len
+                                    elem_name, bit_len
                                 )));
                             }
                         }
@@ -1107,7 +1100,7 @@ impl JitRecordLayout {
                             {
                                 return Err(JitError::UnsupportedSchema(format!(
                                     "array '{}' alignment {} incompatible with element bit width {} (requires interpreter)",
-                                    elem.name.local_name, framing.alignment_bits, bit_len
+                                    elem_name, framing.alignment_bits, bit_len
                                 )));
                             }
                             let elem0_bit = *wire_bit_cursor;
@@ -1147,9 +1140,9 @@ impl JitRecordLayout {
                         }
                         Ok(())
                     }
-                    CompiledType::Complex(cid) => Self::flatten_term(
+                    SemanticTermKind::ComplexElement { child_id, .. } => Self::flatten_term(
                         schema,
-                        *cid,
+                        *child_id,
                         fields,
                         arrays,
                         branches,
@@ -1159,9 +1152,14 @@ impl JitRecordLayout {
                         record_fill_byte,
                         name_prefix,
                     ),
+                    SemanticTermKind::Sequence(_)
+                    | SemanticTermKind::Choice(_)
+                    | SemanticTermKind::GroupRef(_) => Err(JitError::UnsupportedSchema(format!(
+                        "unexpected non-element term '{elem_name}'"
+                    ))),
                 }
             }
-            TermKind::Choice(_) => {
+            SemanticTermKind::Choice(choice_plan) => {
                 Self::apply_framing_alignment(
                     wire_bit_cursor,
                     framing,
@@ -1173,9 +1171,6 @@ impl JitRecordLayout {
                         "choice with sibling fields requires interpreter".to_string(),
                     ));
                 }
-                let choice_plan = schema.choice_plan(node_id).ok_or_else(|| {
-                    JitError::UnsupportedSchema("choice missing semantic plan".to_string())
-                })?;
                 if !choice_plan.is_jit_dispatch_compatible()
                     || framing.explicit_bits().is_some()
                 {
@@ -1276,22 +1271,20 @@ impl JitRecordLayout {
                 }
                 Ok(())
             }
-            TermKind::GroupRef(target_id) => {
-                if let Some(gref) = schema.group_ref_plan(node_id) {
-                    if gref.is_transparent {
-                        return Self::flatten_term(
-                            schema,
-                            gref.ultimate_target,
-                            fields,
-                            arrays,
-                            branches,
-                            wire_bit_cursor,
-                            dst_byte_cursor,
-                            is_choice_branch_root,
-                            record_fill_byte,
-                            name_prefix,
-                        );
-                    }
+            SemanticTermKind::GroupRef(gref) => {
+                if gref.is_transparent {
+                    return Self::flatten_term(
+                        schema,
+                        gref.ultimate_target,
+                        fields,
+                        arrays,
+                        branches,
+                        wire_bit_cursor,
+                        dst_byte_cursor,
+                        is_choice_branch_root,
+                        record_fill_byte,
+                        name_prefix,
+                    );
                 }
                 Self::apply_framing_alignment(
                     wire_bit_cursor,
@@ -1301,7 +1294,7 @@ impl JitRecordLayout {
                 )?;
                 Self::flatten_term(
                     schema,
-                    *target_id,
+                    gref.immediate_target,
                     fields,
                     arrays,
                     branches,

@@ -901,17 +901,13 @@ pub(crate) fn parse_typed_literal_token(
 /// Effective DFDL representation for nil parsing/unparsing (§13.1, §13.14, §13.15):
 /// `xs:string` always uses text representation and `xs:hexBinary` always uses binary.
 #[inline]
-pub(crate) fn effective_nil_representation(
-    type_ir: Option<&crate::schema::ir::CompiledType>,
+pub(crate) fn effective_nil_representation_simple(
+    simple_type: Option<DfdlSimpleType>,
     props: &ResolvedProperties,
-) -> crate::schema::ir::Representation {
-    match type_ir {
-        Some(crate::schema::ir::CompiledType::Simple(DfdlSimpleType::String)) => {
-            crate::schema::ir::Representation::Text
-        }
-        Some(crate::schema::ir::CompiledType::Simple(DfdlSimpleType::HexBinary)) => {
-            crate::schema::ir::Representation::Binary
-        }
+) -> crate::schema::types::Representation {
+    match simple_type {
+        Some(DfdlSimpleType::String) => crate::schema::types::Representation::Text,
+        Some(DfdlSimpleType::HexBinary) => crate::schema::types::Representation::Binary,
         _ => props.representation,
     }
 }
@@ -947,36 +943,36 @@ fn literal_nil_char_byte_width(
 }
 
 /// Computes the number of `nilKind="literalCharacter"` characters expected or emitted per DFDL §13.15.
-pub(crate) fn literal_character_repeat_count(
+pub(crate) fn literal_character_repeat_count_simple(
     explicit_len: Option<usize>,
-    type_ir: Option<&crate::schema::ir::CompiledType>,
-    props: &crate::schema::ir::ResolvedProperties,
+    simple_type: Option<DfdlSimpleType>,
+    props: &ResolvedProperties,
     eff_encoding: &crate::encoding::EncodingKind,
     nil_val: &str,
 ) -> usize {
-    let eff_rep = effective_nil_representation(type_ir, props);
+    let eff_rep = effective_nil_representation_simple(simple_type, props);
     let char_byte_width = literal_nil_char_byte_width(eff_encoding, nil_val);
     let cb_opt = crate::encoding::encoding_char_bits(eff_encoding);
     let effective_len = explicit_len.or_else(|| {
-        (eff_rep == crate::schema::ir::Representation::Text
-            && props.length_kind == crate::schema::ir::LengthKind::Implicit)
+        (eff_rep == crate::schema::types::Representation::Text
+            && props.length_kind == crate::schema::types::LengthKind::Implicit)
             .then(|| props.implicit_string_length())
             .flatten()
     });
     match effective_len {
         Some(l) => match props.length_units {
-            crate::schema::ir::LengthUnits::Characters => l,
-            crate::schema::ir::LengthUnits::Bytes => {
+            crate::schema::types::LengthUnits::Characters => l,
+            crate::schema::types::LengthUnits::Bytes => {
                 if let Some(cb) = cb_opt {
                     l.saturating_mul(8).checked_div(cb).unwrap_or(0)
                 } else {
                     l.checked_div(char_byte_width).unwrap_or(0)
                 }
             }
-            crate::schema::ir::LengthUnits::Bits => {
+            crate::schema::types::LengthUnits::Bits => {
                 if l == 0 {
                     0
-                } else if eff_rep == crate::schema::ir::Representation::Text {
+                } else if eff_rep == crate::schema::types::Representation::Text {
                     if let Some(cb) = cb_opt {
                         l.checked_div(cb).unwrap_or(0)
                     } else {
@@ -994,9 +990,9 @@ pub(crate) fn literal_character_repeat_count(
             }
         },
         None => {
-            if eff_rep == crate::schema::ir::Representation::Binary {
-                let bytes = type_ir
-                    .and_then(|ty| implicit_binary_nil_bytes(ty, props))
+            if eff_rep == crate::schema::types::Representation::Binary {
+                let bytes = simple_type
+                    .and_then(|st| implicit_binary_nil_bytes_simple(st, props))
                     .unwrap_or(1);
                 bytes.checked_div(char_byte_width).unwrap_or(1).max(1)
             } else {
@@ -1074,36 +1070,33 @@ pub(crate) fn dfdl_values_logically_equal(
 }
 
 /// Returns the implicit binary byte length used when `dfdl:nilKind="literalCharacter"` or
-/// `"literalValue"` is evaluated or serialized on a binary element without an explicit length (DFDL §13.15).
-pub(crate) fn implicit_binary_nil_bytes(
-    type_ir: &crate::schema::ir::CompiledType,
+/// `"literalValue"` is evaluated or serialized on a binary simple element without an explicit length (DFDL §13.15).
+pub(crate) fn implicit_binary_nil_bytes_simple(
+    st: DfdlSimpleType,
     props: &ResolvedProperties,
 ) -> Option<usize> {
-    match type_ir {
-        crate::schema::ir::CompiledType::Simple(st) => match st {
-            DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => Some(1),
-            DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
-                (props.binary_number_rep == crate::schema::ir::BinaryNumberRep::Binary).then_some(2)
+    match st {
+        DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => Some(1),
+        DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
+            (props.binary_number_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(2)
+        }
+        DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => {
+            (props.binary_number_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(4)
+        }
+        DfdlSimpleType::Float | DfdlSimpleType::Boolean => Some(4),
+        DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => {
+            (props.binary_number_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(8)
+        }
+        DfdlSimpleType::Double => Some(8),
+        DfdlSimpleType::HexBinary => props.facets.max_length.or(props.facets.length),
+        DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
+            match props.binary_calendar_rep() {
+                crate::schema::types::BinaryCalendarRep::BinarySeconds => Some(4),
+                crate::schema::types::BinaryCalendarRep::BinaryMilliseconds => Some(8),
+                _ => None,
             }
-            DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => {
-                (props.binary_number_rep == crate::schema::ir::BinaryNumberRep::Binary).then_some(4)
-            }
-            DfdlSimpleType::Float | DfdlSimpleType::Boolean => Some(4),
-            DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => {
-                (props.binary_number_rep == crate::schema::ir::BinaryNumberRep::Binary).then_some(8)
-            }
-            DfdlSimpleType::Double => Some(8),
-            DfdlSimpleType::HexBinary => props.facets.max_length.or(props.facets.length),
-            DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
-                match props.binary_calendar_rep() {
-                    crate::schema::ir::BinaryCalendarRep::BinarySeconds => Some(4),
-                    crate::schema::ir::BinaryCalendarRep::BinaryMilliseconds => Some(8),
-                    _ => None,
-                }
-            }
-            _ => None,
-        },
-        crate::schema::ir::CompiledType::Complex(_) => None,
+        }
+        _ => None,
     }
 }
 

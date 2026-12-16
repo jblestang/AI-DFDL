@@ -9,7 +9,7 @@ use std::io::Write;
 
 use dfdl_core::error::DFDLResult;
 use dfdl_core::infoset::value::DfdlValue;
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 
 use crate::pcap::{LinkType, NetworkConfig, PcapWriter, TransportProtocol};
 use crate::prng::FastPrng;
@@ -131,7 +131,7 @@ pub struct GenerationReport {
 
 /// Unified DFDL payload generator.
 pub struct PayloadGenerator<'a> {
-    schema: &'a CompiledSchema,
+    schema: &'a SemanticSchema,
     analysis: SchemaAnalysis,
     prng: FastPrng,
     pcap_writer: PcapWriter,
@@ -141,7 +141,7 @@ pub struct PayloadGenerator<'a> {
 
 impl<'a> PayloadGenerator<'a> {
     /// Creates a new payload generator for the given compiled schema.
-    pub fn new(schema: &'a CompiledSchema, seed: u64) -> Self {
+    pub fn new(schema: &'a SemanticSchema, seed: u64) -> Self {
         let analysis = SchemaAnalysis::analyze(schema);
         let prng = FastPrng::new(seed);
         let pcap_writer = PcapWriter::new(LinkType::Ethernet);

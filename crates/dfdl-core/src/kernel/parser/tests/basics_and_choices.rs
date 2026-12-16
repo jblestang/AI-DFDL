@@ -1338,7 +1338,7 @@ use super::*;
         use crate::schema::ir::{
             CompiledAssert, FailureType, LengthKind, LengthUnits, Representation, TestKind,
         };
-        use crate::schema::{CompiledChoice, CompiledElement, CompiledSequence, CompiledType};
+        use crate::schema::ir::{CompiledChoice, CompiledElement, CompiledSequence, CompiledType};
 
         // P0-2 & P0-3 & P1-9: runtime IVC conversion error, assert recoverableError eval error,
         // assert missing-path error, and runtime setVariable conversion error all backtrack cleanly.

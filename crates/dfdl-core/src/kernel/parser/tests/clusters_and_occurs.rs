@@ -789,7 +789,7 @@ use super::*;
             LengthKind, LengthUnits, NilKind, OccursCountKind, Representation,
             SeparatorSuppressionPolicy, SequenceKind,
         };
-        use crate::schema::{CompiledElement, CompiledSequence, CompiledType};
+        use crate::schema::ir::{CompiledElement, CompiledSequence, CompiledType};
 
         // P0-8a: finite-maxOccurs stopValue with 0-length pattern terminates cleanly instead of infinite loop.
         let mut b_sv = SchemaBuilder::new();

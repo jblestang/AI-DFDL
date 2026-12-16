@@ -14,7 +14,9 @@ use crate::infoset::events::{InfosetEvent, InfosetEventSink};
 use crate::infoset::{DfdlValue, InfosetBuilder, InfosetDocument};
 use crate::io::bitstream::BitReader;
 use crate::io::traits::ByteSource;
-use crate::schema::ir::{CompiledSchema, LengthUnits, NodeId, TermKind};
+use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
+use crate::schema::types::{LengthUnits, NodeId, TestKind};
 
 pub(crate) mod binary;
 pub(crate) mod calendar;
@@ -100,7 +102,7 @@ impl DynamicPropOverrides {
 
 /// DFDL Runtime Streaming Parser Engine.
 pub struct ParserEngine<'a> {
-    pub(crate) schema: &'a CompiledSchema,
+    pub(crate) schema: &'a SemanticSchema,
     pub(crate) reader: &'a mut BitReader<dyn ByteSource + 'a>,
     pub(crate) active_variable_map: Option<crate::expr::variables::VariableMap>,
     pub(crate) current_occurs_index: usize,
@@ -157,10 +159,11 @@ pub struct ParserEngine<'a> {
 impl<'a> ParserEngine<'a> {
     /// Constructs a new [`ParserEngine`].
     #[inline]
-    pub fn new<S: ByteSource + 'a>(
-        schema: &'a CompiledSchema,
-        reader: &'a mut BitReader<S>,
+    pub fn new<BS: ByteSource + 'a, S: AsRef<SemanticSchema> + ?Sized>(
+        schema: &'a S,
+        reader: &'a mut BitReader<BS>,
     ) -> Self {
+        let schema = schema.as_ref();
         Self {
             active_variable_map: Some(schema.variable_map().fresh_copy()),
             schema,
@@ -195,6 +198,13 @@ impl<'a> ParserEngine<'a> {
             fused_sequence_hits: 0,
             fused_sequence_fallbacks: 0,
         }
+    }
+
+    /// Returns the authoritative borrowed [`ResolvedProperties`] for `id` from cold formatting
+    /// storage or fails with `SchemaDefinition`.
+    #[inline]
+    pub(crate) fn term_props(&self, id: NodeId) -> DFDLResult<&'a ResolvedProperties> {
+        self.schema.cold_format_props_or_err(id)
     }
 
     /// Forces general member-by-member execution instead of fused semantic fast paths (`Phase B`).
@@ -499,8 +509,8 @@ impl<'a> ParserEngine<'a> {
             let rem = self.reader.available_bits();
             let root_enc = self
                 .schema
-                .get_term(root_id)
-                .map_or(&crate::encoding::EncodingKind::Utf8, |t| &t.properties.encoding);
+                .cold_format_props(root_id)
+                .map_or(&crate::encoding::EncodingKind::Utf8, |p| &p.encoding);
             let mut dump_preview = alloc::string::String::new();
             if rem >= 8 && crate::encoding::encoding_char_bits(root_enc).is_none() {
                 let cp = self.reader.checkpoint();
@@ -604,18 +614,18 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        let (saved_enc, saved_case) = if let Some(t) = self.schema.get_term(id) {
+        let (saved_enc, saved_case) = if let Some(p) = self.schema.cold_format_props(id) {
             (
-                if self.delim_encoding != t.properties.encoding
-                    || t.properties.encoding_prop.is_expression()
-                    || t.properties.unsignaled_utf_bits() != 0
+                if self.delim_encoding != p.encoding
+                    || p.encoding_prop.is_expression()
+                    || p.unsignaled_utf_bits() != 0
                 {
-                    Some(core::mem::replace(&mut self.delim_encoding, t.properties.encoding.clone()))
+                    Some(core::mem::replace(&mut self.delim_encoding, p.encoding.clone()))
                 } else {
                     None
                 },
-                if self.delim_ignore_case != t.properties.ignore_case {
-                    Some(core::mem::replace(&mut self.delim_ignore_case, t.properties.ignore_case))
+                if self.delim_ignore_case != p.ignore_case {
+                    Some(core::mem::replace(&mut self.delim_ignore_case, p.ignore_case))
                 } else {
                     None
                 },
@@ -901,11 +911,12 @@ impl<'a> ParserEngine<'a> {
     /// from the element `elem_name` when the statement belongs to a just-parsed element.
     pub(crate) fn execute_set_variables(
         &mut self,
-        term: &crate::schema::ir::CompiledTerm,
+        term: &SemanticTerm,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
-        if term.properties.set_variables_compiled.is_empty() {
+        let props = self.term_props(term.id)?;
+        if props.set_variables_compiled.is_empty() {
             return Ok(());
         }
         let set_var_slots = self
@@ -913,7 +924,7 @@ impl<'a> ParserEngine<'a> {
             .expr_plan(term.id)
             .map(|p| p.set_var_slots.as_slice());
         self.cached_var_length = None;
-        for (idx, (var_name, ast_opt, raw_str)) in term.properties.set_variables_compiled.iter().enumerate() {
+        for (idx, (var_name, ast_opt, raw_str)) in props.set_variables_compiled.iter().enumerate() {
             let slot_opt = set_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
             let vmap = self.active_variable_map.as_ref().unwrap_or_else(|| self.schema.variable_map());
             let is_unparse_only = slot_opt
@@ -937,13 +948,12 @@ impl<'a> ParserEngine<'a> {
                 self.with_expr_context(
                     builder,
                     &current_path,
-                    Some(&term.properties),
+                    Some(props),
                     None,
                     |ctx| crate::expr::eval_expr(ast, ctx),
                 )
                 .map_err(|e| {
-                    let line_opt = term
-                        .properties
+                    let line_opt = props
                         .ext
                         .as_ref()
                         .and_then(|ext| ext.set_variable_lines.get(idx).copied().flatten());
@@ -969,11 +979,12 @@ impl<'a> ParserEngine<'a> {
     /// Executes `dfdl:newVariableInstance` statements attached to `term` (§7.7).
     pub(crate) fn execute_new_variable_instances(
         &mut self,
-        term: &crate::schema::ir::CompiledTerm,
+        term: &SemanticTerm,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
-        if term.properties.new_variable_instances_compiled.is_empty() {
+        let props = self.term_props(term.id)?;
+        if props.new_variable_instances_compiled.is_empty() {
             return Ok(());
         }
         let nvi_var_slots = self
@@ -982,7 +993,7 @@ impl<'a> ParserEngine<'a> {
             .map(|p| p.nvi_var_slots.as_slice());
         self.cached_var_length = None;
         for (idx, (var_name, ast_opt, raw_str_opt)) in
-            term.properties.new_variable_instances_compiled.iter().enumerate()
+            props.new_variable_instances_compiled.iter().enumerate()
         {
             let slot_opt = nvi_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
             let vmap = self
@@ -1008,14 +1019,13 @@ impl<'a> ParserEngine<'a> {
                 self.with_expr_context(
                     builder,
                     &current_path,
-                    Some(&term.properties),
+                    Some(props),
                     None,
                     |ctx| crate::expr::eval_expr(ast, ctx),
                 )
                 .map(Some)
                 .map_err(|e| {
-                    let line_opt = term
-                        .properties
+                    let line_opt = props
                         .ext
                         .as_ref()
                         .and_then(|ext| ext.new_variable_instance_lines.get(idx).copied().flatten());
@@ -1029,7 +1039,7 @@ impl<'a> ParserEngine<'a> {
             let evaluated = match eval_res {
                 Ok(val) => val,
                 Err(e) => {
-                    self.pop_new_variable_instances_up_to(term, idx);
+                    self.pop_new_variable_instances_up_to(term, props, idx);
                     return Err(e);
                 }
             };
@@ -1039,7 +1049,7 @@ impl<'a> ParserEngine<'a> {
                 self.variable_map_mut().new_variable_instance(var_name, evaluated)
             };
             if let Err(e) = nvi_res {
-                self.pop_new_variable_instances_up_to(term, idx);
+                self.pop_new_variable_instances_up_to(term, props, idx);
                 return Err(e);
             }
         }
@@ -1049,16 +1059,17 @@ impl<'a> ParserEngine<'a> {
     /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
     fn pop_new_variable_instances_up_to(
         &mut self,
-        term: &crate::schema::ir::CompiledTerm,
+        term: &SemanticTerm,
+        props: &ResolvedProperties,
         limit: usize,
     ) {
-        let count = limit.min(term.properties.new_variable_instances_compiled.len());
+        let count = limit.min(props.new_variable_instances_compiled.len());
         if count == 0 {
             return;
         }
         self.cached_var_length = None;
         let slice = crate::util::get_slice_checked(
-            &term.properties.new_variable_instances_compiled,
+            &props.new_variable_instances_compiled,
             0,
             count,
         )
@@ -1090,16 +1101,17 @@ impl<'a> ParserEngine<'a> {
 
     /// Pops `dfdl:newVariableInstance` statements attached to `term` (§7.7).
     #[inline]
-    pub(crate) fn pop_new_variable_instances(
-        &mut self,
-        term: &crate::schema::ir::CompiledTerm,
-    ) {
-        if term.properties.new_variable_instances_compiled.is_empty() {
+    pub(crate) fn pop_new_variable_instances(&mut self, term: &SemanticTerm) {
+        let Some(props) = self.schema.cold_format_props(term.id) else {
+            return;
+        };
+        if props.new_variable_instances_compiled.is_empty() {
             return;
         }
         self.pop_new_variable_instances_up_to(
             term,
-            term.properties.new_variable_instances_compiled.len(),
+            props,
+            props.new_variable_instances_compiled.len(),
         );
     }
 
@@ -1221,10 +1233,7 @@ impl<'a> ParserEngine<'a> {
     }
 
     /// Skips `trailingSkip` bits after a term's own terminator and before post-parse statements.
-    pub(crate) fn apply_term_trailing_skip(
-        &mut self,
-        term: &crate::schema::ir::CompiledTerm,
-    ) -> DFDLResult<()> {
+    pub(crate) fn apply_term_trailing_skip(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
         let framing = self.require_framing_plan(term.id)?;
         if framing.trailing_skip_bits > 0 {
             self.ensure_bit_order(framing.bit_order)?;
@@ -1244,46 +1253,47 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        let term = self.schema.get_term(id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Term NodeId missing from compiled schema graph",
-            )
+        let term = self.schema.semantic_term(id).ok_or_else(|| {
+            if self.schema.cold_format_props(id).is_some() {
+                DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal Semantic IR invariant violation: missing SemanticTerm for term",
+                )
+            } else {
+                DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Term NodeId missing from compiled schema graph",
+                )
+            }
         })?;
-        self.current_props = Some(&term.properties);
+        let props = self.term_props(id)?;
+        self.current_props = Some(props);
 
         let prev_in_hidden = self.in_hidden_group;
-        if term.properties.is_hidden {
+        if term.framing.is_hidden {
             self.in_hidden_group = true;
         }
         // Elements scope NVI per occurrence inside parse_single_element_occurrence so
         // sequence element members get NVI too and array iterations stay isolated.
-        let is_element = matches!(term.kind, TermKind::Element(_));
-        let has_nvi =
-            !is_element && !term.properties.new_variable_instances_compiled.is_empty();
+        let is_element = term.is_element();
+        let has_nvi = !is_element && !props.new_variable_instances_compiled.is_empty();
         let mut nvi_pushed = false;
 
         let outer_res: DFDLResult<()> = (|| {
         let outer_saved_bit_order = self.reader.bit_order();
-        if !matches!(term.kind, TermKind::Element(_)) {
-            let has_pattern_stmt = (term.properties.discriminator.is_some()
-                && term.properties.discriminator_test_kind == crate::schema::ir::TestKind::Pattern)
-                || term
-                    .properties
-                    .asserts
-                    .iter()
-                    .any(|a| a.test_kind == crate::schema::ir::TestKind::Pattern);
+        if !is_element {
+            let has_pattern_stmt = (props.discriminator.is_some()
+                && props.discriminator_test_kind == TestKind::Pattern)
+                || props.asserts.iter().any(|a| a.test_kind == TestKind::Pattern);
             if has_pattern_stmt {
-                self.evaluate_dynamic_bo_enc(&term.properties, builder, None, false)?;
+                self.evaluate_dynamic_bo_enc(props, builder, None, false)?;
             }
             // DFDL §9.5.1: Pattern statements evaluate before NVI, setVariable, and left framing.
-            if term.properties.discriminator.is_some()
-                && term.properties.discriminator_test_kind == crate::schema::ir::TestKind::Pattern
-            {
-                self.evaluate_discriminator(term, None, builder)?;
+            if props.discriminator.is_some() && props.discriminator_test_kind == TestKind::Pattern {
+                self.evaluate_discriminator(term, props, None, builder)?;
             }
-            if !term.properties.asserts.is_empty() {
-                self.evaluate_pattern_asserts(term, None, builder)?;
+            if !props.asserts.is_empty() {
+                self.evaluate_pattern_asserts(term, props, None, builder)?;
             }
 
             let pre_body_res: DFDLResult<()> = (|| {
@@ -1292,7 +1302,7 @@ impl<'a> ParserEngine<'a> {
                     nvi_pushed = true;
                 }
                 self.execute_set_variables(term, builder, None)?;
-                self.evaluate_dynamic_bo_enc(&term.properties, builder, None, false)?;
+                self.evaluate_dynamic_bo_enc(props, builder, None, false)?;
                 let framing = self.require_framing_plan(id)?;
                 if framing.bit_order != outer_saved_bit_order
                     && self.alignment_bit_position().is_multiple_of(8)
@@ -1305,11 +1315,10 @@ impl<'a> ParserEngine<'a> {
             })();
             if let Err(ref orig_err) = pre_body_res {
                 if !orig_err.is_fatal()
-                    && term.properties.discriminator.is_some()
-                    && term.properties.discriminator_test_kind
-                        != crate::schema::ir::TestKind::Pattern
+                    && props.discriminator.is_some()
+                    && props.discriminator_test_kind != TestKind::Pattern
                 {
-                    if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
+                    if let Err(disc_err) = self.evaluate_discriminator(term, props, None, builder) {
                         if disc_err.is_fatal() {
                             return Err(disc_err);
                         }
@@ -1320,22 +1329,27 @@ impl<'a> ParserEngine<'a> {
         }
 
         let res = match &term.kind {
-            TermKind::Element(elem) => {
-                self.parse_element(term, elem, builder, parent_initiated_content)
+            SemanticTermKind::SimpleElement { .. }
+            | SemanticTermKind::ComplexElement { .. } => {
+                self.parse_element(term, props, builder, parent_initiated_content)
             }
-            TermKind::Sequence(seq) => {
-                self.parse_sequence_term(term, seq, builder, parent_initiated_content)
+            SemanticTermKind::Sequence(seq) => {
+                self.parse_sequence_term(term, props, seq, builder, parent_initiated_content)
             }
-            TermKind::Choice(choice) => {
-                self.parse_choice_term(term, choice, builder, parent_initiated_content)
+            SemanticTermKind::Choice(choice) => {
+                self.parse_choice_term(term, props, choice, builder, parent_initiated_content)
             }
-            TermKind::GroupRef(target_id) => {
-                self.parse_group_ref_term(term, *target_id, builder, parent_initiated_content)
-            }
+            SemanticTermKind::GroupRef(gref) => self.parse_group_ref_term(
+                term,
+                props,
+                gref.immediate_target,
+                builder,
+                parent_initiated_content,
+            ),
         };
 
         if res.is_ok()
-            && !matches!(term.kind, TermKind::Element(_))
+            && !is_element
             && self.reader.bit_order() != outer_saved_bit_order
             && self.alignment_bit_position().is_multiple_of(8)
         {

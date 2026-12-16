@@ -634,7 +634,7 @@ fn test_wave_pu26_p1_19_bounded_nil_unparse() {
     use dfdl_core::encoding::EncodingKind;
     use dfdl_core::infoset::DfdlSimpleType;
     use dfdl_core::schema::ir::DfdlProp;
-    use dfdl_core::schema::{CompiledElement, CompiledType};
+    use dfdl_core::schema::ir::{CompiledElement, CompiledType};
 
     let mut b1 = SchemaBuilder::new();
     let mut p1 = ResolvedProperties {

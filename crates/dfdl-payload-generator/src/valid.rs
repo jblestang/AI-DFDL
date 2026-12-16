@@ -15,7 +15,10 @@ use dfdl_core::io::bitstream::BitWriter;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::io::VecByteSink;
 use dfdl_core::kernel::UnparserEngine;
-use dfdl_core::schema::ir::{CompiledElement, CompiledSchema, CompiledTerm, CompiledType, NodeId, TermKind};
+use dfdl_core::schema::semantic::{
+    CompiledValidationPlan, ContentBoundary, SemanticSchema, SemanticTerm, SemanticTermKind,
+};
+use dfdl_core::schema::types::NodeId;
 use dfdl_core::types::QName;
 
 use crate::prng::FastPrng;
@@ -69,7 +72,7 @@ pub fn stanag5602_wire_fixup(bytes: &mut [u8]) {
 
 /// Synthesizes valid Infoset trees and serializes them using the DFDL UnparserEngine.
 pub struct ValidPayloadBuilder<'a> {
-    schema: &'a CompiledSchema,
+    schema: &'a SemanticSchema,
     analysis: &'a SchemaAnalysis,
     prng: FastPrng,
     config: GenerationConfig,
@@ -79,7 +82,7 @@ pub struct ValidPayloadBuilder<'a> {
 impl<'a> ValidPayloadBuilder<'a> {
     /// Creates a new valid payload builder.
     pub fn new(
-        schema: &'a CompiledSchema,
+        schema: &'a SemanticSchema,
         analysis: &'a SchemaAnalysis,
         prng: FastPrng,
         config: GenerationConfig,
@@ -107,24 +110,25 @@ impl<'a> ValidPayloadBuilder<'a> {
 
     /// Generates a valid Infoset DOM document for the schema root element.
     pub fn build_infoset(&mut self) -> DFDLResult<InfosetDocument> {
-        let root_id = self.schema.root_element_id();
-        let root_term = self
-            .schema
-            .get_term(root_id)
-            .ok_or_else(|| DFDLError::new(
-                DFDLErrorKind::SchemaDefinition,
-                "Root element not found in schema graph",
-            ))?;
+        let root_term = self.schema.root_term().ok_or_else(|| {
+                DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Root element not found in schema graph",
+                )
+            })?;
 
-        let TermKind::Element(ref elem) = root_term.kind else {
+        if !matches!(
+            root_term.kind,
+            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. }
+        ) {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
                 "Root term is not an Element",
             ));
-        };
+        }
 
         let mut visited = BTreeSet::new();
-        let root_elem = self.build_element(root_term, elem, &mut visited)?;
+        let root_elem = self.build_element(root_term, &mut visited)?;
         Ok(InfosetDocument::with_root(root_elem))
     }
 
@@ -209,31 +213,36 @@ impl<'a> ValidPayloadBuilder<'a> {
         }
     }
 
-    /// Builds an InfosetElement from a compiled schema element.
+    /// Builds an InfosetElement from a lowered SIR element term.
     fn build_element(
         &mut self,
-        term: &CompiledTerm,
-        elem: &CompiledElement,
+        term: &SemanticTerm,
         visited: &mut BTreeSet<NodeId>,
     ) -> DFDLResult<InfosetElement> {
-        let name = QName::local(&elem.name.local_name);
+        let name = QName::local(&term.name.local_name);
 
-        match elem.type_ir {
-            CompiledType::Simple(simple_type) => {
-                let val = if let Some(ref def) = elem.default_value {
-                    def.clone()
+        match &term.kind {
+            SemanticTermKind::SimpleElement {
+                simple_type,
+                default_value,
+                validation,
+                ..
+            } => {
+                let val = if let Some(ref def) = default_value {
+                    (**def).clone()
                 } else {
-                    self.generate_simple_value(term, simple_type)
+                    self.generate_simple_value(term, *simple_type, validation)
                 };
                 Ok(InfosetElement::simple(name, ElementState::Value(val)))
             }
-            CompiledType::Complex(type_term_id) => {
+            SemanticTermKind::ComplexElement { child_id, .. } => {
+                let type_term_id = *child_id;
                 let mut complex_elem = InfosetElement::complex(name);
                 // Active-ancestor guard terminates recursive schema cycles without blocking DAG reuse.
                 if !visited.insert(type_term_id) {
                     return Ok(complex_elem);
                 }
-                let pop_res = if let Some(child_term) = self.schema.get_term(type_term_id) {
+                let pop_res = if let Some(child_term) = self.schema.semantic_term(type_term_id) {
                     self.populate_complex_children(child_term, &mut complex_elem, visited)
                 } else {
                     Ok(())
@@ -243,48 +252,52 @@ impl<'a> ValidPayloadBuilder<'a> {
                 Self::reconcile_element_consistency(&mut complex_elem);
                 Ok(complex_elem)
             }
+            _ => Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Expected element term when building infoset node",
+            )),
         }
     }
 
     /// Populates child nodes inside a complex element container.
     fn populate_complex_children(
         &mut self,
-        term: &CompiledTerm,
+        term: &SemanticTerm,
         parent: &mut InfosetElement,
         visited: &mut BTreeSet<NodeId>,
     ) -> DFDLResult<()> {
         match &term.kind {
-            TermKind::Sequence(seq) => {
-                for &member_id in &seq.members {
-                    if let Some(member) = self.schema.get_term(member_id) {
-                        self.populate_term_into(member, parent, visited)?;
+            SemanticTermKind::Sequence(seq) => {
+                for member in &seq.members {
+                    if let Some(member_term) = self.schema.semantic_term(member.member_id) {
+                        self.populate_term_into(member_term, parent, visited)?;
                     }
                 }
             }
-            TermKind::Choice(choice) => {
+            SemanticTermKind::Choice(choice) => {
                 let selected_branch_id = if let Some(idx) = self.config.preferred_branch_index {
                     choice
                         .branches
                         .get(idx)
                         .or_else(|| choice.branches.first())
-                        .copied()
+                        .map(|b| b.branch_id)
                 } else {
-                    self.prng.choose(&choice.branches).copied()
+                    self.prng.choose(&choice.branches).map(|b| b.branch_id)
                 };
 
                 if let Some(branch_id) = selected_branch_id {
-                    if let Some(branch_term) = self.schema.get_term(branch_id) {
+                    if let Some(branch_term) = self.schema.semantic_term(branch_id) {
                         self.populate_term_into(branch_term, parent, visited)?;
                     }
                 }
             }
-            TermKind::GroupRef(target) => {
-                if let Some(target_term) = self.schema.get_term(*target) {
+            SemanticTermKind::GroupRef(gref) => {
+                if let Some(target_term) = self.schema.semantic_term(gref.ultimate_target) {
                     self.populate_complex_children(target_term, parent, visited)?;
                 }
             }
-            TermKind::Element(elem) => {
-                let child = self.build_element(term, elem, visited)?;
+            SemanticTermKind::SimpleElement { .. } | SemanticTermKind::ComplexElement { .. } => {
+                let child = self.build_element(term, visited)?;
                 parent.try_add_child(InfosetNode::Element(child))?;
             }
         }
@@ -294,51 +307,55 @@ impl<'a> ValidPayloadBuilder<'a> {
     /// Populates a term (element, sequence, choice, or group reference) into parent.
     fn populate_term_into(
         &mut self,
-        term: &CompiledTerm,
+        term: &SemanticTerm,
         parent: &mut InfosetElement,
         visited: &mut BTreeSet<NodeId>,
     ) -> DFDLResult<()> {
         match &term.kind {
-            TermKind::Element(elem) => {
-                let count = if elem.max_occurs == Some(1) {
+            SemanticTermKind::SimpleElement { occurrence, .. }
+            | SemanticTermKind::ComplexElement { occurrence, .. } => {
+                let count = if occurrence.max_occurs == Some(1) {
                     1
                 } else {
                     self.config
                         .array_occurrences
-                        .max(elem.min_occurs)
-                        .min(elem.max_occurs.unwrap_or(3))
+                        .max(occurrence.min_occurs)
+                        .min(occurrence.max_occurs.unwrap_or(3))
                 };
 
                 for _ in 0..count {
-                    let child = self.build_element(term, elem, visited)?;
+                    let child = self.build_element(term, visited)?;
                     parent.try_add_child(InfosetNode::Element(child))?;
                 }
             }
-            TermKind::Sequence(_) | TermKind::Choice(_) | TermKind::GroupRef(_) => {
+            SemanticTermKind::Sequence(_)
+            | SemanticTermKind::Choice(_)
+            | SemanticTermKind::GroupRef(_) => {
                 self.populate_complex_children(term, parent, visited)?;
             }
         }
         Ok(())
     }
 
-    /// Generates a valid scalar value conforming to element type and schema facets.
+    /// Generates a valid scalar value conforming to element type and SIR validation facets.
     fn generate_simple_value(
         &mut self,
-        term: &CompiledTerm,
+        term: &SemanticTerm,
         simple_type: DfdlSimpleType,
+        validation: &CompiledValidationPlan,
     ) -> DfdlValue {
-        let facets = &term.properties.facets;
+        let constraints = validation.constraints.as_ref();
 
         // Check for enumeration facet
-        if !facets.enumeration.is_empty() {
-            if let Some(enum_val) = self.prng.choose(&facets.enumeration) {
+        if let Some(enums) = constraints.map(|c| &c.enumeration).filter(|e| !e.is_empty()) {
+            if let Some(enum_val) = self.prng.choose(enums) {
                 return self.parse_value_from_str(enum_val, simple_type);
             }
         }
 
         // Generate bounded or nominal numeric values
-        let min_inc = facets.min_inclusive.as_deref();
-        let max_inc = facets.max_inclusive.as_deref();
+        let min_inc = constraints.and_then(|c| c.min_inclusive.as_deref());
+        let max_inc = constraints.and_then(|c| c.max_inclusive.as_deref());
 
         match simple_type {
             DfdlSimpleType::UnsignedByte => {
@@ -412,7 +429,12 @@ impl<'a> ValidPayloadBuilder<'a> {
                 DfdlValue::Boolean(self.prng.gen_bool(0.5))
             }
             DfdlSimpleType::String => {
-                let len = term.properties.length.unwrap_or(5).min(32);
+                let len = match term.framing.content_boundary {
+                    ContentBoundary::FixedChars(n) => n,
+                    ContentBoundary::FixedBits(b) => b.div_ceil(8),
+                    _ => 5,
+                }
+                .min(32);
                 let mut s = String::with_capacity(len);
                 for _ in 0..len {
                     let letter_idx = self.prng.next_u32().checked_rem(26).unwrap_or(0) as u8;
@@ -422,7 +444,12 @@ impl<'a> ValidPayloadBuilder<'a> {
                 DfdlValue::String(s)
             }
             DfdlSimpleType::HexBinary => {
-                let len = term.properties.length.unwrap_or(4).min(32);
+                let len = match term.framing.content_boundary {
+                    ContentBoundary::FixedBits(b) => b.div_ceil(8),
+                    ContentBoundary::FixedChars(n) => n,
+                    _ => 4,
+                }
+                .min(32);
                 let mut data = vec![0u8; len];
                 self.prng.fill_bytes(&mut data);
                 DfdlValue::HexBinary(data)

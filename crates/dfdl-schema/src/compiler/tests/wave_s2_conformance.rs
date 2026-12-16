@@ -188,12 +188,9 @@ fn test_wave_s2_p0_5_chameleon_include_full_adoption() {
     </xs:schema>"#;
 
     let compiler = SchemaCompiler::new();
-    let (res, _) = compiler.compile_str_with_resolver_root_and_warnings(
-        main,
-        resolver,
-        Some("hostRoot"),
-    );
-    let compiled = res.unwrap();
+    let compiled = compiler
+        .compile_hir_str_with_resolver_and_root(main, resolver, Some("hostRoot"))
+        .unwrap();
     let leaf = compiled
         .terms()
         .iter()
@@ -273,7 +270,7 @@ fn test_wave_s2_p0_7_element_ref_propagates_nillable() {
             </xs:sequence></xs:complexType>
         </xs:element>
     </xs:schema>"#;
-    let compiled = SchemaCompiler::new().compile_str_with_root(ok_schema, Some("root")).unwrap();
+    let compiled = SchemaCompiler::new().compile_hir_str_with_root(ok_schema, Some("root")).unwrap();
     let item_term = compiled
         .terms()
         .iter()
@@ -487,7 +484,7 @@ fn test_wave_s2_p0_19_root_format_does_not_leak_to_imports() {
         </xs:element>
     </xs:schema>"#;
     let compiled = SchemaCompiler::new()
-        .compile_str_with_resolver_and_root(importer, resolver, Some("root"))
+        .compile_hir_str_with_resolver_and_root(importer, resolver, Some("root"))
         .unwrap();
     let imp_term = compiled
         .terms()
@@ -608,7 +605,7 @@ fn test_wave_s2_p0_21_group_ref_full_overlap_and_ref_preservation() {
             </xs:sequence></xs:complexType>
         </xs:element>
     </xs:schema>"#;
-    let compiled = SchemaCompiler::new().compile_str(grp_with_ref).unwrap();
+    let compiled = SchemaCompiler::new().compile_hir_str(grp_with_ref).unwrap();
     let seq_sep = compiled.terms().iter().find_map(|t| match t.kind {
         TermKind::Sequence(_) => t.properties.separator_str(),
         _ => None,
@@ -859,12 +856,9 @@ fn test_wave_s2_p1_9_strict_qname_scoping_and_shadowing() {
         <xs:import namespace="urn:inner" schemaLocation="inner.dfdl.xsd"/>
         <xs:element name="root" xmlns:p="urn:inner" type="p:InnerType"/>
     </xs:schema>"#;
-    let (compiled_shadow, _) = SchemaCompiler::new().compile_str_with_resolver_root_and_warnings(
-        shadow_schema,
-        shadow_res,
-        Some("p:root"),
-    );
-    let compiled_shadow = compiled_shadow.unwrap();
+    let compiled_shadow = SchemaCompiler::new()
+        .compile_hir_str_with_resolver_and_root(shadow_schema, shadow_res, Some("p:root"))
+        .unwrap();
     let root_term = compiled_shadow.terms().first().unwrap();
     assert!(matches!(
         root_term.kind,
@@ -1075,7 +1069,7 @@ fn test_wave_s2_p1_17_global_doc_format_precedence_and_calc_rejection() {
         </xs:element>
     </xs:schema>"#;
     let compiled = SchemaCompiler::new()
-        .compile_str_with_resolver_and_root(referencing, resolver, Some("root"))
+        .compile_hir_str_with_resolver_and_root(referencing, resolver, Some("root"))
         .unwrap();
     let global_ref_term = compiled
         .terms()

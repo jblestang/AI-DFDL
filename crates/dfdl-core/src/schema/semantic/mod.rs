@@ -61,7 +61,7 @@ pub use expr_plan::{
 };
 pub use framing::{ContentBoundary, DelimiterKind, FramingPlan};
 pub use group_ref::ResolvedGroupRef;
-pub use lowering::{SemanticSchema, SemanticTerm, SemanticTermKind};
+pub use lowering::{RuntimeTunables, SemanticSchema, SemanticTerm, SemanticTermKind, StaticDelimiterLiterals};
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,
     FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,

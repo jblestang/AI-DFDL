@@ -2,7 +2,7 @@
 //!
 //! Normative reference: [DFDL 1.0 §15.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570197).
 
-use crate::schema::ir::{NodeId, TermKind};
+use crate::schema::types::NodeId;
 
 use crate::kernel::unparser::UnparserEngine;
 
@@ -14,8 +14,7 @@ impl<'a> UnparserEngine<'a> {
         target_name: &crate::types::QName,
     ) -> bool {
         self.schema
-            .semantic()
-            .branch_matches_qname_for_test(self.schema.terms(), branch_term_id, target_name)
+            .branch_matches_qname_for_test(branch_term_id, target_name)
     }
 
     /// Returns in O(1) whether `branch_term_id` can legally produce zero unparsed infoset events.
@@ -26,12 +25,16 @@ impl<'a> UnparserEngine<'a> {
     }
 
     /// Returns `true` if `term` is a complex element whose entire model group can default on unparse (§9.4.2).
-    pub(crate) fn element_can_default_complex(&self, term: &crate::schema::CompiledTerm) -> bool {
-        if let TermKind::Element(ref el) = term.kind {
-            if let crate::schema::ir::CompiledType::Complex(cid) = el.type_ir {
-                return term.properties.input_value_calc_prop.is_none()
-                    && self.branch_can_be_empty(cid);
-            }
+    pub(crate) fn element_can_default_complex(
+        &self,
+        term: &crate::schema::semantic::SemanticTerm,
+    ) -> bool {
+        if let Some(cid) = term.complex_child_id() {
+            let has_ivc = term
+                .analysis
+                .local_effects
+                .contains(crate::schema::semantic::EffectFlags::HAS_INPUT_VALUE_CALC);
+            return !has_ivc && self.branch_can_be_empty(cid);
         }
         false
     }

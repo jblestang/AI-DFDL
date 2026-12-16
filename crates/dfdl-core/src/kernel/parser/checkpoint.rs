@@ -222,7 +222,7 @@ mod tests {
     use crate::schema::ir::{CompiledElement, CompiledType, LengthUnits, TermKind};
     use crate::types::QName;
 
-    fn dummy_schema() -> crate::schema::CompiledSchema {
+    fn dummy_schema() -> crate::schema::ir::CompiledSchema {
         let mut b = SchemaBuilder::new();
         let r = b
             .add_term(
@@ -293,7 +293,7 @@ mod tests {
     }
 
     fn setup_parser<'a>(
-        schema: &'a crate::schema::CompiledSchema,
+        schema: &'a crate::schema::ir::CompiledSchema,
         reader: &'a mut BitReader<SliceByteSource<'a>>,
         var_qn: &QName,
     ) -> ParserEngine<'a> {

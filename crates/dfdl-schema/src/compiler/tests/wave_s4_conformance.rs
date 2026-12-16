@@ -7,7 +7,7 @@ const FMT: &str = r#"<dfdl:format byteOrder="bigEndian" bitOrder="mostSignifican
 /// Compiles `body` wrapped in a standard DFDL schema with baseline format defaults.
 fn compile_std(body: &str) -> DFDLResult<CompiledSchema> {
     let doc = alloc::format!("<xs:schema {HDR}>\n{FMT}\n{body}\n</xs:schema>");
-    SchemaCompiler::new().compile_str(&doc)
+    SchemaCompiler::new().compile_hir_str(&doc)
 }
 
 /// Asserts that `schema` fails compilation with `SchemaDefinition` containing `expected`.
@@ -396,7 +396,7 @@ fn test_wave_s4_p2_5_resolved_global_format_flags_and_unseparated_separator() {
         </xs:element>
     </xs:schema>"#;
 
-    let res = SchemaCompiler::new().compile_str(schema_xml);
+    let res = SchemaCompiler::new().compile_hir_str(schema_xml);
     assert!(res.is_ok(), "P2-5 failed to compile: {res:?}");
     if let Ok(compiled) = res {
         assert_eq!(

@@ -53,7 +53,7 @@ const JIT_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </xs:schema>"#;
 
 fn compile_faketdl_track_fixtures() -> (
-    dfdl_core::schema::CompiledSchema,
+    dfdl_core::schema::SemanticSchema,
     dfdl_jit::JitDecoder,
     dfdl_jit::JitEncoder,
 ) {

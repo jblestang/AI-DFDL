@@ -22,7 +22,7 @@ pub use generator::{
 };
 pub use pcap::{LinkType, NetworkConfig, PcapFile, PcapPacket, PcapWriter, TransportProtocol};
 pub use prng::FastPrng;
-pub use schema_walk::{ChoiceBranchTarget, ElementFieldInfo, SchemaAnalysis};
+pub use schema_walk::{AnalyzedElementType, ChoiceBranchTarget, ElementFieldInfo, SchemaAnalysis};
 pub use semantic::{SemanticAnomaly, SemanticAnomalyInjector};
 pub use syntax::{SyntaxAnomaly, SyntaxAnomalyInjector};
 pub use valid::{stanag5602_wire_fixup, GenerationConfig, ValidPayloadBuilder};

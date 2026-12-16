@@ -10,9 +10,12 @@ use crate::expr::ast::ExprAst;
 use crate::infoset::state::ElementState;
 use crate::infoset::tree::InfosetElement;
 use crate::infoset::value::DfdlValue;
-use crate::schema::ir::{
-    CompiledSchema, CompiledTerm, CompiledType, EscapeKind, GenerateEscapeBlock, LengthKind,
-    LengthUnits, Representation, TermKind, TextPadKind, TextTrimKind, Utf16Width,
+use crate::schema::semantic::{
+    EffectFlags, SemanticSchema, SemanticTerm, SemanticTermKind,
+};
+use crate::schema::types::{
+    EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits, Representation, TextPadKind,
+    TextTrimKind, Utf16Width,
 };
 use crate::types::{InfosetPath, QName};
 
@@ -23,7 +26,7 @@ struct LengthTarget<'a> {
     fn_name: &'a str,
     req_units: LengthUnits,
     elem: &'a InfosetElement,
-    term: Option<&'a CompiledTerm>,
+    term: Option<&'a SemanticTerm>,
     norm: &'a InfosetPath,
     enc: crate::encoding::EncodingKind,
     is_self_ref: bool,
@@ -79,20 +82,19 @@ pub(super) fn eval_value_or_content_length<'a>(
         let elem_term_opt = ctx.schema.and_then(|sch| {
             sch.find_term_by_path(&norm).or_else(|| {
                 sch.find_term_by_name(&elem.name.local_name)
-                    .and_then(|id| sch.get_term(id))
+                    .and_then(|id| sch.semantic_term(id))
             })
         });
-        let is_complex = elem_term_opt.is_some_and(|t| {
-            matches!(
-                &t.kind,
-                TermKind::Element(el) if matches!(el.type_ir, CompiledType::Complex(_))
-            )
-        });
-        let enc = elem_term_opt
-            .map(|t| navigation::resolve_term_encoding(&t.properties, Some(ctx), &norm))
+        let is_complex = elem_term_opt
+            .is_some_and(|t| matches!(&t.kind, SemanticTermKind::ComplexElement { .. }));
+        let props_opt = ctx
+            .schema
+            .zip(elem_term_opt)
+            .and_then(|(sch, t)| sch.cold_format_props(t.id));
+        let enc = props_opt
+            .map(|p| navigation::resolve_term_encoding(p, Some(ctx), &norm))
             .unwrap_or(crate::encoding::EncodingKind::Utf8);
-        let is_var_width = elem_term_opt
-            .is_some_and(|t| navigation::is_variable_width_for_props(&enc, &t.properties));
+        let is_var_width = props_opt.is_some_and(|p| navigation::is_variable_width_for_props(&enc, p));
         if req_units == LengthUnits::Characters
             && elem_term_opt.is_some()
             && (!elem.children.is_empty() || is_complex)
@@ -128,14 +130,17 @@ pub(super) fn eval_value_or_content_length<'a>(
             ctx.schema.and_then(|sch| {
                 sch.find_term_by_path(&norm).or_else(|| {
                     sch.find_term_by_name(&elem.name.local_name)
-                        .and_then(|id| sch.get_term(id))
+                        .and_then(|id| sch.semantic_term(id))
                 })
             })
         })
         .or(path_term_opt);
-    let unit_bits = fallback_term_opt
-        .map_or(8, |t| {
-            let enc = navigation::resolve_term_encoding(&t.properties, Some(ctx), &norm);
+    let unit_bits = ctx
+        .schema
+        .zip(fallback_term_opt)
+        .and_then(|(sch, t)| sch.cold_format_props(t.id))
+        .map_or(8, |p| {
+            let enc = navigation::resolve_term_encoding(p, Some(ctx), &norm);
             crate::encoding::encoding_char_width_bits(&enc)
         })
         .max(1);
@@ -151,7 +156,7 @@ pub(super) fn eval_value_or_content_length<'a>(
     }
 
     if !ctx.is_parsing && val_opt.is_none() {
-        if let Some(bit_len) = synthetic_explicit_bits(fallback_term_opt) {
+        if let Some(bit_len) = synthetic_explicit_bits(ctx.schema, fallback_term_opt) {
             return Ok(Some(DfdlValue::Long(bits_to_requested_units(
                 bit_len, req_units, unit_bits, false,
             ))));
@@ -161,23 +166,25 @@ pub(super) fn eval_value_or_content_length<'a>(
     Ok(None)
 }
 
-fn synthetic_explicit_bits(term_opt: Option<&CompiledTerm>) -> Option<usize> {
+fn synthetic_explicit_bits(
+    schema: Option<&SemanticSchema>,
+    term_opt: Option<&SemanticTerm>,
+) -> Option<usize> {
+    let sch = schema?;
     term_opt.and_then(|t| {
-        let is_synth = matches!(
-            &t.kind,
-            TermKind::Element(el)
-                if t.properties.output_value_calc_prop.is_some()
-                    || (el.min_occurs > 0
-                        && (t.properties.is_hidden
-                            || el.default_value.is_some()
-                            || t.properties.use_nil_for_default()))
-        );
+        let props = sch.cold_format_props(t.id)?;
+        let is_synth = t.is_element()
+            && (t.analysis.local_effects.contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                || (t.min_occurs() > 0
+                    && (t.framing.is_hidden
+                        || t.default_value().is_some()
+                        || props.use_nil_for_default())));
         if is_synth
-            && t.properties.representation == Representation::Binary
-            && t.properties.length_kind == LengthKind::Explicit
-            && t.properties.length_units == LengthUnits::Bits
+            && t.framing.representation == Representation::Binary
+            && t.framing.length_kind == LengthKind::Explicit
+            && props.length_units == LengthUnits::Bits
         {
-            t.properties.length_prop.as_ref().and_then(|p| p.as_constant().copied())
+            props.length_prop.as_ref().and_then(|p| p.as_constant().copied())
         } else {
             None
         }
@@ -219,24 +226,24 @@ fn normalize_target_path<'a>(
 }
 
 fn lookup_target_term<'a>(
-    schema: Option<&'a CompiledSchema>,
+    schema: Option<&'a SemanticSchema>,
     norm: &InfosetPath,
-) -> Option<&'a CompiledTerm> {
+) -> Option<&'a SemanticTerm> {
     schema.and_then(|sch| {
         sch.find_term_by_path(norm).or_else(|| {
             norm.last_step()
-                .and_then(|s| sch.find_term_by_name(s.local_name()).and_then(|id| sch.get_term(id)))
+                .and_then(|s| sch.find_term_by_name(s.local_name()).and_then(|id| sch.semantic_term(id)))
         })
     })
 }
 
 fn lookup_enclosing_explicit_length(
-    target_term_opt: Option<&CompiledTerm>,
+    target_term_opt: Option<&SemanticTerm>,
     norm: &InfosetPath,
     req_units: LengthUnits,
     ctx: &ExprContext<'_>,
 ) -> Option<DfdlValue> {
-    if target_term_opt.is_some_and(|t| t.properties.length_kind == LengthKind::Explicit) {
+    if target_term_opt.is_some_and(|t| t.framing.length_kind == LengthKind::Explicit) {
         return None;
     }
     let norm_name = norm.last_step().map(|s| s.raw_target()).unwrap_or("");
@@ -285,8 +292,11 @@ fn check_enclosing_length_circularity(
         || navigation::paths_refer_to_same_node(norm, ctx.current_path, ctx)
     {
         let is_self_length_calc = lookup_target_term(ctx.schema, norm).is_some_and(|term| {
-            term.properties.length_prop.as_ref().is_some_and(|p| p.is_expression())
-                || term.properties.truncate_specified_length_string
+            term.framing.has_dynamic_length
+                || ctx
+                    .schema
+                    .and_then(|s| s.cold_format_props(term.id))
+                    .is_some_and(|p| p.truncate_specified_length_string)
         });
         let is_completed = ctx
             .find_element_with_context(norm, ctx.occurs_index)
@@ -374,14 +384,9 @@ fn resolve_target_elem<'a>(
                     sch.find_term_by_path(norm)
                         .or_else(|| {
                             sch.find_term_by_name(&elem.name.local_name)
-                                .and_then(|id| sch.get_term(id))
+                                .and_then(|id| sch.semantic_term(id))
                         })
-                        .is_some_and(|t| {
-                            matches!(
-                                &t.kind,
-                                TermKind::Element(el) if matches!(el.type_ir, CompiledType::Complex(_))
-                            )
-                        })
+                        .is_some_and(|t| matches!(&t.kind, SemanticTermKind::ComplexElement { .. }))
                 }))
     });
     Ok(val_opt)
@@ -389,12 +394,18 @@ fn resolve_target_elem<'a>(
 
 fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Option<DfdlValue> {
     let elem = target.elem;
+    let props = ctx
+        .schema
+        .zip(target.term)
+        .and_then(|(s, t)| s.cold_format_props(t.id));
     let has_ovc_or_default = target.term.is_some_and(|t| {
-        t.properties.output_value_calc_prop.is_some()
-            || matches!(&t.kind, TermKind::Element(el) if el.default_value.is_some())
+        t.analysis
+            .local_effects
+            .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+            || t.default_value().is_some()
     });
-    let has_always_esc_block = target.term.is_some_and(|t| {
-        t.properties.escape_scheme.as_ref().is_some_and(|s| {
+    let has_always_esc_block = props.is_some_and(|p| {
+        p.escape_scheme.as_ref().is_some_and(|s| {
             s.escape_kind == EscapeKind::EscapeBlock
                 && s.generate_escape_block == GenerateEscapeBlock::Always
         })
@@ -413,9 +424,9 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
     let needs_trunc_measure = target.fn_name == "valueLength"
         && elem.location.is_none()
         && target.term.is_some_and(|t| {
-            t.properties.truncate_specified_length_string
+            props.is_some_and(|p| p.truncate_specified_length_string)
                 && matches!(
-                    t.properties.length_kind,
+                    t.framing.length_kind,
                     LengthKind::Explicit | LengthKind::Implicit
                 )
         });
@@ -431,11 +442,11 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
             } else {
                 s.clone()
             };
-            let utf16_fixed = target.term.is_some_and(|t| {
+            let utf16_fixed = props.is_some_and(|p| {
                 matches!(
                     target.enc,
                     crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
-                ) && t.properties.utf16_width() == Utf16Width::Fixed
+                ) && p.utf16_width() == Utf16Width::Fixed
             });
             let char_count = if utf16_fixed {
                 text.encode_utf16().count()
@@ -448,9 +459,8 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
 
     let skip_location_shortcut = target.fn_name == "valueLength"
         && matches!(&elem.state, ElementState::Value(_))
-        && target.term.is_some_and(|t| {
-            t.properties.text_trim_kind != TextTrimKind::None
-                || t.properties.text_pad_kind != TextPadKind::None
+        && props.is_some_and(|p| {
+            p.text_trim_kind != TextTrimKind::None || p.text_pad_kind != TextPadKind::None
         });
     if skip_location_shortcut {
         return None;
@@ -459,7 +469,7 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
     let (elem_start, bit_len) = elem.location?;
     let unit_bits = crate::encoding::encoding_char_width_bits(&target.enc).max(1);
     let is_explicit_complex =
-        target.term.is_some_and(|t| t.properties.length_kind == LengthKind::Explicit);
+        target.term.is_some_and(|t| t.framing.length_kind == LengthKind::Explicit);
     if target.req_units == LengthUnits::Characters && target.is_var_width && !target.is_complex {
         return Some(DfdlValue::Long(measure_var_width_scalar_chars(target, bit_len, ctx)));
     }
@@ -498,12 +508,15 @@ fn measure_var_width_scalar_chars(
     ctx: &ExprContext<'_>,
 ) -> i64 {
     let val_bits = calc_elem_value_length_bits(target.elem, ctx.schema, target.norm, Some(ctx));
+    let props = ctx
+        .schema
+        .zip(target.term)
+        .and_then(|(s, t)| s.cold_format_props(t.id));
     let val_chars = match &target.elem.state {
         ElementState::Value(DfdlValue::String(s)) => s.chars().count(),
         ElementState::Value(v) => alloc::format!("{}", v).chars().count(),
-        ElementState::Nil => target
-            .term
-            .and_then(|t| t.properties.nil_value_str())
+        ElementState::Nil => props
+            .and_then(|p| p.nil_value_str())
             .and_then(|raw| raw.split_whitespace().next())
             .map(|tok| {
                 crate::expr::properties::decode_dfdl_character_entities(tok)
@@ -515,13 +528,10 @@ fn measure_var_width_scalar_chars(
     };
     let total_chars = if target.fn_name == "contentLength"
         && bit_len > val_bits
-        && target.term.is_some_and(|t| t.properties.text_pad_kind != TextPadKind::None)
+        && props.is_some_and(|p| p.text_pad_kind != TextPadKind::None)
     {
-        let pad_byte_len = target
-            .term
-            .map(|t| {
-                navigation::encoded_text_byte_len(&t.properties.text_pad_char, &target.enc).max(1)
-            })
+        let pad_byte_len = props
+            .map(|p| navigation::encoded_text_byte_len(&p.text_pad_char, &target.enc).max(1))
             .unwrap_or(1);
         let extra_bytes = (bit_len.saturating_sub(val_bits)) / 8;
         val_chars.saturating_add(extra_bytes.checked_div(pad_byte_len).unwrap_or(0))
@@ -622,23 +632,30 @@ fn measure_dynamic_element_length(
         }
     }
 
+    let props = ctx
+        .schema
+        .zip(target.term)
+        .and_then(|(s, t)| s.cold_format_props(t.id));
     let needs_trunc_measure = target.fn_name == "valueLength"
         && elem.location.is_none()
         && target.term.is_some_and(|t| {
-            t.properties.truncate_specified_length_string
+            props.is_some_and(|p| p.truncate_specified_length_string)
                 && matches!(
-                    t.properties.length_kind,
+                    t.framing.length_kind,
                     LengthKind::Explicit | LengthKind::Implicit
                 )
         });
-    let has_always_esc_block = target.term.is_some_and(|t| {
-        t.properties.escape_scheme.as_ref().is_some_and(|s| {
+    let has_always_esc_block = props.is_some_and(|p| {
+        p.escape_scheme.as_ref().is_some_and(|s| {
             s.escape_kind == EscapeKind::EscapeBlock
                 && s.generate_escape_block == GenerateEscapeBlock::Always
         })
     });
-    let target_has_ovc =
-        target.term.is_some_and(|t| t.properties.output_value_calc_prop.is_some());
+    let target_has_ovc = target.term.is_some_and(|t| {
+        t.analysis
+            .local_effects
+            .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+    });
 
     if target.fn_name == "contentLength"
         || use_char_measure
@@ -646,21 +663,19 @@ fn measure_dynamic_element_length(
         || target_has_ovc
         || has_always_esc_block
     {
-        if let (Some(sch), Some(t)) = (ctx.schema, target.term) {
-            let is_hex_padded = matches!(
-                &t.kind,
-                TermKind::Element(el)
-                    if matches!(el.type_ir, CompiledType::Simple(crate::infoset::DfdlSimpleType::HexBinary))
-                        && (t.properties.facets.min_length.is_some() || t.properties.facets.length.is_some())
-            );
+        if let (Some(sch), Some(t), Some(props)) = (ctx.schema, target.term, props) {
+            let is_hex_padded = t.simple_type() == Some(crate::infoset::DfdlSimpleType::HexBinary)
+                && (props.facets.min_length.is_some() || props.facets.length.is_some());
             let should_measure = use_char_measure
                 || needs_trunc_measure
-                || t.properties.output_value_calc_prop.is_some()
-                || t.properties.text_output_min_length > 0
-                || t.properties.length_kind == LengthKind::Explicit
-                || t.properties.length_kind == LengthKind::Prefixed
-                || t.properties.length_kind == LengthKind::Implicit
-                || t.properties.text_pad_kind != TextPadKind::None
+                || t.analysis
+                    .local_effects
+                    .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+                || props.text_output_min_length > 0
+                || t.framing.length_kind == LengthKind::Explicit
+                || t.framing.length_kind == LengthKind::Prefixed
+                || t.framing.length_kind == LengthKind::Implicit
+                || props.text_pad_kind != TextPadKind::None
                 || is_hex_padded
                 || has_always_esc_block
                 || matches!(elem.state, ElementState::Empty | ElementState::Nil);

@@ -1195,7 +1195,7 @@ fn test_define_variable_unescapes_leading_double_brace() {
         <dfdl:format byteOrder="bigEndian" representation="text" encoding="US-ASCII" lengthKind="explicit" length="1"/>
         <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
-    let compiled = SchemaCompiler::new().compile_str(schema_xml).unwrap();
+    let compiled = SchemaCompiler::new().compile_hir_str(schema_xml).unwrap();
     assert_eq!(
         compiled.variable_map().get_variable("v1"),
         Some(&dfdl_core::infoset::DfdlValue::String(String::from("{")))
@@ -1218,7 +1218,7 @@ fn test_top_level_dfdl_format_parses_child_property_elements() {
             <xs:element name="e" type="xs:int" maxOccurs="unbounded"/>
         </xs:sequence></xs:complexType></xs:element>
     </xs:schema>"#;
-    let compiled = SchemaCompiler::new().compile_str(schema_xml).unwrap();
+    let compiled = SchemaCompiler::new().compile_hir_str(schema_xml).unwrap();
     let root_term = compiled.get_term(compiled.root_element_id()).unwrap();
     let seq_id = match &root_term.kind {
         TermKind::Element(el) => match el.type_ir {
@@ -1250,7 +1250,7 @@ fn test_deeply_nested_complex_lowering_above_32_levels() {
     }
     xml.push_str("</xs:schema>");
 
-    let compiled = SchemaCompiler::new().compile_str(&xml).unwrap();
+    let compiled = SchemaCompiler::new().compile_hir_str(&xml).unwrap();
     let mut cur_id = compiled.root_element_id();
     for _ in 0..20 {
         let term = compiled.get_term(cur_id).unwrap();
@@ -1304,7 +1304,7 @@ fn test_schema_warnings_emission_and_suppression() {
         <dfdl:format byteOrder="bigEndian" representation="text" encoding="US-ASCII" lengthKind="explicit" length="2"/>
         <xs:element name="root" type="xs:int" dfdl:binaryNumberRep="binary"/>
     </xs:schema>"#;
-    let compiled = SchemaCompiler::new().compile_str(schema_xml).unwrap();
+    let compiled = SchemaCompiler::new().compile_hir_str(schema_xml).unwrap();
     assert!(compiled.warnings().iter().any(|w| w.contains("attributeFormDefault")));
     assert!(compiled.warnings().iter().any(|w| w.contains("binaryNumberRep") && w.contains("ignored")));
 
@@ -1340,7 +1340,7 @@ fn test_facets_contradict_and_duplicate_sequence_member_warnings() {
             </xs:complexType>
         </xs:element>
     </xs:schema>"#;
-    let compiled = SchemaCompiler::new().compile_str(schema_xml).unwrap();
+    let compiled = SchemaCompiler::new().compile_hir_str(schema_xml).unwrap();
     assert!(
         compiled
             .warnings()
@@ -1423,7 +1423,7 @@ fn test_missing_explicit_root_returns_schema_definition_error() {
     }
 
     // Explicit match selects the requested second global element.
-    let beta_res = SchemaCompiler::new().compile_str_with_root(schema_xml, Some("beta"));
+    let beta_res = SchemaCompiler::new().compile_hir_str_with_root(schema_xml, Some("beta"));
     assert!(beta_res.is_ok(), "beta should compile: {:?}", beta_res.err());
     if let Ok(compiled_beta) = beta_res {
         let beta_root = compiled_beta.get_term(compiled_beta.root_element_id());
@@ -1434,7 +1434,7 @@ fn test_missing_explicit_root_returns_schema_definition_error() {
     }
 
     // Default (None) continues to select the first top-level element.
-    let default_res = SchemaCompiler::new().compile_str_with_root(schema_xml, None);
+    let default_res = SchemaCompiler::new().compile_hir_str_with_root(schema_xml, None);
     assert!(
         default_res.is_ok(),
         "default root should compile: {:?}",
@@ -1534,7 +1534,7 @@ fn test_p2_schema_validation_hardening() {
         </xs:simpleType>
         <xs:element name="r" type="xs:string" dfdl:encoding="US-ASCII" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="myFiveByteSignedInt"/>
     </xs:schema>"#;
-    let compiled = compiler.compile_str(signed_plt);
+    let compiled = compiler.compile_hir_str(signed_plt);
     assert!(compiled.is_ok(), "signed custom prefixLengthType failed: {:?}", compiled.err());
     if let Ok(sch) = compiled {
         if let Some(root) = sch.root_term() {

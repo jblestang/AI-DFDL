@@ -22,7 +22,7 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::{ParserEngine, UnparserEngine};
-use dfdl_core::schema::ir::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 use dfdl_core::types::QName;
 use dfdl_schema::SchemaCompiler;
 use dfdl_xml::{XmlEvent, XmlReader};
@@ -100,7 +100,7 @@ pub fn resolve_faketdl_schema(location: &str) -> Option<String> {
 ///
 /// # Errors
 /// Returns [`DFDLError`] if the schema compilation fails.
-pub fn compile_faketdl_schema(root_element: &str) -> DFDLResult<CompiledSchema> {
+pub fn compile_faketdl_schema(root_element: &str) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
     compiler.compile_str_with_resolver_and_root(
         schemas::FAKETDL_XSD,
@@ -113,7 +113,7 @@ pub fn compile_faketdl_schema(root_element: &str) -> DFDLResult<CompiledSchema> 
 ///
 /// # Errors
 /// Returns [`DFDLError`] if parsing fails.
-pub fn parse_faketdl(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
+pub fn parse_faketdl(schema: &SemanticSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(
         source,
@@ -128,7 +128,7 @@ pub fn parse_faketdl(schema: &CompiledSchema, data: &[u8]) -> DFDLResult<Infoset
 ///
 /// # Errors
 /// Returns [`DFDLError`] if unparsing fails.
-pub fn unparse_faketdl(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+pub fn unparse_faketdl(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
     let sink = VecByteSink::with_capacity(64);
     let mut writer = BitWriter::new(
         sink,
@@ -146,7 +146,7 @@ pub fn unparse_faketdl(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLRe
 /// # Errors
 /// Returns [`DFDLError`] if either parse or unparse fails.
 pub fn roundtrip_faketdl(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     data: &[u8],
 ) -> DFDLResult<(InfosetDocument, Vec<u8>)> {
     let doc = parse_faketdl(schema, data)?;
@@ -910,8 +910,7 @@ mod tests {
         // FakeTDL trackMessageType sequence and W2b Array64 sequence must both qualify.
         let faketdl_fb_plans: usize = w1
             .schema
-            .terms()
-            .iter()
+            .terms_iter()
             .filter_map(|t| w1.schema.sequence_plan(t.id))
             .filter(|sp| sp.fixed_binary.is_some())
             .count();
@@ -919,10 +918,10 @@ mod tests {
             faketdl_fb_plans >= 1,
             "FakeTDL must have at least one qualified FixedBinarySequencePlan"
         );
-        let w2b_has_fb = w2b.schema.terms().iter().any(|t| {
+        let w2b_has_fb = w2b.schema.terms_iter().any(|st| {
             matches!(
-                w2b.schema.semantic_term(t.id).map(|st| &st.kind),
-                Some(SemanticTermKind::Sequence(sp)) if sp.fixed_binary.as_ref().is_some_and(|fb| fb.total_bits == 2048)
+                &st.kind,
+                SemanticTermKind::Sequence(sp) if sp.fixed_binary.as_ref().is_some_and(|fb| fb.total_bits == 2048)
             )
         });
         assert!(w2b_has_fb, "W2b Array64 must qualify with total_bits=2048");

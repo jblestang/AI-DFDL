@@ -14,17 +14,17 @@ use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::parser::ParserEngine;
 use dfdl_core::kernel::unparser::UnparserEngine;
-use dfdl_core::schema::CompiledSchema;
+use dfdl_core::schema::SemanticSchema;
 use dfdl_core::types::QName;
 use dfdl_schema::SchemaCompiler;
 
-fn compile_xsd(xsd: &str) -> CompiledSchema {
+fn compile_xsd(xsd: &str) -> SemanticSchema {
     SchemaCompiler::new()
         .compile_str(xsd)
         .expect("OGF DFDL 1.0 test schema must compile")
 }
 
-fn parse_bytes(sch: &CompiledSchema, wire: &[u8]) -> InfosetDocument {
+fn parse_bytes(sch: &SemanticSchema, wire: &[u8]) -> InfosetDocument {
     let src = SliceByteSource::new(wire);
     let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     ParserEngine::new(sch, &mut reader)
@@ -32,13 +32,13 @@ fn parse_bytes(sch: &CompiledSchema, wire: &[u8]) -> InfosetDocument {
         .expect("parse must succeed")
 }
 
-fn try_parse_bytes(sch: &CompiledSchema, wire: &[u8]) -> dfdl_core::error::DFDLResult<InfosetDocument> {
+fn try_parse_bytes(sch: &SemanticSchema, wire: &[u8]) -> dfdl_core::error::DFDLResult<InfosetDocument> {
     let src = SliceByteSource::new(wire);
     let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     ParserEngine::new(sch, &mut reader).parse_document()
 }
 
-fn unparse_doc(sch: &CompiledSchema, doc: &InfosetDocument) -> Vec<u8> {
+fn unparse_doc(sch: &SemanticSchema, doc: &InfosetDocument) -> Vec<u8> {
     let mut writer = BitWriter::new(
         VecByteSink::new(),
         BitOrder::MostSignificantBitFirst,
@@ -50,7 +50,7 @@ fn unparse_doc(sch: &CompiledSchema, doc: &InfosetDocument) -> Vec<u8> {
     writer.into_sink().into_vec()
 }
 
-fn roundtrip(sch: &CompiledSchema, wire: &[u8]) -> InfosetDocument {
+fn roundtrip(sch: &SemanticSchema, wire: &[u8]) -> InfosetDocument {
     let doc = parse_bytes(sch, wire);
     let out = unparse_doc(sch, &doc);
     assert_eq!(out, wire, "roundtrip bytes must match input wire exactly");

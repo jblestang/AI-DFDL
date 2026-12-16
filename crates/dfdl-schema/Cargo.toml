@@ -11,7 +11,7 @@ default = []
 std = ["dfdl-core/std", "dfdl-xml/std"]
 
 [dependencies]
-dfdl-core = { path = "../dfdl-core", default-features = false }
+dfdl-core = { path = "../dfdl-core", default-features = false, features = ["frontend-hir"] }
 dfdl-xml = { path = "../dfdl-xml", default-features = false }
 
 [dev-dependencies]
