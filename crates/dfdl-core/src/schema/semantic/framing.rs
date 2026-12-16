@@ -7,9 +7,14 @@
 
 use crate::io::traits::{BitOrder, ByteOrder};
 use crate::schema::ir::{
-    AlignmentKind, AlignmentUnits, CompiledTerm, DfdlProp, LengthKind, LengthUnits,
-    ParseUnparsePolicy, Representation, ResolvedProperties, TermKind,
+    AlignmentKind, AlignmentUnits, CompiledTerm, DfdlProp, EmptyElementParsePolicy,
+    EmptyValueDelimiterPolicy, LengthKind, LengthUnits, ParseUnparsePolicy, Representation,
+    ResolvedProperties, TermKind, Utf16Width,
 };
+
+/// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s interned encoding table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct EncodingId(pub u16);
 
 /// Pre-classified delimiter presence and static wire length for initiator, terminator, or separator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +135,32 @@ pub struct FramingPlan {
     pub representation: Representation,
     /// Static `dfdl:byteOrder` on this term.
     pub byte_order: ByteOrder,
+    /// Interned static character encoding handle (`dfdl:encoding`).
+    pub encoding_id: EncodingId,
+    /// Precomputed character width in bits for fixed sub-byte encodings (`dfdl:encoding`), if applicable.
+    pub encoding_char_bits: Option<u8>,
+    /// Mandatory character unit width in bits for the declared encoding.
+    pub encoding_unit_bits: u8,
+    /// Unsignaled UTF bit width (`16` or `32`) when `encoding` is unsignaled `"UTF-16"`/`"UTF-32"`.
+    pub unsignaled_utf_bits: u8,
+    /// `true` when `dfdl:encodingErrorPolicy="error"`.
+    pub encoding_error_policy_error: bool,
+    /// `true` when `dfdl:ignoreCase="yes"`.
+    pub ignore_case: bool,
+    /// DFDL §11.1 UTF-16 width mode (`fixed` vs `variable`).
+    pub utf16_width: Utf16Width,
+    /// Declared `dfdl:lengthUnits` (`bits`, `bytes`, or `characters`).
+    pub length_units: LengthUnits,
+    /// Static explicit `dfdl:length` value in `length_units`, if specified as a constant.
+    pub explicit_length: Option<usize>,
+    /// DFDL §12.3.4 `dfdl:emptyValueDelimiterPolicy`.
+    pub empty_value_delimiter_policy: EmptyValueDelimiterPolicy,
+    /// DFDL §9.4 `dfdl:emptyElementParsePolicy`.
+    pub empty_element_parse_policy: EmptyElementParsePolicy,
+    /// `true` when `dfdl:documentFinalTerminatorCanBeMissing="yes"`.
+    pub document_final_terminator_can_be_missing: bool,
+    /// `true` when `dfdl:truncateSpecifiedLengthString="yes"`.
+    pub truncate_specified_length_string: bool,
     /// Whether this term originates from a hidden group reference (`dfdl:hiddenGroupRef`).
     pub is_hidden: bool,
     /// Declared `dfdlx:parseUnparsePolicy` on this term.
@@ -214,6 +245,19 @@ impl FramingPlan {
             length_kind: props.length_kind,
             representation: props.representation,
             byte_order: props.byte_order,
+            encoding_id: EncodingId(0),
+            encoding_char_bits: props.encoding_char_bits.and_then(|b| u8::try_from(b).ok()),
+            encoding_unit_bits: u8::try_from(props.encoding_unit_bits).unwrap_or(8),
+            unsignaled_utf_bits: props.unsignaled_utf_bits(),
+            encoding_error_policy_error: props.encoding_error_policy_error,
+            ignore_case: props.ignore_case,
+            utf16_width: props.utf16_width(),
+            length_units: props.length_units,
+            explicit_length: props.length,
+            empty_value_delimiter_policy: props.empty_value_delimiter_policy,
+            empty_element_parse_policy: props.empty_element_parse_policy,
+            document_final_terminator_can_be_missing: props.document_final_terminator_can_be_missing,
+            truncate_specified_length_string: props.truncate_specified_length_string,
             is_hidden: props.is_hidden,
             parse_unparse_policy: props.parse_unparse_policy,
             has_dynamic_length: props.length_expr_str().is_some(),

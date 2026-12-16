@@ -26,7 +26,6 @@ pub mod types;
 #[doc(hidden)]
 pub use builder::SchemaBuilder;
 
-pub use ir::ResolvedProperties;
 pub use semantic::{
     BitLengthBounds, EffectFlags, PhysicalCodecPlan, Presence, SemanticSchema, SemanticTerm,
     SemanticTermKind, TermAnalysis,

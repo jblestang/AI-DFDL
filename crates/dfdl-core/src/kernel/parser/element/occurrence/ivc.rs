@@ -68,7 +68,7 @@ impl<'a> ParserEngine<'a> {
                     self.with_expr_context(
                         builder,
                         &current_path,
-                        Some(props),
+                        Some(term.id),
                         None,
                         |ctx| crate::expr::eval_expr(&ast, ctx),
                     )

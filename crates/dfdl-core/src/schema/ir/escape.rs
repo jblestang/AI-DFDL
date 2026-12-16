@@ -6,83 +6,23 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// DFDL escapeKind property (§13.2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum EscapeKind {
-    /// Single escape character escaping.
-    #[default]
-    EscapeCharacter,
-    /// Block delimiters escaping.
-    EscapeBlock,
-}
-
-impl EscapeKind {
-    /// Returns the canonical normative DFDL string value for this escape kind.
-    #[inline]
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::EscapeCharacter => "escapeCharacter",
-            Self::EscapeBlock => "escapeBlock",
-        }
-    }
-}
-
-/// DFDL generateEscapeBlock property (§13.2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum GenerateEscapeBlock {
-    /// Escape block generated only when needed.
-    #[default]
-    WhenNeeded,
-    /// Escape block generated always.
-    Always,
-}
-
-impl GenerateEscapeBlock {
-    /// Returns the canonical normative DFDL string value for this policy.
-    #[inline]
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::WhenNeeded => "whenNeeded",
-            Self::Always => "always",
-        }
-    }
-}
-
-/// Policy controlling which characters are escaped by `escapeCharacter` during unparsing (§13.2.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum EscapeCharacterPolicy {
-    /// Escape delimiters, `extraEscapedCharacters`, `escapeCharacter`, and `escapeEscapeCharacter`.
-    #[default]
-    All,
-    /// Escape only active in-scope delimiters and `extraEscapedCharacters`.
-    Delimiters,
-}
-
-impl EscapeCharacterPolicy {
-    /// Returns the canonical normative DFDL string value for this policy.
-    #[inline]
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Delimiters => "delimiters",
-        }
-    }
-}
+pub use crate::schema::types::{EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock};
 
 /// Compiled DFDL escapeScheme definition (§13.2.1).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CompiledEscapeScheme {
     /// Escape kind (escapeCharacter or escapeBlock).
     pub escape_kind: EscapeKind,
     /// Policy governing when `escapeCharacter` triggers escaping (`all` or `delimiters`).
     pub escape_character_policy: EscapeCharacterPolicy,
-    /// Single escape character.
+    /// Single escape character (literal or raw `{ expr }`).
     pub escape_character: Option<String>,
-    /// Single escape escape character.
+    /// Pre-compiled AST for a dynamic `escapeCharacter` expression (`{ ... }`), if any.
+    pub escape_character_ast: Option<alloc::boxed::Box<crate::expr::ast::ExprAst>>,
+    /// Single escape escape character (literal or raw `{ expr }`).
     pub escape_escape_character: Option<String>,
+    /// Pre-compiled AST for a dynamic `escapeEscapeCharacter` expression (`{ ... }`), if any.
+    pub escape_escape_character_ast: Option<alloc::boxed::Box<crate::expr::ast::ExprAst>>,
     /// Escape block start string.
     pub escape_block_start: Option<String>,
     /// Escape block end string.
@@ -91,6 +31,34 @@ pub struct CompiledEscapeScheme {
     pub extra_escaped_characters: Vec<char>,
     /// When to generate escape block.
     pub generate_escape_block: GenerateEscapeBlock,
+}
+
+impl PartialEq for CompiledEscapeScheme {
+    fn eq(&self, other: &Self) -> bool {
+        self.escape_kind == other.escape_kind
+            && self.escape_character_policy == other.escape_character_policy
+            && self.escape_character == other.escape_character
+            && self.escape_escape_character == other.escape_escape_character
+            && self.escape_block_start == other.escape_block_start
+            && self.escape_block_end == other.escape_block_end
+            && self.extra_escaped_characters == other.extra_escaped_characters
+            && self.generate_escape_block == other.generate_escape_block
+    }
+}
+
+impl Eq for CompiledEscapeScheme {}
+
+impl core::hash::Hash for CompiledEscapeScheme {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.escape_kind.hash(state);
+        self.escape_character_policy.hash(state);
+        self.escape_character.hash(state);
+        self.escape_escape_character.hash(state);
+        self.escape_block_start.hash(state);
+        self.escape_block_end.hash(state);
+        self.extra_escaped_characters.hash(state);
+        self.generate_escape_block.hash(state);
+    }
 }
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};

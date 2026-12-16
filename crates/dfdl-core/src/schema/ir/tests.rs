@@ -986,6 +986,7 @@ use crate::types::QName;
             escape_block_end: None,
             extra_escaped_characters: Vec::new(),
             generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         };
         assert_eq!(
             scheme_all.escape_text("a%,", None, None, None, None, &[(",", false)]).unwrap(),
@@ -1019,6 +1020,7 @@ use crate::types::QName;
             escape_block_end: None,
             extra_escaped_characters: Vec::new(),
             generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         };
         assert_eq!(
             scheme_delim_no_eec
@@ -1108,4 +1110,190 @@ use crate::types::QName;
             p.in_scope_namespaces.as_slice()
         );
         assert_eq!(p.binding_source_line("terminator"), None);
+    }
+
+    #[test]
+    fn test_aud01_build_with_path_validation_preserves_warnings_on_build_error() {
+        let mut builder = crate::schema::builder::SchemaBuilder::new();
+        builder.add_warning(alloc::string::String::from("pre-build warning"));
+        let err_res = builder.build_with_path_validation();
+        let Err((_, warns)) = err_res else {
+            panic!("expected build() failure when no root element is set");
+        };
+        assert_eq!(
+            warns,
+            alloc::vec![alloc::string::String::from("pre-build warning")]
+        );
+    }
+
+    #[test]
+    fn test_aud02_validate_query_style_paths_preserves_warnings_on_error() {
+        let mut builder = crate::schema::builder::SchemaBuilder::new();
+        builder.add_warning(alloc::string::String::from("pre-build warning"));
+
+        // Array parent `arr` contains a sequence with `child1` (emits deprecated `..` array
+        // warning) followed by `child2` (unbound prefix triggers namespace validation error).
+        let ivc_expr = crate::expr::parse_expr("fn:count(..)").unwrap();
+        let p1 = ResolvedProperties {
+            input_value_calc_prop: Some(DfdlProp::expression("{ fn:count(..) }", ivc_expr)),
+            ..Default::default()
+        };
+        let child1 = builder
+            .add_term_with_props(
+                crate::types::QName::local("child1"),
+                crate::schema::ir::TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("child1"),
+                    type_ir: crate::schema::ir::CompiledType::Simple(
+                        crate::infoset::DfdlSimpleType::Int,
+                    ),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                p1,
+            )
+            .unwrap();
+
+        let bad_ivc = crate::expr::parse_expr("bogus:x").unwrap();
+        let mut p2 = ResolvedProperties {
+            input_value_calc_prop: Some(DfdlProp::expression("{ bogus:x }", bad_ivc)),
+            ..Default::default()
+        };
+        p2.in_scope_namespaces = alloc::vec![(
+            alloc::string::String::from("xs"),
+            alloc::string::String::from("http://www.w3.org/2001/XMLSchema"),
+        )];
+        let child2 = builder
+            .add_term_with_props(
+                crate::types::QName::local("child2"),
+                crate::schema::ir::TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("child2"),
+                    type_ir: crate::schema::ir::CompiledType::Simple(
+                        crate::infoset::DfdlSimpleType::Int,
+                    ),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                p2,
+            )
+            .unwrap();
+
+        let inner_seq = builder
+            .add_term(
+                crate::types::QName::local("inner_seq"),
+                crate::schema::ir::TermKind::Sequence(crate::schema::ir::CompiledSequence {
+                    members: alloc::vec![child1, child2],
+                }),
+            )
+            .unwrap();
+
+        let arr = builder
+            .add_term(
+                crate::types::QName::local("arr"),
+                crate::schema::ir::TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("arr"),
+                    type_ir: crate::schema::ir::CompiledType::Complex(inner_seq),
+                    min_occurs: 0,
+                    max_occurs: None,
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+
+        let root_seq = builder
+            .add_term(
+                crate::types::QName::local("root_seq"),
+                crate::schema::ir::TermKind::Sequence(crate::schema::ir::CompiledSequence {
+                    members: alloc::vec![arr],
+                }),
+            )
+            .unwrap();
+
+        let root = builder
+            .add_term(
+                crate::types::QName::local("root"),
+                crate::schema::ir::TermKind::Element(crate::schema::ir::CompiledElement {
+                    name: crate::types::QName::local("root"),
+                    type_ir: crate::schema::ir::CompiledType::Complex(root_seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        builder.set_root(root);
+
+        let err_res = builder.build_with_path_validation();
+        let Err((_, warns)) = err_res else {
+            panic!("expected namespace validation error on child2");
+        };
+        assert!(
+            warns.iter().any(|w| w == "pre-build warning"),
+            "missing pre-build warning in {:?}",
+            warns
+        );
+        assert!(
+            warns
+                .iter()
+                .any(|w| w.contains("deprecatedLastUpStepToResolveToArray")),
+            "missing path validation warning emitted before error in {:?}",
+            warns
+        );
+    }
+
+    #[test]
+    fn test_dc03_escape_scheme_and_dispatch_key_precompiled_asts() {
+        use crate::expr::properties::PropertyStore;
+        use crate::schema::ir::{BinaryNumberRep, CompiledElement, CompiledType, TermKind};
+        use crate::types::QName;
+
+        let mut store = PropertyStore::new();
+        store.set_property("representation", "text").unwrap();
+        store.set_property("encoding", "US-ASCII").unwrap();
+        store.set_property("escapeKind", "escapeCharacter").unwrap();
+        store.set_property("escapeCharacter", "{ ../esc }").unwrap();
+        store
+            .set_property("escapeEscapeCharacter", "{ ../eesc }")
+            .unwrap();
+        store.set_property("choiceDispatchKey", "{ ../tag }").unwrap();
+        let props = store.to_resolved_properties(None).unwrap();
+
+        let scheme = props.escape_scheme.as_ref().unwrap();
+        assert!(scheme.escape_character_ast.is_some());
+        assert!(scheme.escape_escape_character_ast.is_some());
+        assert!(props.lookup_dfdl_property_ast("escapeCharacter").is_some());
+        assert!(props
+            .lookup_dfdl_property_ast("escapeEscapeCharacter")
+            .is_some());
+        assert!(props.lookup_dfdl_property_ast("choiceDispatchKey").is_some());
+
+        let bin_props = ResolvedProperties {
+            representation: Representation::Binary,
+            binary_number_rep: BinaryNumberRep::Binary,
+            ..Default::default()
+        };
+        assert!(bin_props.lookup_dfdl_property_ast("escapeCharacter").is_none());
+        let mut b = crate::schema::builder::SchemaBuilder::new();
+        let root = b
+            .add_term_with_props(
+                QName::local("r"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("r"),
+                    type_ir: CompiledType::Simple(crate::infoset::DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props,
+            )
+            .unwrap();
+        b.set_root(root);
+        let built = b.build().unwrap();
+        assert!(built.root_term().unwrap().properties.escape_scheme.is_some());
     }

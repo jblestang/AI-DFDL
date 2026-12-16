@@ -689,7 +689,7 @@ use super::*;
 
         // 23. dfdl:valueLength circular reference error (lines 507-520)
         let mut b_circ = crate::schema::builder::SchemaBuilder::new();
-        let circ_props = crate::schema::ResolvedProperties {
+        let circ_props = crate::schema::ir::ResolvedProperties {
             truncate_specified_length_string: true,
             length_prop: Some(
                 crate::schema::ir::DfdlProp::parse_with("{ ../elemA }", |_| Ok(0)).unwrap(),

@@ -91,10 +91,27 @@ pub(super) fn eval_value_or_content_length<'a>(
             .schema
             .zip(elem_term_opt)
             .and_then(|(sch, t)| sch.cold_format_props(t.id));
-        let enc = props_opt
-            .map(|p| navigation::resolve_term_encoding(p, Some(ctx), &norm))
-            .unwrap_or(crate::encoding::EncodingKind::Utf8);
-        let is_var_width = props_opt.is_some_and(|p| navigation::is_variable_width_for_props(&enc, p));
+        let enc = match (ctx.schema, elem_term_opt) {
+            (Some(sch), Some(t))
+                if !t.framing.has_dynamic_encoding && t.framing.unsignaled_utf_bits == 0 =>
+            {
+                sch.term_encoding(t.id).clone()
+            }
+            _ => props_opt
+                .map(|p| navigation::resolve_term_encoding(p, Some(ctx), &norm))
+                .unwrap_or(crate::encoding::EncodingKind::Utf8),
+        };
+        let is_var_width = elem_term_opt.map_or_else(
+            || props_opt.is_some_and(|p| navigation::is_variable_width_for_props(&enc, p)),
+            |t| {
+                enc.is_variable_width()
+                    || (matches!(
+                        enc,
+                        crate::encoding::EncodingKind::Utf16Be
+                            | crate::encoding::EncodingKind::Utf16Le
+                    ) && t.framing.utf16_width == Utf16Width::Variable)
+            },
+        );
         if req_units == LengthUnits::Characters
             && elem_term_opt.is_some()
             && (!elem.children.is_empty() || is_complex)
@@ -135,15 +152,19 @@ pub(super) fn eval_value_or_content_length<'a>(
             })
         })
         .or(path_term_opt);
-    let unit_bits = ctx
-        .schema
-        .zip(fallback_term_opt)
-        .and_then(|(sch, t)| sch.cold_format_props(t.id))
-        .map_or(8, |p| {
+    let unit_bits = match (ctx.schema, fallback_term_opt) {
+        (Some(sch), Some(t))
+            if !t.framing.has_dynamic_encoding && t.framing.unsignaled_utf_bits == 0 =>
+        {
+            crate::encoding::encoding_char_width_bits(sch.term_encoding(t.id))
+        }
+        (Some(sch), Some(t)) => sch.cold_format_props(t.id).map_or(8, |p| {
             let enc = navigation::resolve_term_encoding(p, Some(ctx), &norm);
             crate::encoding::encoding_char_width_bits(&enc)
-        })
-        .max(1);
+        }),
+        _ => 8,
+    }
+    .max(1);
 
     if let Some(elem) = eff_val_opt {
         let computed_bits_len = calc_elem_value_length_bits(elem, ctx.schema, &norm, Some(ctx));
@@ -167,24 +188,24 @@ pub(super) fn eval_value_or_content_length<'a>(
 }
 
 fn synthetic_explicit_bits(
-    schema: Option<&SemanticSchema>,
+    _schema: Option<&SemanticSchema>,
     term_opt: Option<&SemanticTerm>,
 ) -> Option<usize> {
-    let sch = schema?;
     term_opt.and_then(|t| {
-        let props = sch.cold_format_props(t.id)?;
+        let use_nil_default = t.occurrence().is_some_and(|o| o.use_nil_for_default);
         let is_synth = t.is_element()
             && (t.analysis.local_effects.contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
                 || (t.min_occurs() > 0
                     && (t.framing.is_hidden
                         || t.default_value().is_some()
-                        || props.use_nil_for_default())));
+                        || use_nil_default)));
         if is_synth
             && t.framing.representation == Representation::Binary
             && t.framing.length_kind == LengthKind::Explicit
-            && props.length_units == LengthUnits::Bits
+            && t.framing.length_units == LengthUnits::Bits
+            && !t.framing.has_dynamic_length
         {
-            props.length_prop.as_ref().and_then(|p| p.as_constant().copied())
+            t.framing.explicit_length
         } else {
             None
         }
@@ -291,13 +312,8 @@ fn check_enclosing_length_circularity(
     } else if norm == ctx.current_path
         || navigation::paths_refer_to_same_node(norm, ctx.current_path, ctx)
     {
-        let is_self_length_calc = lookup_target_term(ctx.schema, norm).is_some_and(|term| {
-            term.framing.has_dynamic_length
-                || ctx
-                    .schema
-                    .and_then(|s| s.cold_format_props(term.id))
-                    .is_some_and(|p| p.truncate_specified_length_string)
-        });
+        let is_self_length_calc = lookup_target_term(ctx.schema, norm)
+            .is_some_and(|term| term.framing.has_dynamic_length || term.framing.truncate_specified_length_string);
         let is_completed = ctx
             .find_element_with_context(norm, ctx.occurs_index)
             .or_else(|| {
@@ -424,7 +440,7 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
     let needs_trunc_measure = target.fn_name == "valueLength"
         && elem.location.is_none()
         && target.term.is_some_and(|t| {
-            props.is_some_and(|p| p.truncate_specified_length_string)
+            t.framing.truncate_specified_length_string
                 && matches!(
                     t.framing.length_kind,
                     LengthKind::Explicit | LengthKind::Implicit
@@ -442,12 +458,24 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
             } else {
                 s.clone()
             };
-            let utf16_fixed = props.is_some_and(|p| {
-                matches!(
-                    target.enc,
-                    crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
-                ) && p.utf16_width() == Utf16Width::Fixed
-            });
+            let utf16_fixed = target.term.map_or_else(
+                || {
+                    props.is_some_and(|p| {
+                        matches!(
+                            target.enc,
+                            crate::encoding::EncodingKind::Utf16Be
+                                | crate::encoding::EncodingKind::Utf16Le
+                        ) && p.utf16_width() == Utf16Width::Fixed
+                    })
+                },
+                |t| {
+                    matches!(
+                        target.enc,
+                        crate::encoding::EncodingKind::Utf16Be
+                            | crate::encoding::EncodingKind::Utf16Le
+                    ) && t.framing.utf16_width == Utf16Width::Fixed
+                },
+            );
             let char_count = if utf16_fixed {
                 text.encode_utf16().count()
             } else {

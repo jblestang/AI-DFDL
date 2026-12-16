@@ -16,170 +16,9 @@ use crate::infoset::value::{DfdlSimpleType, DfdlValue};
 use crate::io::traits::{BitOrder, ByteOrder};
 use crate::types::QName;
 
-/// Boxed expression payload for dynamic [`DfdlProp::Expression`] variants.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DfdlPropExpr {
-    /// Original raw expression string (including curly braces).
-    pub raw: String,
-    /// Pre-compiled Abstract Syntax Tree.
-    pub ast: crate::expr::ast::ExprAst,
-}
-
-/// DFDL property value that is either a static constant known at schema compile time,
-/// or a pre-compiled dynamic XPath expression (`{ expr }`) evaluated against the infoset at runtime.
-///
-/// Pre-parsing expressions into [`crate::expr::ast::ExprAst`] at schema compilation time eliminates
-/// runtime string scanning, `starts_with('{')` pattern matching, and runtime Pest parsing in hot paths.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DfdlProp<T> {
-    /// Static constant property value.
-    Constant(T),
-    /// Pre-compiled dynamic expression evaluated with runtime infoset context.
-    Expression(Box<DfdlPropExpr>),
-}
-
-impl<T> DfdlProp<T> {
-    /// Creates a static constant property.
-    #[inline]
-    pub const fn constant(val: T) -> Self {
-        Self::Constant(val)
-    }
-
-    /// Creates a pre-compiled dynamic expression property.
-    #[inline]
-    pub fn expression(raw: impl Into<String>, ast: crate::expr::ast::ExprAst) -> Self {
-        Self::Expression(Box::new(DfdlPropExpr {
-            raw: raw.into(),
-            ast,
-        }))
-    }
-
-    /// Returns `true` if the property is a static constant.
-    #[inline]
-    pub const fn is_constant(&self) -> bool {
-        matches!(self, Self::Constant(_))
-    }
-
-    /// Returns `true` if the property is a dynamic expression.
-    #[inline]
-    pub const fn is_expression(&self) -> bool {
-        matches!(self, Self::Expression(_))
-    }
-
-    /// Returns a reference to the constant value, or `None` if dynamic.
-    #[inline]
-    pub const fn as_constant(&self) -> Option<&T> {
-        match self {
-            Self::Constant(ref val) => Some(val),
-            Self::Expression(_) => None,
-        }
-    }
-
-    /// Returns a mutable reference to the constant value, or `None` if dynamic.
-    #[inline]
-    pub fn as_constant_mut(&mut self) -> Option<&mut T> {
-        match self {
-            Self::Constant(ref mut val) => Some(val),
-            Self::Expression(_) => None,
-        }
-    }
-
-    /// Returns the pre-compiled AST if this property is dynamic.
-    #[inline]
-    pub fn expr_ast(&self) -> Option<&crate::expr::ast::ExprAst> {
-        match self {
-            Self::Constant(_) => None,
-            Self::Expression(expr) => Some(&expr.ast),
-        }
-    }
-
-    /// Returns the raw expression string if this property is dynamic.
-    #[inline]
-    pub fn raw_expr(&self) -> Option<&str> {
-        match self {
-            Self::Constant(_) => None,
-            Self::Expression(expr) => Some(expr.raw.as_str()),
-        }
-    }
-
-    /// Parses a raw property string at schema compile time into either a constant or a pre-compiled expression.
-    ///
-    /// - If `raw` matches `{ expr }` (and is not an escaped `{{`), the expression body is parsed
-    ///   into an [`crate::expr::ast::ExprAst`] immediately using [`crate::expr::parse_expr`].
-    /// - If `raw` starts with `{{`, the leading escape is collapsed to `{` without allocating and
-    ///   passed to `convert_const`.
-    /// - If `raw` starts with an unescaped `{` without a closing `}`, a Schema Definition Error is returned.
-    /// - Otherwise, `convert_const` converts the static string into `T`.
-    pub fn parse_with<F>(raw: &str, convert_const: F) -> DFDLResult<Self>
-    where
-        F: FnOnce(&str) -> DFDLResult<T>,
-    {
-        match crate::expr::PropertySyntax::parse(raw) {
-            crate::expr::PropertySyntax::Expression(expr_body) => {
-                let ast = crate::expr::parse_expr(expr_body)?;
-                Ok(Self::Expression(Box::new(DfdlPropExpr {
-                    raw: String::from(raw),
-                    ast,
-                })))
-            }
-            crate::expr::PropertySyntax::Literal(lit) => {
-                let val = convert_const(lit)?;
-                Ok(Self::Constant(val))
-            }
-            crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                Err(crate::expr::PropertySyntax::unterminated_error(unterminated))
-            }
-        }
-    }
-
-    /// Maps the constant value using function `f`, preserving expressions unchanged.
-    pub fn map_constant<U, F>(self, f: F) -> DfdlProp<U>
-    where
-        F: FnOnce(T) -> U,
-    {
-        match self {
-            Self::Constant(val) => DfdlProp::Constant(f(val)),
-            Self::Expression(expr) => DfdlProp::Expression(expr),
-        }
-    }
-}
-
-impl<T: Default> Default for DfdlProp<T> {
-    #[inline]
-    fn default() -> Self {
-        Self::Constant(T::default())
-    }
-}
-
-impl<T> From<T> for DfdlProp<T> {
-    #[inline]
-    fn from(val: T) -> Self {
-        Self::Constant(val)
-    }
-}
-
-impl From<&str> for DfdlProp<String> {
-    #[inline]
-    fn from(val: &str) -> Self {
-        Self::Constant(String::from(val))
-    }
-}
-
-impl DfdlProp<String> {
-    /// Parses a string property into either a constant string or a pre-compiled expression.
-    pub fn parse_str(raw: &str) -> DFDLResult<Self> {
-        Self::parse_with(raw, |s| Ok(String::from(s)))
-    }
-
-    /// Returns the constant string or raw expression representation.
-    #[inline]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Constant(s) => s.as_str(),
-            Self::Expression(expr) => expr.raw.as_str(),
-        }
-    }
-}
+pub use crate::schema::types::DfdlProp;
+#[cfg(feature = "frontend-hir")]
+pub use crate::schema::types::DfdlPropExpr;
 
 /// Cold calendar-specific DFDL format properties (§13.11–§13.13), boxed inside [`ResolvedProperties`].
 #[derive(Debug, Clone, PartialEq)]
@@ -1934,6 +1773,15 @@ impl ResolvedProperties {
             PropertyKey::OutputValueCalc => {
                 self.output_value_calc_prop.as_ref().and_then(DfdlProp::expr_ast)
             }
+            PropertyKey::ChoiceDispatchKey => self.choice_dispatch_key_ast.as_deref(),
+            PropertyKey::EscapeCharacter => self
+                .escape_scheme
+                .as_ref()
+                .and_then(|s| s.escape_character_ast.as_deref()),
+            PropertyKey::EscapeEscapeCharacter => self
+                .escape_scheme
+                .as_ref()
+                .and_then(|s| s.escape_escape_character_ast.as_deref()),
             _ => None,
         }
     }

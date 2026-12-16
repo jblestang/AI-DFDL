@@ -30,8 +30,8 @@ impl<'a> ParserEngine<'a> {
         parent_initiated_content: bool,
         treat_as_absent_out: &mut bool,
     ) -> DFDLResult<()> {
-        let prev_props = self.current_props;
-        self.current_props = Some(props);
+        let prev_term_id = self.current_term_id;
+        self.current_term_id = Some(term.id);
         *treat_as_absent_out = false;
         let res = (|| -> DFDLResult<()> {
         if let Some(sep) = sep_opt {
@@ -99,7 +99,7 @@ impl<'a> ParserEngine<'a> {
 
         Ok(())
         })();
-        self.current_props = prev_props;
+        self.current_term_id = prev_term_id;
         res
     }
 

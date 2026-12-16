@@ -654,7 +654,8 @@ impl SchemaBuilder {
     pub fn build_with_path_validation(
         self,
     ) -> Result<CompiledSchema, (DFDLError, Vec<alloc::string::String>)> {
-        let mut schema = self.build().map_err(|err| (err, Vec::new()))?;
+        let pre_warnings = self.warnings.clone();
+        let mut schema = self.build().map_err(|err| (err, pre_warnings))?;
         if let Err(err) = schema.validate_query_style_paths() {
             return Err((err, schema.into_warnings()));
         }

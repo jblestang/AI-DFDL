@@ -10,8 +10,9 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::state::ElementState;
 use crate::infoset::tree::{InfosetElement, InfosetNode};
 use crate::schema::semantic::{
-    separator_obligation, DefaultSynthesisKind, DelimiterKind, EffectFlags, OccurrencePlan,
-    OccurrenceReprState, SemanticTerm, SeparatorContext, SequenceMemberPlan, SequencePlan,
+    separator_obligation, DefaultSynthesisKind, DelimiterKind, EffectFlags,
+    OccurrencePlan, OccurrenceReprState, SemanticTerm, SeparatorContext, SequenceMemberPlan,
+    SequencePlan,
 };
 use crate::schema::types::{
     DfdlProp, LengthKind, LengthUnits, NodeId, OccursCountKind, Representation, SeparatorPosition,
@@ -267,11 +268,7 @@ impl<'a> UnparserEngine<'a> {
                 Ok((opt, true))
             }
             Err(e) if is_suspendable_ovc_error(&e) && start_m_idx < ctx.seq.members.len() => Ok((
-                self.schema
-                    .cold_format_props(ctx.term.id)
-                    .and_then(|p| p.separator_str())
-                    .filter(|s| !s.is_empty())
-                    .map(Cow::Borrowed),
+                ctx.sep_opt.filter(|s| !s.is_empty()).map(Cow::Borrowed),
                 false,
             )),
             Err(e) => Err(e),
@@ -587,24 +584,18 @@ impl<'a> UnparserEngine<'a> {
 
         let bits_written = self.writer.position().0.saturating_sub(start_pos);
         let can_suppress_empty_member = match self.schema.semantic_term(member.member_id) {
-            Some(m_term) if m_term.is_element() => member.occ_plan.map_or_else(
-                || {
-                    m_term.min_occurs() == 0
-                        && !matches!(
-                            self.schema
-                                .cold_format_props(member.member_id)
-                                .map(|p| p.occurs_count_kind),
-                            Some(OccursCountKind::Expression | OccursCountKind::Fixed)
-                        )
-                },
-                |occ| {
-                    occ.min_occurs == 0
-                        && !matches!(
-                            occ.occurs_count_kind,
-                            OccursCountKind::Expression | OccursCountKind::Fixed
-                        )
-                },
-            ),
+            Some(m_term) if m_term.is_element() => {
+                member.occ_plan.or_else(|| m_term.occurrence()).map_or(
+                    m_term.min_occurs() == 0,
+                    |occ| {
+                        occ.min_occurs == 0
+                            && !matches!(
+                                occ.occurs_count_kind,
+                                OccursCountKind::Expression | OccursCountKind::Fixed
+                            )
+                    },
+                )
+            }
             _ => !member.member_plan.is_some_and(|mp| mp.is_empty_statement_sequence),
         };
         let suppress_empty_member = sep_opt.is_some()
@@ -681,27 +672,19 @@ impl<'a> UnparserEngine<'a> {
         let Some(m_term) = self.schema.semantic_term(member.member_id) else {
             return Ok(None);
         };
-        if !m_term.is_element() {
+        let Some(occ) = member.occ_plan.or_else(|| m_term.occurrence()) else {
             return Ok(None);
-        }
-        let m_props = self.term_props(member.member_id)?;
-        let ock = member
-            .occ_plan
-            .map_or(m_props.occurs_count_kind, |occ| occ.occurs_count_kind);
+        };
+        let ock = occ.occurs_count_kind;
         if !m_term.framing.is_hidden
             && matches!(ock, OccursCountKind::Parsed | OccursCountKind::Expression)
         {
             return Ok(None);
         }
-        let min_occurs = m_term.min_occurs();
-        let max_occurs = m_term.max_occurs();
-        let is_arr = member
-            .occ_plan
-            .map_or(max_occurs.is_none() || max_occurs.is_some_and(|m| m > 1), |occ| {
-                occ.is_array
-            });
-        let eff_def = crate::kernel::unparser::effective_default_value(m_term, m_props);
-        let default_synth = member.occ_plan.map(|occ| occ.default_synthesis);
+        let min_occurs = occ.min_occurs;
+        let is_arr = occ.is_array;
+        let eff_def = m_term.effective_default_value();
+        let default_synth = occ.default_synthesis;
         let has_ovc = m_term
             .analysis
             .local_effects
@@ -718,10 +701,8 @@ impl<'a> UnparserEngine<'a> {
                     eff_def
                         .map(|dv| ElementState::Value(dv.clone()))
                         .or(Some(ElementState::NoValue))
-                } else if default_synth == Some(DefaultSynthesisKind::Nil)
-                    || (default_synth.is_none()
-                        && m_term.is_nillable()
-                        && m_props.use_nil_for_default())
+                } else if default_synth == DefaultSynthesisKind::Nil
+                    || (m_term.is_nillable() && occ.use_nil_for_default)
                 {
                     Some(ElementState::Nil)
                 } else {
@@ -742,10 +723,8 @@ impl<'a> UnparserEngine<'a> {
                     .map(|dv| ElementState::Value(dv.clone()))
                     .or(Some(ElementState::NoValue));
                 Some((min_occurs, is_arr, false, state))
-            } else if default_synth == Some(DefaultSynthesisKind::Nil)
-                || (default_synth.is_none()
-                    && m_term.is_nillable()
-                    && m_props.use_nil_for_default())
+            } else if default_synth == DefaultSynthesisKind::Nil
+                || (m_term.is_nillable() && occ.use_nil_for_default)
             {
                 Some((min_occurs, is_arr, false, Some(ElementState::Nil)))
             } else if let Some(dv) = eff_def {
@@ -815,21 +794,19 @@ impl<'a> UnparserEngine<'a> {
         let Some(member_term) = self.schema.semantic_term(member_id) else {
             return Ok(());
         };
-        if !member_term.is_element() {
+        let Some(occ) = member_term.occurrence() else {
             return Ok(());
-        }
-        let m_props = self.term_props(member_id)?;
-        let occ = self.schema.occurrence_plan(member_id);
-        let ock = occ.map_or(m_props.occurs_count_kind, |o| o.occurs_count_kind);
+        };
+        let ock = occ.occurs_count_kind;
         if matches!(ock, OccursCountKind::Parsed | OccursCountKind::StopValue) {
             self.record_bounds_validation(member_term, children_count);
             return Ok(());
         }
-        let min_occurs = member_term.min_occurs();
+        let min_occurs = occ.min_occurs;
         let is_expr_ock = ock == OccursCountKind::Expression;
         if is_expr_ock {
             self.record_bounds_validation(member_term, children_count);
-        } else if let Some(max) = member_term.max_occurs() {
+        } else if let Some(max) = occ.max_occurs {
             if children_count > max {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Unparse,
@@ -844,11 +821,8 @@ impl<'a> UnparserEngine<'a> {
                 ));
             }
         }
-        let eff_def = crate::kernel::unparser::effective_default_value(member_term, m_props);
-        let can_use_nil_default = occ.map_or_else(
-            || member_term.is_nillable() && m_props.use_nil_for_default(),
-            |o| o.default_synthesis == DefaultSynthesisKind::Nil,
-        );
+        let eff_def = member_term.effective_default_value();
+        let can_use_nil_default = occ.default_synthesis == DefaultSynthesisKind::Nil;
         let can_def_complex = self.element_can_default_complex(member_term);
         let has_ovc = member_term
             .analysis
@@ -949,14 +923,7 @@ impl<'a> UnparserEngine<'a> {
         let sep_is_dyn = matches!(eval_ctx.seq.separator, DelimiterKind::Dynamic);
         let can_suspend = self.schema.term_can_suspend_refined(member_id);
         let occ_plan = self.schema.occurrence_plan(member_id);
-        let ock = occ_plan.map_or_else(
-            || {
-                self.schema
-                    .cold_format_props(member_id)
-                    .map_or(OccursCountKind::Implicit, |p| p.occurs_count_kind)
-            },
-            |occ| occ.occurs_count_kind,
-        );
+        let ock = occ_plan.map_or(OccursCountKind::Implicit, |occ| occ.occurs_count_kind);
         let is_stop_value = ock == OccursCountKind::StopValue;
         let has_following_output_or_stop = has_subsequent_output || is_stop_value;
         let ock_is_expr_or_fixed =
@@ -1380,19 +1347,15 @@ impl<'a> UnparserEngine<'a> {
     ) -> DFDLResult<()> {
         let effective_present = if children_count < min_occurs {
             if let Some(m_term) = self.schema.semantic_term(member.member_id) {
-                if m_term.is_element() {
-                    let m_props = self.term_props(member.member_id)?;
-                    let ock = member
-                        .occ_plan
-                        .map_or(m_props.occurs_count_kind, |o| o.occurs_count_kind);
+                if let Some(occ) = member.occ_plan.or_else(|| m_term.occurrence()) {
+                    let ock = occ.occurs_count_kind;
                     if !matches!(
                         ock,
                         OccursCountKind::Parsed
                             | OccursCountKind::StopValue
                             | OccursCountKind::Expression
                     ) {
-                        let eff_def =
-                            crate::kernel::unparser::effective_default_value(m_term, m_props);
+                        let eff_def = m_term.effective_default_value();
                         let has_ovc = m_term
                             .analysis
                             .local_effects
@@ -1403,7 +1366,7 @@ impl<'a> UnparserEngine<'a> {
                                     .map(|dv| ElementState::Value(dv.clone()))
                                     .unwrap_or(ElementState::NoValue),
                             ))
-                        } else if m_term.is_nillable() && m_props.use_nil_for_default() {
+                        } else if m_term.is_nillable() && occ.use_nil_for_default {
                             Some(Some(ElementState::Nil))
                         } else if let Some(dv) = eff_def {
                             Some(Some(ElementState::Value(dv.clone())))
@@ -1551,6 +1514,22 @@ impl<'a> UnparserEngine<'a> {
         seq: &SequencePlan,
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
+        if !self.force_general_exec && seq.fixed_binary.is_some() {
+            let seq_args = SequenceUnparseArgs {
+                term,
+                seq,
+                parent_elem,
+                sep_opt: None,
+                sep_pos: seq.separator_position,
+                seq_occurs_index: self.current_occurs_index,
+                seq_in_array_context: self.in_array_context,
+                sep_is_evaluated: false,
+            };
+            let mut total_element_count: usize = 0;
+            if self.try_unparse_fixed_binary_sequence(&seq_args, &mut total_element_count)? {
+                return Ok(());
+            }
+        }
         self.precheck_sequence_bit_order_boundaries(term, seq)?;
         let saved_delims_len = self.active_delimiters.len();
         self.sequence_depth = self.sequence_depth.saturating_add(1);
@@ -1589,7 +1568,7 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
             let sep_opt = term_props.separator_str().filter(|s| !s.is_empty());
-            let sep_pos = term_props.separator_position;
+            let sep_pos = seq.separator_position;
             let mut total_element_count: usize = 0;
 
             let mut collected_segments: Vec<suspensions::DeferredSegment> = Vec::new();
@@ -1731,7 +1710,7 @@ out_segs,)?;
     pub(super) fn write_delimiter_with_mta(
         &mut self,
         delim: &str,
-        props: &crate::schema::ResolvedProperties,
+        props: &crate::schema::ir::ResolvedProperties,
         pre_evaluated: bool,
     ) -> DFDLResult<()> {
         if delim.is_empty() {
@@ -1779,9 +1758,9 @@ out_segs,)?;
     ) -> DFDLResult<bool> {
         use crate::infoset::DfdlValue;
         use crate::kernel::shared::binary_scalar::{
-            encode_aligned_int_slice, encode_binary_boolean_bits, encode_ieee_float32_bits,
-            encode_ieee_float64_bits, extract_binary_int_raw_u64, needs_byte_swap_unparse,
-            try_encode_bcd_hhmmss_3bytes,
+            encode_aligned_int_slice, encode_bcd_layout, encode_binary_boolean_bits,
+            encode_ieee_float32_bits, encode_ieee_float64_bits, extract_binary_int_raw_u64,
+            needs_byte_swap_unparse,
         };
         use crate::schema::semantic::FixedBinaryScalarCodec;
 
@@ -1922,23 +1901,13 @@ out_segs,)?;
                             }
                         }
                         (
-                            FixedBinaryScalarCodec::BinaryBcdCalendar {
-                                simple_type: crate::infoset::DfdlSimpleType::Time,
-                                byte_len: 3,
-                            },
-                            DfdlValue::Time(s),
-                        ) => {
-                            let step_props = self.term_props(step.term_id)?;
-                            if let (Some(bcd), Some(arr3)) = (
-                                try_encode_bcd_hhmmss_3bytes(s, step_props, None, None),
-                                dst.first_chunk_mut::<3>(),
-                            ) {
-                                *arr3 = bcd;
-                                true
-                            } else {
-                                false
-                            }
-                        }
+                            FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. },
+                            DfdlValue::Date(_) | DfdlValue::Time(_) | DfdlValue::DateTime(_),
+                        ) => self
+                            .schema
+                            .calendar(calendar_id)
+                            .and_then(|cal| cal.bcd_layout.as_ref())
+                            .is_some_and(|layout| encode_bcd_layout(layout, val, dst)),
                         _ => false,
                     };
                     if !encoded {

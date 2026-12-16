@@ -380,137 +380,360 @@ pub(crate) fn encode_aligned_int_slice(
     }
 }
 
-/// Fast-decodes 3-byte BCD `HHmmss`/`hhmmss` `xs:time` directly to `"HH:MM:SS"`, returning `None`
-/// when general calendar parsing should handle non-standard options, invalid nibbles, or rollover.
 #[inline]
-pub(crate) fn try_decode_bcd_hhmmss_3bytes(
-    bytes: [u8; 3],
-    props: &crate::schema::ir::ResolvedProperties,
-    cal_lang_override: Option<&str>,
-    cal_tz_override: Option<&str>,
-) -> Option<String> {
-    if !props.calendar_pattern_kind_explicit() {
-        return None;
+const fn days_in_gregorian_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let is_leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+            if is_leap { 29 } else { 28 }
+        }
+        _ => 0,
     }
-    let pat = props.calendar_pattern_str()?;
-    if !matches!(pat, "HHmmss" | "hhmmss") {
-        return None;
-    }
-    let eff_tz = cal_tz_override.or_else(|| props.calendar_time_zone_str());
-    if !eff_tz.is_none_or(|tz| tz.is_empty() || tz == "UTC") {
-        return None;
-    }
-    let eff_lang = cal_lang_override.or_else(|| props.calendar_language_str());
-    if !eff_lang.is_none_or(|lang| lang == "en") {
-        return None;
-    }
-
-    let [b0, b1, b2] = bytes;
-    let (h1, h2) = (b0 >> 4, b0 & 0x0F);
-    let (m1, m2) = (b1 >> 4, b1 & 0x0F);
-    let (s1, s2) = (b2 >> 4, b2 & 0x0F);
-    if h1 > 9 || h2 > 9 || m1 > 9 || m2 > 9 || s1 > 9 || s2 > 9 {
-        return None;
-    }
-    let hh = h1.saturating_mul(10).saturating_add(h2);
-    let mm = m1.saturating_mul(10).saturating_add(m2);
-    let ss = s1.saturating_mul(10).saturating_add(s2);
-    let is_12h = pat == "hhmmss";
-    let valid_hms = mm <= 59 && ss <= 59 && if is_12h { (1..=12).contains(&hh) } else { hh <= 23 };
-    if !valid_hms {
-        return None;
-    }
-    let (out_h1, out_h2) = if is_12h && hh == 12 {
-        (b'0', b'0')
-    } else {
-        (b'0'.saturating_add(h1), b'0'.saturating_add(h2))
-    };
-    let mut out = String::with_capacity(8);
-    for &b in &[
-        out_h1,
-        out_h2,
-        b':',
-        b'0'.saturating_add(m1),
-        b'0'.saturating_add(m2),
-        b':',
-        b'0'.saturating_add(s1),
-        b'0'.saturating_add(s2),
-    ] {
-        out.push(b as char);
-    }
-    Some(out)
 }
 
-/// Fast-encodes an `xs:time` `"HH:MM:SS"` string into 3 packed BCD bytes (`HHmmss`/`hhmmss`),
-/// returning `None` when general calendar unparsing should handle non-standard properties or errors.
 #[inline]
-pub(crate) fn try_encode_bcd_hhmmss_3bytes(
-    s_val: &str,
-    props: &crate::schema::ir::ResolvedProperties,
-    cal_lang_override: Option<&str>,
-    cal_tz_override: Option<&str>,
-) -> Option<[u8; 3]> {
-    if !props.calendar_pattern_kind_explicit()
-        || props.length_units != crate::schema::ir::LengthUnits::Bytes
-        || props.length != Some(3)
-        || props.length_prop.as_ref().is_some_and(|p| p.is_expression())
-    {
+fn read_bcd_byte(byte: u8) -> Option<(u8, u8)> {
+    let hi = byte >> 4;
+    let lo = byte & 0x0F;
+    if hi > 9 || lo > 9 {
         return None;
     }
-    let pat = props.calendar_pattern_str()?;
-    if !matches!(pat, "HHmmss" | "hhmmss") {
-        return None;
-    }
-    if props.calendar_language_prop().is_some_and(|p| p.is_expression())
-        || props.calendar_time_zone_prop().is_some_and(|p| p.is_expression())
-    {
-        return None;
-    }
-    let eff_tz = cal_tz_override.or_else(|| props.calendar_time_zone_str());
-    if !eff_tz.is_none_or(|tz| tz.is_empty() || tz == "UTC") {
-        return None;
-    }
-    let eff_lang = cal_lang_override.or_else(|| props.calendar_language_str());
-    if !eff_lang.is_none_or(|lang| lang == "en") {
+    Some((hi, lo))
+}
+
+#[inline]
+fn push_2digits(out: &mut String, val: u8) {
+    out.push(b'0'.saturating_add(val / 10) as char);
+    out.push(b'0'.saturating_add(val % 10) as char);
+}
+
+#[inline]
+fn push_4digits(out: &mut String, val: u16) {
+    out.push(b'0'.saturating_add((val / 1000) as u8) as char);
+    out.push(b'0'.saturating_add(((val / 100) % 10) as u8) as char);
+    out.push(b'0'.saturating_add(((val / 10) % 10) as u8) as char);
+    out.push(b'0'.saturating_add((val % 10) as u8) as char);
+}
+
+/// Decodes a packed BCD date/time value according to a generic SIR [`BcdNumericLayout`],
+/// returning `None` on invalid BCD nibbles or out-of-range components so general calendar
+/// execution handles diagnostics or lax rollover.
+pub(crate) fn decode_bcd_layout(
+    layout: &crate::schema::semantic::BcdNumericLayout,
+    bytes: &[u8],
+) -> Option<DfdlValue> {
+    use crate::schema::semantic::BcdFieldKind;
+
+    if bytes.len() != usize::from(layout.byte_len) {
         return None;
     }
 
-    let s_trimmed = s_val.trim();
-    if s_trimmed.starts_with("24:") {
+    let mut year: i32 = 0;
+    let mut month: u8 = 0;
+    let mut day: u8 = 0;
+    let mut hour: u8 = 0;
+    let mut minute: u8 = 0;
+    let mut second: u8 = 0;
+
+    for slot in layout.active_slots() {
+        let byte_idx = usize::from(slot.nibble_offset / 2);
+        match slot.kind {
+            BcdFieldKind::Year4 => {
+                let b0 = *bytes.get(byte_idx)?;
+                let b1 = *bytes.get(byte_idx.saturating_add(1))?;
+                let (d0, d1) = read_bcd_byte(b0)?;
+                let (d2, d3) = read_bcd_byte(b1)?;
+                let y = i32::from(d0)
+                    .saturating_mul(1000)
+                    .saturating_add(i32::from(d1).saturating_mul(100))
+                    .saturating_add(i32::from(d2).saturating_mul(10))
+                    .saturating_add(i32::from(d3));
+                if y == 0 {
+                    return None;
+                }
+                year = y;
+            }
+            BcdFieldKind::Year2 => {
+                let (d0, d1) = read_bcd_byte(*bytes.get(byte_idx)?)?;
+                let yy = i32::from(d0.saturating_mul(10).saturating_add(d1));
+                let cs = i32::from(layout.century_start);
+                year = if cs == 0 || yy < cs {
+                    2000i32.saturating_add(yy)
+                } else {
+                    1900i32.saturating_add(yy)
+                };
+            }
+            BcdFieldKind::Month => {
+                let (d0, d1) = read_bcd_byte(*bytes.get(byte_idx)?)?;
+                month = d0.saturating_mul(10).saturating_add(d1);
+                if !(1..=12).contains(&month) {
+                    return None;
+                }
+            }
+            BcdFieldKind::Day => {
+                let (d0, d1) = read_bcd_byte(*bytes.get(byte_idx)?)?;
+                day = d0.saturating_mul(10).saturating_add(d1);
+            }
+            BcdFieldKind::Hour24 => {
+                let (d0, d1) = read_bcd_byte(*bytes.get(byte_idx)?)?;
+                let h = d0.saturating_mul(10).saturating_add(d1);
+                if h > 23 {
+                    return None;
+                }
+                hour = h;
+            }
+            BcdFieldKind::Hour12 => {
+                let (d0, d1) = read_bcd_byte(*bytes.get(byte_idx)?)?;
+                let h = d0.saturating_mul(10).saturating_add(d1);
+                if !(1..=12).contains(&h) {
+                    return None;
+                }
+                hour = if h == 12 { 0 } else { h };
+            }
+            BcdFieldKind::Minute => {
+                let (d0, d1) = read_bcd_byte(*bytes.get(byte_idx)?)?;
+                minute = d0.saturating_mul(10).saturating_add(d1);
+                if minute > 59 {
+                    return None;
+                }
+            }
+            BcdFieldKind::Second => {
+                let (d0, d1) = read_bcd_byte(*bytes.get(byte_idx)?)?;
+                second = d0.saturating_mul(10).saturating_add(d1);
+                if second > 59 {
+                    return None;
+                }
+            }
+        }
+    }
+
+    if matches!(
+        layout.simple_type,
+        DfdlSimpleType::Date | DfdlSimpleType::DateTime
+    ) {
+        let max_day = days_in_gregorian_month(year, month);
+        if day == 0 || day > max_day {
+            return None;
+        }
+    }
+
+    match layout.simple_type {
+        DfdlSimpleType::Time => {
+            let mut out = String::with_capacity(8);
+            push_2digits(&mut out, hour);
+            out.push(':');
+            push_2digits(&mut out, minute);
+            out.push(':');
+            push_2digits(&mut out, second);
+            Some(DfdlValue::Time(out))
+        }
+        DfdlSimpleType::Date => {
+            let y_u16 = u16::try_from(year).ok()?;
+            let mut out = String::with_capacity(10);
+            push_4digits(&mut out, y_u16);
+            out.push('-');
+            push_2digits(&mut out, month);
+            out.push('-');
+            push_2digits(&mut out, day);
+            Some(DfdlValue::Date(out))
+        }
+        DfdlSimpleType::DateTime => {
+            let y_u16 = u16::try_from(year).ok()?;
+            let mut out = String::with_capacity(19);
+            push_4digits(&mut out, y_u16);
+            out.push('-');
+            push_2digits(&mut out, month);
+            out.push('-');
+            push_2digits(&mut out, day);
+            out.push('T');
+            push_2digits(&mut out, hour);
+            out.push(':');
+            push_2digits(&mut out, minute);
+            out.push(':');
+            push_2digits(&mut out, second);
+            Some(DfdlValue::DateTime(out))
+        }
+        _ => None,
+    }
+}
+
+#[inline]
+fn parse_2ascii(b0: u8, b1: u8) -> Option<u8> {
+    if !b0.is_ascii_digit() || !b1.is_ascii_digit() {
         return None;
     }
-    let [h1, h2, b':', m1, m2, b':', s1, s2] = *s_trimmed.as_bytes() else {
-        return None;
+    Some(
+        b0.saturating_sub(b'0')
+            .saturating_mul(10)
+            .saturating_add(b1.saturating_sub(b'0')),
+    )
+}
+
+#[inline]
+fn pack_2digits(val: u8) -> u8 {
+    ((val / 10) << 4) | (val % 10)
+}
+
+/// Encodes an infoset date/time [`DfdlValue`] directly into packed BCD bytes using a compiled SIR
+/// [`BcdNumericLayout`], returning `false` whenever non-canonical suffixes (timezones, fractional
+/// seconds, `24:00:00`) require general calendar formatting or error reporting.
+pub(crate) fn encode_bcd_layout(
+    layout: &crate::schema::semantic::BcdNumericLayout,
+    val: &DfdlValue,
+    dst: &mut [u8],
+) -> bool {
+    use crate::schema::semantic::BcdFieldKind;
+
+    if dst.len() != usize::from(layout.byte_len) {
+        return false;
+    }
+    let raw = match (layout.simple_type, val) {
+        (DfdlSimpleType::Time, DfdlValue::Time(s)) => s.as_str(),
+        (DfdlSimpleType::Date, DfdlValue::Date(s)) => s.as_str(),
+        (DfdlSimpleType::DateTime, DfdlValue::DateTime(s)) => s.as_str(),
+        _ => return false,
     };
-    if ![h1, h2, m1, m2, s1, s2].iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let hh = h1
-        .saturating_sub(b'0')
-        .saturating_mul(10)
-        .saturating_add(h2.saturating_sub(b'0'));
-    let mm = m1
-        .saturating_sub(b'0')
-        .saturating_mul(10)
-        .saturating_add(m2.saturating_sub(b'0'));
-    let ss = s1
-        .saturating_sub(b'0')
-        .saturating_mul(10)
-        .saturating_add(s2.saturating_sub(b'0'));
-    if hh >= 24 || mm >= 60 || ss >= 60 {
-        return None;
-    }
-    let (d0, d1) = if pat == "hhmmss" {
-        let h12 = match hh.checked_rem(12) {
-            Some(0) | None => 12u8,
-            Some(v) => v,
+    let s = raw.trim();
+
+    let (year, month, day, hour, minute, second): (u16, u8, u8, u8, u8, u8) =
+        match layout.simple_type {
+            DfdlSimpleType::Time => {
+                let [h1, h2, b':', m1, m2, b':', s1, s2] = *s.as_bytes() else {
+                    return false;
+                };
+                let (Some(hh), Some(mm), Some(ss)) = (
+                    parse_2ascii(h1, h2),
+                    parse_2ascii(m1, m2),
+                    parse_2ascii(s1, s2),
+                ) else {
+                    return false;
+                };
+                if hh >= 24 || mm >= 60 || ss >= 60 {
+                    return false;
+                }
+                (0, 0, 0, hh, mm, ss)
+            }
+            DfdlSimpleType::Date => {
+                let [y0, y1, y2, y3, b'-', m1, m2, b'-', d1, d2] = *s.as_bytes() else {
+                    return false;
+                };
+                let (Some(y_hi), Some(y_lo), Some(mo), Some(da)) = (
+                    parse_2ascii(y0, y1),
+                    parse_2ascii(y2, y3),
+                    parse_2ascii(m1, m2),
+                    parse_2ascii(d1, d2),
+                ) else {
+                    return false;
+                };
+                let yr = u16::from(y_hi)
+                    .saturating_mul(100)
+                    .saturating_add(u16::from(y_lo));
+                if yr == 0
+                    || !(1..=12).contains(&mo)
+                    || da == 0
+                    || da > days_in_gregorian_month(i32::from(yr), mo)
+                {
+                    return false;
+                }
+                (yr, mo, da, 0, 0, 0)
+            }
+            DfdlSimpleType::DateTime => {
+                let [y0, y1, y2, y3, b'-', m1, m2, b'-', d1, d2, b'T', h1, h2, b':', mn1, mn2, b':', s1, s2] =
+                    *s.as_bytes()
+                else {
+                    return false;
+                };
+                let (Some(y_hi), Some(y_lo), Some(mo), Some(da), Some(hh), Some(mm), Some(ss)) = (
+                    parse_2ascii(y0, y1),
+                    parse_2ascii(y2, y3),
+                    parse_2ascii(m1, m2),
+                    parse_2ascii(d1, d2),
+                    parse_2ascii(h1, h2),
+                    parse_2ascii(mn1, mn2),
+                    parse_2ascii(s1, s2),
+                ) else {
+                    return false;
+                };
+                let yr = u16::from(y_hi)
+                    .saturating_mul(100)
+                    .saturating_add(u16::from(y_lo));
+                if yr == 0
+                    || !(1..=12).contains(&mo)
+                    || da == 0
+                    || da > days_in_gregorian_month(i32::from(yr), mo)
+                    || hh >= 24
+                    || mm >= 60
+                    || ss >= 60
+                {
+                    return false;
+                }
+                (yr, mo, da, hh, mm, ss)
+            }
+            _ => return false,
         };
-        (h12 / 10, h12 % 10)
-    } else {
-        (h1.saturating_sub(b'0'), h2.saturating_sub(b'0'))
-    };
-    let b0 = (d0 << 4) | d1;
-    let b1 = (m1.saturating_sub(b'0') << 4) | m2.saturating_sub(b'0');
-    let b2 = (s1.saturating_sub(b'0') << 4) | s2.saturating_sub(b'0');
-    Some([b0, b1, b2])
+
+    for slot in layout.active_slots() {
+        let byte_idx = usize::from(slot.nibble_offset / 2);
+        match slot.kind {
+            BcdFieldKind::Year4 => {
+                let Some(b0) = dst.get_mut(byte_idx) else {
+                    return false;
+                };
+                *b0 = pack_2digits((year / 100) as u8);
+                let Some(b1) = dst.get_mut(byte_idx.saturating_add(1)) else {
+                    return false;
+                };
+                *b1 = pack_2digits((year % 100) as u8);
+            }
+            BcdFieldKind::Year2 => {
+                let Some(b0) = dst.get_mut(byte_idx) else {
+                    return false;
+                };
+                *b0 = pack_2digits((year % 100) as u8);
+            }
+            BcdFieldKind::Month => {
+                let Some(b0) = dst.get_mut(byte_idx) else {
+                    return false;
+                };
+                *b0 = pack_2digits(month);
+            }
+            BcdFieldKind::Day => {
+                let Some(b0) = dst.get_mut(byte_idx) else {
+                    return false;
+                };
+                *b0 = pack_2digits(day);
+            }
+            BcdFieldKind::Hour24 => {
+                let Some(b0) = dst.get_mut(byte_idx) else {
+                    return false;
+                };
+                *b0 = pack_2digits(hour);
+            }
+            BcdFieldKind::Hour12 => {
+                let h12 = match hour.checked_rem(12) {
+                    Some(0) | None => 12u8,
+                    Some(v) => v,
+                };
+                let Some(b0) = dst.get_mut(byte_idx) else {
+                    return false;
+                };
+                *b0 = pack_2digits(h12);
+            }
+            BcdFieldKind::Minute => {
+                let Some(b0) = dst.get_mut(byte_idx) else {
+                    return false;
+                };
+                *b0 = pack_2digits(minute);
+            }
+            BcdFieldKind::Second => {
+                let Some(b0) = dst.get_mut(byte_idx) else {
+                    return false;
+                };
+                *b0 = pack_2digits(second);
+            }
+        }
+    }
+    true
 }

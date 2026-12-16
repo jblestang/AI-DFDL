@@ -95,30 +95,34 @@ impl<'a> ParserEngine<'a> {
         matched_stop_value: &mut bool,
         treat_as_absent_out: &mut bool,
     ) -> DFDLResult<()> {
-        let prev_props = self.current_props;
-        self.current_props = Some(props);
+        let prev_term_id = self.current_term_id;
+        self.current_term_id = Some(term.id);
         *treat_as_absent_out = false;
-        let needs_delim_setup = props.representation == Representation::Text
+        let needs_delim_setup = term.framing.representation == Representation::Text
             || term.is_nillable()
-            || props.encoding_prop.is_expression()
-            || props.unsignaled_utf_bits() != 0
-            || props.initiator_prop.is_some()
-            || props.terminator_prop.is_some()
+            || term.framing.has_dynamic_encoding
+            || term.framing.unsignaled_utf_bits != 0
+            || !term.framing.initiator.is_none()
+            || !term.framing.terminator.is_none()
             || !self.in_scope_delimiters.is_empty()
             || !self.in_scope_terminators.is_empty();
 
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
         let (saved_delim_enc, saved_delim_case) = if needs_delim_setup {
-            let enc = if self.delim_encoding != props.encoding
-                || props.encoding_prop.is_expression()
-                || props.unsignaled_utf_bits() != 0
+            let term_enc = self.schema.encoding(term.framing.encoding_id);
+            let enc = if self.delim_encoding != *term_enc
+                || term.framing.has_dynamic_encoding
+                || term.framing.unsignaled_utf_bits != 0
             {
-                Some(core::mem::replace(&mut self.delim_encoding, props.encoding.clone()))
+                Some(core::mem::replace(&mut self.delim_encoding, term_enc.clone()))
             } else {
                 None
             };
-            let case = if self.delim_ignore_case != props.ignore_case {
-                Some(core::mem::replace(&mut self.delim_ignore_case, props.ignore_case))
+            let case = if self.delim_ignore_case != term.framing.ignore_case {
+                Some(core::mem::replace(
+                    &mut self.delim_ignore_case,
+                    term.framing.ignore_case,
+                ))
             } else {
                 None
             };
@@ -130,7 +134,7 @@ impl<'a> ParserEngine<'a> {
         // inside evaluate_element_pattern_statements.
         let res = (|| -> DFDLResult<()> {
             // Scope dfdl:newVariableInstance per element occurrence before left framing / payload.
-            let has_nvi = !props.new_variable_instances_compiled.is_empty();
+            let has_nvi = term.statements.has_new_variable_instances;
             if has_nvi {
                 self.execute_new_variable_instances(term, builder, Some(&term.name.local_name))?;
             }
@@ -188,7 +192,7 @@ impl<'a> ParserEngine<'a> {
             self.delim_ignore_case = case;
         }
         self.dynamic_overrides = prev_overrides;
-        self.current_props = prev_props;
+        self.current_term_id = prev_term_id;
         res
     }
 
@@ -218,14 +222,19 @@ impl<'a> ParserEngine<'a> {
                 if term_prop.as_constant().is_some_and(String::is_empty) {
                     None
                 } else {
+                    let term_ns = if term_prop.is_expression() {
+                        Some(self.schema.term_origin_namespaces(
+                            term.id,
+                            crate::schema::semantic::ExprOrigin::DynamicProperty("terminator"),
+                        ))
+                    } else {
+                        None
+                    };
                     let evaluated = self.evaluate_prop_at(
                         term_prop,
                         builder,
                         Some(&term.name.local_name),
-                        Some(self.schema.term_origin_namespaces(
-                            term.id,
-                            crate::schema::semantic::ExprOrigin::DynamicProperty("terminator"),
-                        )),
+                        term_ns,
                     )?;
                     if term_prop.is_expression() {
                         crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
@@ -248,14 +257,19 @@ impl<'a> ParserEngine<'a> {
         };
         if let Some(ref init_prop) = props.initiator_prop {
             if !init_prop.as_constant().is_some_and(String::is_empty) {
+                let init_ns = if init_prop.is_expression() {
+                    Some(self.schema.term_origin_namespaces(
+                        term.id,
+                        crate::schema::semantic::ExprOrigin::DynamicProperty("initiator"),
+                    ))
+                } else {
+                    None
+                };
                 let init = self.evaluate_prop_at(
                     init_prop,
                     builder,
                     Some(&term.name.local_name),
-                    Some(self.schema.term_origin_namespaces(
-                        term.id,
-                        crate::schema::semantic::ExprOrigin::DynamicProperty("initiator"),
-                    )),
+                    init_ns,
                 )?;
                 if init_prop.is_expression() {
                     crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(

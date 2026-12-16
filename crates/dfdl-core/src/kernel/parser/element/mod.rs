@@ -34,7 +34,7 @@ use crate::schema::types::{
     AlignmentKind, DfdlProp, EmptyElementParsePolicy, NodeId, OccursCountKind, ParseUnparsePolicy,
     SeparatorPosition, SeparatorSuppressionPolicy,
 };
-use crate::schema::ResolvedProperties;
+use crate::schema::ir::ResolvedProperties;
 
 /// Separator and positional context passed when parsing an element member inside a sequence.
 #[derive(Clone, Copy)]
@@ -125,12 +125,8 @@ impl<'a> ParserEngine<'a> {
                 let enc_qname = self
                     .schema
                     .find_term_by_path(&curr_path)
-                    .and_then(|pt| {
-                        self.schema
-                            .cold_format_props(pt.id)
-                            .map(|p| p.format_element_qname(&pt.name))
-                    })
-                    .or_else(|| elem_ctx.map(|(t, props)| props.format_element_qname(&t.name)))
+                    .and_then(|pt| self.schema.format_term_qname(pt.id))
+                    .or_else(|| elem_ctx.and_then(|(t, _)| self.schema.format_term_qname(t.id)))
                     .unwrap_or_else(|| alloc::string::String::from("sequence"));
                 let msg = alloc::format!(
                     "Parse Error: {} separator: Found enclosing delimiter: '{}' during scan for local delimiter(s): '{}' (Separator '{}' from {}; Delimiter mismatch: in-scope terminator matches longer than separator)",
@@ -217,10 +213,10 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<(usize, usize)> {
         let prev_occurs_index = self.current_occurs_index;
         let prev_in_array = self.in_array_context;
-        let prev_props = self.current_props;
-        self.current_props = Some(props);
+        let prev_term_id = self.current_term_id;
+        self.current_term_id = Some(term.id);
         let res = self.parse_element_with_separators_inner(term, props, builder, sep_ctx);
-        self.current_props = prev_props;
+        self.current_term_id = prev_term_id;
         self.current_occurs_index = prev_occurs_index;
         self.in_array_context = prev_in_array;
         res
@@ -415,7 +411,7 @@ impl<'a> ParserEngine<'a> {
                     let val = this.with_expr_context(
                         builder,
                         &current_path,
-                        Some(props),
+                        Some(term.id),
                         Some(oc_ns),
                         |ctx| crate::expr::eval_expr(ast, ctx),
                     )?;

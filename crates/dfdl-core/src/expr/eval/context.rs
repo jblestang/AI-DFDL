@@ -82,7 +82,10 @@ pub struct ExprContext<'a> {
     pub current_bit_pos: Option<usize>,
     /// Recorded element start bit offsets during unparsing, keyed by canonical element path.
     pub(crate) unparsed_start_bits: Option<&'a alloc::collections::BTreeMap<alloc::string::String, usize>>,
-    /// Active compiled schema properties for the current term (`dfdl:property()`).
+    /// Active schema term `NodeId` for lazy `dfdl:property()` lookups without holding HIR pointers.
+    pub current_term_id: Option<crate::schema::types::NodeId>,
+    /// Test-only direct schema property fallback for unit tests constructed without a [`SemanticSchema`].
+    #[cfg(test)]
     pub current_props: Option<&'a crate::schema::ir::ResolvedProperties>,
     /// Stack of active `dfdl:property(...)` property names for circularity detection.
     pub(crate) active_property: Option<&'a PropertyEvalFrame<'a>>,
@@ -120,6 +123,8 @@ impl<'a> ExprContext<'a> {
             content_length_cache: None,
             current_bit_pos: None,
             unparsed_start_bits: None,
+            current_term_id: None,
+            #[cfg(test)]
             current_props: None,
             active_property: None,
             evaluating_length_expr: false,
@@ -154,6 +159,8 @@ impl<'a> ExprContext<'a> {
             content_length_cache: None,
             current_bit_pos: None,
             unparsed_start_bits: None,
+            current_term_id: None,
+            #[cfg(test)]
             current_props: None,
             active_property: None,
             evaluating_length_expr: false,
@@ -162,7 +169,16 @@ impl<'a> ExprContext<'a> {
         }
     }
 
-    /// Attaches active schema properties for `dfdl:property($propertyName)` evaluation.
+    /// Attaches the active schema term [`crate::schema::types::NodeId`] for lazy `dfdl:property($propertyName)` evaluation.
+    #[inline]
+    #[must_use]
+    pub fn with_current_term(mut self, id: crate::schema::types::NodeId) -> Self {
+        self.current_term_id = Some(id);
+        self
+    }
+
+    /// Attaches active schema properties directly in unit tests constructed without a [`SemanticSchema`].
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub fn with_current_props(
@@ -226,6 +242,8 @@ impl<'a> ExprContext<'a> {
             content_length_cache: self.content_length_cache,
             current_bit_pos: self.current_bit_pos,
             unparsed_start_bits: self.unparsed_start_bits,
+            current_term_id: self.current_term_id,
+            #[cfg(test)]
             current_props: self.current_props,
             active_property: self.active_property,
             evaluating_length_expr: false,

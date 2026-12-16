@@ -134,30 +134,28 @@ impl<'a> UnparserEngine<'a> {
             {
                 continue;
             }
-            let Some(m_props) = self.schema.cold_format_props(m_id) else {
+            let Some(occ) = m_term.occurrence() else {
                 continue;
             };
             let cnt = sim_counts.get(m_idx).copied().unwrap_or(0);
-            let can_use_nil_default = m_term.is_nillable() && m_props.use_nil_for_default();
-            let eff_def = crate::kernel::unparser::effective_default_value(m_term, m_props);
+            let can_use_nil_default = m_term.is_nillable() && occ.use_nil_for_default;
+            let eff_def = m_term.effective_default_value();
             let has_ovc = m_term
                 .analysis
                 .local_effects
                 .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC);
             let can_def_complex = self.element_can_default_complex(m_term);
-            let min_occ = m_term.min_occurs();
+            let min_occ = occ.min_occurs;
             let target_min = if m_term.framing.is_hidden && has_ovc {
                 min_occ.max(1)
             } else {
                 min_occ
             };
             if !matches!(
-                m_term.occurrence().map(|o| o.occurs_count_kind),
-                Some(
-                    OccursCountKind::Parsed
-                        | OccursCountKind::StopValue
-                        | OccursCountKind::Expression
-                )
+                occ.occurs_count_kind,
+                OccursCountKind::Parsed
+                    | OccursCountKind::StopValue
+                    | OccursCountKind::Expression
             ) && cnt < target_min
                 && (can_use_nil_default
                     || eff_def.is_some()
@@ -519,10 +517,12 @@ out_segs,);
             {
                 continue;
             }
-            let m_props = self.term_props(member_id)?;
+            let Some(occ) = m_term.occurrence() else {
+                continue;
+            };
             let cnt = counts.get(idx).copied().unwrap_or(0);
-            let can_use_nil_default = m_term.is_nillable() && m_props.use_nil_for_default();
-            let eff_def = crate::kernel::unparser::effective_default_value(m_term, m_props);
+            let can_use_nil_default = m_term.is_nillable() && occ.use_nil_for_default;
+            let eff_def = m_term.effective_default_value();
             let has_ovc = m_term
                 .analysis
                 .local_effects

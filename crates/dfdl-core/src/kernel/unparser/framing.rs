@@ -616,6 +616,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     pub(crate) fn eval_escape_char_prop(
         &mut self,
         raw: &str,
+        precompiled_ast: Option<&crate::expr::ExprAst>,
         key: &str,
         allow_empty: bool,
     ) -> DFDLResult<String> {
@@ -626,7 +627,13 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             };
             return Ok(String::from(lit));
         }
-        let evaluated = self.eval_runtime_prop_str(raw)?;
+        let evaluated: alloc::borrow::Cow<'_, str> = if let Some(ast) = precompiled_ast {
+            let mut ctx = self.try_make_expr_context()?;
+            let val = crate::expr::eval_expr(ast, &mut ctx)?;
+            alloc::borrow::Cow::Owned(alloc::format!("{}", val))
+        } else {
+            self.eval_runtime_prop_str(raw)?
+        };
         crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
             key,
             &evaluated,
@@ -662,12 +669,22 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         encoding: Option<&crate::encoding::EncodingKind>,
     ) -> DFDLResult<String> {
         let eval_ec = match scheme.escape_character.as_deref() {
-            Some(s) => Some(self.eval_escape_char_prop(s, "escapeCharacter", false)?),
+            Some(s) => Some(self.eval_escape_char_prop(
+                s,
+                scheme.escape_character_ast.as_deref(),
+                "escapeCharacter",
+                false,
+            )?),
             None => None,
         };
         let eval_eec = match scheme.escape_escape_character.as_deref() {
-            Some(s) => Some(self.eval_escape_char_prop(s, "escapeEscapeCharacter", true)?)
-                .filter(|v| !v.is_empty()),
+            Some(s) => Some(self.eval_escape_char_prop(
+                s,
+                scheme.escape_escape_character_ast.as_deref(),
+                "escapeEscapeCharacter",
+                true,
+            )?)
+            .filter(|v| !v.is_empty()),
             None => None,
         };
         // escapeBlockStart and escapeBlockEnd are DFDL string literals decoded once at resolution.

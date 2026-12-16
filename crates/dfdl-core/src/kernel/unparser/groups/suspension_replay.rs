@@ -162,8 +162,8 @@ impl<'a> UnparserEngine<'a> {
         } = origin;
         self.writer.rollback(writer_cp)?;
         let start_pos = writer_cp.bit_position.0;
-        let m_props = self.schema.cold_format_props(member_id);
-        let ovc_term_bo = m_props.map_or(self.writer.bit_order(), |p| p.bit_order);
+        let m_term = self.schema.semantic_term(member_id);
+        let ovc_term_bo = m_term.map_or(self.writer.bit_order(), |t| t.framing.bit_order);
         let susp_bit_order = if !start_pos.is_multiple_of(8) {
             self.writer.bit_order()
         } else {
@@ -177,7 +177,7 @@ impl<'a> UnparserEngine<'a> {
             context_occurs_index: occurs_index.unwrap_or(self.current_occurs_index),
             in_array_context: self.in_array_context || occurs_index.is_some(),
             bit_order: susp_bit_order,
-            byte_order: m_props.map_or(self.writer.byte_order(), |p| p.byte_order),
+            byte_order: m_term.map_or(self.writer.byte_order(), |t| t.framing.byte_order),
             start_bit_pos: start_pos,
             child_elem,
             parent_child_cursor,
@@ -292,7 +292,7 @@ impl<'a> UnparserEngine<'a> {
             sub.validation_mode = self.validation_mode;
             sub.sequence_depth = self.sequence_depth;
             let eval_term_props = self.term_props(eval_ctx.term.id)?;
-            sub.current_props = Some(eval_term_props);
+            sub.current_term_id = Some(eval_ctx.term.id);
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
             *sub.content_length_cache.borrow_mut() =
@@ -562,7 +562,7 @@ impl<'a> UnparserEngine<'a> {
             sub.validation_mode = self.validation_mode;
             sub.sequence_depth = self.sequence_depth;
             let term_props = self.term_props(term.id)?;
-            sub.current_props = Some(term_props);
+            sub.current_term_id = Some(term.id);
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
             *sub.content_length_cache.borrow_mut() =

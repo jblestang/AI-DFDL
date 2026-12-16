@@ -141,7 +141,8 @@ pub(crate) fn apply_escape_scheme_for_elem(
     let push_delim_alts = |prop: Option<&crate::schema::types::DfdlProp<String>>,
                            ignore_case: bool,
                            target_path: &InfosetPath,
-                           term_props: &crate::schema::ir::ResolvedProperties,
+                           term_id: crate::schema::types::NodeId,
+                           ns: &[(String, String)],
                            out: &mut Vec<(String, bool)>| {
         let Some(prop) = prop else {
             return;
@@ -155,9 +156,9 @@ pub(crate) fn apply_escape_scheme_for_elem(
             }
             crate::schema::types::DfdlProp::Expression(expr) => {
                 let sub_ctx_storage = ctx.map(|c| {
-                    let mut sc = c.derive_for_path(target_path).with_current_props(term_props);
-                    if !term_props.in_scope_namespaces.is_empty() {
-                        sc = sc.with_namespaces(&term_props.in_scope_namespaces);
+                    let mut sc = c.derive_for_path(target_path).with_current_term(term_id);
+                    if !ns.is_empty() {
+                        sc = sc.with_namespaces(ns);
                     }
                     sc
                 });
@@ -174,18 +175,21 @@ pub(crate) fn apply_escape_scheme_for_elem(
         }
     };
     if term.framing.length_kind == crate::schema::types::LengthKind::Delimited {
+        let term_ns = sch.term_namespaces(term.id);
         push_delim_alts(
             props.terminator_prop.as_ref(),
             props.ignore_case,
             current_path,
-            props,
+            term.id,
+            term_ns,
             &mut delims,
         );
         push_delim_alts(
             props.separator_prop.as_ref(),
             props.ignore_case,
             current_path,
-            props,
+            term.id,
+            term_ns,
             &mut delims,
         );
         let mut child_id = term.id;
@@ -218,18 +222,21 @@ pub(crate) fn apply_escape_scheme_for_elem(
                                     stopped_at_bounded = true;
                                     break;
                                 }
+                                let g_ns = sch.term_namespaces(g_id);
                                 push_delim_alts(
                                     g_props.separator_prop.as_ref(),
                                     g_props.ignore_case,
                                     &anc_path,
-                                    g_props,
+                                    g_id,
+                                    g_ns,
                                     &mut delims,
                                 );
                                 push_delim_alts(
                                     g_props.terminator_prop.as_ref(),
                                     g_props.ignore_case,
                                     &anc_path,
-                                    g_props,
+                                    g_id,
+                                    g_ns,
                                     &mut delims,
                                 );
                             }
@@ -251,7 +258,8 @@ pub(crate) fn apply_escape_scheme_for_elem(
                         anc_props.terminator_prop.as_ref(),
                         anc_props.ignore_case,
                         &anc_path,
-                        anc_props,
+                        anc_term.id,
+                        sch.term_namespaces(anc_term.id),
                         &mut delims,
                     );
                 }
@@ -1064,8 +1072,9 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
             let is_arr = term.is_element() && (max_occ.is_none() || max_occ > Some(1));
             (1, is_arr)
         };
-    let namespaces = if !props.in_scope_namespaces.is_empty() {
-        &props.in_scope_namespaces
+    let term_ns = schema.term_namespaces(term.id);
+    let namespaces = if !term_ns.is_empty() {
+        term_ns
     } else {
         ctx.in_scope_namespaces
     };
@@ -1074,7 +1083,7 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
         .with_occurs_index(sub_occurs_index)
         .with_in_array(sub_in_array)
         .with_namespaces(namespaces)
-        .with_current_props(props);
+        .with_current_term(term.id);
     let raw_val = eval_expr(&ast, &mut sub_ctx).ok()?;
     if let Some(st) = term.simple_type() {
         if let Ok(coerced) = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
@@ -1554,20 +1563,17 @@ pub(crate) fn check_truncate_length_circularity(
     else {
         return Ok(());
     };
-    if let Some(props) = sch.cold_format_props(target_term.id) {
-        if props.truncate_specified_length_string {
-            if let Some(crate::schema::types::DfdlProp::Expression(expr)) =
-                props.length_prop.as_ref()
-            {
-                if ast_references_local_name(&expr.ast, clean_curr) {
-                    let msg = alloc::format!(
-                        "Expression Evaluation Error: Circular reference / circular dependency: element '{}' does not have a value because its length depends on '{}'",
-                        clean_target, clean_curr
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
-                        .with_code(crate::error::DFDLErrorCode::CircularReference)
-                        .into_suspension_retryable());
-                }
+    if target_term.framing.truncate_specified_length_string {
+        if let Some(ast) = sch.term_expr_ast(target_term.id, crate::schema::semantic::ExprOrigin::Length)
+        {
+            if ast_references_local_name(ast, clean_curr) {
+                let msg = alloc::format!(
+                    "Expression Evaluation Error: Circular reference / circular dependency: element '{}' does not have a value because its length depends on '{}'",
+                    clean_target, clean_curr
+                );
+                return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
+                    .with_code(crate::error::DFDLErrorCode::CircularReference)
+                    .into_suspension_retryable());
             }
         }
     }

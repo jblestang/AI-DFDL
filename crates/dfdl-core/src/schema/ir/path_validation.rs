@@ -36,7 +36,8 @@ impl CompiledSchema {
     pub fn validate_query_style_paths(&mut self) -> DFDLResult<()> {
         let ambig_counts = self.collect_ambiguous_count_targets();
         let mut path_warnings: Vec<String> = Vec::new();
-        for term in self.terms() {
+        let validation_res: DFDLResult<()> = (|| {
+            for term in self.terms() {
             if !term.properties.in_scope_namespaces.is_empty() {
                 let ns = &term.properties.in_scope_namespaces;
                 let with_elem_ctx = |err: DFDLError| -> DFDLError {
@@ -191,13 +192,15 @@ impl CompiledSchema {
                     self.validate_term_exprs(term, stack_opt, &ambig_counts, &mut path_warnings)?;
                 }
             }
-        }
+            }
+            Ok(())
+        })();
         for w in path_warnings {
             if !self.warnings().contains(&w) {
                 self.push_warning(w);
             }
         }
-        Ok(())
+        validation_res
     }
 
     fn validate_term_exprs(

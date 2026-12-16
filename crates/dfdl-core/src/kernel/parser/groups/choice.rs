@@ -237,7 +237,7 @@ impl<'a> ParserEngine<'a> {
                     let val = self.with_expr_context(
                         builder,
                         &current_path,
-                        Some(props),
+                        Some(term.id),
                         dispatch_entry.and_then(|e| e.ns_env.as_deref()),
                         |ctx| match dispatch_entry {
                             Some(entry) => crate::expr::eval_compiled_expr(entry, ctx, force_general),

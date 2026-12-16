@@ -87,7 +87,7 @@ impl<'a> ParserEngine<'a> {
             .len()
             .saturating_sub(usize::from(eval_sep.is_some()))
             .saturating_sub(usize::from(eval_term.is_some()));
-        let sep_pos = props.separator_position;
+        let sep_pos = seq.separator_position;
 
         let mut inner_seq_res = if let Some(layer_name) = props.layer() {
             self.parse_layered_sequence_body(term, props, seq, builder, layer_name, sep_opt)
@@ -97,7 +97,7 @@ impl<'a> ParserEngine<'a> {
 
         if let Some(ref sep) = eval_sep {
             self.apply_sequence_trailing_separator_policy(
-                props,
+                seq.separator_policy,
                 sep,
                 sep_pos,
                 eval_term.as_deref(),
@@ -220,7 +220,7 @@ impl<'a> ParserEngine<'a> {
 
     fn apply_sequence_trailing_separator_policy(
         &mut self,
-        props: &ResolvedProperties,
+        separator_policy: SeparatorSuppressionPolicy,
         sep: &str,
         sep_pos: SeparatorPosition,
         eval_term: Option<&str>,
@@ -234,7 +234,7 @@ impl<'a> ParserEngine<'a> {
                 .in_scope_delimiters
                 .get(..outer_delims_len)
                 .is_some_and(|ds| ds.iter().any(|d| d.text == sep));
-        if props.separator_suppression_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
+        if separator_policy == SeparatorSuppressionPolicy::TrailingEmptyStrict
             && !outer_shares_sep
             && inner_seq_res.is_ok()
             && self.peek_one_or_more_separators_to_group_end(sep)
@@ -245,7 +245,7 @@ impl<'a> ParserEngine<'a> {
             ));
         }
         if !sep.is_empty()
-            && props.separator_suppression_policy == SeparatorSuppressionPolicy::TrailingEmpty
+            && separator_policy == SeparatorSuppressionPolicy::TrailingEmpty
             && !outer_shares_sep
             && inner_seq_res.is_ok()
             && self.peek_one_or_more_separators_to_group_end(sep)
@@ -732,17 +732,17 @@ impl<'a> ParserEngine<'a> {
     ///
     /// Returns `Ok(true)` if the entire sequence was consumed cleanly into `builder`, or `Ok(false)`
     /// (with no reader or infoset mutation) to hand off to general member-by-member execution.
-    fn try_parse_fixed_binary_sequence(
+    pub(in crate::kernel::parser) fn try_parse_fixed_binary_sequence(
         &mut self,
         term: &SemanticTerm,
         builder: &mut InfosetBuilder,
     ) -> DFDLResult<bool> {
         use crate::infoset::DfdlValue;
         use crate::kernel::shared::binary_scalar::{
-            decode_aligned_int_slice, decode_aligned_raw_u64, decode_binary_boolean_bits,
-            decode_binary_standard_int_bits, decode_fixed_ascii_bytes,
+            decode_aligned_int_slice, decode_aligned_raw_u64, decode_bcd_layout,
+            decode_binary_boolean_bits, decode_binary_standard_int_bits, decode_fixed_ascii_bytes,
             effective_int_byte_order_parse, reorder_float32_bits_parse,
-            reorder_float64_bits_parse, try_decode_bcd_hhmmss_3bytes,
+            reorder_float64_bits_parse,
         };
         use crate::schema::semantic::FixedBinaryScalarCodec;
 
@@ -874,36 +874,24 @@ impl<'a> ParserEngine<'a> {
                                     }
                                 }
                             }
-                            FixedBinaryScalarCodec::BinaryBcdCalendar {
-                                simple_type: crate::infoset::DfdlSimpleType::Time,
-                                byte_len: 3,
-                            } => {
-                                let step_props = match self.schema.cold_format_props_or_err(step.term_id) {
-                                    Ok(p) => p,
-                                    Err(e) => {
-                                        slice_err = Some(e);
-                                        break 'aligned_steps;
-                                    }
-                                };
-                                let Ok(arr3): Result<[u8; 3], _> = occ_slice.try_into() else {
-                                    fallback_marker(&mut resume_from, s_idx, occ_idx);
-                                    break 'aligned_steps;
-                                };
-                                if let Some(time_str) = try_decode_bcd_hhmmss_3bytes(
-                                    arr3,
-                                    step_props,
-                                    self.dynamic_overrides.calendar_language.as_deref(),
-                                    self.dynamic_overrides.calendar_time_zone.as_deref(),
-                                ) {
-                                    DfdlValue::Time(time_str)
+                            FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => {
+                                let fast_decoded =
+                                    if self.dynamic_overrides.calendar_language.is_none()
+                                        && self.dynamic_overrides.calendar_time_zone.is_none()
+                                    {
+                                        self.schema
+                                            .calendar(calendar_id)
+                                            .and_then(|cal| cal.bcd_layout.as_ref())
+                                            .and_then(|layout| decode_bcd_layout(layout, occ_slice))
+                                    } else {
+                                        None
+                                    };
+                                if let Some(val) = fast_decoded {
+                                    val
                                 } else {
                                     fallback_marker(&mut resume_from, s_idx, occ_idx);
                                     break 'aligned_steps;
                                 }
-                            }
-                            FixedBinaryScalarCodec::BinaryBcdCalendar { .. } => {
-                                fallback_marker(&mut resume_from, s_idx, occ_idx);
-                                break 'aligned_steps;
                             }
                         };
                         off = off.saturating_add(occ_bytes);
@@ -1008,6 +996,7 @@ impl<'a> ParserEngine<'a> {
                     FixedBinaryScalarCodec::BinaryBcdCalendar {
                         simple_type,
                         byte_len,
+                        ..
                     } => {
                         let Ok(len_usize) = usize::try_from(byte_len) else {
                             return Err(DFDLError::new_static(

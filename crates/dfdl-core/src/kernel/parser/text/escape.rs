@@ -163,13 +163,27 @@ pub(super) struct EscapeDelimSpec {
 impl<'a> ParserEngine<'a> {
     fn eval_escape_char_prop_at(
         &mut self,
-        raw_opt: Option<&String>,
-        key: &str,
-        allow_empty: bool,
+        scheme: &crate::schema::ir::CompiledEscapeScheme,
+        is_escape_escape: bool,
         props: &ResolvedProperties,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<String>> {
+        let (raw_opt, precompiled_ast, key, allow_empty) = if is_escape_escape {
+            (
+                scheme.escape_escape_character.as_ref(),
+                scheme.escape_escape_character_ast.as_deref(),
+                "escapeEscapeCharacter",
+                true,
+            )
+        } else {
+            (
+                scheme.escape_character.as_ref(),
+                scheme.escape_character_ast.as_deref(),
+                "escapeCharacter",
+                false,
+            )
+        };
         let Some(raw) = raw_opt else {
             return Ok(None);
         };
@@ -180,12 +194,21 @@ impl<'a> ParserEngine<'a> {
             };
             return Ok((!allow_empty || !lit.is_empty()).then(|| String::from(lit)));
         }
-        let evaluated = self.evaluate_property_str_at_with_namespaces(
-            raw,
-            builder,
-            elem_name,
-            Some(&props.in_scope_namespaces),
-        )?;
+        let evaluated = if let Some(ast) = precompiled_ast {
+            self.evaluate_ast_at(
+                ast,
+                builder,
+                elem_name,
+                Some(props.binding_namespaces(key)),
+            )?
+        } else {
+            self.evaluate_property_str_at_with_namespaces(
+                raw,
+                builder,
+                elem_name,
+                Some(&props.in_scope_namespaces),
+            )?
+        };
         crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
             key,
             &evaluated,
@@ -264,22 +287,8 @@ impl<'a> ParserEngine<'a> {
         let elem_name = req.elem_name;
         let sep_str = req.sep_str;
         let term_str = req.term_str;
-        let ec = self.eval_escape_char_prop_at(
-            scheme.escape_character.as_ref(),
-            "escapeCharacter",
-            false,
-            props,
-            builder,
-            elem_name,
-        )?;
-        let eec = self.eval_escape_char_prop_at(
-            scheme.escape_escape_character.as_ref(),
-            "escapeEscapeCharacter",
-            true,
-            props,
-            builder,
-            elem_name,
-        )?;
+        let ec = self.eval_escape_char_prop_at(scheme, false, props, builder, elem_name)?;
+        let eec = self.eval_escape_char_prop_at(scheme, true, props, builder, elem_name)?;
         let bs = scheme.escape_block_start.as_deref();
         let be = scheme.escape_block_end.as_deref();
 
@@ -685,22 +694,8 @@ impl<'a> ParserEngine<'a> {
             Ok(())
         };
 
-        let ec_str_opt = self.eval_escape_char_prop_at(
-            scheme.escape_character.as_ref(),
-            "escapeCharacter",
-            false,
-            props,
-            builder,
-            elem_name,
-        )?;
-        let eec_str_opt = self.eval_escape_char_prop_at(
-            scheme.escape_escape_character.as_ref(),
-            "escapeEscapeCharacter",
-            true,
-            props,
-            builder,
-            elem_name,
-        )?;
+        let ec_str_opt = self.eval_escape_char_prop_at(scheme, false, props, builder, elem_name)?;
+        let eec_str_opt = self.eval_escape_char_prop_at(scheme, true, props, builder, elem_name)?;
         let (ec_bytes_opt, eec_bytes_opt, bs_bytes_opt, be_bytes_opt, extra_escaped_bytes) = {
             let eff_enc = self.eff_encoding_ref(props);
             let encode_if_mappable = |s: &str| -> Option<Vec<u8>> {
@@ -1124,22 +1119,8 @@ impl<'a> ParserEngine<'a> {
         let trim_trailing = req.trim_trailing;
         let builder = req.builder;
         let elem_name = req.elem_name;
-        let ec = self.eval_escape_char_prop_at(
-            scheme.escape_character.as_ref(),
-            "escapeCharacter",
-            false,
-            props,
-            builder,
-            elem_name,
-        )?;
-        let eec = self.eval_escape_char_prop_at(
-            scheme.escape_escape_character.as_ref(),
-            "escapeEscapeCharacter",
-            true,
-            props,
-            builder,
-            elem_name,
-        )?;
+        let ec = self.eval_escape_char_prop_at(scheme, false, props, builder, elem_name)?;
+        let eec = self.eval_escape_char_prop_at(scheme, true, props, builder, elem_name)?;
         let bs = scheme.escape_block_start.as_deref();
         let be = scheme.escape_block_end.as_deref();
 

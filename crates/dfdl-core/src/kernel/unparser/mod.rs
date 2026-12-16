@@ -39,16 +39,6 @@ pub use framing::decode_unparse_delimiter;
 pub(crate) use framing::{fill_byte_value, write_fill_padding};
 use element::validate_unparse_value;
 
-/// Returns the effective unparse default value for an element (`default` attribute or
-/// `fixed` value per DFDL §9.4.2 / §16).
-#[inline]
-pub(super) fn effective_default_value<'b>(
-    term: &'b SemanticTerm,
-    props: &'b crate::schema::ir::ResolvedProperties,
-) -> Option<&'b DfdlValue> {
-    term.default_value().or_else(|| props.fixed_value())
-}
-
 /// Returns `true` when an unparsed simple element has effective `Text` representation
 /// (`xs:string`, or `Representation::Text` for non-`xs:hexBinary` types).
 #[inline]
@@ -110,7 +100,8 @@ pub struct UnparserEngine<'a> {
     /// Optional raw byte payload override used by `emit_direct_stop_value` for `%#rXX;` entities.
     pub(crate) raw_stop_bytes_override: Option<Vec<u8>>,
     pub(crate) content_length_cache: core::cell::RefCell<crate::expr::eval::context::ContentLengthCache>,
-    pub(crate) current_props: Option<&'a crate::schema::ir::ResolvedProperties>,
+    /// Active schema term `NodeId` for lazy `dfdl:property()` lookups.
+    pub(crate) current_term_id: Option<NodeId>,
     pub(crate) validation_mode: crate::kernel::ValidationMode,
     pub(crate) validation_errors: Vec<DFDLError>,
     /// Number of validation diagnostics dropped due to buffer allocation failure.
@@ -218,7 +209,7 @@ impl<'a> UnparserEngine<'a> {
             unparsed_start_bits: alloc::collections::BTreeMap::new(),
             raw_stop_bytes_override: None,
             content_length_cache: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
-            current_props: None,
+            current_term_id: None,
             validation_mode: crate::kernel::ValidationMode::Off,
             validation_errors: Vec::new(),
             validation_errors_dropped: 0,
@@ -727,7 +718,6 @@ impl<'a> UnparserEngine<'a> {
                 "Term NodeId missing from compiled schema graph",
             )
         })?;
-        let root_props = self.term_props(root_term_id)?;
         if root_term.name.local_name != root_elem.name.local_name
             || root_term.name.namespace != root_elem.name.namespace
         {
@@ -746,8 +736,9 @@ impl<'a> UnparserEngine<'a> {
             return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
         }
 
-        if !root_props.in_scope_namespaces.is_empty() {
-            self.current_namespaces = &root_props.in_scope_namespaces;
+        let root_ns = self.schema.term_namespaces(root_term_id);
+        if !root_ns.is_empty() {
+            self.current_namespaces = root_ns;
         }
 
         self.unparse_element(root_term_id, root_elem)?;
@@ -775,11 +766,11 @@ impl<'a> UnparserEngine<'a> {
 
     pub(crate) fn unparse_term(&mut self, term_id: NodeId, parent_elem: &InfosetElement) -> DFDLResult<()> {
         let prev_ns = self.current_namespaces;
-        let prev_props = self.current_props;
+        let prev_term_id = self.current_term_id;
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
         let res = self.unparse_term_internal(term_id, parent_elem);
         self.dynamic_overrides = prev_overrides;
-        self.current_props = prev_props;
+        self.current_term_id = prev_term_id;
         self.current_namespaces = prev_ns;
         res
     }
@@ -792,18 +783,18 @@ impl<'a> UnparserEngine<'a> {
             )
         })?;
         let props = self.term_props(term_id)?;
-        self.current_props = Some(props);
+        self.current_term_id = Some(term_id);
 
-        if !props.in_scope_namespaces.is_empty() {
-            self.current_namespaces = &props.in_scope_namespaces;
+        let term_ns = self.schema.term_namespaces(term_id);
+        if !term_ns.is_empty() {
+            self.current_namespaces = term_ns;
         }
 
         let is_element = term.is_element();
 
         // Elements scope NVI per occurrence inside unparse_element_with_index_internal so
         // root unparse and sequence element members run NVI cleanly per occurrence.
-        let has_nvi =
-            !is_element && !props.new_variable_instances_compiled.is_empty();
+        let has_nvi = !is_element && term.statements.has_new_variable_instances;
         if has_nvi {
             self.execute_new_variable_instances(term)?;
         }
@@ -813,7 +804,9 @@ impl<'a> UnparserEngine<'a> {
         let outer_res: DFDLResult<()> = (|| {
             let outer_saved_bit_order = self.writer.bit_order();
             if !is_element {
-                self.execute_set_variables(term)?;
+                if term.statements.has_set_variables {
+                    self.execute_set_variables(term)?;
+                }
                 self.evaluate_unparse_dynamic_bo_enc(props, false)?;
                 if framing.bit_order != outer_saved_bit_order
                     && self.writer.position().0.checked_rem(8) == Some(0)
@@ -956,7 +949,7 @@ impl<'a> UnparserEngine<'a> {
         let is_array = children_count > 1
             || max_occurs.is_none()
             || max_occurs.is_some_and(|m| m > 1);
-        let eff_default = effective_default_value(term, props);
+        let eff_default = term.effective_default_value();
 
         if children_count == 0 {
             if props.input_value_calc_prop.is_some() {
@@ -1257,7 +1250,7 @@ impl<'a> UnparserEngine<'a> {
         sub_unparser.dynamic_overrides = self.dynamic_overrides.clone();
         sub_unparser.measuring_length = self.measuring_length;
         sub_unparser.sequence_depth = self.sequence_depth;
-        sub_unparser.current_props = self.current_props;
+        sub_unparser.current_term_id = self.current_term_id;
         sub_unparser.debug_trace = self.debug_trace;
         sub_unparser.function_registry = self.function_registry;
         sub_unparser.layer_registry = self.layer_registry;
@@ -1656,11 +1649,11 @@ impl<'a> UnparserEngine<'a> {
         occurs_index: Option<usize>,
     ) -> DFDLResult<()> {
         let prev_ns = self.current_namespaces;
-        let prev_props = self.current_props;
+        let prev_term_id = self.current_term_id;
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
         let res = self.unparse_element_with_index_internal(term_id, elem, occurs_index);
         self.dynamic_overrides = prev_overrides;
-        self.current_props = prev_props;
+        self.current_term_id = prev_term_id;
         self.current_namespaces = prev_ns;
         res
     }
@@ -1678,10 +1671,11 @@ impl<'a> UnparserEngine<'a> {
             )
         })?;
         let props = self.term_props(term_id)?;
-        self.current_props = Some(props);
+        self.current_term_id = Some(term_id);
 
-        if !props.in_scope_namespaces.is_empty() {
-            self.current_namespaces = &props.in_scope_namespaces;
+        let term_ns = self.schema.term_namespaces(term_id);
+        if !term_ns.is_empty() {
+            self.current_namespaces = term_ns;
         }
 
         if props.parse_unparse_policy == ParseUnparsePolicy::ParseOnly {
@@ -1695,7 +1689,7 @@ impl<'a> UnparserEngine<'a> {
         // Scope dfdl:newVariableInstance per occurrence before path_stack.push so NVI
         // default expressions observe the enclosing parent element context (§7.7).
         let has_nvi = !self.suppress_stop_value_side_effects
-            && !props.new_variable_instances_compiled.is_empty();
+            && term.statements.has_new_variable_instances;
         if has_nvi {
             self.execute_new_variable_instances(term)?;
         }
@@ -1764,7 +1758,7 @@ impl<'a> UnparserEngine<'a> {
                 )
             } else if is_empty_rep {
                 matches!(
-                    props.empty_value_delimiter_policy,
+                    framing.empty_value_delimiter_policy,
                     EmptyValueDelimiterPolicy::Initiator | EmptyValueDelimiterPolicy::Both
                 )
             } else {
@@ -1809,7 +1803,7 @@ impl<'a> UnparserEngine<'a> {
                 )
             } else if is_empty_rep {
                 matches!(
-                    props.empty_value_delimiter_policy,
+                    framing.empty_value_delimiter_policy,
                     EmptyValueDelimiterPolicy::Terminator | EmptyValueDelimiterPolicy::Both
                 )
             } else {
@@ -1817,7 +1811,10 @@ impl<'a> UnparserEngine<'a> {
             };
             self.apply_right_framing(&framing, props, emit_terminator, saved_elem_bit_order)?;
 
-            if props.output_value_calc_prop.is_none() && !self.suppress_stop_value_side_effects {
+            if props.output_value_calc_prop.is_none()
+                && !self.suppress_stop_value_side_effects
+                && term.statements.has_set_variables
+            {
                 self.execute_set_variables(term)?;
             }
             Ok(())
@@ -1870,7 +1867,7 @@ impl<'a> UnparserEngine<'a> {
                                 crate::infoset::DfdlSimpleType::HexBinary => {
                                     Some(DfdlValue::HexBinary(alloc::vec![]))
                                 }
-                                _ => effective_default_value(term, props).cloned(),
+                                _ => term.effective_default_value().cloned(),
                             }
                         }
                         ElementState::Nil => None,
@@ -1892,7 +1889,7 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
         }
-        if !self.suppress_stop_value_side_effects {
+        if !self.suppress_stop_value_side_effects && term.statements.has_set_variables {
             self.execute_set_variables(term)?;
         }
         Ok(())
@@ -1961,19 +1958,21 @@ impl<'a> UnparserEngine<'a> {
 
         let is_simple_string = term.simple_type() == Some(crate::infoset::DfdlSimpleType::String);
         if is_simple_string
-            && props.length_kind == LengthKind::Delimited
+            && term.framing.length_kind == LengthKind::Delimited
             && !self.active_delimiters.is_empty()
         {
             if let Some(ref scheme) = props.escape_scheme {
                 if scheme.escape_kind == EscapeKind::EscapeCharacter {
                     self.check_escape_delim_conflict(
                         scheme.escape_character.as_deref(),
+                        scheme.escape_character_ast.as_deref(),
                         "escapeCharacter",
                         false,
                         props,
                     )?;
                     self.check_escape_delim_conflict(
                         scheme.escape_escape_character.as_deref(),
+                        scheme.escape_escape_character_ast.as_deref(),
                         "escapeEscapeCharacter",
                         true,
                         props,
@@ -1987,6 +1986,7 @@ impl<'a> UnparserEngine<'a> {
     fn check_escape_delim_conflict(
         &mut self,
         prop_raw: Option<&str>,
+        precompiled_ast: Option<&crate::expr::ExprAst>,
         prop_key: &str,
         allow_empty: bool,
         props: &crate::schema::ir::ResolvedProperties,
@@ -1994,7 +1994,7 @@ impl<'a> UnparserEngine<'a> {
         let Some(raw) = prop_raw else {
             return Ok(());
         };
-        let ch_str = self.eval_escape_char_prop(raw, prop_key, allow_empty)?;
+        let ch_str = self.eval_escape_char_prop(raw, precompiled_ast, prop_key, allow_empty)?;
         let eff_enc = self.eff_encoding(props);
         if let Some(ch) = ch_str.chars().next() {
             let is_dyn = crate::expr::is_expression(raw);
@@ -2317,7 +2317,7 @@ impl<'a> UnparserEngine<'a> {
         if let Some(child_id) = term.complex_child_id() {
             return self.unparse_complex_element_content(term, props, child_id, elem);
         }
-        let eff_default = effective_default_value(term, props);
+        let eff_default = term.effective_default_value();
         let st_opt = term.simple_type();
         let fallback_val = if is_empty_state {
             match st_opt {
@@ -2633,7 +2633,7 @@ impl<'a> UnparserEngine<'a> {
                 SemanticTermKind::SimpleElement { simple_type, .. } => match simple_type {
                     crate::infoset::DfdlSimpleType::String
                     | crate::infoset::DfdlSimpleType::HexBinary => true,
-                    _ => effective_default_value(term, props).is_none(),
+                    _ => term.effective_default_value().is_none(),
                 },
                 SemanticTermKind::ComplexElement { .. } => true,
                 _ => false,
@@ -2641,20 +2641,20 @@ impl<'a> UnparserEngine<'a> {
             ElementState::NoValue | ElementState::Absent => match &term.kind {
                 SemanticTermKind::SimpleElement { simple_type, .. } => match simple_type {
                     crate::infoset::DfdlSimpleType::String => {
-                        match effective_default_value(term, props) {
+                        match term.effective_default_value() {
                             Some(DfdlValue::String(s)) => s.is_empty(),
                             Some(_) => false,
                             None => true,
                         }
                     }
                     crate::infoset::DfdlSimpleType::HexBinary => {
-                        match effective_default_value(term, props) {
+                        match term.effective_default_value() {
                             Some(DfdlValue::HexBinary(b)) => b.is_empty(),
                             Some(_) => false,
                             None => true,
                         }
                     }
-                    _ => effective_default_value(term, props).is_none(),
+                    _ => term.effective_default_value().is_none(),
                 },
                 _ => false,
             },

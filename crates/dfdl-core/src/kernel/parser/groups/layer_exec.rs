@@ -86,7 +86,7 @@ impl<'a> ParserEngine<'a> {
         layer_name: &str,
         sep_opt: Option<&str>,
     ) -> DFDLResult<Option<usize>> {
-        let sep_pos = props.separator_position;
+        let sep_pos = seq.separator_position;
         let Some(layer) = self.find_layer(layer_name) else {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,

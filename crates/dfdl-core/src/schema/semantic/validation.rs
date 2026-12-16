@@ -12,9 +12,10 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::expr_plan::ExprId;
+use super::expr_plan::{ExprId, VarSlot};
 use crate::infoset::DfdlValue;
-use crate::schema::ir::{CompiledTerm, CompiledType, NodeId, TermKind, TestKind};
+use crate::schema::ir::{CompiledTerm, CompiledType, NodeId, SimpleTypeFacets, TermKind, TestKind};
+use crate::types::QName;
 
 /// Diagnostic severity policy for validation constraint failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +78,8 @@ pub struct LoweredValidationConstraints {
     pub min_exclusive: Option<String>,
     /// Declared XSD `maxExclusive` bound.
     pub max_exclusive: Option<String>,
+    /// Full XSD simple-type restriction facets lowered when `has_facet_constraints` is true.
+    pub facets: Option<SimpleTypeFacets>,
 }
 
 impl LoweredValidationConstraints {
@@ -119,7 +122,7 @@ impl CompiledValidationPlan {
             term.kind,
             TermKind::Element(ref el) if matches!(el.type_ir, CompiledType::Simple(_))
         );
-        let has_fixed_constraint = is_simple_elem && props.fixed_value().is_some();
+        let has_fixed_constraint = is_element && props.fixed_value().is_some();
         let has_facet_constraints = is_element && props.facets.has_facets();
         let has_rep_type_mapping = is_simple_elem
             && (props.rep_type().is_some() || props.rep_simple_type().is_some())
@@ -137,7 +140,7 @@ impl CompiledValidationPlan {
                     || f.length.is_some(),
                 has_digit_facets: f.total_digits.is_some() || f.fraction_digits.is_some(),
                 has_union_members: !f.union_members.is_empty(),
-                fixed_value: if is_simple_elem {
+                fixed_value: if is_element {
                     props.fixed_value().cloned()
                 } else {
                     None
@@ -149,6 +152,11 @@ impl CompiledValidationPlan {
                 max_inclusive: f.max_inclusive.clone(),
                 min_exclusive: f.min_exclusive.clone(),
                 max_exclusive: f.max_exclusive.clone(),
+                facets: if has_facet_constraints {
+                    Some(f.clone())
+                } else {
+                    None
+                },
             }))
         } else {
             None
@@ -169,6 +177,34 @@ impl CompiledValidationPlan {
     pub const fn has_any_logical_check(&self) -> bool {
         self.has_fixed_constraint || self.has_facet_constraints || self.string_as_xml
     }
+
+    /// Returns the declared `xs:element/@fixed` canonical value when present.
+    #[inline]
+    #[must_use]
+    pub fn fixed_value(&self) -> Option<&DfdlValue> {
+        self.constraints
+            .as_deref()
+            .and_then(|c| c.fixed_value.as_ref())
+    }
+
+    /// Evaluates XSD simple-type restriction facets against `val`.
+    #[inline]
+    #[must_use]
+    pub fn validate_facets(&self, val: &DfdlValue) -> bool {
+        self.constraints
+            .as_deref()
+            .and_then(|c| c.facets.as_ref())
+            .is_none_or(|f| f.validate_value(val))
+    }
+}
+
+/// Lowered `dfdl:newVariableInstance` descriptor carrying variable [`QName`] and pre-resolved [`VarSlot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredVarStmt {
+    /// Variable qualified name declared on the statement.
+    pub var_name: QName,
+    /// Pre-resolved variable table slot when statically known.
+    pub slot: Option<VarSlot>,
 }
 
 /// Precomputed statement presence and point-of-uncertainty classification for a schema term.
@@ -190,6 +226,8 @@ pub struct StatementPlan {
     pub discriminator_expr: Option<ExprId>,
     /// Unified expression inventory IDs for `dfdl:assert` statements with `testKind="expression"`.
     pub assert_exprs: Vec<ExprId>,
+    /// Precomputed `dfdl:newVariableInstance` descriptors with resolved variable slots (`None` when empty).
+    pub nvi_vars: Option<Box<[LoweredVarStmt]>>,
 }
 
 impl StatementPlan {
@@ -198,6 +236,21 @@ impl StatementPlan {
     pub fn from_term(term: &CompiledTerm) -> Self {
         let props = &term.properties;
         let has_disc = props.discriminator.is_some();
+        let nvi_vars = if props.new_variable_instances_compiled.is_empty() {
+            None
+        } else {
+            Some(
+                props
+                    .new_variable_instances_compiled
+                    .iter()
+                    .map(|(qn, _, _)| LoweredVarStmt {
+                        var_name: qn.clone(),
+                        slot: None,
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
         Self {
             has_pattern_discriminator: has_disc
                 && props.discriminator_test_kind == TestKind::Pattern,
@@ -215,6 +268,7 @@ impl StatementPlan {
             has_new_variable_instances: !props.new_variable_instances_compiled.is_empty(),
             discriminator_expr: None,
             assert_exprs: Vec::new(),
+            nvi_vars,
         }
     }
 
@@ -230,5 +284,17 @@ impl StatementPlan {
     #[must_use]
     pub const fn affects_pou_commitment(&self) -> bool {
         self.has_pattern_discriminator || self.has_expr_discriminator
+    }
+
+    /// Returns `true` when the term carries any DFDL statement (discriminator, assert, `setVariable`, or NVI).
+    #[inline]
+    #[must_use]
+    pub const fn has_any(&self) -> bool {
+        self.has_pattern_discriminator
+            || self.has_expr_discriminator
+            || self.has_pattern_asserts
+            || self.has_expr_asserts
+            || self.has_set_variables
+            || self.has_new_variable_instances
     }
 }

@@ -16,7 +16,7 @@ use crate::io::bitstream::BitReader;
 use crate::io::traits::ByteSource;
 use crate::schema::ir::ResolvedProperties;
 use crate::schema::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
-use crate::schema::types::{LengthUnits, NodeId, TestKind};
+use crate::schema::types::{LengthUnits, NodeId};
 
 pub(crate) mod binary;
 pub(crate) mod calendar;
@@ -141,8 +141,8 @@ pub struct ParserEngine<'a> {
     pub(crate) regex_scratch: crate::pattern::RegexScratch,
     /// Sparse runtime overrides for dynamically computed properties on the active simple element.
     pub(crate) dynamic_overrides: DynamicPropOverrides,
-    /// Active compiled schema properties for the current term (`dfdl:property()`).
-    pub(crate) current_props: Option<&'a crate::schema::ir::ResolvedProperties>,
+    /// Active schema term `NodeId` for lazy `dfdl:property()` lookups.
+    pub(crate) current_term_id: Option<NodeId>,
     /// Runtime warnings emitted during parsing (e.g. VariableRead state warnings).
     pub(crate) warnings: Vec<String>,
     /// True while parsing inside a `dfdl:hiddenGroupRef` subtree (§9.6, §14.5).
@@ -197,7 +197,7 @@ impl<'a> ParserEngine<'a> {
             cached_var_length: None,
             regex_scratch: crate::pattern::RegexScratch::new(),
             dynamic_overrides: DynamicPropOverrides::default(),
-            current_props: None,
+            current_term_id: None,
             warnings: Vec::new(),
             in_hidden_group: false,
             outer_bounded_terminators: 0,
@@ -524,10 +524,7 @@ impl<'a> ParserEngine<'a> {
         if !self.reader.is_eof() {
             let pos = self.reader.position().0;
             let rem = self.reader.available_bits();
-            let root_enc = self
-                .schema
-                .cold_format_props(root_id)
-                .map_or(&crate::encoding::EncodingKind::Utf8, |p| &p.encoding);
+            let root_enc = self.schema.term_encoding(root_id);
             let mut dump_preview = alloc::string::String::new();
             if rem >= 8 && crate::encoding::encoding_char_bits(root_enc).is_none() {
                 let cp = self.reader.checkpoint();
@@ -640,18 +637,22 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        let (saved_enc, saved_case) = if let Some(p) = self.schema.cold_format_props(id) {
+        let (saved_enc, saved_case) = if let Some(term) = self.schema.semantic_term(id) {
+            let enc = self.schema.encoding(term.framing.encoding_id);
             (
-                if self.delim_encoding != p.encoding
-                    || p.encoding_prop.is_expression()
-                    || p.unsignaled_utf_bits() != 0
+                if self.delim_encoding != *enc
+                    || term.framing.has_dynamic_encoding
+                    || term.framing.unsignaled_utf_bits != 0
                 {
-                    Some(core::mem::replace(&mut self.delim_encoding, p.encoding.clone()))
+                    Some(core::mem::replace(&mut self.delim_encoding, enc.clone()))
                 } else {
                     None
                 },
-                if self.delim_ignore_case != p.ignore_case {
-                    Some(core::mem::replace(&mut self.delim_ignore_case, p.ignore_case))
+                if self.delim_ignore_case != term.framing.ignore_case {
+                    Some(core::mem::replace(
+                        &mut self.delim_ignore_case,
+                        term.framing.ignore_case,
+                    ))
                 } else {
                     None
                 },
@@ -660,9 +661,9 @@ impl<'a> ParserEngine<'a> {
             (None, None)
         };
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
-        let prev_props = self.current_props;
+        let prev_term_id = self.current_term_id;
         let res = self.parse_term_inner_with_parent(id, builder, parent_initiated_content);
-        self.current_props = prev_props;
+        self.current_term_id = prev_term_id;
         self.dynamic_overrides = prev_overrides;
         if let Some(enc) = saved_enc {
             self.delim_encoding = enc;
@@ -859,7 +860,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         builder: &InfosetBuilder,
         current_path: &crate::types::InfosetPath,
-        term_props: Option<&crate::schema::ir::ResolvedProperties>,
+        term_id: Option<NodeId>,
         namespaces: Option<&[(String, String)]>,
         f: impl FnOnce(&mut crate::expr::ExprContext<'_>) -> R,
     ) -> R {
@@ -871,14 +872,14 @@ impl<'a> ParserEngine<'a> {
             variable_map,
             schema,
             enclosing_lengths,
-            default_current_props,
+            default_current_term_id,
             function_registry,
             reader,
         ) = (
             self.active_variable_map.as_ref(),
             self.schema,
             &self.enclosing_complex_elements,
-            self.current_props,
+            self.current_term_id,
             self.function_registry,
             &mut *self.reader,
         );
@@ -886,6 +887,7 @@ impl<'a> ParserEngine<'a> {
         let la_fn = |offset: usize, num_bits: usize| -> DFDLResult<u128> {
             reader_cell.borrow_mut().lookahead_bits(offset, num_bits)
         };
+        let eff_term_id = term_id.or(default_current_term_id);
         let mut ctx = crate::expr::ExprContext::with_variable_map(
             None,
             current_path,
@@ -900,11 +902,12 @@ impl<'a> ParserEngine<'a> {
         .with_lookahead(Some(&la_fn))
         .with_enclosing_lengths(enclosing_lengths)
         .with_function_registry_opt(function_registry);
-        if let Some(cp) = term_props.or(default_current_props) {
-            ctx = ctx.with_current_props(cp);
+        if let Some(tid) = eff_term_id {
+            ctx = ctx.with_current_term(tid);
         }
-        if let Some(ns) = namespaces.or_else(|| term_props.map(|p| p.in_scope_namespaces.as_slice()))
-        {
+        if let Some(ns) = namespaces.or_else(|| {
+            eff_term_id.map(|tid| schema.term_namespaces(tid))
+        }) {
             ctx = ctx.with_namespaces(ns);
         }
         f(&mut ctx)
@@ -942,6 +945,9 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
+        if !term.statements.has_set_variables {
+            return Ok(());
+        }
         let props = self.term_props(term.id)?;
         if props.set_variables_compiled.is_empty() {
             return Ok(());
@@ -975,7 +981,7 @@ impl<'a> ParserEngine<'a> {
                 self.with_expr_context(
                     builder,
                     &current_path,
-                    Some(props),
+                    Some(term.id),
                     None,
                     |ctx| crate::expr::eval_expr(ast, ctx),
                 )
@@ -1010,6 +1016,9 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
+        if !term.statements.has_new_variable_instances {
+            return Ok(());
+        }
         let props = self.term_props(term.id)?;
         if props.new_variable_instances_compiled.is_empty() {
             return Ok(());
@@ -1046,7 +1055,7 @@ impl<'a> ParserEngine<'a> {
                 self.with_expr_context(
                     builder,
                     &current_path,
-                    Some(props),
+                    Some(term.id),
                     None,
                     |ctx| crate::expr::eval_expr(ast, ctx),
                 )
@@ -1066,7 +1075,7 @@ impl<'a> ParserEngine<'a> {
             let evaluated = match eval_res {
                 Ok(val) => val,
                 Err(e) => {
-                    self.pop_new_variable_instances_up_to(term, props, idx);
+                    self.pop_new_variable_instances_up_to(term, idx);
                     return Err(e);
                 }
             };
@@ -1076,7 +1085,7 @@ impl<'a> ParserEngine<'a> {
                 self.variable_map_mut().new_variable_instance(var_name, evaluated)
             };
             if let Err(e) = nvi_res {
-                self.pop_new_variable_instances_up_to(term, props, idx);
+                self.pop_new_variable_instances_up_to(term, idx);
                 return Err(e);
             }
         }
@@ -1084,44 +1093,33 @@ impl<'a> ParserEngine<'a> {
     }
 
     /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
-    fn pop_new_variable_instances_up_to(
-        &mut self,
-        term: &SemanticTerm,
-        props: &ResolvedProperties,
-        limit: usize,
-    ) {
-        let count = limit.min(props.new_variable_instances_compiled.len());
+    fn pop_new_variable_instances_up_to(&mut self, term: &SemanticTerm, limit: usize) {
+        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
+            return;
+        };
+        let count = limit.min(nvi_vars.len());
         if count == 0 {
             return;
         }
         self.cached_var_length = None;
-        let slice = crate::util::get_slice_checked(
-            &props.new_variable_instances_compiled,
-            0,
-            count,
-        )
-        .unwrap_or(&[]);
-        let nvi_var_slots = self
-            .schema
-            .expr_plan(term.id)
-            .map(|p| p.nvi_var_slots.as_slice());
-        for (idx, (var_name, _, _)) in slice.iter().enumerate().rev() {
-            let slot_opt = nvi_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
+        let slice = crate::util::get_slice_checked(nvi_vars, 0, count).unwrap_or(&[]);
+        for stmt in slice.iter().rev() {
             let vmap = self.variable_map();
-            let is_unparse_only = slot_opt
+            let is_unparse_only = stmt
+                .slot
                 .and_then(|slot| vmap.get_var_by_slot(slot))
                 .or_else(|| {
-                    vmap.find_var_index_by_qname(var_name)
+                    vmap.find_var_index_by_qname(&stmt.var_name)
                         .and_then(|v_idx| vmap.variables.get(v_idx))
                 })
                 .is_some_and(|var| var.direction == crate::expr::variables::VariableDirection::UnparseOnly);
             if is_unparse_only {
                 continue;
             }
-            if let Some(slot) = slot_opt {
+            if let Some(slot) = stmt.slot {
                 self.variable_map_mut().pop_variable_instance_slot(slot);
             } else {
-                self.variable_map_mut().pop_variable_instance(var_name);
+                self.variable_map_mut().pop_variable_instance(&stmt.var_name);
             }
         }
     }
@@ -1129,17 +1127,13 @@ impl<'a> ParserEngine<'a> {
     /// Pops `dfdl:newVariableInstance` statements attached to `term` (§7.7).
     #[inline]
     pub(crate) fn pop_new_variable_instances(&mut self, term: &SemanticTerm) {
-        let Some(props) = self.schema.cold_format_props(term.id) else {
+        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
             return;
         };
-        if props.new_variable_instances_compiled.is_empty() {
+        if nvi_vars.is_empty() {
             return;
         }
-        self.pop_new_variable_instances_up_to(
-            term,
-            props,
-            props.new_variable_instances_compiled.len(),
-        );
+        self.pop_new_variable_instances_up_to(term, nvi_vars.len());
     }
 
     /// Marks the relevant Point of Uncertainty as discriminated when an initiator matches.
@@ -1293,8 +1287,7 @@ impl<'a> ParserEngine<'a> {
                 )
             }
         })?;
-        let props = self.term_props(id)?;
-        self.current_props = Some(props);
+        self.current_term_id = Some(id);
 
         let prev_in_hidden = self.in_hidden_group;
         if term.framing.is_hidden {
@@ -1303,23 +1296,62 @@ impl<'a> ParserEngine<'a> {
         // Elements scope NVI per occurrence inside parse_single_element_occurrence so
         // sequence element members get NVI too and array iterations stay isolated.
         let is_element = term.is_element();
-        let has_nvi = !is_element && !props.new_variable_instances_compiled.is_empty();
+        let has_nvi = !is_element && term.statements.has_new_variable_instances;
         let mut nvi_pushed = false;
 
         let outer_res: DFDLResult<()> = (|| {
         let outer_saved_bit_order = self.reader.bit_order();
+        if !is_element
+            && !self.force_general_exec
+            && !parent_initiated_content
+            && !term.statements.has_any()
+        {
+            if let SemanticTermKind::Sequence(ref seq) = term.kind {
+                if seq.fixed_binary.is_some() {
+                    let framing = self.require_framing_plan(id)?;
+                    if framing.bit_order != outer_saved_bit_order
+                        && self.alignment_bit_position().is_multiple_of(8)
+                    {
+                        self.reader.set_bit_order(framing.bit_order);
+                    }
+                    self.apply_term_left_framing(&framing)?;
+                    if self.try_parse_fixed_binary_sequence(term, builder)? {
+                        if self.reader.bit_order() != outer_saved_bit_order
+                            && self.alignment_bit_position().is_multiple_of(8)
+                        {
+                            self.reader.set_bit_order(outer_saved_bit_order);
+                        }
+                        return Ok(());
+                    }
+                    let props = self.term_props(id)?;
+                    self.evaluate_dynamic_bo_enc(props, builder, None, false)?;
+                    let res = self.parse_sequence_term(
+                        term,
+                        props,
+                        seq,
+                        builder,
+                        parent_initiated_content,
+                    );
+                    if res.is_ok()
+                        && self.reader.bit_order() != outer_saved_bit_order
+                        && self.alignment_bit_position().is_multiple_of(8)
+                    {
+                        self.reader.set_bit_order(outer_saved_bit_order);
+                    }
+                    return res;
+                }
+            }
+        }
+        let props = self.term_props(id)?;
         if !is_element {
-            let has_pattern_stmt = (props.discriminator.is_some()
-                && props.discriminator_test_kind == TestKind::Pattern)
-                || props.asserts.iter().any(|a| a.test_kind == TestKind::Pattern);
-            if has_pattern_stmt {
+            if term.statements.has_pattern_statements() {
                 self.evaluate_dynamic_bo_enc(props, builder, None, false)?;
             }
             // DFDL §9.5.1: Pattern statements evaluate before NVI, setVariable, and left framing.
-            if props.discriminator.is_some() && props.discriminator_test_kind == TestKind::Pattern {
+            if term.statements.has_pattern_discriminator {
                 self.evaluate_discriminator(term, props, None, builder)?;
             }
-            if !props.asserts.is_empty() {
+            if term.statements.has_pattern_asserts {
                 self.evaluate_pattern_asserts(term, props, None, builder)?;
             }
 
@@ -1328,7 +1360,9 @@ impl<'a> ParserEngine<'a> {
                     self.execute_new_variable_instances(term, builder, None)?;
                     nvi_pushed = true;
                 }
-                self.execute_set_variables(term, builder, None)?;
+                if term.statements.has_set_variables {
+                    self.execute_set_variables(term, builder, None)?;
+                }
                 self.evaluate_dynamic_bo_enc(props, builder, None, false)?;
                 let framing = self.require_framing_plan(id)?;
                 if framing.bit_order != outer_saved_bit_order
@@ -1341,10 +1375,7 @@ impl<'a> ParserEngine<'a> {
                 Ok(())
             })();
             if let Err(ref orig_err) = pre_body_res {
-                if !orig_err.is_fatal()
-                    && props.discriminator.is_some()
-                    && props.discriminator_test_kind != TestKind::Pattern
-                {
+                if !orig_err.is_fatal() && term.statements.has_expr_discriminator {
                     if let Err(disc_err) = self.evaluate_discriminator(term, props, None, builder) {
                         if disc_err.is_fatal() {
                             return Err(disc_err);
@@ -1436,7 +1467,7 @@ impl<'a> ParserEngine<'a> {
             cached_var_length: self.cached_var_length,
             regex_scratch: crate::pattern::RegexScratch::new(),
             dynamic_overrides: self.dynamic_overrides.clone(),
-            current_props: self.current_props,
+            current_term_id: self.current_term_id,
             warnings: Vec::new(),
             in_hidden_group: self.in_hidden_group,
             outer_bounded_terminators: self.outer_bounded_terminators,

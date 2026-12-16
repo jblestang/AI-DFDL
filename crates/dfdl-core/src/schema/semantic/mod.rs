@@ -26,6 +26,7 @@
 //!   `ResolvedProperties` rather than being redundantly mirrored into SIR.
 
 pub mod analysis;
+pub mod calendar;
 pub mod capability;
 pub mod choice;
 pub mod codec;
@@ -47,6 +48,7 @@ pub mod validation;
 mod tests;
 
 pub use analysis::{BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis};
+pub use calendar::{BcdFieldKind, BcdFieldSlot, BcdNumericLayout, CalendarPlan, CalendarPlanId};
 pub use capability::{
     analyze_capability, analyze_choice_branch_capability, BackendProfile, CapabilityDiagnostic,
     CapabilityGuard, CapabilityReport, CapabilityStatus, UnsupportedReason,
@@ -59,9 +61,12 @@ pub use expr_plan::{
     BoundExprOp, CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOrigin,
     PathDependencyKind, ResolvedPathRef, StaticExprType, SuspensionPlan, TermExprPlan, VarSlot,
 };
-pub use framing::{ContentBoundary, DelimiterKind, FramingPlan};
+pub use framing::{ContentBoundary, DelimiterKind, EncodingId, FramingPlan};
 pub use group_ref::ResolvedGroupRef;
-pub use lowering::{RuntimeTunables, SemanticSchema, SemanticTerm, SemanticTermKind, StaticDelimiterLiterals};
+pub use lowering::{
+    NamespaceEnvId, RuntimeTunables, SemanticSchema, SemanticTerm, SemanticTermKind,
+    StaticDelimiterLiterals,
+};
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,
     FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
@@ -69,6 +74,6 @@ pub use sequence::{
     SequencePlan,
 };
 pub use validation::{
-    CompiledValidationPlan, LoweredValidationConstraints, StatementPlan, ValidationCheckKind,
-    ValidationIssue, ValidationSeverity,
+    CompiledValidationPlan, LoweredValidationConstraints, LoweredVarStmt, StatementPlan,
+    ValidationCheckKind, ValidationIssue, ValidationSeverity,
 };

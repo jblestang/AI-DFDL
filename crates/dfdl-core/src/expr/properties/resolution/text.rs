@@ -160,29 +160,43 @@ pub(super) fn resolve_text_common(
                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
                 };
-                let resolve_escape_char_or_expr = |raw: &str| -> DFDLResult<alloc::string::String> {
+                let resolve_escape_char_or_expr = |raw: &str| -> DFDLResult<(
+                    alloc::string::String,
+                    Option<alloc::boxed::Box<crate::expr::ast::ExprAst>>,
+                )> {
                     match crate::expr::PropertySyntax::parse(raw) {
                         crate::expr::PropertySyntax::Expression(body) => {
-                            crate::expr::parse_expr(body)?;
-                            Ok(alloc::string::String::from(raw))
+                            let ast = crate::expr::parse_expr(body)?;
+                            Ok((
+                                alloc::string::String::from(raw),
+                                Some(alloc::boxed::Box::new(ast)),
+                            ))
                         }
                         crate::expr::PropertySyntax::Literal(lit) => {
-                            Ok(decode_dfdl_character_entities(lit))
+                            Ok((decode_dfdl_character_entities(lit), None))
                         }
                         crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
                             Err(crate::expr::PropertySyntax::unterminated_error(unterminated))
                         }
                     }
                 };
-                let escape_character = escape_char
-                    .map(resolve_escape_char_or_expr)
-                    .transpose()?;
-                let escape_escape_char_raw =
-                    store.get_property_or_inherited(PropertyKey::EscapeEscapeCharacter, parent);
-                let escape_escape_character = escape_escape_char_raw
+                let (escape_character, escape_character_ast) = match escape_char
                     .map(resolve_escape_char_or_expr)
                     .transpose()?
-                    .filter(|s| !s.is_empty());
+                {
+                    Some((s, ast)) => (Some(s), ast),
+                    None => (None, None),
+                };
+                let escape_escape_char_raw =
+                    store.get_property_or_inherited(PropertyKey::EscapeEscapeCharacter, parent);
+                let (escape_escape_character, escape_escape_character_ast) =
+                    match escape_escape_char_raw
+                        .map(resolve_escape_char_or_expr)
+                        .transpose()?
+                    {
+                        Some((s, ast)) if !s.is_empty() => (Some(s), ast),
+                        _ => (None, None),
+                    };
                 let escape_block_start = escape_block_start.map(decode_dfdl_character_entities);
                 let escape_block_end = store
                     .get_property_or_inherited(PropertyKey::EscapeBlockEnd, parent)
@@ -247,7 +261,9 @@ pub(super) fn resolve_text_common(
                     escape_kind,
                     escape_character_policy,
                     escape_character,
+                    escape_character_ast,
                     escape_escape_character,
+                    escape_escape_character_ast,
                     escape_block_start,
                     escape_block_end,
                     extra_escaped_characters,

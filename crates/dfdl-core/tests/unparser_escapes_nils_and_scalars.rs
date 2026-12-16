@@ -1272,6 +1272,7 @@ fn test_wave_pu38_domain3_unparser() {
             escape_block_end: None,
             extra_escaped_characters: alloc::vec![],
             generate_escape_block: dfdl_core::schema::ir::GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         }));
         let s = sb
             .add_term_with_props(
@@ -1459,6 +1460,7 @@ fn test_wave_pu38_domain3_unparser() {
             escape_block_end: None,
             extra_escaped_characters: alloc::vec![],
             generate_escape_block: dfdl_core::schema::ir::GenerateEscapeBlock::WhenNeeded,
+            ..Default::default()
         }));
         let s = sb
             .add_term_with_props(

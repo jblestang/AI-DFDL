@@ -337,8 +337,8 @@ impl<'a> UnparserEngine<'a> {
         .with_function_registry_opt(self.function_registry)
         .with_layer_registry_opt(self.layer_registry)
         .for_unparsing();
-        if let Some(cp) = self.current_props {
-            ctx = ctx.with_current_props(cp);
+        if let Some(tid) = self.current_term_id {
+            ctx = ctx.with_current_term(tid);
         }
         Ok(ctx)
     }
@@ -475,30 +475,21 @@ impl<'a> UnparserEngine<'a> {
 
     /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
     fn pop_new_variable_instances_up_to(&mut self, term: &SemanticTerm, limit: usize) {
-        let Some(props) = self.schema.cold_format_props(term.id) else {
+        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
             return;
         };
-        let count = limit.min(props.new_variable_instances_compiled.len());
+        let count = limit.min(nvi_vars.len());
         if count == 0 {
             return;
         }
-        let slice = crate::util::get_slice_checked(
-            &props.new_variable_instances_compiled,
-            0,
-            count,
-        )
-        .unwrap_or(&[]);
-        let nvi_var_slots = self
-            .schema
-            .expr_plan(term.id)
-            .map(|p| p.nvi_var_slots.as_slice());
-        for (idx, (var_name, _, _)) in slice.iter().enumerate().rev() {
-            let slot_opt = nvi_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
+        let slice = crate::util::get_slice_checked(nvi_vars, 0, count).unwrap_or(&[]);
+        for stmt in slice.iter().rev() {
             let vmap = self.variable_map();
-            let is_parse_only = slot_opt
+            let is_parse_only = stmt
+                .slot
                 .and_then(|slot| vmap.get_var_by_slot(slot))
                 .or_else(|| {
-                    vmap.find_var_index_by_qname(var_name)
+                    vmap.find_var_index_by_qname(&stmt.var_name)
                         .and_then(|v_idx| vmap.variables.get(v_idx))
                 })
                 .is_some_and(|var| {
@@ -507,10 +498,10 @@ impl<'a> UnparserEngine<'a> {
             if is_parse_only {
                 continue;
             }
-            if let Some(slot) = slot_opt {
+            if let Some(slot) = stmt.slot {
                 self.variable_map_mut().pop_variable_instance_slot(slot);
             } else {
-                self.variable_map_mut().pop_variable_instance(var_name);
+                self.variable_map_mut().pop_variable_instance(&stmt.var_name);
             }
         }
     }
@@ -518,10 +509,7 @@ impl<'a> UnparserEngine<'a> {
     /// Pops `dfdl:newVariableInstance` statements attached to `term` (§7.7).
     #[inline]
     pub(crate) fn pop_new_variable_instances(&mut self, term: &SemanticTerm) {
-        let len = self
-            .schema
-            .cold_format_props(term.id)
-            .map_or(0, |p| p.new_variable_instances_compiled.len());
+        let len = term.statements.nvi_vars.as_deref().map_or(0, |v| v.len());
         if len == 0 {
             return;
         }

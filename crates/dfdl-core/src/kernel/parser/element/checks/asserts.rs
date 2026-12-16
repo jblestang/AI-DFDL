@@ -343,7 +343,7 @@ impl<'a> ParserEngine<'a> {
                 Ok(this.with_expr_context(
                     builder,
                     &full_path,
-                    Some(props),
+                    Some(term.id),
                     None,
                     |msg_ctx| eval_statement_message(raw_m, msg_ast, msg_ctx, "Assertion"),
                 ))
@@ -453,7 +453,7 @@ impl<'a> ParserEngine<'a> {
                         let res = self.with_expr_context(
                             builder,
                             &current_path,
-                            Some(props),
+                            Some(term.id),
                             disc_entry.and_then(|e| e.ns_env.as_deref()),
                             |ctx| -> DFDLResult<Result<bool, DFDLError>> {
                                 let eval_res = match disc_entry {
@@ -605,7 +605,7 @@ impl<'a> ParserEngine<'a> {
                     self.with_expr_context(
                         builder,
                         &full_path,
-                        Some(props),
+                        Some(term.id),
                         None,
                         |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Discriminator"),
                     )
@@ -662,7 +662,7 @@ impl<'a> ParserEngine<'a> {
             let (is_true, precomputed_msg) = self.with_expr_context(
                 builder,
                 &current_path,
-                Some(props),
+                Some(term.id),
                 None,
                 |ctx| -> DFDLResult<(bool, Option<String>)> {
                     match crate::expr::eval_expr(ast, ctx) {
@@ -715,7 +715,7 @@ impl<'a> ParserEngine<'a> {
                     self.with_expr_context(
                         builder,
                         &full_path,
-                        Some(props),
+                        Some(term.id),
                         None,
                         |msg_ctx| eval_statement_message(m_str, msg_ast, msg_ctx, "Assertion"),
                     )

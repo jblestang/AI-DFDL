@@ -23,14 +23,19 @@ impl<'a> ParserEngine<'a> {
 
     pub(crate) fn evaluate_delimiter_prop(
         &mut self,
-        prop_name: &str,
+        prop_name: &'static str,
         prop: &crate::schema::ir::DfdlProp<String>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<String> {
         match prop {
             crate::schema::ir::DfdlProp::Constant(s) => Ok(s.clone()),
             crate::schema::ir::DfdlProp::Expression(expr) => {
-                let ns = self.current_props.map(|p| p.binding_namespaces(prop_name));
+                let ns = self.current_term_id.map(|tid| {
+                    self.schema.term_origin_namespaces(
+                        tid,
+                        crate::schema::semantic::ExprOrigin::DynamicProperty(prop_name),
+                    )
+                });
                 let val = self.evaluate_ast_at(&expr.ast, builder, None, ns)?;
                 crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
                     prop_name, &val,
@@ -42,7 +47,7 @@ impl<'a> ParserEngine<'a> {
 
     pub(crate) fn evaluate_delimiter_prop_cow<'p>(
         &mut self,
-        prop_name: &str,
+        prop_name: &'static str,
         prop: &'p crate::schema::ir::DfdlProp<String>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
@@ -51,7 +56,12 @@ impl<'a> ParserEngine<'a> {
                 Ok(alloc::borrow::Cow::Borrowed(s.as_str()))
             }
             crate::schema::ir::DfdlProp::Expression(expr) => {
-                let ns = self.current_props.map(|p| p.binding_namespaces(prop_name));
+                let ns = self.current_term_id.map(|tid| {
+                    self.schema.term_origin_namespaces(
+                        tid,
+                        crate::schema::semantic::ExprOrigin::DynamicProperty(prop_name),
+                    )
+                });
                 let val = self.evaluate_ast_at(&expr.ast, builder, None, ns)?;
                 crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
                     prop_name, &val,

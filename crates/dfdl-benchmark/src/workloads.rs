@@ -41,7 +41,7 @@ use dfdl_core::io::sink::VecByteSink;
 use dfdl_core::io::source::SliceByteSource;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::kernel::{IndexedValueStore, ParserEngine, UnparserEngine};
-use dfdl_core::schema::ResolvedProperties;
+use dfdl_core::schema::ir::ResolvedProperties;
 use dfdl_core::schema::semantic::{CompiledExprEntry, SemanticSchema, SemanticTerm, TermExprPlan};
 use dfdl_schema::SchemaCompiler;
 

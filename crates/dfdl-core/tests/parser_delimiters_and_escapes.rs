@@ -325,6 +325,7 @@ use dfdl_core::types::QName;
                 escape_block_end: None,
                 extra_escaped_characters: Vec::new(),
                 generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+                ..Default::default()
             }));
             let item = b
                 .add_term_with_props(

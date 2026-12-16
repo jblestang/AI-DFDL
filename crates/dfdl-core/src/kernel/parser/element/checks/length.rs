@@ -203,7 +203,7 @@ impl<'a> ParserEngine<'a> {
                     let val = self.with_expr_context(
                         builder,
                         &current_path,
-                        Some(props),
+                        term_id,
                         Some(len_ns),
                         |ctx| {
                             ctx.evaluating_length_expr = true;

@@ -109,8 +109,15 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
         }
         cur = frame.prev;
     }
-    let props = ctx
-        .current_props
+    #[allow(unused_mut)]
+    let mut props = ctx
+        .current_term_id
+        .and_then(|tid| ctx.schema.and_then(|s| s.cold_format_props(tid)));
+    #[cfg(test)]
+    {
+        props = props.or(ctx.current_props);
+    }
+    let props = props
         .or_else(|| {
             ctx.schema.and_then(|s| {
                 let term = s.find_term_by_path(ctx.current_path)?;
@@ -134,9 +141,9 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
         return Ok(DfdlValue::String(alloc::format!("{}", val)));
     }
     let raw_val = props.lookup_dfdl_property(prop_name)?;
-    // `lookup_dfdl_property_ast` above already handles the other 17 `DfdlProp`-backed expression
-    // properties; only these 3 lack a stored `DfdlProp`, so we must NOT broaden this match (or a
-    // `DfdlProp::Constant` whose literal started with `{{` would be re-parsed as an expression).
+    // `lookup_dfdl_property_ast` handles all 20 dynamic properties (including escape characters
+    // and choiceDispatchKey) for compiled schemas; this fallback only covers hand-built test
+    // fixtures whose `ResolvedProperties` omits pre-compiled ASTs.
     if !matches!(
         prop_name,
         "escapeCharacter" | "escapeEscapeCharacter" | "choiceDispatchKey"
@@ -165,19 +172,16 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
 
 /// Evaluates XSD facet constraints and primitive integer bounds on `target_val` for `term`.
 pub(crate) fn check_term_constraints(
-    schema: &crate::schema::semantic::SemanticSchema,
+    _schema: &crate::schema::semantic::SemanticSchema,
     term: &crate::schema::semantic::SemanticTerm,
     target_val: &DfdlValue,
 ) -> bool {
-    let mut is_valid = schema
-        .cold_format_props(term.id)
-        .is_none_or(|p| p.facets.validate_value(target_val));
+    let mut is_valid = term
+        .validation()
+        .is_none_or(|v| v.validate_facets(target_val));
     if is_valid {
         if let Some(st) = term.simple_type() {
-            if let Some(expected_fixed) = schema
-                .cold_format_props(term.id)
-                .and_then(|p| p.fixed_value())
-            {
+            if let Some(expected_fixed) = term.fixed_value() {
                 if !crate::kernel::shared::coercion::dfdl_values_logically_equal(
                     target_val,
                     expected_fixed,

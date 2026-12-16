@@ -27,6 +27,7 @@ use crate::schema::ir::{
 use crate::types::QName;
 
 use super::analysis::TermAnalysis;
+use super::calendar::CalendarPlanId;
 use super::expr_plan::SuspensionPlan;
 use super::framing::DelimiterKind;
 
@@ -171,6 +172,8 @@ pub struct OccurrencePlan {
     pub default_synthesis: DefaultSynthesisKind,
     /// `dfdl:emptyElementParsePolicy` governing empty simple elements.
     pub empty_element_parse_policy: EmptyElementParsePolicy,
+    /// `dfdl:useNilForDefault` enabling `xsi:nil="true"` synthesis on missing nillable defaults.
+    pub use_nil_for_default: bool,
     /// `true` when unparsing this element can legally produce an empty infoset contribution.
     pub can_be_empty_on_unparse: bool,
 }
@@ -224,6 +227,7 @@ impl OccurrencePlan {
             nillable_allows_empty_at_eof,
             default_synthesis,
             empty_element_parse_policy: props.empty_element_parse_policy,
+            use_nil_for_default: props.use_nil_for_default(),
             can_be_empty_on_unparse,
         }
     }
@@ -312,6 +316,8 @@ pub enum FixedBinaryScalarCodec {
         simple_type: DfdlSimpleType,
         /// Exact byte length of each occurrence.
         byte_len: u32,
+        /// Interned [`CalendarPlanId`] holding compiled [`BcdNumericLayout`](super::calendar::BcdNumericLayout) when eligible.
+        calendar_id: CalendarPlanId,
     },
 }
 
@@ -410,7 +416,7 @@ impl SequencePlan {
         seq: &CompiledSequence,
     ) -> DFDLResult<Self> {
         let mut budget = MAX_FIXED_BINARY_TOTAL_STEPS;
-        Self::try_lower_with_budget(terms, analyses, suspensions, seq_term, seq, &mut budget)
+        Self::try_lower_with_budget(terms, analyses, suspensions, seq_term, seq, &[], &mut budget)
     }
 
     /// Lowers a [`SequencePlan`] while enforcing a schema-wide remaining step budget for [`FixedBinarySequencePlan`] (`W05`).
@@ -420,6 +426,7 @@ impl SequencePlan {
         suspensions: &[SuspensionPlan],
         seq_term: &CompiledTerm,
         seq: &CompiledSequence,
+        term_calendars: &[Option<CalendarPlanId>],
         remaining_total_budget: &mut usize,
     ) -> DFDLResult<Self> {
         let props = &seq_term.properties;
@@ -533,6 +540,7 @@ impl SequencePlan {
                 terms,
                 seq_term,
                 seq,
+                term_calendars,
                 *remaining_total_budget,
             )? {
                 Ok(fb) => {
@@ -629,7 +637,14 @@ impl FixedBinarySequencePlan {
         seq_term: &CompiledTerm,
         seq: &CompiledSequence,
     ) -> DFDLResult<Option<Self>> {
-        Ok(Self::try_lower_with_budget(terms, seq_term, seq, MAX_FIXED_BINARY_TOTAL_STEPS)?.ok())
+        Ok(Self::try_lower_with_budget(
+            terms,
+            seq_term,
+            seq,
+            &[],
+            MAX_FIXED_BINARY_TOTAL_STEPS,
+        )?
+        .ok())
     }
 
     /// Lowers a [`FixedBinarySequencePlan`] constrained by `remaining_total_budget`, returning either
@@ -638,6 +653,7 @@ impl FixedBinarySequencePlan {
         terms: &[CompiledTerm],
         seq_term: &CompiledTerm,
         seq: &CompiledSequence,
+        term_calendars: &[Option<CalendarPlanId>],
         remaining_total_budget: usize,
     ) -> DFDLResult<Result<Self, FixedBinaryIneligibilityReason>> {
         if seq.members.is_empty() {
@@ -673,6 +689,7 @@ impl FixedBinarySequencePlan {
             visited.clear();
             if let Err(reason) = Self::collect_member(
                 terms,
+                term_calendars,
                 member_id,
                 bit_order,
                 step_cap,
@@ -720,6 +737,7 @@ impl FixedBinarySequencePlan {
     #[allow(clippy::too_many_arguments)]
     fn collect_member(
         terms: &[CompiledTerm],
+        term_calendars: &[Option<CalendarPlanId>],
         member_id: NodeId,
         expected_bit_order: BitOrder,
         step_cap: usize,
@@ -761,6 +779,7 @@ impl FixedBinarySequencePlan {
                         *req_align = next_align;
                         Self::collect_member(
                             terms,
+                            term_calendars,
                             *target_id,
                             expected_bit_order,
                             step_cap,
@@ -795,6 +814,7 @@ impl FixedBinarySequencePlan {
                         for &sub_id in &sub_seq.members {
                             if let Err(e) = Self::collect_member(
                                 terms,
+                                term_calendars,
                                 sub_id,
                                 expected_bit_order,
                                 step_cap,
@@ -818,6 +838,7 @@ impl FixedBinarySequencePlan {
             TermKind::Choice(_) => Err(FixedBinaryIneligibilityReason::UnsupportedMemberKind),
             TermKind::Element(elem) => Self::collect_element_step(
                 term,
+                term_calendars.get(term.id.0 as usize).copied().flatten(),
                 elem,
                 expected_bit_order,
                 step_cap,
@@ -834,6 +855,7 @@ impl FixedBinarySequencePlan {
     #[allow(clippy::too_many_arguments)]
     fn collect_element_step(
         term: &CompiledTerm,
+        calendar_id_opt: Option<CalendarPlanId>,
         elem: &CompiledElement,
         expected_bit_order: BitOrder,
         step_cap: usize,
@@ -879,7 +901,7 @@ impl FixedBinarySequencePlan {
         };
 
         let Some((codec, bits_per_occ, codec_min_align)) =
-            Self::classify_scalar_codec(simple_type, props)
+            Self::classify_scalar_codec(simple_type, calendar_id_opt, props)
         else {
             return Err(FixedBinaryIneligibilityReason::UnsupportedScalarCodec);
         };
@@ -929,6 +951,7 @@ impl FixedBinarySequencePlan {
 
     fn classify_scalar_codec(
         simple_type: DfdlSimpleType,
+        calendar_id_opt: Option<CalendarPlanId>,
         props: &ResolvedProperties,
     ) -> Option<(FixedBinaryScalarCodec, usize, usize)> {
         let eff_rep = if simple_type == DfdlSimpleType::String {
@@ -1138,10 +1161,12 @@ impl FixedBinarySequencePlan {
                 return None;
             }
             let byte_len_u32 = u32::try_from(bits / 8).ok()?;
+            let calendar_id = calendar_id_opt?;
             return Some((
                 FixedBinaryScalarCodec::BinaryBcdCalendar {
                     simple_type,
                     byte_len: byte_len_u32,
+                    calendar_id,
                 },
                 bits,
                 8,

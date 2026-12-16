@@ -122,7 +122,7 @@ impl<'a> UnparserEngine<'a> {
             unparsed_start_bits: self.unparsed_start_bits.clone(),
             raw_stop_bytes_override: None,
             content_length_cache: core::cell::RefCell::new(self.content_length_cache.borrow().clone()),
-            current_props: self.current_props,
+            current_term_id: self.current_term_id,
             validation_mode: self.validation_mode,
             validation_errors: Vec::new(),
             validation_errors_dropped: 0,

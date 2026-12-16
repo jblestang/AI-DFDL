@@ -13,9 +13,9 @@ use crate::schema::semantic::{
     EffectFlags, SemanticSchema, SemanticTermKind, SequenceMemberPlan,
 };
 use crate::schema::types::{
-    DfdlProp, EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits,
-    NilKind, NilValueDelimiterPolicy, NodeId, OccursCountKind, Representation,
-    SeparatorSuppressionPolicy, SequenceKind,
+    EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind, LengthUnits, NilKind,
+    NilValueDelimiterPolicy, NodeId, OccursCountKind, Representation, SeparatorSuppressionPolicy,
+    SequenceKind,
 };
 
 use crate::kernel::unparser::UnparserEngine;
@@ -166,17 +166,18 @@ impl<'a> UnparserEngine<'a> {
         };
         let props = self.term_props(member_id)?;
         let prev_ns = self.current_namespaces;
-        let prev_props = self.current_props;
-        if !props.in_scope_namespaces.is_empty() {
-            self.current_namespaces = &props.in_scope_namespaces;
+        let prev_term_id = self.current_term_id;
+        let term_ns = self.schema.term_namespaces(member_id);
+        if !term_ns.is_empty() {
+            self.current_namespaces = term_ns;
         }
-        self.current_props = Some(props);
+        self.current_term_id = Some(member_id);
         let has_nvi = !self.suppress_stop_value_side_effects
-            && !props.new_variable_instances_compiled.is_empty();
+            && term.statements.has_new_variable_instances;
         if has_nvi {
             if let Err(e) = self.execute_new_variable_instances(term) {
                 self.current_namespaces = prev_ns;
-                self.current_props = prev_props;
+                self.current_term_id = prev_term_id;
                 return Err(e);
             }
         }
@@ -236,7 +237,7 @@ impl<'a> UnparserEngine<'a> {
             self.pop_new_variable_instances(term);
         }
         self.current_namespaces = prev_ns;
-        self.current_props = prev_props;
+        self.current_term_id = prev_term_id;
         res
     }
 
@@ -375,13 +376,11 @@ impl<'a> UnparserEngine<'a> {
                     .any(|c| match c {
                         InfosetNode::Element(e) => matches_term(&e.name),
                     });
-                let props_opt = self.schema.cold_format_props(term_id);
-                let eff_def = props_opt
-                    .and_then(|p| crate::kernel::unparser::effective_default_value(term, p));
+                let eff_def = term.effective_default_value();
                 let can_def_complex = term
                     .complex_child_id()
                     .is_some_and(|cid| self.branch_can_be_empty(cid));
-                let use_nil_default = props_opt.is_some_and(|p| p.use_nil_for_default());
+                let use_nil_default = occurrence.use_nil_for_default;
                 let synthesizes = occurrence.min_occurs > 0
                     && occurrence.occurs_count_kind != OccursCountKind::Parsed
                     && occurrence.occurs_count_kind != OccursCountKind::Expression
@@ -493,9 +492,7 @@ impl<'a> UnparserEngine<'a> {
                         true
                     }
                 } else {
-                    let props_opt = self.schema.cold_format_props(member_id);
-                    let eff_def = props_opt
-                        .and_then(|p| crate::kernel::unparser::effective_default_value(m_term, p));
+                    let eff_def = m_term.effective_default_value();
                     let can_def_complex = m_term
                         .complex_child_id()
                         .is_some_and(|cid| self.branch_can_be_empty(cid));
@@ -503,7 +500,7 @@ impl<'a> UnparserEngine<'a> {
                         .analysis
                         .local_effects
                         .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC);
-                    let use_nil_default = props_opt.is_some_and(|p| p.use_nil_for_default());
+                    let use_nil_default = occurrence.use_nil_for_default;
                     occurrence.min_occurs > 0
                         && occurrence.occurs_count_kind != OccursCountKind::Parsed
                         && occurrence.occurs_count_kind != OccursCountKind::Expression
@@ -694,20 +691,22 @@ impl<'a> UnparserEngine<'a> {
     /// Returns exact fixed wire bit width for constant-size binary scalar OVC elements, if known.
     pub(super) fn fixed_term_bit_width(schema: &SemanticSchema, term_id: NodeId) -> Option<usize> {
         let term = schema.semantic_term(term_id)?;
-        let props = schema.cold_format_props(term_id)?;
         if let Some(st) = term.simple_type() {
             if term.framing.representation == Representation::Binary
-                && props.initiator_str().is_none_or(str::is_empty)
-                && props.terminator_str().is_none_or(str::is_empty)
+                && term.framing.initiator.is_none()
+                && term.framing.terminator.is_none()
             {
                 if term.framing.length_kind == LengthKind::Explicit {
-                    if let Some(len) = props.length {
-                        return Some(match props.length_units {
+                    if let Some(len) = term.framing.explicit_length {
+                        let unit_bits = usize::from(
+                            term.framing
+                                .encoding_char_bits
+                                .unwrap_or(term.framing.encoding_unit_bits),
+                        );
+                        return Some(match term.framing.length_units {
                             LengthUnits::Bits => len,
                             LengthUnits::Bytes => len.saturating_mul(8),
-                            LengthUnits::Characters => len.saturating_mul(
-                                props.encoding_char_bits.unwrap_or(props.encoding_unit_bits),
-                            ),
+                            LengthUnits::Characters => len.saturating_mul(unit_bits),
                         });
                     }
                 } else if term.framing.length_kind == LengthKind::Implicit {
@@ -898,21 +897,20 @@ impl<'a> UnparserEngine<'a> {
         let Some(term) = self.schema.semantic_term(term_id) else {
             return false;
         };
-        let Some(props) = self.schema.cold_format_props(term_id) else {
-            return false;
-        };
-        if props.length_kind == LengthKind::Prefixed
-            || props.leading_skip > 0
-            || props.trailing_skip > 0
-            || props.output_value_calc_prop.is_some()
-            || (props.length_kind == LengthKind::Explicit
-                && props
-                    .length_prop
-                    .as_ref()
-                    .is_some_and(DfdlProp::is_expression))
+        if term.framing.length_kind == LengthKind::Prefixed
+            || term.framing.leading_skip_bits > 0
+            || term.framing.trailing_skip_bits > 0
+            || term
+                .analysis
+                .local_effects
+                .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
+            || (term.framing.length_kind == LengthKind::Explicit && term.framing.has_dynamic_length)
         {
             return false;
         }
+        let Some(props) = self.schema.cold_format_props(term_id) else {
+            return false;
+        };
         let has_initiator = props.initiator_str().is_some_and(|s| !s.is_empty());
         let has_terminator = props.terminator_str().is_some_and(|s| !s.is_empty());
 
@@ -1019,9 +1017,7 @@ impl<'a> UnparserEngine<'a> {
                         && self.complex_element_is_empty(elem, cid);
                 }
                 if term.is_element() {
-                    if let Some(def_val) =
-                        crate::kernel::unparser::effective_default_value(term, props)
-                    {
+                    if let Some(def_val) = term.effective_default_value() {
                         let def_is_empty = match def_val {
                             DfdlValue::String(s) => s.is_empty(),
                             DfdlValue::HexBinary(b) => b.is_empty(),

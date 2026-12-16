@@ -337,7 +337,7 @@ fn seed_measurement_active_delimiters<'a>(
         return Ok(());
     }
 
-    let orig_props = unparser.current_props;
+    let orig_term_id = unparser.current_term_id;
     let orig_namespaces = unparser.current_namespaces;
     let mut ancestors: alloc::vec::Vec<(crate::types::InfosetPath, &SemanticTerm)> =
         alloc::vec::Vec::new();
@@ -362,9 +362,10 @@ fn seed_measurement_active_delimiters<'a>(
         let anc_props = schema.cold_format_props_or_err(anc_term.id)?;
         unparser.base_path = anc_path.clone();
         unparser.current_path = anc_path.clone();
-        unparser.current_props = Some(anc_props);
-        if !anc_props.in_scope_namespaces.is_empty() {
-            unparser.current_namespaces = &anc_props.in_scope_namespaces;
+        unparser.current_term_id = Some(anc_term.id);
+        let anc_ns = schema.term_namespaces(anc_term.id);
+        if !anc_ns.is_empty() {
+            unparser.current_namespaces = anc_ns;
         }
         if matches!(
             anc_term.framing.length_kind,
@@ -400,9 +401,10 @@ fn seed_measurement_active_delimiters<'a>(
                                 unparser.active_delimiters.clear();
                                 continue;
                             }
-                            unparser.current_props = Some(g_props);
-                            if !g_props.in_scope_namespaces.is_empty() {
-                                unparser.current_namespaces = &g_props.in_scope_namespaces;
+                            unparser.current_term_id = Some(g_id);
+                            let g_ns = schema.term_namespaces(g_id);
+                            if !g_ns.is_empty() {
+                                unparser.current_namespaces = g_ns;
                             }
                             push_measurement_delim_tokens(
                                 unparser,
@@ -432,7 +434,7 @@ fn seed_measurement_active_delimiters<'a>(
 
     unparser.base_path = path.clone();
     unparser.current_path = path.clone();
-    unparser.current_props = orig_props;
+    unparser.current_term_id = orig_term_id;
     unparser.current_namespaces = orig_namespaces;
     push_measurement_delim_tokens(
         unparser,
@@ -484,7 +486,7 @@ fn measure_element_content_core(
     let sink = VecByteSink::new();
     let mut writer = BitWriter::with_bit_offset(
         sink,
-        term_props.bit_order,
+        term.framing.bit_order,
         term_props.byte_order,
         start_bit_offset,
     );
@@ -494,9 +496,10 @@ fn measure_element_content_core(
     unparser.layer_registry = layer_registry;
     unparser.current_occurs_index = occurs_index;
     unparser.in_array_context = in_array_context;
-    unparser.current_props = Some(term_props);
-    unparser.current_namespaces = if !term_props.in_scope_namespaces.is_empty() {
-        &term_props.in_scope_namespaces
+    unparser.current_term_id = Some(term.id);
+    let term_ns = schema.term_namespaces(term.id);
+    unparser.current_namespaces = if !term_ns.is_empty() {
+        term_ns
     } else {
         in_scope_namespaces
     };
@@ -514,7 +517,7 @@ fn measure_element_content_core(
     }
     unparser.doc = doc;
     unparser.base_path = path.clone();
-    let has_nvi = !term_props.new_variable_instances_compiled.is_empty();
+    let has_nvi = term.statements.has_new_variable_instances;
     if has_nvi {
         let parent_path = path
             .parent_path()
@@ -705,7 +708,7 @@ fn measure_element_content_core(
                     }
                 } else if matches!(elem.state, ElementState::Empty | ElementState::NoValue) {
                     if matches!(elem.state, ElementState::NoValue) {
-                        if let Some(def_val) = super::effective_default_value(term, term_props) {
+                        if let Some(def_val) = term.effective_default_value() {
                             let coerced =
                                 st.coerce_value(def_val).unwrap_or_else(|| def_val.clone());
                             unparser.unparse_simple_payload_with_plan(
@@ -748,7 +751,7 @@ fn measure_element_content_core(
                             Some(st),
                             true,
                         )?;
-                    } else if let Some(def_val) = super::effective_default_value(term, term_props) {
+                    } else if let Some(def_val) = term.effective_default_value() {
                         let coerced = st.coerce_value(def_val).unwrap_or_else(|| def_val.clone());
                         unparser.unparse_simple_payload_with_plan(
                             wire_codec_plan,
@@ -914,17 +917,19 @@ pub(crate) fn measure_element_content_bits_ex(req: &MeasurementRequest<'_>) -> D
                 .term_analysis(term.id)
                 .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits)
             {
-                if let Some(props) = schema.cold_format_props(term.id) {
-                    let coerced = st.coerce_value(val).unwrap_or_else(|| val.clone());
-                    if crate::kernel::unparser::element::binary_value_fits_exact_bits(
-                        &coerced,
-                        st,
-                        exact_bits,
-                        props,
-                        schema.disallow_signed_integer_length_1bit(),
-                    ) {
-                        return Ok(exact_bits);
-                    }
+                let coerced = st.coerce_value(val).unwrap_or_else(|| val.clone());
+                let is_ovc = term
+                    .analysis
+                    .local_effects
+                    .contains(crate::schema::semantic::EffectFlags::HAS_OUTPUT_VALUE_CALC);
+                if crate::kernel::unparser::element::binary_value_fits_exact_bits(
+                    &coerced,
+                    st,
+                    exact_bits,
+                    is_ovc,
+                    schema.disallow_signed_integer_length_1bit(),
+                ) {
+                    return Ok(exact_bits);
                 }
             }
         }

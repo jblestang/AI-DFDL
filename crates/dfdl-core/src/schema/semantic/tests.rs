@@ -3847,3 +3847,476 @@ fn test_term_origin_namespaces_early_return_and_override() {
         override_ns.as_slice()
     );
 }
+
+#[test]
+fn test_sir_encoding_pool_and_framing_migrated_fields() {
+    use crate::encoding::EncodingKind;
+    use crate::error::DFDLErrorKind;
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::Utf16Width;
+    use crate::schema::semantic::{EncodingId, NamespaceEnvId};
+
+    let mut b = SchemaBuilder::new();
+    let mut sub_props = ResolvedProperties {
+        encoding: EncodingKind::Packed7Bit,
+        encoding_char_bits: Some(7),
+        encoding_unit_bits: 1,
+        ignore_case: true,
+        length_kind: LengthKind::Explicit,
+        length: Some(5),
+        length_units: LengthUnits::Characters,
+        truncate_specified_length_string: true,
+        ..Default::default()
+    };
+    sub_props.ext_mut().utf16_width = Utf16Width::Variable;
+    sub_props.ext_mut().unsignaled_utf_bits = 16;
+
+    let e1 = b
+        .add_term_with_props(
+            QName::local("s1"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("s1"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            sub_props.clone(),
+        )
+        .unwrap();
+    let e2 = b
+        .add_term_with_props(
+            QName::local("s2"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("s2"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            sub_props,
+        )
+        .unwrap();
+    let seq = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![e1, e2],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b.set_root(root);
+
+    let schema = b.build().unwrap();
+    let sem = schema.semantic();
+    assert!(sem.verify_self_invariants().is_ok());
+
+    let fp1 = sem.framing_plan(e1).unwrap();
+    let fp2 = sem.framing_plan(e2).unwrap();
+    assert_eq!(fp1.encoding_id, fp2.encoding_id);
+    assert_eq!(sem.encoding(fp1.encoding_id), &EncodingKind::Packed7Bit);
+    assert_eq!(sem.term_encoding(e1), &EncodingKind::Packed7Bit);
+    assert_eq!(fp1.encoding_char_bits, Some(7));
+    assert_eq!(fp1.encoding_unit_bits, 1);
+    assert_eq!(fp1.unsignaled_utf_bits, 16);
+    assert!(fp1.ignore_case);
+    assert_eq!(fp1.utf16_width, Utf16Width::Variable);
+    assert_eq!(fp1.length_units, LengthUnits::Characters);
+    assert_eq!(fp1.explicit_length, Some(5));
+    assert!(fp1.truncate_specified_length_string);
+
+    let mut bad_enc = sem.clone();
+    bad_enc.mutate_semantic_term_for_test(e1, |s| {
+        s.framing.encoding_id = EncodingId(999);
+    });
+    assert_eq!(
+        bad_enc.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+
+    let mut bad_ns = sem.clone();
+    bad_ns.mutate_semantic_term_for_test(e1, |s| {
+        s.ns_env_id = NamespaceEnvId(999);
+    });
+    assert_eq!(
+        bad_ns.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+}
+
+#[test]
+fn test_sir_namespace_pool_format_term_qname_and_overrides() {
+    use crate::schema::builder::SchemaBuilder;
+
+    let ns = vec![
+        (String::from(""), String::from("urn:default")),
+        (String::from("ex"), String::from("urn:example")),
+    ];
+    let props_a = ResolvedProperties {
+        in_scope_namespaces: ns.clone(),
+        ..Default::default()
+    };
+    let props_b = props_a.clone();
+
+    let mut b = SchemaBuilder::new();
+    let elem_uri_only = b
+        .add_term_with_props(
+            QName::with_namespace("urn:example", "alpha", None),
+            TermKind::Element(CompiledElement {
+                name: QName::with_namespace("urn:example", "alpha", None),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            props_a,
+        )
+        .unwrap();
+    let elem_prefixed = b
+        .add_term_with_props(
+            QName::with_namespace("urn:other", "beta", Some("custom")),
+            TermKind::Element(CompiledElement {
+                name: QName::with_namespace("urn:other", "beta", Some("custom")),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            props_b,
+        )
+        .unwrap();
+    let seq = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![elem_uri_only, elem_prefixed],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b.set_root(root);
+
+    let schema = b.build().unwrap();
+    let sem = schema.semantic();
+    assert_eq!(sem.term_namespaces(elem_uri_only), ns.as_slice());
+    assert_eq!(
+        sem.semantic_term(elem_uri_only).unwrap().ns_env_id,
+        sem.semantic_term(elem_prefixed).unwrap().ns_env_id
+    );
+    assert_eq!(sem.format_term_qname(elem_uri_only).as_deref(), Some("ex:alpha"));
+    assert_eq!(sem.format_term_qname(elem_prefixed).as_deref(), Some("custom:beta"));
+}
+
+#[test]
+fn test_sir_nvi_vars_use_nil_for_default_validation_facets_and_effective_default() {
+    use crate::schema::builder::SchemaBuilder;
+
+    let var_qn = QName::local("counter");
+    let mut elem_props = ResolvedProperties::default();
+    elem_props.facets.min_inclusive = Some(String::from("10"));
+    elem_props.facets.max_inclusive = Some(String::from("20"));
+    elem_props.ext_mut().fixed_value = Some(DfdlValue::Int(15));
+    elem_props.ext_mut().use_nil_for_default = true;
+    elem_props
+        .new_variable_instances_compiled
+        .push((var_qn.clone(), None, Some(String::from("7"))));
+
+    let mut b = SchemaBuilder::new();
+    b.define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(0)));
+    let expected_slot = b.variable_map.resolve_slot(&var_qn);
+    assert!(expected_slot.is_some());
+
+    let e_id = b
+        .add_term_with_props(
+            QName::local("item"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("item"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: true,
+                default_value: None,
+            }),
+            elem_props,
+        )
+        .unwrap();
+    b.set_root(e_id);
+
+    let schema = b.build().unwrap();
+    let sem = schema.semantic();
+    let term = sem.semantic_term(e_id).unwrap();
+
+    assert!(term.occurrence().unwrap().use_nil_for_default);
+    assert_eq!(term.fixed_value(), Some(&DfdlValue::Int(15)));
+    assert_eq!(term.effective_default_value(), Some(&DfdlValue::Int(15)));
+
+    let val_plan = term.validation().unwrap();
+    assert!(val_plan.validate_facets(&DfdlValue::Int(15)));
+    assert!(!val_plan.validate_facets(&DfdlValue::Int(5)));
+
+    let nvi_vars = term.statements.nvi_vars.as_deref().unwrap();
+    assert_eq!(nvi_vars.len(), 1);
+    assert_eq!(nvi_vars[0].var_name, var_qn);
+    assert_eq!(nvi_vars[0].slot, expected_slot);
+}
+
+#[test]
+fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
+    use crate::infoset::state::ElementState;
+    use crate::infoset::tree::InfosetNode;
+    use crate::io::bitstream::{BitReader, BitWriter};
+    use crate::io::{SliceByteSource, VecByteSink};
+    use crate::io::traits::{BitOrder, ByteOrder};
+    use crate::kernel::parser::ParserEngine;
+    use crate::kernel::unparser::UnparserEngine;
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::CalendarProperties;
+    use crate::schema::semantic::{BcdFieldKind, FixedBinaryScalarCodec};
+
+    let make_bcd_props = |byte_len: usize, pat: &str, tz: Option<&str>, cs: u8| {
+        let mut p = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(byte_len),
+            length_units: LengthUnits::Bytes,
+            alignment: 1,
+            alignment_units: AlignmentUnits::Bits,
+            alignment_kind: AlignmentKind::Automatic,
+            ..Default::default()
+        };
+        let mut cal = CalendarProperties {
+            binary_calendar_rep: BinaryCalendarRep::Bcd,
+            calendar_pattern_kind_explicit: true,
+            calendar_pattern_prop: Some(DfdlProp::Constant(String::from(pat))),
+            calendar_century_start: cs,
+            ..Default::default()
+        };
+        if let Some(t) = tz {
+            cal.calendar_time_zone_prop = Some(DfdlProp::Constant(String::from(t)));
+        }
+        p.calendar = Some(alloc::boxed::Box::new(cal));
+        p
+    };
+
+    let add_cal_elem =
+        |b: &mut SchemaBuilder, name: &str, st: DfdlSimpleType, byte_len: usize, pat: &str, tz: Option<&str>, cs: u8| {
+            b.add_term_with_props(
+                QName::local(name),
+                TermKind::Element(CompiledElement {
+                    name: QName::local(name),
+                    type_ir: CompiledType::Simple(st),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                make_bcd_props(byte_len, pat, tz, cs),
+            )
+            .unwrap()
+        };
+
+    let mut b = SchemaBuilder::new();
+    let t24 = add_cal_elem(&mut b, "t24", DfdlSimpleType::Time, 3, "HHmmss", Some("UTC"), 53);
+    let t12 = add_cal_elem(&mut b, "t12", DfdlSimpleType::Time, 3, "hhmmss", None, 53);
+    let d4 = add_cal_elem(&mut b, "d4", DfdlSimpleType::Date, 4, "yyyyMMdd", None, 53);
+    let d2 = add_cal_elem(&mut b, "d2", DfdlSimpleType::Date, 3, "yyMMdd", None, 53);
+    let dt = add_cal_elem(
+        &mut b,
+        "dt",
+        DfdlSimpleType::DateTime,
+        7,
+        "yyyyMMddHHmmss",
+        Some("UTC"),
+        53,
+    );
+    let t_nonutc = add_cal_elem(
+        &mut b,
+        "tnonutc",
+        DfdlSimpleType::Time,
+        3,
+        "HHmmss",
+        Some("+02:00"),
+        53,
+    );
+
+    let seq = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![t24, t12, d4, d2, dt, t_nonutc],
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                alignment: 1,
+                alignment_units: AlignmentUnits::Bits,
+                alignment_kind: AlignmentKind::Automatic,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                alignment: 1,
+                alignment_units: AlignmentUnits::Bits,
+                alignment_kind: AlignmentKind::Automatic,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    b.set_root(root);
+
+    let schema = b.build().unwrap();
+    let sem = schema.semantic();
+    let fb = sem.sequence_plan(seq).unwrap().fixed_binary.as_ref().unwrap();
+    assert_eq!(fb.steps.len(), 6);
+
+    let cal_layout = |idx: usize| {
+        let FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } = fb.steps[idx].codec else {
+            panic!("expected BinaryBcdCalendar at step {}", idx);
+        };
+        sem.calendar(calendar_id).unwrap().bcd_layout
+    };
+
+    let l_t24 = cal_layout(0).expect("HHmmss layout");
+    assert_eq!(
+        l_t24.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        vec![BcdFieldKind::Hour24, BcdFieldKind::Minute, BcdFieldKind::Second]
+    );
+    let l_t12 = cal_layout(1).expect("hhmmss layout");
+    assert_eq!(
+        l_t12.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        vec![BcdFieldKind::Hour12, BcdFieldKind::Minute, BcdFieldKind::Second]
+    );
+    let l_d4 = cal_layout(2).expect("yyyyMMdd layout");
+    assert_eq!(
+        l_d4.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        vec![BcdFieldKind::Year4, BcdFieldKind::Month, BcdFieldKind::Day]
+    );
+    let l_d2 = cal_layout(3).expect("yyMMdd layout");
+    assert_eq!(
+        l_d2.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        vec![BcdFieldKind::Year2, BcdFieldKind::Month, BcdFieldKind::Day]
+    );
+    let l_dt = cal_layout(4).expect("yyyyMMddHHmmss layout");
+    assert_eq!(
+        l_dt.active_slots().iter().map(|s| s.kind).collect::<Vec<_>>(),
+        vec![
+            BcdFieldKind::Year4,
+            BcdFieldKind::Month,
+            BcdFieldKind::Day,
+            BcdFieldKind::Hour24,
+            BcdFieldKind::Minute,
+            BcdFieldKind::Second,
+        ]
+    );
+    assert!(cal_layout(5).is_none(), "non-UTC timezone must disable fast BCD layout");
+
+    // Verify generic BCD layout parse + unparse roundtrip and differential parity with general engine.
+    let wire = [
+        0x14u8, 0x35u8, 0x59u8, // t24 = 14:35:59
+        0x09u8, 0x15u8, 0x05u8, // t12 = 09:15:05
+        0x20u8, 0x26u8, 0x02u8, 0x28u8, // d4 = 2026-02-28
+        0x99u8, 0x12u8, 0x31u8, // d2 = 1999-12-31 (centuryStart=53)
+        0x20u8, 0x24u8, 0x02u8, 0x29u8, 0x23u8, 0x59u8, 0x59u8, // dt = 2024-02-29T23:59:59
+        0x18u8, 0x30u8, 0x00u8, // tnonutc = 18:30:00
+    ];
+    let mut r_fast = BitReader::new(
+        SliceByteSource::new(&wire),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut parser_fast = ParserEngine::new(sem, &mut r_fast);
+    let doc_fast = parser_fast.parse_document().unwrap();
+
+    let mut r_gen = BitReader::new(
+        SliceByteSource::new(&wire),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut parser_gen = ParserEngine::new(sem, &mut r_gen).with_force_general_exec(true);
+    let doc_gen = parser_gen.parse_document().unwrap();
+    assert_eq!(doc_fast, doc_gen);
+
+    let children = &doc_fast.root.as_ref().unwrap().children;
+    assert_eq!(children.len(), 6);
+    let child_vals: Vec<Option<&DfdlValue>> = children
+        .iter()
+        .map(|InfosetNode::Element(e)| match &e.state {
+            ElementState::Value(v) => Some(v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        child_vals,
+        vec![
+            Some(&DfdlValue::Time(String::from("14:35:59"))),
+            Some(&DfdlValue::Time(String::from("09:15:05"))),
+            Some(&DfdlValue::Date(String::from("2026-02-28"))),
+            Some(&DfdlValue::Date(String::from("1999-12-31"))),
+            Some(&DfdlValue::DateTime(String::from("2024-02-29T23:59:59"))),
+            Some(&DfdlValue::Time(String::from("18:30:00"))),
+        ]
+    );
+
+    let mut w_fast = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut unparser_fast = UnparserEngine::new(sem, &mut w_fast);
+    unparser_fast.unparse_document(&doc_fast).unwrap();
+    assert_eq!(w_fast.into_sink().into_vec(), wire);
+
+    let mut w_gen = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut unparser_gen = UnparserEngine::new(sem, &mut w_gen).with_force_general_exec(true);
+    unparser_gen.unparse_document(&doc_gen).unwrap();
+    assert_eq!(w_gen.into_sink().into_vec(), wire);
+}

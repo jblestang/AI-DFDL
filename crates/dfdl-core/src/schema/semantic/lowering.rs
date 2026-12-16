@@ -12,18 +12,21 @@ use alloc::vec::Vec;
 use super::analysis::{
     has_dynamic_expression_props, BitLengthBounds, EffectFlags, Presence, Requirement, TermAnalysis,
 };
+use super::calendar::{CalendarPlan, CalendarPlanId};
 use super::choice::{ChoiceParseDispatch, ChoicePlan};
 use super::codec::PhysicalCodecPlan;
 use super::expr_plan::{
     lower_expr_and_suspension_plans, CompiledExprEntry, ExprId, LoweredExprPlans, SuspensionPlan,
     TermExprPlan,
 };
-use super::framing::{ContentBoundary, FramingPlan};
+use super::framing::{ContentBoundary, EncodingId, FramingPlan};
 use super::group_ref::{resolve_group_ref, ResolvedGroupRef};
 use super::sequence::{OccurrencePlan, SequencePlan};
-use super::validation::{CompiledValidationPlan, StatementPlan};
+use super::validation::{CompiledValidationPlan, LoweredVarStmt, StatementPlan};
+use crate::encoding::EncodingKind;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::variables::VariableMap;
+use crate::expr::PropertyKeyName;
 use crate::infoset::DfdlSimpleType;
 use crate::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_COMPILE_SCHEMA_TERMS};
 use crate::schema::ir::{
@@ -31,6 +34,17 @@ use crate::schema::ir::{
     NodeId, OccursCountKind, ResolvedProperties, SequenceKind, TermKind,
 };
 use crate::types::UnqualifiedPathStepPolicy;
+
+static DEFAULT_UTF8_ENCODING: EncodingKind = EncodingKind::Utf8;
+
+/// Compact index into [`SemanticSchema`]'s interned XML namespace environment table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct NamespaceEnvId(pub u32);
+
+impl NamespaceEnvId {
+    /// Empty namespace environment (`&[]`).
+    pub const EMPTY: Self = Self(0);
+}
 
 /// Effect flags that disqualify O(1) constant length short-circuiting because evaluating the term
 /// may read variables, suspend on OVC, trigger assertions, or invoke dynamic/layer transforms.
@@ -137,6 +151,8 @@ pub struct SemanticTerm {
     pub id: NodeId,
     /// Schema element/group QName metadata.
     pub name: crate::types::QName,
+    /// Interned in-scope XML namespace environment handle (`dfdl` / XPath prefix resolution).
+    pub ns_env_id: NamespaceEnvId,
     /// Optional non-empty static literal `initiator`/`terminator` strings (absent on non-delimited terms).
     pub static_delims: Option<alloc::boxed::Box<StaticDelimiterLiterals>>,
     /// Static semantic facts (representation, suspension, presence, bit-length bounds, effects).
@@ -249,6 +265,21 @@ impl SemanticTerm {
             _ => None,
         }
     }
+
+    /// Returns the declared `xs:element/@fixed` canonical value when present.
+    #[inline]
+    #[must_use]
+    pub fn fixed_value(&self) -> Option<&crate::infoset::DfdlValue> {
+        self.validation()
+            .and_then(CompiledValidationPlan::fixed_value)
+    }
+
+    /// Returns effective synthesis default value (`xs:element/@default` or `@fixed`).
+    #[inline]
+    #[must_use]
+    pub fn effective_default_value(&self) -> Option<&crate::infoset::DfdlValue> {
+        self.default_value().or_else(|| self.fixed_value())
+    }
 }
 
 /// Precomputed Semantic IR terms, expression inventory, global context, and cold HIR fallback aligned by `NodeId` slot.
@@ -263,6 +294,14 @@ pub struct SemanticSchema {
     tunables: RuntimeTunables,
     warnings: Vec<alloc::string::String>,
     source_name: Option<alloc::string::String>,
+    /// Deduplicated character encoding pool indexed by [`FramingPlan::encoding_id`].
+    encodings: Vec<EncodingKind>,
+    /// Deduplicated lowered calendar plans indexed by [`CalendarPlanId`].
+    calendars: Vec<CalendarPlan>,
+    /// Deduplicated in-scope XML namespace environment pool indexed by [`SemanticTerm::ns_env_id`].
+    namespace_envs: Vec<Vec<(alloc::string::String, alloc::string::String)>>,
+    /// Per-property namespace binding overrides (only populated when imported/merged formats differ).
+    prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)>,
     /// Niveau 2 (Strangler-Fig internal escape hatch): shared `Arc<ResolvedProperties>` for cold
     /// formatting details not yet lowered into dedicated SIR sub-plans (`pub(crate)` access only).
     cold_props: Vec<Option<alloc::sync::Arc<ResolvedProperties>>>,
@@ -496,6 +535,38 @@ impl SemanticSchema {
             }
         }
 
+        let mut calendars: Vec<CalendarPlan> = Vec::new();
+        let mut term_calendars: Vec<Option<CalendarPlanId>> = vec![None; slot_len];
+        for term in terms {
+            if let TermKind::Element(ref elem) = term.kind {
+                if let CompiledType::Simple(st) = elem.type_ir {
+                    if let Some(plan) = CalendarPlan::from_term_props(st, &term.properties) {
+                        let cal_id = if let Some(pos) = calendars.iter().position(|c| *c == plan) {
+                            let idx = u16::try_from(pos).map_err(|_| {
+                                DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit Exceeded: calendar pool index overflow",
+                                )
+                            })?;
+                            CalendarPlanId(idx)
+                        } else {
+                            let idx = u16::try_from(calendars.len()).map_err(|_| {
+                                DFDLError::new_static(
+                                    DFDLErrorKind::ImplementationLimit,
+                                    "Implementation Limit Exceeded: calendar pool index overflow",
+                                )
+                            })?;
+                            calendars.push(plan);
+                            CalendarPlanId(idx)
+                        };
+                        if let Some(slot_ref) = term_calendars.get_mut(term.id.0 as usize) {
+                            *slot_ref = Some(cal_id);
+                        }
+                    }
+                }
+            }
+        }
+
         let mut occurrences: Vec<Option<OccurrencePlan>> = vec![None; slot_len];
         let mut sequences: Vec<Option<SequencePlan>> = vec![None; slot_len];
         let mut fixed_binary_budget = crate::limits::MAX_FIXED_BINARY_TOTAL_STEPS;
@@ -516,6 +587,7 @@ impl SemanticSchema {
                             &suspensions,
                             term,
                             seq,
+                            &term_calendars,
                             &mut fixed_binary_budget,
                         )?);
                     }
@@ -523,6 +595,50 @@ impl SemanticSchema {
                 TermKind::Choice(_) | TermKind::GroupRef(_) => {}
             }
         }
+
+        let mut encodings: Vec<EncodingKind> = alloc::vec![EncodingKind::Utf8];
+        let mut namespace_envs: Vec<Vec<(alloc::string::String, alloc::string::String)>> =
+            alloc::vec![Vec::new()];
+        let mut prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)> = Vec::new();
+        let intern_encoding =
+            |pool: &mut Vec<EncodingKind>, enc: &EncodingKind| -> DFDLResult<EncodingId> {
+                if let Some(pos) = pool.iter().position(|e| e == enc) {
+                    return u16::try_from(pos).map(EncodingId).map_err(|_| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit Exceeded: encoding pool index overflow",
+                        )
+                    });
+                }
+                let idx = u16::try_from(pool.len()).map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit Exceeded: encoding pool index overflow",
+                    )
+                })?;
+                pool.push(enc.clone());
+                Ok(EncodingId(idx))
+            };
+        let intern_ns = |pool: &mut Vec<Vec<(alloc::string::String, alloc::string::String)>>,
+                         ns: &[(alloc::string::String, alloc::string::String)]|
+         -> DFDLResult<NamespaceEnvId> {
+            if let Some(pos) = pool.iter().position(|existing| existing.as_slice() == ns) {
+                return u32::try_from(pos).map(NamespaceEnvId).map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit Exceeded: namespace environment pool index overflow",
+                    )
+                });
+            }
+            let idx = u32::try_from(pool.len()).map_err(|_| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "Implementation Limit Exceeded: namespace environment pool index overflow",
+                )
+            })?;
+            pool.push(ns.to_vec());
+            Ok(NamespaceEnvId(idx))
+        };
 
         let mut semantic_terms: Vec<Option<SemanticTerm>> = vec![None; slot_len];
         let mut cold_props: Vec<Option<alloc::sync::Arc<ResolvedProperties>>> = vec![None; slot_len];
@@ -537,13 +653,36 @@ impl SemanticSchema {
                     "Internal SIR lowering error: missing TermAnalysis slot",
                 ));
             };
-            let Some(framing) = framings.get_mut(slot).and_then(Option::take) else {
+            let Some(mut framing) = framings.get_mut(slot).and_then(Option::take) else {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::InternalInvariant,
                     "Internal SIR lowering error: missing FramingPlan slot",
                 ));
             };
-            let Some(statements) = statements.get_mut(slot).and_then(Option::take) else {
+            framing.encoding_id = intern_encoding(&mut encodings, &term.properties.encoding)?;
+            let ns_env_id = intern_ns(&mut namespace_envs, &term.properties.in_scope_namespaces)?;
+            if let Some(ref ext) = term.properties.ext {
+                for (prop_key, ns) in &ext.binding_ns_envs {
+                    if !ns.is_empty()
+                        && (prop_key
+                            .as_known()
+                            .is_some_and(|pk| pk.allows_expression())
+                            || matches!(
+                                prop_key.as_str(),
+                                "discriminator"
+                                    | "discriminatorMessage"
+                                    | "escapeCharacter"
+                                    | "escapeEscapeCharacter"
+                            ))
+                    {
+                        let override_id = intern_ns(&mut namespace_envs, ns)?;
+                        if override_id != ns_env_id {
+                            prop_ns_overrides.push((term.id, prop_key.clone(), override_id));
+                        }
+                    }
+                }
+            }
+            let Some(mut statements) = statements.get_mut(slot).and_then(Option::take) else {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::InternalInvariant,
                     "Internal SIR lowering error: missing StatementPlan slot",
@@ -555,6 +694,24 @@ impl SemanticSchema {
                     "Internal SIR lowering error: missing TermExprPlan slot",
                 ));
             };
+            if let Some(nvi_vars) = statements.nvi_vars.as_mut() {
+                for (dst, &slot_opt) in nvi_vars.iter_mut().zip(expr_plan.nvi_var_slots.iter()) {
+                    dst.slot = slot_opt;
+                }
+            } else if !expr_plan.nvi_var_slots.is_empty() {
+                statements.nvi_vars = Some(
+                    term.properties
+                        .new_variable_instances_compiled
+                        .iter()
+                        .zip(expr_plan.nvi_var_slots.iter().copied())
+                        .map(|((qn, _, _), slot_opt)| LoweredVarStmt {
+                            var_name: qn.clone(),
+                            slot: slot_opt,
+                        })
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                );
+            }
             let Some(suspension) = suspensions.get(slot).cloned() else {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::InternalInvariant,
@@ -655,6 +812,7 @@ impl SemanticSchema {
                 *dst = Some(SemanticTerm {
                     id: term.id,
                     name: term.name.clone(),
+                    ns_env_id,
                     static_delims,
                     analysis,
                     framing,
@@ -665,6 +823,7 @@ impl SemanticSchema {
                 });
             }
         }
+        prop_ns_overrides.sort_by_key(|(nid, _, _)| nid.0);
 
         let has_runtime_variables = variable_map.variables.len() > 4
             || local_effects.iter().any(|eff| {
@@ -691,6 +850,10 @@ impl SemanticSchema {
             },
             warnings: Vec::new(),
             source_name: None,
+            encodings,
+            calendars,
+            namespace_envs,
+            prop_ns_overrides,
             cold_props,
         })
     }
@@ -717,6 +880,17 @@ impl SemanticSchema {
             let Some(sem_term) = self.semantic_term(term.id) else {
                 return missing("Internal SIR invariant error: missing SemanticTerm slot");
             };
+            if self.encoding(sem_term.framing.encoding_id) != &term.properties.encoding {
+                return missing(
+                    "Internal SIR invariant error: FramingPlan encoding pool mismatch",
+                );
+            }
+            if self.namespaces(sem_term.ns_env_id) != term.properties.in_scope_namespaces.as_slice()
+            {
+                return missing(
+                    "Internal SIR invariant error: SemanticTerm namespace environment pool mismatch",
+                );
+            }
 
             if let Some(max_bits) = sem_term.analysis.bit_length.max_bits() {
                 if sem_term.analysis.bit_length.min_bits() > max_bits {
@@ -1222,6 +1396,16 @@ impl SemanticSchema {
             return missing("Internal SIR invariant error: missing root SemanticTerm slot");
         }
         for sem in self.terms_iter() {
+            if (sem.framing.encoding_id.0 as usize) >= self.encodings.len() {
+                return missing(
+                    "Internal SIR invariant error: out-of-bounds EncodingId handle",
+                );
+            }
+            if (sem.ns_env_id.0 as usize) >= self.namespace_envs.len() {
+                return missing(
+                    "Internal SIR invariant error: out-of-bounds NamespaceEnvId handle",
+                );
+            }
             if let Some(max_bits) = sem.analysis.bit_length.max_bits() {
                 if sem.analysis.bit_length.min_bits() > max_bits {
                     return missing(
@@ -1474,6 +1658,70 @@ impl SemanticSchema {
         self.unparsed_start_bits_req.is_needed()
     }
 
+    /// Resolves an interned [`EncodingId`] from this schema's encoding pool.
+    #[inline]
+    #[must_use]
+    pub fn encoding(&self, id: EncodingId) -> &EncodingKind {
+        self.encodings
+            .get(id.0 as usize)
+            .unwrap_or(&DEFAULT_UTF8_ENCODING)
+    }
+
+    /// Resolves a pooled [`CalendarPlan`] referenced by [`CalendarPlanId`].
+    #[inline]
+    #[must_use]
+    pub fn calendar(&self, id: CalendarPlanId) -> Option<&CalendarPlan> {
+        self.calendars.get(usize::from(id.0))
+    }
+
+    /// Returns the static declared character [`EncodingKind`] for `id` (defaults to `UTF-8`).
+    #[inline]
+    #[must_use]
+    pub fn term_encoding(&self, id: NodeId) -> &EncodingKind {
+        self.semantic_term(id)
+            .map_or(&DEFAULT_UTF8_ENCODING, |t| self.encoding(t.framing.encoding_id))
+    }
+
+    /// Resolves an interned [`NamespaceEnvId`] into its `(prefix, uri)` slice.
+    #[inline]
+    #[must_use]
+    pub fn namespaces(&self, id: NamespaceEnvId) -> &[(alloc::string::String, alloc::string::String)] {
+        self.namespace_envs
+            .get(id.0 as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns the in-scope XML namespace slice `(prefix, uri)` for `id`.
+    #[inline]
+    #[must_use]
+    pub fn term_namespaces(&self, id: NodeId) -> &[(alloc::string::String, alloc::string::String)] {
+        self.semantic_term(id)
+            .map_or(&[], |t| self.namespaces(t.ns_env_id))
+    }
+
+    /// Formats the [`QName`](crate::types::QName) of term `id` using its explicit prefix or a
+    /// matching prefix from its interned SIR namespace environment.
+    #[must_use]
+    pub fn format_term_qname(&self, id: NodeId) -> Option<alloc::string::String> {
+        let term = self.semantic_term(id)?;
+        let name = &term.name;
+        if let Some(ref p) = name.prefix {
+            if !p.is_empty() {
+                return Some(alloc::format!("{}:{}", p, name.local_name));
+            }
+        }
+        if let Some(ref ns) = name.namespace {
+            if let Some((pfx, _)) = self
+                .namespaces(term.ns_env_id)
+                .iter()
+                .find(|(p, u)| !p.is_empty() && u.as_str() == ns.as_str())
+            {
+                return Some(alloc::format!("{}:{}", pfx, name.local_name));
+            }
+        }
+        Some(name.local_name.clone())
+    }
+
     /// Returns the effective in-scope namespace slice `(prefix, uri)` for expression `origin`
     /// declared on `term_id`, matching schema compilation binding scope.
     #[must_use]
@@ -1483,21 +1731,29 @@ impl SemanticSchema {
         origin: super::expr_plan::ExprOrigin,
     ) -> &[(alloc::string::String, alloc::string::String)] {
         if let Some(entry) = self.term_expr_entry(term_id, origin) {
-            return entry.ns_env.as_deref().unwrap_or_else(|| {
-                self.cold_format_props(term_id)
-                    .map_or(&[], |p| p.in_scope_namespaces.as_slice())
-            });
+            return entry
+                .ns_env
+                .as_deref()
+                .unwrap_or_else(|| self.term_namespaces(term_id));
         }
-        if let Some(props) = self.cold_format_props(term_id) {
+        if !self.prop_ns_overrides.is_empty() {
             if let Some(pk) = origin.property_key_name() {
-                let ns = props.binding_namespaces(pk);
-                if !ns.is_empty() {
-                    return ns;
+                let start = self
+                    .prop_ns_overrides
+                    .partition_point(|(nid, _, _)| nid.0 < term_id.0);
+                if let Some((_, _, env_id)) = self
+                    .prop_ns_overrides
+                    .get(start..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .take_while(|(nid, _, _)| *nid == term_id)
+                    .find(|(_, key, _)| *key == pk)
+                {
+                    return self.namespaces(*env_id);
                 }
             }
-            return &props.in_scope_namespaces;
         }
-        &[]
+        self.term_namespaces(term_id)
     }
 
     /// Finds a semantic element term by traversing an [`InfosetPath`](crate::types::InfosetPath)

@@ -17,7 +17,7 @@ pub(crate) fn binary_value_fits_exact_bits(
     val: &DfdlValue,
     simple_type: crate::infoset::DfdlSimpleType,
     bits: usize,
-    props: &ResolvedProperties,
+    is_ovc: bool,
     disallow_1bit_signed: bool,
 ) -> bool {
     use crate::infoset::DfdlSimpleType;
@@ -36,7 +36,7 @@ pub(crate) fn binary_value_fits_exact_bits(
             val,
             bits,
             !disallow_1bit_signed,
-            props.output_value_calc_prop.is_some(),
+            is_ovc,
         )
         .is_ok(),
         _ => false,
