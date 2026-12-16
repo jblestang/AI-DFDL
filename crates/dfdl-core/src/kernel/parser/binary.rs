@@ -1378,7 +1378,29 @@ impl<'a> ParserEngine<'a> {
             }
         }
 
-        let mut bytes = Vec::new();
+        let mut small_bytes = [0u8; 64];
+        let mut small_len: usize = 0;
+        let mut heap_bytes: Vec<u8> = Vec::new();
+        let mut use_heap = false;
+        let push_byte = |b: u8,
+                         small_bytes: &mut [u8; 64],
+                         small_len: &mut usize,
+                         heap_bytes: &mut Vec<u8>,
+                         use_heap: &mut bool|
+         -> DFDLResult<()> {
+            if !*use_heap {
+                if let Some(slot) = small_bytes.get_mut(*small_len) {
+                    *slot = b;
+                    *small_len = small_len.saturating_add(1);
+                    return Ok(());
+                }
+                for &sb in small_bytes.iter() {
+                    try_push(heap_bytes, sb)?;
+                }
+                *use_heap = true;
+            }
+            try_push(heap_bytes, b)
+        };
         let mut odd_nibbles = false;
         if let Some(l) = dynamic_len {
             if matches!(
@@ -1435,12 +1457,24 @@ impl<'a> ParserEngine<'a> {
                 // over-reading 4 extra stream bits, and skip its dummy high 0-nibble below.
                 odd_nibbles = true;
                 let lead = self.read_binary_bits(4)? as u8;
-                try_push(&mut bytes, lead & 0x0F)?;
+                push_byte(
+                    lead & 0x0F,
+                    &mut small_bytes,
+                    &mut small_len,
+                    &mut heap_bytes,
+                    &mut use_heap,
+                )?;
             }
             let full_bytes = needed_bits / 8;
             for _ in 0..full_bytes {
                 let b = self.read_binary_bits(8)? as u8;
-                try_push(&mut bytes, b)?;
+                push_byte(
+                    b,
+                    &mut small_bytes,
+                    &mut small_len,
+                    &mut heap_bytes,
+                    &mut use_heap,
+                )?;
             }
         } else if props.length_kind == crate::schema::ir::LengthKind::Implicit
             && matches!(
@@ -1460,7 +1494,13 @@ impl<'a> ParserEngine<'a> {
             }
             for _ in 0..len_bytes {
                 let b = self.read_binary_bits(8)? as u8;
-                try_push(&mut bytes, b)?;
+                push_byte(
+                    b,
+                    &mut small_bytes,
+                    &mut small_len,
+                    &mut heap_bytes,
+                    &mut use_heap,
+                )?;
             }
         } else {
             loop {
@@ -1479,27 +1519,58 @@ impl<'a> ParserEngine<'a> {
                 let Ok(b) = self.read_binary_bits(8) else {
                     break;
                 };
-                try_push(&mut bytes, b as u8)?;
+                push_byte(
+                    b as u8,
+                    &mut small_bytes,
+                    &mut small_len,
+                    &mut heap_bytes,
+                    &mut use_heap,
+                )?;
             }
         }
+        let bytes: &[u8] = if use_heap {
+            &heap_bytes
+        } else {
+            small_bytes.get(..small_len).unwrap_or(&[])
+        };
 
         let s = match cal_rep {
             crate::schema::ir::BinaryCalendarRep::Packed => {
-                let digits = Self::decode_packed_calendar_digits(&bytes, odd_nibbles, props, simple_type)?;
+                let digits = Self::decode_packed_calendar_digits(bytes, odd_nibbles, props, simple_type)?;
                 self.parse_calendar_from_digits(&digits, props, simple_type)?
             }
             crate::schema::ir::BinaryCalendarRep::Ibm4690Packed => {
-                let digits = Self::decode_ibm4690_calendar_digits(&bytes, odd_nibbles, simple_type)?;
+                let digits = Self::decode_ibm4690_calendar_digits(bytes, odd_nibbles, simple_type)?;
                 self.parse_calendar_from_digits(&digits, props, simple_type)?
             }
             crate::schema::ir::BinaryCalendarRep::Bcd => {
-                let digits = Self::decode_bcd_calendar_digits(&bytes, odd_nibbles, simple_type)?;
-                self.parse_calendar_from_digits(&digits, props, simple_type)?
+                let mut stack_digits = [0u8; 64];
+                if bytes.len() <= 32 {
+                    let digit_len = Self::decode_bcd_calendar_digits_stack(
+                        bytes,
+                        odd_nibbles,
+                        simple_type,
+                        &mut stack_digits,
+                    )?;
+                    let digit_slice = core::str::from_utf8(
+                        stack_digits.get(..digit_len).unwrap_or(&[]),
+                    )
+                    .map_err(|_| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::Parse,
+                            "Parse Error: Invalid ASCII BCD digit byte",
+                        )
+                    })?;
+                    self.parse_calendar_from_digits(digit_slice, props, simple_type)?
+                } else {
+                    let digits = Self::decode_bcd_calendar_digits(bytes, odd_nibbles, simple_type)?;
+                    self.parse_calendar_from_digits(&digits, props, simple_type)?
+                }
             }
             crate::schema::ir::BinaryCalendarRep::BinarySeconds
             | crate::schema::ir::BinaryCalendarRep::BinaryMilliseconds => {
                 let eff_bo = self.eff_byte_order(props);
-                Self::parse_binary_seconds_or_millis(&bytes, props, simple_type, eff_bo)?
+                Self::parse_binary_seconds_or_millis(bytes, props, simple_type, eff_bo)?
             }
         };
         match simple_type {
@@ -1638,6 +1709,51 @@ impl<'a> ParserEngine<'a> {
             ));
         }
         Ok(digits)
+    }
+
+    fn decode_bcd_calendar_digits_stack(
+        bytes: &[u8],
+        odd_nibbles: bool,
+        simple_type: DfdlSimpleType,
+        out: &mut [u8; 64],
+    ) -> DFDLResult<usize> {
+        if bytes.is_empty() {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Parse Error: Cannot parse calendar from empty BCD bytes",
+            ));
+        }
+        let mut pos: usize = 0;
+        for (i, &b) in bytes.iter().enumerate() {
+            let high = (b >> 4) & 0x0F;
+            let low = b & 0x0F;
+            if (!odd_nibbles || i > 0) && high > 9 {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::Parse,
+                    &alloc::format!(
+                        "Parse Error: Unable to parse {} from packed data: Invalid high nibble",
+                        simple_type.xsd_name()
+                    ),
+                ));
+            }
+            if low > 9 {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::Parse,
+                    "Parse Error: Invalid low nibble",
+                ));
+            }
+            if !odd_nibbles || i > 0 {
+                if let Some(slot) = out.get_mut(pos) {
+                    *slot = b'0'.saturating_add(high);
+                    pos = pos.saturating_add(1);
+                }
+            }
+            if let Some(slot) = out.get_mut(pos) {
+                *slot = b'0'.saturating_add(low);
+                pos = pos.saturating_add(1);
+            }
+        }
+        Ok(pos)
     }
 
     fn decode_bcd_calendar_digits(

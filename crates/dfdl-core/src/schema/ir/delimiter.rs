@@ -200,6 +200,21 @@ impl CompiledDelimiter {
                 nl_candidates: None,
             });
         }
+        if text == "%NL;"
+            && matches!(
+                encoding,
+                EncodingKind::Utf8
+                    | EncodingKind::Ascii
+                    | EncodingKind::Iso8859_1
+                    | EncodingKind::Cp1252
+            )
+        {
+            return Some(Self {
+                simple_ascii: None,
+                alternatives: alloc::vec![alloc::vec![CompiledDelimToken::Control(DelimToken::NL)]],
+                nl_candidates: None,
+            });
+        }
 
         let is_sub_byte = crate::encoding::encoding_char_bits(encoding).is_some();
         let is_utf8_or_ascii = matches!(encoding, EncodingKind::Utf8 | EncodingKind::Ascii);

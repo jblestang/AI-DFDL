@@ -1692,5 +1692,216 @@ fn test_unparse_binary_bcd_time_precompiled_and_fallback_patterns() {
     assert_eq!(err_fb.kind, DFDLErrorKind::SchemaDefinition);
 }
 
+#[test]
+fn test_try_current_infoset_path_key_parity() {
+    use alloc::borrow::Cow;
+    use crate::io::{bitstream::BitWriter, sink::VecByteSink, traits::{BitOrder, ByteOrder}};
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{CompiledElement, CompiledType, ResolvedProperties, TermKind};
+    use crate::types::{InfosetPath, QName};
+
+    let mut b = SchemaBuilder::new();
+    let r = b
+        .add_term_with_props(
+            QName::local("r"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("r"),
+                type_ir: CompiledType::Simple(crate::infoset::DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b.set_root(r);
+    let sch = b.build().unwrap();
+    let mut writer = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut engine = UnparserEngine::new(&sch, &mut writer);
+
+    // 1. Empty root path -> "/"
+    assert_eq!(
+        engine.try_current_infoset_path_key().unwrap(),
+        alloc::format!("{}", engine.try_current_infoset_path().unwrap())
+    );
+
+    // 2. Unprefixed, Clark-namespaced, and indexed path steps
+    engine.path_stack.push(("root", None, None));
+    engine
+        .path_stack
+        .push(("item", Some(Cow::Borrowed("urn:demo")), Some(3)));
+    engine.path_stack.push(("leaf", None, Some(1)));
+    assert_eq!(
+        engine.try_current_infoset_path_key().unwrap(),
+        alloc::format!("{}", engine.try_current_infoset_path().unwrap())
+    );
+
+    // 3. Non-empty base_path (relative & absolute)
+    engine.base_path = InfosetPath::parse("/envelope[1]");
+    assert_eq!(
+        engine.try_current_infoset_path_key().unwrap(),
+        alloc::format!("{}", engine.try_current_infoset_path().unwrap())
+    );
+    engine.base_path = InfosetPath::parse("rel/..[2]");
+    assert_eq!(
+        engine.try_current_infoset_path_key().unwrap(),
+        alloc::format!("{}", engine.try_current_infoset_path().unwrap())
+    );
+}
+
+#[test]
+fn test_bcd_hhmmss_parse_and_unparse_fast_path_parity() {
+    use crate::infoset::{DfdlSimpleType, DfdlValue, ElementState, InfosetDocument, InfosetElement};
+    use crate::io::{
+        bitstream::{BitReader, BitWriter},
+        sink::VecByteSink,
+        source::SliceByteSource,
+        traits::{BitOrder, ByteOrder},
+    };
+    use crate::kernel::ParserEngine;
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{
+        BinaryCalendarRep, CalendarCheckPolicy, CompiledElement, CompiledType, DfdlProp,
+        LengthKind, LengthUnits, Representation, ResolvedProperties, TermKind,
+    };
+    use crate::types::QName;
+
+    let make_schema = |pat: &str, tz: Option<&str>, policy: CalendarCheckPolicy| {
+        let mut b = SchemaBuilder::new();
+        let mut props = ResolvedProperties {
+            representation: Representation::Binary,
+            length_kind: LengthKind::Explicit,
+            length: Some(3),
+            length_units: LengthUnits::Bytes,
+            ..Default::default()
+        };
+        let cal = props.calendar_mut();
+        cal.calendar_pattern_kind_explicit = true;
+        cal.calendar_pattern_prop = Some(DfdlProp::Constant(String::from(pat)));
+        cal.binary_calendar_rep = BinaryCalendarRep::Bcd;
+        cal.calendar_check_policy = policy;
+        if let Some(z) = tz {
+            cal.calendar_time_zone_prop = Some(DfdlProp::Constant(String::from(z)));
+        }
+        let root = b
+            .add_term_with_props(
+                QName::local("t"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("t"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Time),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props,
+            )
+            .unwrap();
+        b.set_root(root);
+        b.build().unwrap()
+    };
+
+    // HHmmss roundtrip across edge hours 00:00:00, 01:02:03, 12:00:00, 13:05:09, 23:59:59.
+    let sch_24 = make_schema("HHmmss", Some("UTC"), CalendarCheckPolicy::Strict);
+    for (wire, expected_iso) in [
+        ([0x00u8, 0x00, 0x00], "00:00:00"),
+        ([0x01, 0x02, 0x03], "01:02:03"),
+        ([0x12, 0x00, 0x00], "12:00:00"),
+        ([0x13, 0x05, 0x09], "13:05:09"),
+        ([0x23, 0x59, 0x59], "23:59:59"),
+    ] {
+        let mut r = BitReader::new(
+            SliceByteSource::new(&wire),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc = ParserEngine::new(&sch_24, &mut r).parse_document().unwrap();
+        assert_eq!(
+            doc.root.as_ref().map(|e| &e.state),
+            Some(&ElementState::Value(DfdlValue::Time(String::from(expected_iso))))
+        );
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        UnparserEngine::new(&sch_24, &mut w).unparse_document(&doc).unwrap();
+        assert_eq!(w.into_sink().into_vec(), wire);
+    }
+
+    // hhmmss parse (12 -> 00, 01 -> 01) and unparse (00 -> 12, 13 -> 01).
+    let sch_12 = make_schema("hhmmss", Some("UTC"), CalendarCheckPolicy::Strict);
+    for (wire, expected_iso, expected_reunparse) in [
+        ([0x12u8, 0x00, 0x00], "00:00:00", [0x12u8, 0x00, 0x00]),
+        ([0x01, 0x02, 0x03], "01:02:03", [0x01, 0x02, 0x03]),
+    ] {
+        let mut r = BitReader::new(
+            SliceByteSource::new(&wire),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc = ParserEngine::new(&sch_12, &mut r).parse_document().unwrap();
+        assert_eq!(
+            doc.root.as_ref().map(|e| &e.state),
+            Some(&ElementState::Value(DfdlValue::Time(String::from(expected_iso))))
+        );
+        let mut w = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        UnparserEngine::new(&sch_12, &mut w).unparse_document(&doc).unwrap();
+        assert_eq!(w.into_sink().into_vec(), expected_reunparse);
+    }
+    // 13:05:09 unparses as 010509 under hhmmss, matching general calendar formatter.
+    let doc_pm = InfosetDocument::with_root(InfosetElement::simple(
+        QName::local("t"),
+        ElementState::Value(DfdlValue::Time(String::from("13:05:09"))),
+    ));
+    let mut w_pm = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&sch_12, &mut w_pm).unparse_document(&doc_pm).unwrap();
+    assert_eq!(w_pm.into_sink().into_vec(), [0x01, 0x05, 0x09]);
+
+    // Out-of-range digits (e.g. 99:00:00) cleanly fail in Strict, roll over in Lax, and 24:00:00 unparses via fallback.
+    let mut r_bad = BitReader::new(
+        SliceByteSource::new(&[0x99, 0x00, 0x00]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    assert!(ParserEngine::new(&sch_24, &mut r_bad).parse_document().is_err());
+
+    let sch_lax = make_schema("HHmmss", Some("UTC"), CalendarCheckPolicy::Lax);
+    let mut r_lax = BitReader::new(
+        SliceByteSource::new(&[0x99, 0x00, 0x00]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let doc_lax = ParserEngine::new(&sch_lax, &mut r_lax).parse_document().unwrap();
+    assert_eq!(
+        doc_lax.root.as_ref().map(|e| &e.state),
+        Some(&ElementState::Value(DfdlValue::Time(String::from("03:00:00"))))
+    );
+    let doc_24 = InfosetDocument::with_root(InfosetElement::simple(
+        QName::local("t"),
+        ElementState::Value(DfdlValue::Time(String::from("24:00:00"))),
+    ));
+    let mut w_24 = BitWriter::new(
+        VecByteSink::new(),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&sch_24, &mut w_24).unparse_document(&doc_24).unwrap();
+    assert_eq!(w_24.into_sink().into_vec(), [0x00, 0x00, 0x00]);
+}
+
 
 

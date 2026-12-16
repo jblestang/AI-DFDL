@@ -349,6 +349,71 @@ impl<'a> ParserEngine<'a> {
         false
     }
 
+    /// Fast byte-aligned `%NL;` probe using `reader.peek_bytes(3)`.
+    /// Returns `Some(Some(bits))` on definite match (`8`, `16`, or `24`),
+    /// `Some(None)` on definite mismatch, or `None` to fall back to streaming/checkpoint matching.
+    #[inline]
+    fn peek_nl_bits_fast(
+        reader: &crate::io::bitstream::BitReader<dyn ByteSource + '_>,
+        delim_encoding: &crate::encoding::EncodingKind,
+    ) -> Option<Option<usize>> {
+        if !reader.is_byte_aligned()
+            || !matches!(
+                delim_encoding,
+                crate::encoding::EncodingKind::Utf8
+                    | crate::encoding::EncodingKind::Ascii
+                    | crate::encoding::EncodingKind::Cp1252
+                    | crate::encoding::EncodingKind::Iso8859_1
+                    | crate::encoding::EncodingKind::Iso8859_13
+            )
+        {
+            return None;
+        }
+        let slice = reader.peek_bytes(3)?;
+        let rem = reader.remaining_bytes();
+        let Some(&b0) = slice.first() else {
+            return if rem == 0 { Some(None) } else { None };
+        };
+        match b0 {
+            b'\n' => Some(Some(8)),
+            b'\r' => {
+                if slice.get(1) == Some(&b'\n') {
+                    Some(Some(16))
+                } else if slice.len() >= 2 || rem <= 1 {
+                    Some(Some(8))
+                } else {
+                    None
+                }
+            }
+            0xC2 if *delim_encoding == crate::encoding::EncodingKind::Utf8 => {
+                if slice.get(1) == Some(&0x85) {
+                    Some(Some(16))
+                } else if slice.len() >= 2 || rem <= 1 {
+                    Some(None)
+                } else {
+                    None
+                }
+            }
+            0xE2 if *delim_encoding == crate::encoding::EncodingKind::Utf8 => {
+                if slice.get(1) == Some(&0x80) && slice.get(2) == Some(&0xA8) {
+                    Some(Some(24))
+                } else if slice.len() >= 3 || rem <= 2 {
+                    Some(None)
+                } else {
+                    None
+                }
+            }
+            0x85 if matches!(
+                delim_encoding,
+                crate::encoding::EncodingKind::Iso8859_1 | crate::encoding::EncodingKind::Iso8859_13
+            ) =>
+            {
+                Some(Some(8))
+            }
+            _ => Some(None),
+        }
+    }
+
     fn match_non_literal_token_on(
         reader: &mut crate::io::bitstream::BitReader<dyn ByteSource + '_>,
         delim_encoding: &crate::encoding::EncodingKind,
@@ -359,6 +424,17 @@ impl<'a> ParserEngine<'a> {
         match token {
             DelimToken::Literal(_) => {}
             DelimToken::NL => {
+                if nl_candidates.is_none() {
+                    if let Some(res) = Self::peek_nl_bits_fast(reader, delim_encoding) {
+                        return match res {
+                            Some(bits) => reader.skip_bits(bits),
+                            None => Err(DFDLError::new_static(
+                                DFDLErrorKind::Parse,
+                                "Delimiter mismatch in bitstream",
+                            )),
+                        };
+                    }
+                }
                 let cp = reader.checkpoint();
                 if let Some(cb) = crate::encoding::encoding_char_bits(delim_encoding) {
                     let mut matched = false;
@@ -746,6 +822,19 @@ impl<'a> ParserEngine<'a> {
         if delimiter.is_empty() {
             return Ok(());
         }
+        if delimiter == "%NL;" {
+            if let Some(res) = Self::peek_nl_bits_fast(self.reader, &self.delim_encoding) {
+                if let Some(bits) = res {
+                    return self.reader.skip_bits(bits);
+                }
+                let found = self.peek_found_delim_preview();
+                let err_msg = alloc::format!(
+                    "Delimiter not found! Was looking for ({}) but found \"{}\" instead (Delimiter mismatch in bitstream: delimiter='{}')",
+                    delimiter, found, delimiter
+                );
+                return Err(DFDLError::new(DFDLErrorKind::Parse, &err_msg));
+            }
+        }
         // Byte-aligned fast-path for literal delimiter without % entities or whitespace alternatives
         if self.reader.is_byte_aligned()
             && (matches!(self.delim_encoding, crate::encoding::EncodingKind::Utf8)
@@ -883,6 +972,17 @@ impl<'a> ParserEngine<'a> {
             }
         }
 
+        if compiled.nl_candidates.is_none()
+            && matches!(
+                compiled.alternatives.as_slice(),
+                [single] if matches!(single.as_slice(), [CompiledDelimToken::Control(DelimToken::NL)])
+            )
+        {
+            if let Some(res) = Self::peek_nl_bits_fast(reader, delim_encoding) {
+                return res;
+            }
+        }
+
         if let [single] = compiled.alternatives.as_slice() {
             let cp = reader.checkpoint();
             let matched = Self::match_compiled_tokens_on(
@@ -960,6 +1060,11 @@ impl<'a> ParserEngine<'a> {
             }
         }
 
+        if delimiter == "%NL;" {
+            if let Some(res) = Self::peek_nl_bits_fast(reader, delim_encoding) {
+                return res;
+            }
+        }
         // Single-alternative path without splitting Vec<String>
         if !delimiter
             .bytes()
@@ -1073,7 +1178,12 @@ impl<'a> ParserEngine<'a> {
             self.in_scope_delimiters
                 .iter()
                 .rev()
-                .chain(self.in_scope_terminators.iter().rev()),
+                .chain(
+                    self.in_scope_terminators
+                        .iter()
+                        .rev()
+                        .filter(|d| !d.mirrored_in_delimiters),
+                ),
             sep_match_len,
         )
     }
@@ -1099,14 +1209,16 @@ impl<'a> ParserEngine<'a> {
     /// Matches a component's own terminator, enforcing DFDL §12.2/§12.3.2 longest-match
     /// against strictly longer enclosing terminators.
     pub(crate) fn match_own_terminator(&mut self, terminator: &str) -> DFDLResult<()> {
-        if let Some(t_len) = self.peek_delimiter_match_length(terminator) {
-            if t_len > 0 {
-                if let Some(longer) = self.find_longer_enclosing_terminator(t_len) {
-                    let msg = alloc::format!(
-                        "Parse Error: Terminator '{}' preempted by longer enclosing delimiter '{}'",
-                        terminator, longer
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+        if !self.in_scope_terminators.is_empty() {
+            if let Some(t_len) = self.peek_delimiter_match_length(terminator) {
+                if t_len > 0 {
+                    if let Some(longer) = self.find_longer_enclosing_terminator(t_len) {
+                        let msg = alloc::format!(
+                            "Parse Error: Terminator '{}' preempted by longer enclosing delimiter '{}'",
+                            terminator, longer
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
+                    }
                 }
             }
         }
@@ -1139,7 +1251,12 @@ impl<'a> ParserEngine<'a> {
         self.in_scope_delimiters
             .iter()
             .rev()
-            .chain(self.in_scope_terminators.iter().rev())
+            .chain(
+                self.in_scope_terminators
+                    .iter()
+                    .rev()
+                    .filter(|d| !d.mirrored_in_delimiters),
+            )
             .any(|delim| match delim.compiled {
                 Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
                     self.reader,

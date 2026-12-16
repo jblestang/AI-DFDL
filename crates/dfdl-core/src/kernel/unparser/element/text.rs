@@ -473,6 +473,27 @@ impl<'a> UnparserEngine<'a> {
         // DFDL §12.1.4: Align to Mandatory Text Alignment boundary before emitting text content.
         self.align_for_delimiter(props)?;
 
+        let has_min_len = props.text_pad_kind == crate::schema::ir::TextPadKind::PadChar
+            && match val {
+                DfdlValue::String(_) | DfdlValue::HexBinary(_) => {
+                    props.facets.min_length.or(props.facets.length).is_some_and(|n| n > 0)
+                }
+                _ => props.text_output_min_length > 0,
+            };
+        if props.length_kind == crate::schema::ir::LengthKind::Delimited
+            && !has_min_len
+            && (eff_encoding == crate::encoding::EncodingKind::Utf8
+                || (s.is_ascii()
+                    && matches!(
+                        eff_encoding,
+                        crate::encoding::EncodingKind::Ascii
+                            | crate::encoding::EncodingKind::Iso8859_1
+                            | crate::encoding::EncodingKind::Cp1252
+                    )))
+        {
+            return self.writer.write_bytes(s.as_bytes());
+        }
+
         let pad_str = pad_char_for_value(val, props);
         let pad_raw_byte = crate::expr::properties::parse_raw_byte_entity(pad_str);
         let pad_ch = if pad_raw_byte.is_some() {

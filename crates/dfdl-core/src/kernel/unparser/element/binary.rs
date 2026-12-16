@@ -1102,13 +1102,78 @@ impl<'a> UnparserEngine<'a> {
         }
         Ok(())
     }
+}
 
+/// Stack-allocated BCD/packed calendar digit buffer avoiding heap `Vec` for common <= 32-digit widths.
+enum CalendarDigits {
+    Inline { buf: [u8; 32], len: usize },
+    Heap(Vec<u8>),
+}
+
+impl CalendarDigits {
+    fn from_inline6(digits: [u8; 6]) -> Self {
+        let mut buf = [0u8; 32];
+        if let Some(dst) = buf.get_mut(..6) {
+            dst.copy_from_slice(&digits);
+        }
+        Self::Inline { buf, len: 6 }
+    }
+
+    fn try_from_ascii(digits: &str) -> DFDLResult<Self> {
+        if digits.len() <= 32 {
+            let mut buf = [0u8; 32];
+            for (idx, b) in digits.bytes().enumerate() {
+                if let Some(slot) = buf.get_mut(idx) {
+                    *slot = b.saturating_sub(b'0');
+                }
+            }
+            return Ok(Self::Inline {
+                buf,
+                len: digits.len(),
+            });
+        }
+        let mut out = Vec::with_capacity(digits.len());
+        for b in digits.bytes() {
+            crate::util::try_push(&mut out, b.saturating_sub(b'0'))?;
+        }
+        Ok(Self::Heap(out))
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { buf, len } => buf.get(..*len).unwrap_or(&[]),
+            Self::Heap(v) => v.as_slice(),
+        }
+    }
+
+    fn try_push(&mut self, b: u8) -> DFDLResult<()> {
+        match self {
+            Self::Inline { buf, len } => {
+                if let Some(slot) = buf.get_mut(*len) {
+                    *slot = b;
+                    *len = len.saturating_add(1);
+                    return Ok(());
+                }
+                let mut v = Vec::with_capacity(64);
+                for &sb in buf.iter() {
+                    crate::util::try_push(&mut v, sb)?;
+                }
+                crate::util::try_push(&mut v, b)?;
+                *self = Self::Heap(v);
+                Ok(())
+            }
+            Self::Heap(v) => crate::util::try_push(v, b),
+        }
+    }
+}
+
+impl<'a> UnparserEngine<'a> {
     fn collect_binary_calendar_digits(
         &mut self,
         val: &DfdlValue,
         s_val: &str,
         props: &ResolvedProperties,
-    ) -> DFDLResult<Vec<u8>> {
+    ) -> DFDLResult<CalendarDigits> {
         if props.calendar_pattern_kind_explicit()
             && props.calendar_pattern_str().is_none_or(str::is_empty)
         {
@@ -1167,10 +1232,15 @@ impl<'a> UnparserEngine<'a> {
             props.calendar_time_zone_prop(),
             &props.in_scope_namespaces,
         )?;
-        // Fast-path: When effective pattern is standard 24-hour "HHmmss" without overrides,
-        // read the 6 digits of "HH:MM:SS" directly without allocating.
-        if pat == "HHmmss" && lang_ref.is_none() && tz_ref.is_none() && !s_val.starts_with("24:") {
-            if let [h1, h2, b':', m1, m2, b':', s1, s2] = *s_val.as_bytes() {
+        // Fast-path: When effective pattern is standard "HHmmss" or "hhmmss" with no language or non-UTC timezone override,
+        // extract the 6 digits of unzoned "HH:MM:SS" directly into stack storage without heap allocation.
+        let s_trimmed = s_val.trim();
+        if matches!(pat, "HHmmss" | "hhmmss")
+            && lang_ref.is_none()
+            && tz_ref.as_deref().is_none_or(|t| t.is_empty() || t == "UTC")
+            && !s_trimmed.starts_with("24:")
+        {
+            if let [h1, h2, b':', m1, m2, b':', s1, s2] = *s_trimmed.as_bytes() {
                 let digits = [h1, h2, m1, m2, s1, s2];
                 if !digits.iter().all(u8::is_ascii_digit) {
                     return Err(DFDLError::new(
@@ -1196,11 +1266,23 @@ impl<'a> UnparserEngine<'a> {
                         &alloc::format!("Unparse Error: Invalid calendar value '{}'", s_val),
                     ));
                 }
-                let mut out = Vec::with_capacity(6);
-                for &d in &digits {
-                    crate::util::try_push(&mut out, d.saturating_sub(b'0'))?;
-                }
-                return Ok(out);
+                let (d0, d1) = if pat == "hhmmss" {
+                    let h12 = match hh.checked_rem(12) {
+                        Some(0) | None => 12u8,
+                        Some(v) => v,
+                    };
+                    (h12 / 10, h12 % 10)
+                } else {
+                    (h1.saturating_sub(b'0'), h2.saturating_sub(b'0'))
+                };
+                return Ok(CalendarDigits::from_inline6([
+                    d0,
+                    d1,
+                    m1.saturating_sub(b'0'),
+                    m2.saturating_sub(b'0'),
+                    s1.saturating_sub(b'0'),
+                    s2.saturating_sub(b'0'),
+                ]));
             }
         }
         let compiled_pat = props
@@ -1226,11 +1308,7 @@ impl<'a> UnparserEngine<'a> {
                 ),
             ));
         }
-        let mut out = Vec::with_capacity(formatted.len());
-        for b in formatted.bytes() {
-            crate::util::try_push(&mut out, b.saturating_sub(b'0'))?;
-        }
-        Ok(out)
+        CalendarDigits::try_from_ascii(&formatted)
     }
 
     pub(crate) fn unparse_binary_calendar_val(
@@ -1347,7 +1425,8 @@ impl<'a> UnparserEngine<'a> {
         match cal_rep {
             crate::schema::ir::BinaryCalendarRep::Bcd
             | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed => {
-                let digits = self.collect_binary_calendar_digits(val, s_val, props)?;
+                let digits_buf = self.collect_binary_calendar_digits(val, s_val, props)?;
+                let digits = digits_buf.as_slice();
                 let is_ibm4690 =
                     cal_rep == crate::schema::ir::BinaryCalendarRep::Ibm4690Packed;
                 let pad_nibble: u8 = if is_ibm4690 { 0x0F } else { 0x00 };
@@ -1368,20 +1447,20 @@ impl<'a> UnparserEngine<'a> {
                 } else {
                     0
                 };
-                self.write_calendar_nibbles(pad_count, pad_nibble, &digits)
+                self.write_calendar_nibbles(pad_count, pad_nibble, digits)
             }
             crate::schema::ir::BinaryCalendarRep::Packed => {
                 let (p_nib, _n_nib, _u_nib, z_nib) =
                     crate::util::parse_packed_sign_codes(props.binary_packed_sign_codes())?
                         .unwrap_or((0x0C, 0x0D, 0x0F, 0x0C));
                 let mut raw_digits = self.collect_binary_calendar_digits(val, s_val, props)?;
-                let sign_nibble = if raw_digits.iter().all(|&d| d == 0) {
+                let sign_nibble = if raw_digits.as_slice().iter().all(|&d| d == 0) {
                     z_nib
                 } else {
                     p_nib
                 };
-                crate::util::try_push(&mut raw_digits, sign_nibble)?;
-                let digits: &[u8] = &raw_digits;
+                raw_digits.try_push(sign_nibble)?;
+                let digits: &[u8] = raw_digits.as_slice();
                 let digits = if let Some(req_nibs) = requested_nibbles {
                     if digits.len() == req_nibs.saturating_add(1) && digits.first() == Some(&0) {
                         digits.get(1..).unwrap_or(digits)

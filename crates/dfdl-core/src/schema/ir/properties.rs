@@ -798,11 +798,15 @@ impl ResolvedProperties {
         &self,
         key: impl Into<crate::expr::PropertyKeyName>,
     ) -> &[(String, String)] {
+        let Some(ref ext) = self.ext else {
+            return &self.in_scope_namespaces;
+        };
+        if ext.binding_ns_envs.is_empty() {
+            return &self.in_scope_namespaces;
+        }
         let prop_name = key.into();
-        if let Some(ref ext) = self.ext {
-            if let Some((_, ns)) = ext.binding_ns_envs.iter().find(|(k, _)| k == &prop_name) {
-                return ns.as_slice();
-            }
+        if let Some((_, ns)) = ext.binding_ns_envs.iter().find(|(k, _)| k == &prop_name) {
+            return ns.as_slice();
         }
         &self.in_scope_namespaces
     }
@@ -811,10 +815,14 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn binding_source_line(&self, key: impl Into<crate::expr::PropertyKeyName>) -> Option<u32> {
+        let ext = self.ext.as_deref()?;
+        if ext.binding_source_lines.is_empty() {
+            return None;
+        }
         let prop_name = key.into();
-        self.ext
-            .as_deref()
-            .and_then(|e| e.binding_source_lines.iter().find(|(k, _)| k == &prop_name))
+        ext.binding_source_lines
+            .iter()
+            .find(|(k, _)| k == &prop_name)
             .map(|(_, line)| *line)
     }
 

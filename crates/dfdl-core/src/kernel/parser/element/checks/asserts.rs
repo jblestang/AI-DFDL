@@ -440,6 +440,8 @@ impl<'a> ParserEngine<'a> {
                 crate::schema::ir::TestKind::Expression => {
                     if let Some(ast) = ast_opt {
                         let allow_coercion = self.allow_expression_result_coercion;
+                        let collect_diag_on_fail = term.properties.discriminator_message.is_some()
+                            || self.pou_stack.is_empty();
                         let force_general =
                             self.force_general_exec || self.is_general_expr_eval_forced();
                         let disc_entry = self.schema.term_expr_entry(
@@ -467,7 +469,7 @@ impl<'a> ParserEngine<'a> {
                                             )?;
                                         }
                                         let b = crate::expr::eval::eval_xpath_ebv(&val)?;
-                                        if !b {
+                                        if !b && collect_diag_on_fail {
                                             let mut paths = Vec::new();
                                             fn collect_paths<'a>(
                                                 node: &'a crate::expr::ast::ExprAst,
@@ -583,6 +585,15 @@ impl<'a> ParserEngine<'a> {
             };
 
             if !is_true {
+                if term.properties.discriminator_message.is_none()
+                    && eval_cause.is_none()
+                    && !self.pou_stack.is_empty()
+                {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::Parse,
+                        "Parse Error: Assertion failed: Discriminator failed (expression evaluated to false)",
+                    ));
+                }
                 let raw_msg = if let Some(ref m_str) = term.properties.discriminator_message {
                     let msg_ast = self.schema.term_expr_ast(
                         term.id,

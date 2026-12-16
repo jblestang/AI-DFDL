@@ -23,7 +23,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<()> {
     let choice_res: DFDLResult<()> = (|| -> DFDLResult<()> {
         let eval_init = if let Some(ref init_prop) = term.properties.initiator_prop {
-            let evaluated = self.evaluate_delimiter_prop("initiator", init_prop, builder)?;
+            let evaluated = self.evaluate_delimiter_prop_cow("initiator", init_prop, builder)?;
             let is_empty_init = evaluated.is_empty()
                 || evaluated
                     .split_whitespace()
@@ -77,8 +77,11 @@ impl<'a> ParserEngine<'a> {
     if pushed_choice_term {
         if let Some(ref t) = eval_term {
             let seq_enc = self.eff_encoding(&term.properties);
-            self.push_in_scope_terminator(t.clone(), term.properties.ignore_case, seq_enc.clone());
-            self.push_in_scope_delimiter(t.clone(), term.properties.ignore_case, seq_enc);
+            self.push_in_scope_terminator_and_delimiter(
+                t.clone(),
+                term.properties.ignore_case,
+                seq_enc,
+            );
         }
     }
 
@@ -291,8 +294,9 @@ impl<'a> ParserEngine<'a> {
         }
 
         let mut choice_succeeded = false;
-        let mut branch_errors: Vec<String> = Vec::new();
-        let push_branch_err = |errors: &mut Vec<String>, msg: String| {
+        let mut branch_errors: Vec<crate::error::ErrorMessage> = Vec::new();
+        let push_branch_err = |errors: &mut Vec<crate::error::ErrorMessage>,
+                               msg: crate::error::ErrorMessage| {
             if errors.len() < 16 {
                 errors.push(msg);
             }
@@ -346,7 +350,9 @@ impl<'a> ParserEngine<'a> {
                                 self.rollback_state(builder, &cp)?;
                                 push_branch_err(
                                     &mut branch_errors,
-                                    String::from("Parse Error: Branch consumed data exceeding explicit choiceLength"),
+                                    crate::error::ErrorMessage::Static(
+                                        "Parse Error: Branch consumed data exceeding explicit choiceLength",
+                                    ),
                                 );
                                 continue;
                             }
@@ -367,10 +373,10 @@ impl<'a> ParserEngine<'a> {
                                     }
                                     push_branch_err(
                                         &mut branch_errors,
-                                        alloc::format!(
-                                            "Alternative failed. Reason(s): List({})",
-                                            e.message.as_str()
-                                        ),
+                                        crate::error::ErrorMessage::Allocated(alloc::format!(
+                                            "Parse Error: All Choice Alternatives Failed: {}",
+                                            e
+                                        )),
                                     );
                                     self.rollback_state(builder, &cp)?;
                                     continue;
@@ -392,13 +398,7 @@ impl<'a> ParserEngine<'a> {
                             );
                             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                         }
-                        push_branch_err(
-                            &mut branch_errors,
-                            alloc::format!(
-                                "Alternative failed. Reason(s): List({})",
-                                e.message.as_str()
-                            ),
-                        );
+                        push_branch_err(&mut branch_errors, e.message);
                         self.rollback_state(builder, &cp)?;
                     }
                 }
@@ -411,9 +411,13 @@ impl<'a> ParserEngine<'a> {
 
         if !choice_succeeded {
             let err_detail = if !branch_errors.is_empty() {
+                let formatted: Vec<String> = branch_errors
+                    .iter()
+                    .map(|m| alloc::format!("Alternative failed. Reason(s): List({})", m.as_str()))
+                    .collect();
                 alloc::format!(
                     "Parse Error: All Choice Alternatives Failed (All choice branches failed to parse or satisfy discriminators; All choice alternatives failed). Branch failures: {}",
-                    branch_errors.join("; ")
+                    formatted.join("; ")
                 )
             } else {
                 alloc::string::String::from(

@@ -213,7 +213,7 @@ impl<'a> ParserEngine<'a> {
         );
         let pad_raw_str = super::pad_char_for_type(simple_type, props);
         let pad_raw_byte = crate::expr::properties::parse_raw_byte_entity(pad_raw_str);
-        let pad_decoded = if pad_raw_byte.is_some() {
+        let pad_decoded = if pad_raw_byte.is_some() || props.escape_scheme.is_none() {
             String::new()
         } else {
             crate::expr::properties::decode_dfdl_character_entities(pad_raw_str)
@@ -730,26 +730,110 @@ impl<'a> ParserEngine<'a> {
             let compiled_term = term_str
                 .filter(|t| !t.is_empty())
                 .and_then(|t| crate::schema::ir::CompiledDelimiter::compile(t, &eff_delim_enc));
-            while !self.reader.is_eof() {
-                if self.is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
-                {
-                    break;
-                }
-                if self.reader.available_bits() < layout.unit_bits {
-                    let tail_bytes = self.reader.available_bits() / 8;
-                    for _ in 0..tail_bytes {
-                        let b = self.reader.read_bits(8)? as u8;
-                        try_push(bytes, b)?;
+            let sep_compiled_ok = sep_str.is_none_or(|s| s.is_empty() || compiled_sep.is_some());
+            let term_compiled_ok = term_str.is_none_or(|t| t.is_empty() || compiled_term.is_some());
+            if let Some(stop_table) = (layout.unit_bytes == 1 && sep_compiled_ok && term_compiled_ok)
+                .then(|| {
+                    self.build_compiled_stop_table(
+                        compiled_sep.as_ref(),
+                        compiled_term.as_ref(),
+                        layout.is_utf8,
+                    )
+                })
+                .flatten()
+            {
+                while !self.reader.is_eof() {
+                    let rem = self.reader.remaining_bytes();
+                    let chunk = if rem > 0 {
+                        self.reader.peek_bytes(rem.min(4096))
+                    } else {
+                        None
+                    };
+                    if let Some(slice) = chunk {
+                        if !slice.is_empty() {
+                            if let Some(stop_idx) = slice
+                                .iter()
+                                .position(|&b| stop_table.get(b as usize).copied().unwrap_or(false))
+                            {
+                                if let Some(prefix) = slice.get(..stop_idx) {
+                                    if !prefix.is_empty() {
+                                        try_extend_from_slice(bytes, prefix)?;
+                                        self.reader.skip_bits(prefix.len().saturating_mul(8))?;
+                                    }
+                                }
+                                if self.is_at_any_compiled_delimiter(
+                                    compiled_sep.as_ref(),
+                                    compiled_term.as_ref(),
+                                ) {
+                                    break;
+                                }
+                                if self.reader.available_bits() < layout.unit_bits {
+                                    let tail_bytes = self.reader.available_bits() / 8;
+                                    for _ in 0..tail_bytes {
+                                        let b = self.reader.read_bits(8)? as u8;
+                                        try_push(bytes, b)?;
+                                    }
+                                    break;
+                                }
+                                self.read_one_delimited_char_unit(
+                                    layout.is_utf8,
+                                    layout.utf16_var,
+                                    layout.is_utf16_be,
+                                    layout.unit_bytes,
+                                    bytes,
+                                )?;
+                                continue;
+                            }
+                            try_extend_from_slice(bytes, slice)?;
+                            self.reader.skip_bits(slice.len().saturating_mul(8))?;
+                            continue;
+                        }
                     }
-                    break;
+
+                    if self.is_at_any_compiled_delimiter(
+                        compiled_sep.as_ref(),
+                        compiled_term.as_ref(),
+                    ) {
+                        break;
+                    }
+                    if self.reader.available_bits() < layout.unit_bits {
+                        let tail_bytes = self.reader.available_bits() / 8;
+                        for _ in 0..tail_bytes {
+                            let b = self.reader.read_bits(8)? as u8;
+                            try_push(bytes, b)?;
+                        }
+                        break;
+                    }
+                    self.read_one_delimited_char_unit(
+                        layout.is_utf8,
+                        layout.utf16_var,
+                        layout.is_utf16_be,
+                        layout.unit_bytes,
+                        bytes,
+                    )?;
                 }
-                self.read_one_delimited_char_unit(
-                    layout.is_utf8,
-                    layout.utf16_var,
-                    layout.is_utf16_be,
-                    layout.unit_bytes,
-                    bytes,
-                )?;
+            } else {
+                while !self.reader.is_eof() {
+                    if self.is_at_any_compiled_delimiter(compiled_sep.as_ref(), compiled_term.as_ref())
+                    {
+                        break;
+                    }
+                    if self.reader.available_bits() < layout.unit_bits {
+                        let tail_bytes = self.reader.available_bits() / 8;
+                        for _ in 0..tail_bytes {
+                            let b = self.reader.read_bits(8)? as u8;
+                            try_push(bytes, b)?;
+                        }
+                        break;
+                    }
+                    self.read_one_delimited_char_unit(
+                        layout.is_utf8,
+                        layout.utf16_var,
+                        layout.is_utf16_be,
+                        layout.unit_bytes,
+                        bytes,
+                    )?;
+                }
             }
         }
         Ok(())
@@ -796,6 +880,26 @@ impl<'a> ParserEngine<'a> {
                 }
                 *already_trimmed = true;
             }
+        }
+        if simple_type != crate::infoset::DfdlSimpleType::HexBinary
+            && *eff_enc == crate::encoding::EncodingKind::Utf8
+        {
+            let owned = core::mem::take(bytes);
+            return match alloc::string::String::from_utf8(owned) {
+                Ok(s) => Ok(s),
+                Err(e) => {
+                    if props.encoding_error_policy_error {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: Malformed input for encoding {} with encodingErrorPolicy 'error'",
+                                eff_enc
+                            ),
+                        ));
+                    }
+                    crate::encoding::decode_text_bytes(e.as_bytes(), eff_enc)
+                }
+            };
         }
         if props.encoding_error_policy_error && crate::encoding::has_malformed_input(bytes, eff_enc) {
             return Err(DFDLError::new(

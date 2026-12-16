@@ -36,6 +36,78 @@ impl<'a> ParserEngine<'a> {
             ));
         }
         let cal_rep = props.binary_calendar_rep();
+        let eff_tz = self
+            .dynamic_overrides
+            .calendar_time_zone
+            .as_deref()
+            .or_else(|| props.calendar_time_zone_str());
+        let default_tz = if cal_rep == crate::schema::ir::BinaryCalendarRep::Packed {
+            eff_tz
+        } else {
+            None
+        };
+        let calendar_language = self
+            .dynamic_overrides
+            .calendar_language
+            .as_deref()
+            .or_else(|| props.calendar_language_str());
+
+        if simple_type == DfdlSimpleType::Time
+            && default_tz.is_none()
+            && eff_tz.is_none_or(|tz| tz.is_empty() || tz == "UTC")
+            && calendar_language.is_none()
+            && digits.len() == 6
+            && matches!(
+                props.calendar_pattern_str(),
+                None | Some("") | Some("HHmmss") | Some("hhmmss")
+            )
+            && !(props.calendar_pattern_kind_explicit()
+                && props.calendar_pattern_str().is_none_or(str::is_empty))
+        {
+            if let [h1, h2, m1, m2, s1, s2] = *digits.as_bytes() {
+                if h1.is_ascii_digit()
+                    && h2.is_ascii_digit()
+                    && m1.is_ascii_digit()
+                    && m2.is_ascii_digit()
+                    && s1.is_ascii_digit()
+                    && s2.is_ascii_digit()
+                {
+                    let hh = h1
+                        .saturating_sub(b'0')
+                        .saturating_mul(10)
+                        .saturating_add(h2.saturating_sub(b'0'));
+                    let mm = m1
+                        .saturating_sub(b'0')
+                        .saturating_mul(10)
+                        .saturating_add(m2.saturating_sub(b'0'));
+                    let ss = s1
+                        .saturating_sub(b'0')
+                        .saturating_mul(10)
+                        .saturating_add(s2.saturating_sub(b'0'));
+                    let is_12h = props.calendar_pattern_str() == Some("hhmmss");
+                    let valid_hms = mm <= 59
+                        && ss <= 59
+                        && if is_12h {
+                            (1..=12).contains(&hh)
+                        } else {
+                            hh <= 23
+                        };
+                    if valid_hms {
+                        let (out_h1, out_h2) = if is_12h && hh == 12 {
+                            (b'0', b'0')
+                        } else {
+                            (h1, h2)
+                        };
+                        let mut out = String::with_capacity(8);
+                        for &b in &[out_h1, out_h2, b':', m1, m2, b':', s1, s2] {
+                            out.push(b as char);
+                        }
+                        return Ok(out);
+                    }
+                }
+            }
+        }
+
         let compiled_owned: alloc::borrow::Cow<'_, CompiledCalendarPattern>;
         let (pattern, compiled_pat): (&str, &CompiledCalendarPattern) =
             if let Some(explicit_pat) = props.calendar_pattern_str().filter(|p| !p.is_empty()) {

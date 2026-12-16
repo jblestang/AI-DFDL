@@ -285,6 +285,26 @@ pub(crate) fn parse_delim_alt_tokens(input: &str) -> Vec<RawEntityToken<'_>> {
             alloc::vec![RawEntityToken::Plain(input)]
         };
     }
+    match input {
+        "%NL;" => return alloc::vec![RawEntityToken::Named("NL")],
+        "%CR;" => return alloc::vec![RawEntityToken::Named("CR")],
+        "%LF;" => return alloc::vec![RawEntityToken::Named("LF")],
+        "%SP;" => return alloc::vec![RawEntityToken::Named("SP")],
+        "%HT;" => return alloc::vec![RawEntityToken::Named("HT")],
+        "%NUL;" => return alloc::vec![RawEntityToken::Named("NUL")],
+        "%ES;" => return alloc::vec![RawEntityToken::Named("ES")],
+        "%WSP;" => return alloc::vec![RawEntityToken::Named("WSP")],
+        "%WSP*;" => return alloc::vec![RawEntityToken::Named("WSP*")],
+        "%WSP+;" => return alloc::vec![RawEntityToken::Named("WSP+")],
+        "%NEL;" => return alloc::vec![RawEntityToken::Named("NEL")],
+        "%LS;" => return alloc::vec![RawEntityToken::Named("LS")],
+        "%FF;" => return alloc::vec![RawEntityToken::Named("FF")],
+        "%VT;" => return alloc::vec![RawEntityToken::Named("VT")],
+        "%CR;%LF;" => {
+            return alloc::vec![RawEntityToken::Named("CR"), RawEntityToken::Named("LF")];
+        }
+        _ => {}
+    }
     let mut out = Vec::new();
     let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_entity_string, input) else {
         return out;
@@ -397,5 +417,24 @@ mod tests {
         );
         assert_eq!(first_delim_alternative("  %#x 20; , "), "%#x 20;");
         assert_eq!(first_delim_alternative("%%%NL; :"), "%%%NL;");
+    }
+
+    #[test]
+    fn fast_path_matches_standard_delimiter_entities() {
+        for pat in [
+            "%NL;", "%CR;", "%LF;", "%SP;", "%HT;", "%NUL;", "%ES;", "%WSP;", "%WSP*;", "%WSP+;",
+            "%NEL;", "%LS;", "%FF;", "%VT;", "%CR;%LF;",
+        ] {
+            let mut expected = Vec::new();
+            if let Ok(mut pairs) = EntityPestParser::parse(Rule::delim_entity_string, pat) {
+                if let Some(root) = pairs.next() {
+                    for item in root.into_inner() {
+                        push_entity_pair(item, &mut expected);
+                    }
+                }
+            }
+            assert!(!expected.is_empty(), "pest failed for {pat}");
+            assert_eq!(parse_delim_alt_tokens(pat), expected, "mismatch for {pat}");
+        }
     }
 }

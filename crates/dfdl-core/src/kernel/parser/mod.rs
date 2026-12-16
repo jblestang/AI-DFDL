@@ -734,7 +734,30 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
+    /// Pushes an in-scope terminator and mirrors it into `in_scope_delimiters` while compiling once.
+    pub(crate) fn push_in_scope_terminator_and_delimiter(
+        &mut self,
+        text: String,
+        ignore_case: bool,
+        encoding: crate::encoding::EncodingKind,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let delim_entry = crate::schema::ir::InScopeDelimiter::new(text, ignore_case, encoding);
+        let term_entry = crate::schema::ir::InScopeDelimiter {
+            text: delim_entry.text.clone(),
+            ignore_case,
+            mirrored_in_delimiters: true,
+            encoding: delim_entry.encoding.clone(),
+            compiled: delim_entry.compiled.clone(),
+        };
+        let _ = crate::util::try_push(&mut self.in_scope_terminators, term_entry);
+        let _ = crate::util::try_push(&mut self.in_scope_delimiters, delim_entry);
+    }
+
     /// Pushes an in-scope terminator paired with its case sensitivity and encoding.
+    #[cfg(test)]
     pub(crate) fn push_in_scope_terminator(&mut self, text: String, ignore_case: bool, encoding: crate::encoding::EncodingKind) {
         if !text.is_empty() {
             let _ = crate::util::try_push(

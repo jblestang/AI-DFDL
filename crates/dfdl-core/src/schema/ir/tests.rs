@@ -1057,3 +1057,46 @@ use crate::types::QName;
             );
         }
     }
+
+    #[test]
+    fn test_binding_namespaces_and_source_line_fast_return() {
+        let mut p = ResolvedProperties {
+            in_scope_namespaces: alloc::vec![(
+                alloc::string::String::from("tns"),
+                alloc::string::String::from("urn:test:ns"),
+            )],
+            ..Default::default()
+        };
+        assert_eq!(
+            p.binding_namespaces("initiator"),
+            p.in_scope_namespaces.as_slice()
+        );
+        assert_eq!(p.binding_source_line("initiator"), None);
+
+        // Allocate `ext` with empty binding vecs -> fast empty-vec path still matches.
+        let _ = p.ext_mut();
+        assert_eq!(
+            p.binding_namespaces("separator"),
+            p.in_scope_namespaces.as_slice()
+        );
+        assert_eq!(p.binding_source_line("separator"), None);
+
+        let override_ns = alloc::vec![(
+            alloc::string::String::from("alt"),
+            alloc::string::String::from("urn:override"),
+        )];
+        p.ext_mut().binding_ns_envs.push((
+            crate::expr::PropertyKey::Initiator.into(),
+            override_ns.clone(),
+        ));
+        p.ext_mut()
+            .binding_source_lines
+            .push((crate::expr::PropertyKey::Initiator.into(), 77));
+        assert_eq!(p.binding_namespaces("initiator"), override_ns.as_slice());
+        assert_eq!(p.binding_source_line("initiator"), Some(77));
+        assert_eq!(
+            p.binding_namespaces("terminator"),
+            p.in_scope_namespaces.as_slice()
+        );
+        assert_eq!(p.binding_source_line("terminator"), None);
+    }

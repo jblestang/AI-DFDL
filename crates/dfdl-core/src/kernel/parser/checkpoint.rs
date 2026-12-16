@@ -265,12 +265,14 @@ mod tests {
         parser.in_scope_delimiters.push(crate::schema::ir::InScopeDelimiter {
             text: ",".into(),
             ignore_case: false,
+            mirrored_in_delimiters: false,
             encoding: EncodingKind::Ascii,
             compiled: None,
         });
         parser.in_scope_terminators.push(crate::schema::ir::InScopeDelimiter {
             text: ";".into(),
             ignore_case: false,
+            mirrored_in_delimiters: false,
             encoding: EncodingKind::Ascii,
             compiled: None,
         });

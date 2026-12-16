@@ -429,3 +429,77 @@ fn w07_implicit_alignment_arc_dedup_via_xsd() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn perf_speculative_discriminator_pou_vs_non_pou_error() -> Result<(), String> {
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               lengthKind="implicit"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:choice>
+          <xs:element name="b1" type="xs:unsignedByte">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:discriminator test="{ . eq 1 }"/>
+            </xs:appinfo></xs:annotation>
+          </xs:element>
+          <xs:element name="b2" type="xs:unsignedByte">
+            <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+              <dfdl:discriminator test="{ . eq 2 }"/>
+            </xs:appinfo></xs:annotation>
+          </xs:element>
+        </xs:choice>
+        <xs:element name="tail" type="xs:unsignedByte">
+          <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:discriminator test="{ . eq 9 }"/>
+          </xs:appinfo></xs:annotation>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let sch = compile_xsd(xsd)?;
+    // Matching second branch inside PoU succeeds identically under fast & general execution.
+    let (df, _) = parse_with_stats(&sch, &[2, 9], false)?;
+    let (dg, _) = parse_with_stats(&sch, &[2, 9], true)?;
+    assert_eq!(df, dg);
+
+    // Exhausting all speculative choice branches still reports full failure diagnostics.
+    let choice_err = ParserEngine::new(
+        &sch,
+        &mut BitReader::new(
+            SliceByteSource::new(&[3, 9]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        ),
+    )
+    .parse_document()
+    .err()
+    .ok_or_else(|| String::from("expected choice failure on unmatched discriminator"))?;
+    assert_eq!(choice_err.kind, DFDLErrorKind::Parse);
+    let choice_msg = choice_err.message.as_str();
+    assert!(choice_msg.contains("All Choice Alternatives Failed"));
+    assert!(choice_msg.contains("Discriminator failed"));
+
+    // Outside PoU (`tail`), discriminator failure preserves detailed path diagnostic.
+    let tail_err = ParserEngine::new(
+        &sch,
+        &mut BitReader::new(
+            SliceByteSource::new(&[2, 7]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        ),
+    )
+    .parse_document()
+    .err()
+    .ok_or_else(|| String::from("expected tail discriminator failure outside PoU"))?;
+    assert_eq!(tail_err.kind, DFDLErrorKind::Parse);
+    assert!(tail_err.message.as_str().contains("Discriminator failed"));
+    Ok(())
+}

@@ -287,9 +287,106 @@ impl<'a> UnparserEngine<'a> {
         Ok(p)
     }
 
-    /// Formats the active infoset path key matching `unparsed_start_bits` entries.
+    /// Formats the active infoset path key matching `unparsed_start_bits` entries in a single allocation.
     pub(crate) fn try_current_infoset_path_key(&self) -> DFDLResult<String> {
-        Ok(alloc::format!("{}", self.try_current_infoset_path()?))
+        let base_steps = self.base_path.steps();
+        let is_abs = self.base_path.is_absolute();
+        if is_abs && base_steps.is_empty() && self.path_stack.is_empty() {
+            return Ok(String::from("/"));
+        }
+
+        // Compute upper-bound byte capacity for single-buffer formatting.
+        let mut cap = 0usize;
+        if is_abs {
+            cap = cap.saturating_add(1);
+        }
+        for step in base_steps {
+            let extra = match step.axis {
+                crate::types::PathAxis::Child => 0,
+                crate::types::PathAxis::Parent => 4,
+                crate::types::PathAxis::SelfAxis => 3,
+            };
+            cap = cap
+                .saturating_add(extra)
+                .saturating_add(step.raw_target().len())
+                .saturating_add(13);
+        }
+        for (seg, ns, idx) in &self.path_stack {
+            cap = cap
+                .saturating_add(1)
+                .saturating_add(seg.len())
+                .saturating_add(ns.as_ref().map_or(0, |n| n.len().saturating_add(2)))
+                .saturating_add(if idx.is_some() { 22 } else { 0 });
+        }
+
+        let mut out = String::new();
+        out.try_reserve(cap).map_err(|_| {
+            DFDLError::new(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetPath growth allocation failed",
+            )
+        })?;
+
+        let mut ubuf = [0u8; 40];
+        let mut first = true;
+        let write_sep = |dst: &mut String, first_flag: &mut bool| {
+            if is_abs || !*first_flag {
+                dst.push('/');
+            }
+            *first_flag = false;
+        };
+
+        for step in base_steps {
+            write_sep(&mut out, &mut first);
+            let target_str = step.raw_target();
+            match step.axis {
+                crate::types::PathAxis::Parent => {
+                    out.push_str("..");
+                    if !target_str.is_empty() && target_str != ".." && target_str != "." {
+                        out.push('(');
+                        out.push_str(target_str);
+                        out.push(')');
+                    }
+                }
+                crate::types::PathAxis::SelfAxis => {
+                    out.push('.');
+                    if !target_str.is_empty() && target_str != "." {
+                        out.push('(');
+                        out.push_str(target_str);
+                        out.push(')');
+                    }
+                }
+                crate::types::PathAxis::Child => {
+                    out.push_str(target_str);
+                }
+            }
+            if let Some(ref p) = step.predicate_expr {
+                out.push('[');
+                out.push_str(p);
+                out.push(']');
+            } else if let Some(idx) = step.index_predicate {
+                out.push('[');
+                out.push_str(crate::util::format_u64_stack(idx as u64, &mut ubuf));
+                out.push(']');
+            }
+        }
+
+        for (seg, ns, idx) in &self.path_stack {
+            write_sep(&mut out, &mut first);
+            if let Some(ns_val) = ns {
+                out.push('{');
+                out.push_str(ns_val);
+                out.push('}');
+            }
+            out.push_str(seg);
+            if let Some(n) = idx {
+                out.push('[');
+                out.push_str(crate::util::format_u64_stack(*n as u64, &mut ubuf));
+                out.push(']');
+            }
+        }
+
+        Ok(out)
     }
 
     /// Returns a slice of runtime warnings emitted during unparsing.

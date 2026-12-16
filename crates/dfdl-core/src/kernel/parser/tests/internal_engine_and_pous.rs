@@ -2244,12 +2244,14 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     parser.in_scope_delimiters.push(crate::schema::ir::InScopeDelimiter {
         text: ",".into(),
         ignore_case: false,
+        mirrored_in_delimiters: false,
         encoding: crate::encoding::EncodingKind::Ascii,
         compiled: None,
     });
     parser.in_scope_terminators.push(crate::schema::ir::InScopeDelimiter {
         text: ";".into(),
         ignore_case: false,
+        mirrored_in_delimiters: false,
         encoding: crate::encoding::EncodingKind::Ascii,
         compiled: None,
     });
@@ -2313,12 +2315,14 @@ fn test_parser_with_bounded_scope_restores_limits_and_outer_delims_on_ok_and_err
     let outer_delim = crate::schema::ir::InScopeDelimiter {
         text: "|".into(),
         ignore_case: false,
+        mirrored_in_delimiters: false,
         encoding: crate::encoding::EncodingKind::Ascii,
         compiled: None,
     };
     let outer_term = crate::schema::ir::InScopeDelimiter {
         text: ";".into(),
         ignore_case: false,
+        mirrored_in_delimiters: false,
         encoding: crate::encoding::EncodingKind::Ascii,
         compiled: None,
     };

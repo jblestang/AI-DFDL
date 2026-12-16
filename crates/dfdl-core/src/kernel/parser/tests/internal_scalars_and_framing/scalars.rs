@@ -1424,3 +1424,64 @@ use alloc::boxed::Box;
             assert!(r_eof.reaches_document_eof_after_bytes(4));
         }
     }
+
+    #[test]
+    fn test_ascii_integer_fast_path_semantics_and_errors() {
+        use crate::encoding::EncodingKind;
+        use crate::infoset::InfosetBuilder;
+        use crate::schema::ir::LengthKind;
+
+        let mut sb = SchemaBuilder::new();
+        let root = sb
+            .add_term(
+                QName::local("n"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("n"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let schema = sb.build().unwrap();
+        let builder = InfosetBuilder::new();
+        let base_props = ResolvedProperties {
+            representation: Representation::Text,
+            encoding: EncodingKind::Utf8,
+            length_kind: LengthKind::Delimited,
+            ..Default::default()
+        };
+
+        let parse_scalar = |st: DfdlSimpleType, props: &ResolvedProperties, txt: &str| {
+            let mut r = BitReader::new(
+                SliceByteSource::new(txt.as_bytes()),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            ParserEngine::new(&schema, &mut r).parse_text_value(st, props, None, &builder, None)
+        };
+
+        assert_eq!(parse_scalar(DfdlSimpleType::Int, &base_props, "42").unwrap(), DfdlValue::Int(42));
+        assert_eq!(parse_scalar(DfdlSimpleType::Int, &base_props, "0").unwrap(), DfdlValue::Int(0));
+        assert_eq!(parse_scalar(DfdlSimpleType::Int, &base_props, "-7").unwrap(), DfdlValue::Int(-7));
+        assert_eq!(parse_scalar(DfdlSimpleType::Long, &base_props, "-9223372036854775808").unwrap(), DfdlValue::Long(i64::MIN));
+        assert_eq!(parse_scalar(DfdlSimpleType::Short, &base_props, "-32768").unwrap(), DfdlValue::Short(i16::MIN));
+        assert_eq!(parse_scalar(DfdlSimpleType::Byte, &base_props, "127").unwrap(), DfdlValue::Byte(127));
+        assert_eq!(parse_scalar(DfdlSimpleType::UnsignedInt, &base_props, "42").unwrap(), DfdlValue::UnsignedInt(42));
+        assert_eq!(parse_scalar(DfdlSimpleType::UnsignedLong, &base_props, "0").unwrap(), DfdlValue::UnsignedLong(0));
+        assert_eq!(parse_scalar(DfdlSimpleType::UnsignedShort, &base_props, "65535").unwrap(), DfdlValue::UnsignedShort(65535));
+        assert_eq!(parse_scalar(DfdlSimpleType::UnsignedByte, &base_props, "255").unwrap(), DfdlValue::UnsignedByte(255));
+
+        // Negative rejected on unsigned & overflow falls back to standard error path.
+        assert!(parse_scalar(DfdlSimpleType::UnsignedInt, &base_props, "-1").is_err());
+        let ovf = parse_scalar(DfdlSimpleType::Byte, &base_props, "200").unwrap_err();
+        assert!(ovf.to_string().contains("out of range"));
+
+        // textStandardZeroRep="NIL" bypasses ASCII fast path when configured.
+        let mut z_props = base_props.clone();
+        z_props.text_number_extras_mut().text_standard_zero_rep = Some("NIL".into());
+        assert_eq!(parse_scalar(DfdlSimpleType::Int, &z_props, "NIL").unwrap(), DfdlValue::Int(0));
+    }

@@ -753,3 +753,76 @@ use alloc::boxed::Box;
         assert!(EncodingKind::Ascii.has_malformed_input(&[0x80]));
         assert!(EncodingKind::Utf16Be.has_malformed_input(&[0xD8, 0x00]));
     }
+
+    #[test]
+    fn test_nl_stop_table_utf8_false_positives_and_mirrored_terminators() {
+        use crate::encoding::EncodingKind;
+        use crate::infoset::InfosetBuilder;
+        use crate::schema::ir::LengthKind;
+
+        let mut sb = SchemaBuilder::new();
+        let root = sb
+            .add_term(
+                QName::local("row"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("row"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+            )
+            .unwrap();
+        sb.set_root(root);
+        let schema = sb.build().unwrap();
+
+        // 1. %NL; fast stop-table handles all UTF-8 newlines and preserves false-positive
+        // stop bytes (`©` 0xC2 0xA9, `—` 0xE2 0x80 0x94).
+        let text_props = ResolvedProperties {
+            representation: Representation::Text,
+            encoding: EncodingKind::Utf8,
+            length_kind: LengthKind::Delimited,
+            terminator_prop: Some("%NL;".into()),
+            ..Default::default()
+        };
+        for (wire, expected) in [
+            ("alpha\u{00A9}beta\u{2014}gamma\nrest".as_bytes(), "alpha©beta—gamma"),
+            ("hello\r\nworld".as_bytes(), "hello"),
+            ("hello\rworld".as_bytes(), "hello"),
+            ("hello\u{0085}world".as_bytes(), "hello"),
+            ("hello\u{2028}world".as_bytes(), "hello"),
+        ] {
+            let mut r = BitReader::new(
+                SliceByteSource::new(wire),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut eng = ParserEngine::new(&schema, &mut r);
+            let builder = InfosetBuilder::new();
+            let val = eng
+                .parse_text_value(DfdlSimpleType::String, &text_props, None, &builder, None)
+                .unwrap();
+            assert_eq!(val, DfdlValue::String(expected.into()));
+            assert!(eng.match_literal_delimiter("%NL;").is_ok());
+        }
+
+        // 2. push_in_scope_terminator_and_delimiter shares one compiled table, sets
+        // mirrored_in_delimiters, and skips redundant scanning while preserving enclosing queries.
+        let mut r2 = BitReader::new(
+            SliceByteSource::new(b"\n"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut eng2 = ParserEngine::new(&schema, &mut r2);
+        eng2.push_in_scope_terminator_and_delimiter("%NL;".into(), false, EncodingKind::Utf8);
+        assert_eq!(eng2.in_scope_delimiters.len(), 1);
+        assert_eq!(eng2.in_scope_terminators.len(), 1);
+        assert!(!eng2.in_scope_delimiters[0].mirrored_in_delimiters);
+        assert!(eng2.in_scope_terminators[0].mirrored_in_delimiters);
+        assert!(eng2.peek_any_in_scope_delimiter());
+        assert!(eng2.peek_any_in_scope_terminator());
+        assert!(eng2.is_in_scope_terminator_longer(0));
+        eng2.push_in_scope_terminator(";".into(), false, EncodingKind::Utf8);
+        assert!(!eng2.in_scope_terminators[1].mirrored_in_delimiters);
+    }

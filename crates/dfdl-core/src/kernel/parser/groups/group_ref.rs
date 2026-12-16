@@ -24,7 +24,7 @@ impl<'a> ParserEngine<'a> {
                 None
             } else {
                 let evaluated =
-                    self.evaluate_delimiter_prop("initiator", init_prop, builder)?;
+                    self.evaluate_delimiter_prop_cow("initiator", init_prop, builder)?;
                 let is_empty_init = evaluated.is_empty()
                     || evaluated
                         .split_whitespace()
@@ -72,12 +72,7 @@ impl<'a> ParserEngine<'a> {
         };
         if let Some(ref t) = eval_term {
             let grp_enc = self.eff_encoding(&term.properties);
-            self.push_in_scope_terminator(
-                t.clone(),
-                term.properties.ignore_case,
-                grp_enc.clone(),
-            );
-            self.push_in_scope_delimiter(
+            self.push_in_scope_terminator_and_delimiter(
                 t.clone(),
                 term.properties.ignore_case,
                 grp_enc,

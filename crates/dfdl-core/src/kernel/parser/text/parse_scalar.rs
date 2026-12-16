@@ -1282,6 +1282,63 @@ impl<'a> ParserEngine<'a> {
                     .then_some((&grp_sep, props.text_standard_grouping_separator_explicit())),
                 exp_rep.as_deref(),
             )?;
+
+            if pattern_opt.is_none()
+                && !val_str.is_empty()
+                && props.text_standard_zero_rep().is_none_or(str::is_empty)
+            {
+                let val_bytes = val_str.as_bytes();
+                let is_ascii_uint = val_bytes.iter().all(u8::is_ascii_digit);
+                let is_ascii_sint = is_ascii_uint
+                    || val_bytes
+                        .strip_prefix(b"-")
+                        .is_some_and(|rest| !rest.is_empty() && rest.iter().all(u8::is_ascii_digit));
+                if is_ascii_sint {
+                    match simple_type {
+                        DfdlSimpleType::Int => {
+                            if let Ok(v) = val_str.parse::<i32>() {
+                                return Ok(DfdlValue::Int(v));
+                            }
+                        }
+                        DfdlSimpleType::Long => {
+                            if let Ok(v) = val_str.parse::<i64>() {
+                                return Ok(DfdlValue::Long(v));
+                            }
+                        }
+                        DfdlSimpleType::Short => {
+                            if let Ok(v) = val_str.parse::<i16>() {
+                                return Ok(DfdlValue::Short(v));
+                            }
+                        }
+                        DfdlSimpleType::Byte => {
+                            if let Ok(v) = val_str.parse::<i8>() {
+                                return Ok(DfdlValue::Byte(v));
+                            }
+                        }
+                        DfdlSimpleType::UnsignedInt if is_ascii_uint => {
+                            if let Ok(v) = val_str.parse::<u32>() {
+                                return Ok(DfdlValue::UnsignedInt(v));
+                            }
+                        }
+                        DfdlSimpleType::UnsignedLong if is_ascii_uint => {
+                            if let Ok(v) = val_str.parse::<u64>() {
+                                return Ok(DfdlValue::UnsignedLong(v));
+                            }
+                        }
+                        DfdlSimpleType::UnsignedShort if is_ascii_uint => {
+                            if let Ok(v) = val_str.parse::<u16>() {
+                                return Ok(DfdlValue::UnsignedShort(v));
+                            }
+                        }
+                        DfdlSimpleType::UnsignedByte if is_ascii_uint => {
+                            if let Ok(v) = val_str.parse::<u8>() {
+                                return Ok(DfdlValue::UnsignedByte(v));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
 
         let num_pad_char_str = if trim_kind != TextTrimKind::None
@@ -1293,7 +1350,17 @@ impl<'a> ParserEngine<'a> {
         } else {
             None
         };
-        let normalized_storage = if uses_standard_base10_number {
+        let needs_normalized_storage = uses_standard_base10_number
+            && !matches!(
+                simple_type,
+                DfdlSimpleType::Int
+                    | DfdlSimpleType::Long
+                    | DfdlSimpleType::Short
+                    | DfdlSimpleType::Byte
+                    | DfdlSimpleType::Float
+                    | DfdlSimpleType::Double
+            );
+        let normalized_storage = if needs_normalized_storage {
             normalize_text_number_with_compiled(
                 val_str,
                 pattern_opt,

@@ -412,9 +412,10 @@ impl CompiledSchema {
         origin: crate::schema::semantic::ExprOrigin,
     ) -> &'a [(alloc::string::String, alloc::string::String)] {
         if let Some(entry) = self.term_expr_entry(term.id, origin) {
-            if let Some(ref ns_env) = entry.ns_env {
-                return ns_env.as_slice();
-            }
+            return entry
+                .ns_env
+                .as_deref()
+                .unwrap_or(&term.properties.in_scope_namespaces);
         }
         if let Some(pk) = origin.property_key_name() {
             let ns = term.properties.binding_namespaces(pk);

@@ -3,7 +3,9 @@
 //! Normative reference: [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181), [DFDL 1.0 §14.2.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185), [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192).
 
 extern crate alloc;
-use alloc::string::String;
+use alloc::borrow::Cow;
+
+type SequenceDelimiterPair<'a> = (Option<Cow<'a, str>>, Option<Cow<'a, str>>);
 
 use super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
@@ -120,12 +122,12 @@ impl<'a> ParserEngine<'a> {
 
     fn parse_sequence_initiator(
         &mut self,
-        term: &CompiledTerm,
+        term: &'a CompiledTerm,
         builder: &InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         let eval_init = if let Some(ref init_prop) = term.properties.initiator_prop {
-            let evaluated = self.evaluate_delimiter_prop("initiator", init_prop, builder)?;
+            let evaluated = self.evaluate_delimiter_prop_cow("initiator", init_prop, builder)?;
             let is_empty_init = evaluated.is_empty()
                 || evaluated
                     .split_whitespace()
@@ -168,14 +170,14 @@ impl<'a> ParserEngine<'a> {
 
     fn evaluate_and_push_sequence_delimiters(
         &mut self,
-        term: &CompiledTerm,
+        term: &'a CompiledTerm,
         builder: &InfosetBuilder,
-    ) -> DFDLResult<(Option<String>, Option<String>)> {
+    ) -> DFDLResult<SequenceDelimiterPair<'a>> {
         let eval_sep = if let Some(ref sep_prop) = term.properties.separator_prop {
             if sep_prop.as_constant().is_some_and(|s| s.is_empty()) {
                 None
             } else {
-                let evaluated = self.evaluate_delimiter_prop("separator", sep_prop, builder)?;
+                let evaluated = self.evaluate_delimiter_prop_cow("separator", sep_prop, builder)?;
                 if evaluated.trim().is_empty() {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
@@ -188,7 +190,7 @@ impl<'a> ParserEngine<'a> {
             None
         };
         let eval_term = if let Some(ref term_prop) = term.properties.terminator_prop {
-            let evaluated = self.evaluate_delimiter_prop("terminator", term_prop, builder)?;
+            let evaluated = self.evaluate_delimiter_prop_cow("terminator", term_prop, builder)?;
             if evaluated.is_empty() {
                 None
             } else {
@@ -199,12 +201,15 @@ impl<'a> ParserEngine<'a> {
         };
         if let Some(ref sep) = eval_sep {
             let seq_enc = self.eff_encoding(&term.properties);
-            self.push_in_scope_delimiter(sep.clone(), term.properties.ignore_case, seq_enc);
+            self.push_in_scope_delimiter(sep.clone().into_owned(), term.properties.ignore_case, seq_enc);
         }
         if let Some(ref t) = eval_term {
             let seq_enc = self.eff_encoding(&term.properties);
-            self.push_in_scope_terminator(t.clone(), term.properties.ignore_case, seq_enc.clone());
-            self.push_in_scope_delimiter(t.clone(), term.properties.ignore_case, seq_enc);
+            self.push_in_scope_terminator_and_delimiter(
+                t.clone().into_owned(),
+                term.properties.ignore_case,
+                seq_enc,
+            );
         }
         Ok((eval_sep, eval_term))
     }
@@ -325,6 +330,7 @@ impl<'a> ParserEngine<'a> {
         if sep_opt.is_none() && self.try_parse_fixed_binary_sequence(term, builder)? {
             return Ok(Some(0));
         }
+        builder.reserve_current_children(seq.members.len().min(64));
         let mut total_element_count: usize = 0;
         let mut represented_members_seen: usize = 0;
         let mut trailing_empty_slots: Option<usize> = Some(0);
@@ -837,6 +843,12 @@ impl<'a> ParserEngine<'a> {
         }
 
         self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
+        let total_occs = fb
+            .steps
+            .iter()
+            .map(|s| s.repeat_count as usize)
+            .fold(0usize, usize::saturating_add);
+        builder.reserve_current_children(total_occs.min(256));
         let is_hidden = self.in_hidden_group;
 
         for step in &fb.steps {

@@ -26,8 +26,11 @@ impl<'a> ParserEngine<'a> {
         let evdp = state.evdp;
         if let Some(ref t) = simple_term {
             let eff_enc = self.eff_encoding(&term.properties);
-            self.push_in_scope_terminator(t.to_string(), term.properties.ignore_case, eff_enc.clone());
-            self.push_in_scope_delimiter(t.to_string(), term.properties.ignore_case, eff_enc);
+            self.push_in_scope_terminator_and_delimiter(
+                t.to_string(),
+                term.properties.ignore_case,
+                eff_enc,
+            );
         }
         let elem_local_name = elem.name.local_name.as_str();
         let pre_simple_pos = self.reader.position().0;

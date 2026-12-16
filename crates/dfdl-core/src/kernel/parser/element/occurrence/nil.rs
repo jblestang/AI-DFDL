@@ -185,12 +185,7 @@ impl<'a> ParserEngine<'a> {
         };
         if let Some(ref t) = nil_term {
             let eff_enc = self.eff_encoding(&term.properties);
-            self.push_in_scope_terminator(
-                t.clone(),
-                term.properties.ignore_case,
-                eff_enc.clone(),
-            );
-            self.push_in_scope_delimiter(
+            self.push_in_scope_terminator_and_delimiter(
                 t.clone(),
                 term.properties.ignore_case,
                 eff_enc,

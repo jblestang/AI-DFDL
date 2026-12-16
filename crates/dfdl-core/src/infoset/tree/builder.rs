@@ -572,6 +572,17 @@ impl InfosetBuilder {
         self.append_leaf_element(elem)
     }
 
+    /// Pre-reserves child capacity on the active parent element to avoid incremental reallocations.
+    #[inline]
+    pub fn reserve_current_children(&mut self, additional: usize) {
+        if let Some(parent) = self.stack.last_mut() {
+            let cap = additional.min(self.limits.max_infoset_nodes).min(4096);
+            if parent.children.capacity().saturating_sub(parent.children.len()) < cap {
+                let _ = parent.children.try_reserve(cap);
+            }
+        }
+    }
+
     /// Returns the most recently parsed child element of the active parent (or root if stack is empty).
     pub fn last_child_element(&self) -> Option<&InfosetElement> {
         if let Some(parent) = self.stack.last() {

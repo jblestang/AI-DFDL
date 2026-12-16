@@ -134,10 +134,12 @@ pub struct InScopeDelimiter {
     pub text: String,
     /// Case sensitivity (`dfdl:ignoreCase`).
     pub ignore_case: bool,
+    /// True when this terminator entry is also mirrored in `in_scope_delimiters`.
+    pub mirrored_in_delimiters: bool,
     /// Encoding under which delimiter characters are encoded.
     pub encoding: crate::encoding::EncodingKind,
     /// Pre-compiled alternatives and pre-encoded byte sequences for zero-alloc matching.
-    pub compiled: Option<super::CompiledDelimiter>,
+    pub compiled: Option<alloc::sync::Arc<super::CompiledDelimiter>>,
 }
 
 impl PartialEq for InScopeDelimiter {
@@ -152,10 +154,11 @@ impl InScopeDelimiter {
     /// Creates an [`InScopeDelimiter`] and compiles its matching table for `encoding`.
     #[must_use]
     pub fn new(text: String, ignore_case: bool, encoding: crate::encoding::EncodingKind) -> Self {
-        let compiled = super::CompiledDelimiter::compile(&text, &encoding);
+        let compiled = super::CompiledDelimiter::compile(&text, &encoding).map(alloc::sync::Arc::new);
         Self {
             text,
             ignore_case,
+            mirrored_in_delimiters: false,
             encoding,
             compiled,
         }

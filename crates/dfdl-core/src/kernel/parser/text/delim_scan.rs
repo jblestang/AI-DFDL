@@ -61,7 +61,12 @@ impl<'a> ParserEngine<'a> {
             .in_scope_delimiters
             .iter()
             .rev()
-            .chain(self.in_scope_terminators.iter().rev())
+            .chain(
+                self.in_scope_terminators
+                    .iter()
+                    .rev()
+                    .filter(|d| !d.mirrored_in_delimiters),
+            )
         {
             if let Some(bits) = match d.compiled {
                 Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
@@ -141,7 +146,12 @@ impl<'a> ParserEngine<'a> {
         self.in_scope_delimiters
             .iter()
             .rev()
-            .chain(self.in_scope_terminators.iter().rev())
+            .chain(
+                self.in_scope_terminators
+                    .iter()
+                    .rev()
+                    .filter(|d| !d.mirrored_in_delimiters),
+            )
             .any(|d| Self::peek_simple_ascii_delimiter_on(reader, &d.text, d.ignore_case))
     }
 
@@ -221,7 +231,11 @@ impl<'a> ParserEngine<'a> {
         for delim in self
             .in_scope_delimiters
             .iter()
-            .chain(self.in_scope_terminators.iter())
+            .chain(
+                self.in_scope_terminators
+                    .iter()
+                    .filter(|d| !d.mirrored_in_delimiters),
+            )
         {
             if !delim.text.is_empty() {
                 if !matches!(
@@ -234,6 +248,127 @@ impl<'a> ParserEngine<'a> {
                 }
                 if let Some(&b0) = delim.text.as_bytes().first() {
                     Self::mark_delimiter_stop_byte(&mut table, b0, delim.ignore_case);
+                }
+            }
+        }
+        Some(table)
+    }
+
+    fn mark_compiled_delimiter_stop_bytes(
+        table: &mut [bool; 256],
+        compiled: &crate::schema::ir::CompiledDelimiter,
+        enc: &crate::encoding::EncodingKind,
+        ignore_case: bool,
+        is_utf8_payload: bool,
+    ) -> bool {
+        use crate::schema::ir::{CompiledDelimToken, DelimToken};
+        if !matches!(
+            enc,
+            crate::encoding::EncodingKind::Utf8 | crate::encoding::EncodingKind::Ascii
+        ) || compiled.alternatives.is_empty()
+        {
+            return false;
+        }
+        for alt in &compiled.alternatives {
+            match alt.first() {
+                Some(CompiledDelimToken::PreEncodedBytes(b)) => {
+                    let Some(&b0) = b.first() else {
+                        return false;
+                    };
+                    if ignore_case && !b.is_ascii() {
+                        return false;
+                    }
+                    if is_utf8_payload && b0 >= 0x80 && (b0 & 0xC0) == 0x80 {
+                        return false;
+                    }
+                    Self::mark_delimiter_stop_byte(table, b0, ignore_case);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::NL)) => {
+                    Self::mark_delimiter_stop_byte(table, b'\r', false);
+                    Self::mark_delimiter_stop_byte(table, b'\n', false);
+                    if *enc == crate::encoding::EncodingKind::Utf8 {
+                        Self::mark_delimiter_stop_byte(table, 0xC2, false);
+                        Self::mark_delimiter_stop_byte(table, 0xE2, false);
+                    }
+                }
+                Some(CompiledDelimToken::Control(DelimToken::CR)) => {
+                    Self::mark_delimiter_stop_byte(table, b'\r', false);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::LF)) => {
+                    Self::mark_delimiter_stop_byte(table, b'\n', false);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::SP)) => {
+                    Self::mark_delimiter_stop_byte(table, b' ', false);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::HT)) => {
+                    Self::mark_delimiter_stop_byte(table, b'\t', false);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::NUL)) => {
+                    Self::mark_delimiter_stop_byte(table, 0, false);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::FF)) => {
+                    Self::mark_delimiter_stop_byte(table, 0x0C, false);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::VT)) => {
+                    Self::mark_delimiter_stop_byte(table, 0x0B, false);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::RawByte(rb)))
+                    if !is_utf8_payload || *rb < 0x80 =>
+                {
+                    Self::mark_delimiter_stop_byte(table, *rb, false);
+                }
+                Some(CompiledDelimToken::Control(DelimToken::CharRef(v))) if *v < 0x80 => {
+                    Self::mark_delimiter_stop_byte(table, *v as u8, ignore_case);
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Builds a 256-entry first-byte stop table for pre-compiled UTF-8/ASCII delimiters
+    /// (including `%NL;`, control entities, and multi-alternative literals).
+    pub(super) fn build_compiled_stop_table(
+        &self,
+        compiled_sep: Option<&crate::schema::ir::CompiledDelimiter>,
+        compiled_term: Option<&crate::schema::ir::CompiledDelimiter>,
+        is_utf8_payload: bool,
+    ) -> Option<[bool; 256]> {
+        if !self.reader.is_byte_aligned()
+            || !matches!(
+                self.delim_encoding,
+                crate::encoding::EncodingKind::Utf8 | crate::encoding::EncodingKind::Ascii
+            )
+        {
+            return None;
+        }
+        let mut table = [false; 256];
+        for compiled in [compiled_sep, compiled_term].into_iter().flatten() {
+            if !Self::mark_compiled_delimiter_stop_bytes(
+                &mut table,
+                compiled,
+                &self.delim_encoding,
+                self.delim_ignore_case,
+                is_utf8_payload,
+            ) {
+                return None;
+            }
+        }
+        for delim in self.in_scope_delimiters.iter().chain(
+            self.in_scope_terminators
+                .iter()
+                .filter(|d| !d.mirrored_in_delimiters),
+        ) {
+            if !delim.text.is_empty() {
+                let compiled = delim.compiled.as_deref()?;
+                if !Self::mark_compiled_delimiter_stop_bytes(
+                    &mut table,
+                    compiled,
+                    &delim.encoding,
+                    delim.ignore_case,
+                    is_utf8_payload,
+                ) {
+                    return None;
                 }
             }
         }
