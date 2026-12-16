@@ -20,6 +20,31 @@ use crate::schema::types::{
 
 use crate::kernel::unparser::UnparserEngine;
 
+/// Stack-inline bitmask (for `<= 64` members) or heap fallback storing whether any subsequent
+/// sibling after index `i` produces output during separator suppression lookahead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SubsequentOutputFlags {
+    Inline(u64),
+    Heap(Vec<bool>),
+}
+
+impl SubsequentOutputFlags {
+    #[inline]
+    pub(super) const fn empty() -> Self {
+        Self::Inline(0)
+    }
+
+    #[inline]
+    pub(super) fn get(&self, idx: usize) -> bool {
+        match self {
+            Self::Inline(mask) => {
+                u32::try_from(idx).ok().filter(|&s| s < 64).is_some_and(|s| ((mask >> s) & 1) != 0)
+            }
+            Self::Heap(v) => v.get(idx).copied().unwrap_or(false),
+        }
+    }
+}
+
 impl<'a> UnparserEngine<'a> {
     /// Computes the cursor position after consuming infoset children belonging to `term_id`
     /// starting at `cursor` (used to advance past suspended nested model groups, §9.7, §18.6).
@@ -399,7 +424,15 @@ impl<'a> UnparserEngine<'a> {
             return false;
         };
         let suppressible = sep_supp_policy != SeparatorSuppressionPolicy::Never;
-        visited.push(member_id);
+        let tracks_cycle = matches!(
+            m_term.kind,
+            SemanticTermKind::Sequence(_)
+                | SemanticTermKind::Choice(_)
+                | SemanticTermKind::GroupRef(_)
+        );
+        if tracks_cycle {
+            visited.push(member_id);
+        }
         let produces = match &m_term.kind {
             SemanticTermKind::SimpleElement { occurrence, .. }
             | SemanticTermKind::ComplexElement { occurrence, .. }
@@ -570,7 +603,9 @@ impl<'a> UnparserEngine<'a> {
                 visited,
             ),
         };
-        let _ = visited.pop();
+        if tracks_cycle {
+            let _ = visited.pop();
+        }
         produces
     }
 
@@ -582,7 +617,45 @@ impl<'a> UnparserEngine<'a> {
         members: &[SequenceMemberPlan],
         initial_cursor: usize,
         sep_supp_policy: SeparatorSuppressionPolicy,
-    ) -> Vec<bool> {
+    ) -> SubsequentOutputFlags {
+        if members.len() <= 64 {
+            let mut has_mask: u64 = 0;
+            let mut sim_cursor = initial_cursor;
+            let mut visited = Vec::new();
+            for (i, member) in members.iter().enumerate() {
+                visited.clear();
+                let following = members.get(i.saturating_add(1)..).unwrap_or(&[]);
+                if self.member_has_output_and_advance(
+                    parent,
+                    member.member_id,
+                    following,
+                    &mut sim_cursor,
+                    sep_supp_policy,
+                    &mut visited,
+                ) {
+                    if let Ok(shift) = u32::try_from(i) {
+                        has_mask |= 1u64.wrapping_shl(shift);
+                    }
+                }
+            }
+
+            let mut subsequent_mask: u64 = 0;
+            let mut any_after = false;
+            let mut i = members.len();
+            while i > 0 {
+                i = i.saturating_sub(1);
+                if let Ok(shift) = u32::try_from(i) {
+                    if any_after {
+                        subsequent_mask |= 1u64.wrapping_shl(shift);
+                    }
+                    if (has_mask.wrapping_shr(shift) & 1) != 0 {
+                        any_after = true;
+                    }
+                }
+            }
+            return SubsequentOutputFlags::Inline(subsequent_mask);
+        }
+
         let mut has_output = alloc::vec![false; members.len()];
         let mut sim_cursor = initial_cursor;
         let mut visited = Vec::new();
@@ -615,7 +688,7 @@ impl<'a> UnparserEngine<'a> {
                 any_after = true;
             }
         }
-        subsequent
+        SubsequentOutputFlags::Heap(subsequent)
     }
 
     /// Returns exact fixed wire bit width for constant-size binary scalar OVC elements, if known.
@@ -969,5 +1042,177 @@ impl<'a> UnparserEngine<'a> {
             ElementState::Nil | ElementState::Absent => true,
         }
     }
+}
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::SubsequentOutputFlags;
+    use crate::encoding::EncodingKind;
+    use crate::infoset::{DfdlSimpleType, DfdlValue, InfosetDocument, InfosetElement, InfosetNode};
+    use crate::io::{BitOrder, BitWriter, ByteOrder, VecByteSink};
+    use crate::kernel::unparser::UnparserEngine;
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::ir::{
+        CompiledElement, CompiledSequence, CompiledType, LengthKind, Representation,
+        ResolvedProperties, SeparatorSuppressionPolicy, TermKind,
+    };
+    use crate::types::QName;
+
+    #[test]
+    fn test_subsequent_output_flags_inline_and_heap_modes() {
+        let inline = SubsequentOutputFlags::Inline(0b1011);
+        assert!(inline.get(0));
+        assert!(inline.get(1));
+        assert!(!inline.get(2));
+        assert!(inline.get(3));
+        assert!(!inline.get(64));
+
+        let empty = SubsequentOutputFlags::empty();
+        assert!(!empty.get(0));
+
+        // Exercise > 64 member heap fallback vs <= 64 inline bitmask.
+        let mut b = SchemaBuilder::new();
+        let mut child_props = ResolvedProperties {
+            representation: Representation::Text,
+            encoding: EncodingKind::Utf8,
+            length_kind: LengthKind::Delimited,
+            ..Default::default()
+        };
+        child_props.terminator_prop = Some(crate::schema::ir::DfdlProp::constant(alloc::string::String::new()));
+        let mut ids = alloc::vec::Vec::new();
+        let mut children = alloc::vec::Vec::new();
+        for idx in 0..66usize {
+            let name = alloc::format!("f{idx}");
+            let is_present = idx == 0 || idx == 64;
+            let id = b
+                .add_term_with_props(
+                    QName::local(&name),
+                    TermKind::Element(CompiledElement {
+                        name: QName::local(&name),
+                        type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                        min_occurs: 0,
+                        max_occurs: Some(1),
+                        is_nillable: false,
+                        default_value: None,
+                    }),
+                    child_props.clone(),
+                )
+                .unwrap();
+            ids.push(id);
+            if is_present {
+                children.push(InfosetNode::Element(InfosetElement::simple(
+                    QName::local(&name),
+                    crate::infoset::ElementState::Value(DfdlValue::String(alloc::string::String::from("x"))),
+                )));
+            }
+        }
+        let seq_id = b
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence { members: ids }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        let root_id = b
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq_id),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        b.set_root(root_id);
+        let schema = b.build().unwrap();
+        let sem = schema.semantic();
+        let seq_plan = sem.sequence_plan(seq_id).unwrap();
+        let mut parent = InfosetElement::complex(QName::local("root"));
+        parent.children = children;
+
+        let mut writer = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let unparser = UnparserEngine::new(sem, &mut writer);
+
+        let heap_flags = unparser.compute_subsequent_output_flags(
+            &parent,
+            &seq_plan.members,
+            0,
+            SeparatorSuppressionPolicy::TrailingEmpty,
+        );
+        assert!(matches!(heap_flags, SubsequentOutputFlags::Heap(_)));
+        assert!(heap_flags.get(0));
+        assert!(heap_flags.get(63));
+        assert!(!heap_flags.get(64));
+        assert!(!heap_flags.get(65));
+
+        let inline_flags = unparser.compute_subsequent_output_flags(
+            &parent,
+            seq_plan.members.get(..10).unwrap_or(&[]),
+            0,
+            SeparatorSuppressionPolicy::TrailingEmpty,
+        );
+        assert!(matches!(inline_flags, SubsequentOutputFlags::Inline(_)));
+        assert!(!inline_flags.get(0));
+    }
+
+    #[test]
+    fn test_write_delimiter_with_mta_es_no_align_nl_and_literal() {
+        let mut b = SchemaBuilder::new();
+        let leaf = b
+            .add_term_with_props(
+                QName::local("leaf"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("leaf"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                ResolvedProperties::default(),
+            )
+            .unwrap();
+        b.set_root(leaf);
+        let schema = b.build().unwrap();
+
+        let mut writer = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        // Leave writer unaligned by 3 bits.
+        writer.write_bits(0b101, 3).unwrap();
+        let mut unparser = UnparserEngine::new(schema.semantic(), &mut writer);
+
+        let props_lf = ResolvedProperties {
+            encoding: EncodingKind::Utf8,
+            ..Default::default()
+        };
+        // %ES; must not align or write bytes.
+        unparser.write_delimiter_with_mta("%ES;", &props_lf, true).unwrap();
+        assert_eq!(unparser.writer.position().0, 3);
+
+        // Plain literal `,` aligns to byte boundary and writes `,`.
+        unparser.write_delimiter_with_mta(",", &props_lf, true).unwrap();
+        assert_eq!(unparser.writer.position().0, 16);
+
+        // %NL; with CRLF outputNewLine writes `\r\n`.
+        let mut props_crlf = props_lf.clone();
+        props_crlf.ext_mut().output_new_line_prop = Some(crate::schema::ir::DfdlProp::constant(
+            alloc::string::String::from("%CR;%LF;"),
+        ));
+        unparser.write_delimiter_with_mta("%NL;", &props_crlf, true).unwrap();
+        let _ = InfosetDocument::new();
+        drop(unparser);
+        assert_eq!(writer.sink().as_slice(), &[0xA0, b',', b'\r', b'\n']);
+    }
 }

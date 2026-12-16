@@ -3751,3 +3751,99 @@ fn test_w07_pre_intern_implicit_alignment_arc_sharing() {
     assert!(Arc::ptr_eq(&t_c1.properties, &t_c2.properties));
     assert_eq!(t_c1.properties.alignment, 1);
 }
+
+#[test]
+fn test_term_origin_namespaces_early_return_and_override() {
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::semantic::ExprOrigin;
+
+    let mut b = SchemaBuilder::new();
+    let term_ns = alloc::vec![(String::from("t"), String::from("urn:term"))];
+    let override_ns = alloc::vec![(String::from("o"), String::from("urn:override"))];
+
+    let len_expr = crate::schema::ir::DfdlProp::parse_with("{ 4 }", |s| {
+        s.parse::<usize>().map_err(|_| {
+            crate::error::DFDLError::new_static(
+                crate::error::DFDLErrorKind::SchemaDefinition,
+                "invalid usize",
+            )
+        })
+    })
+    .ok();
+    let props_plain = ResolvedProperties {
+        in_scope_namespaces: term_ns.clone(),
+        length_kind: LengthKind::Explicit,
+        length_prop: len_expr,
+        ..Default::default()
+    };
+
+    let mut props_override = props_plain.clone();
+    props_override
+        .ext_mut()
+        .binding_ns_envs
+        .push((crate::expr::PropertyKeyName::from("length"), override_ns.clone()));
+
+    let e_plain = b
+        .add_term_with_props(
+            QName::local("plain"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("plain"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            props_plain,
+        )
+        .unwrap();
+    let e_over = b
+        .add_term_with_props(
+            QName::local("overridden"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("overridden"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            props_override,
+        )
+        .unwrap();
+    let seq = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![e_plain, e_over],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b.set_root(root);
+    let schema = b.build().unwrap();
+    let sem = schema.semantic();
+
+    assert_eq!(
+        sem.term_origin_namespaces(e_plain, ExprOrigin::Length),
+        term_ns.as_slice()
+    );
+    assert_eq!(
+        sem.term_origin_namespaces(e_over, ExprOrigin::Length),
+        override_ns.as_slice()
+    );
+}

@@ -201,7 +201,7 @@ impl<'a> UnparserEngine<'a> {
     ) -> Self {
         let schema = schema.as_ref();
         Self {
-            active_variable_map: Some(schema.variable_map().fresh_copy()),
+            active_variable_map: None,
             schema,
             writer,
             doc: None,

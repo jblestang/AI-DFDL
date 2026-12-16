@@ -253,9 +253,10 @@ mod tests {
         builder
             .push_simple_value_with_location(QName::local("tmp"), DfdlValue::Int(12), false, None)
             .unwrap();
-        if let Some(ref mut vm) = parser.active_variable_map {
-            vm.set_variable(var_qn, DfdlValue::Int(99)).unwrap();
-        }
+        parser
+            .variable_map_mut()
+            .set_variable(var_qn, DfdlValue::Int(99))
+            .unwrap();
         parser.validation_errors.push(DFDLError::new_static(
             DFDLErrorKind::Validation,
             "val",
@@ -298,9 +299,9 @@ mod tests {
         var_qn: &QName,
     ) -> ParserEngine<'a> {
         let mut parser = ParserEngine::new(schema, reader);
-        if let Some(ref mut vm) = parser.active_variable_map {
-            vm.define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
-        }
+        parser
+            .variable_map_mut()
+            .define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
         parser
     }
 

@@ -10,15 +10,15 @@ use crate::infoset::events::{InfosetEvent, InfosetEventSink};
 use crate::infoset::state::ElementState;
 use crate::infoset::DfdlValue;
 use crate::limits::ResourceLimits;
-use crate::types::{InfosetPath, QName, QNameRef};
+use crate::types::{InfosetPath, QName};
 use crate::util::try_push;
 
-use super::query::{find_element_in_tree, find_elements_in_tree_impl, TreeLookupMode};
+use super::query::{bare_local_name, find_element_in_tree, find_elements_in_tree_impl, TreeLookupMode};
 use super::{InfosetDocument, InfosetElement, InfosetNode};
 
 #[inline]
 fn local_part(name: &str) -> &str {
-    QNameRef::parse(name).local
+    bare_local_name(name)
 }
 
 /// Owned Infoset builder acting as an [`InfosetEventSink`].
@@ -460,6 +460,44 @@ impl InfosetBuilder {
         });
     }
 
+    /// Returns the currently allocated nesting stack capacity on this builder.
+    #[inline]
+    #[must_use]
+    pub const fn stack_capacity(&self) -> usize {
+        self.stack.capacity()
+    }
+
+    /// Clears document and stack state so this builder can be reused across parses without
+    /// releasing its stack allocation.
+    #[inline]
+    pub fn reset(&mut self) {
+        self.doc.root = None;
+        self.doc.total_nodes = 0;
+        self.stack.clear();
+    }
+
+    /// Extracts the completed [`InfosetDocument`] and resets this builder while retaining
+    /// its internal stack allocation for subsequent parses.
+    pub fn take_document(&mut self) -> DFDLResult<InfosetDocument> {
+        let doc = if self.doc.root.is_some() {
+            InfosetDocument {
+                root: self.doc.root.take(),
+                total_nodes: core::mem::replace(&mut self.doc.total_nodes, 0),
+            }
+        } else if let Some(first) = self.stack.first() {
+            self.doc.total_nodes = 0;
+            InfosetDocument {
+                root: Some(first.clone()),
+                total_nodes: InfosetDocument::count_nodes_in_elem(first),
+            }
+        } else {
+            self.doc.total_nodes = 0;
+            InfosetDocument::new()
+        };
+        self.stack.clear();
+        Ok(doc)
+    }
+
     /// Consumes the builder and returns the completed [`InfosetDocument`].
     pub fn build(self) -> DFDLResult<InfosetDocument> {
         if self.doc.root.is_some() {
@@ -498,6 +536,9 @@ impl InfosetBuilder {
                     ElementState::NoValue
                 };
 
+                if self.stack.capacity() == 0 {
+                    let _ = self.stack.try_reserve(4);
+                }
                 let elem = InfosetElement::simple(name, state).with_hidden(is_hidden);
                 try_push(&mut self.stack, elem)?;
                 self.doc.total_nodes = self.doc.total_nodes.saturating_add(1);

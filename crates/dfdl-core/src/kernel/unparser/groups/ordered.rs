@@ -91,7 +91,7 @@ impl<'a> UnparserEngine<'a> {
                 sep_policy,
             )
         } else {
-            Vec::new()
+            super::emptiness::SubsequentOutputFlags::empty()
         };
 
         for (rel_idx, member_plan) in member_slice.iter().enumerate() {
@@ -100,7 +100,7 @@ impl<'a> UnparserEngine<'a> {
             let member_plan = Some(member_plan);
             let occ_plan = self.schema.occurrence_plan(member_id);
             let has_subsequent_output = if needs_trailing_check {
-                subsequent_flags.get(rel_idx).copied().unwrap_or(false)
+                subsequent_flags.get(rel_idx)
             } else {
                 true
             };
@@ -1744,15 +1744,7 @@ out_segs,)?;
         } else {
             self.eval_first_delimiter_alt(delim, props)?
         };
-        if first_alt.is_empty()
-            || (!crate::kernel::unparser::framing::delimiter_has_raw_byte_entity(&first_alt)
-                && crate::kernel::unparser::framing::decode_unparse_delimiter(&first_alt, "\n").is_empty())
-        {
-            return Ok(());
-        }
-        self.align_for_delimiter(props)?;
-        self.ensure_bit_order(props.bit_order)?;
-        self.write_delimiter_first_alt(&first_alt, props)
+        self.write_delimiter_first_alt_with_mta(&first_alt, props, true)
     }
 
     /// Writes a sequence separator inside the sequence's own `dfdl:occursIndex()` context (`P1-43`).
@@ -1787,8 +1779,9 @@ out_segs,)?;
     ) -> DFDLResult<bool> {
         use crate::infoset::DfdlValue;
         use crate::kernel::shared::binary_scalar::{
-            encode_binary_boolean_bits, encode_ieee_float32_bits, encode_ieee_float64_bits,
-            extract_binary_int_raw_u64, needs_byte_swap_unparse,
+            encode_aligned_int_slice, encode_binary_boolean_bits, encode_ieee_float32_bits,
+            encode_ieee_float64_bits, extract_binary_int_raw_u64, needs_byte_swap_unparse,
+            try_encode_bcd_hhmmss_3bytes,
         };
         use crate::schema::semantic::FixedBinaryScalarCodec;
 
@@ -1852,6 +1845,118 @@ out_segs,)?;
         }
 
         self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
+
+        // Single-flush stack buffer fast path for aligned MSB-first sequences <= 256 bytes.
+        let total_bytes = fb.total_bits / 8;
+        if fb.all_byte_aligned && self.writer.is_byte_aligned() && total_bytes > 0 && total_bytes <= 256 {
+            let mut stack_buf = [0u8; 256];
+            let mut off: usize = 0;
+            let mut write_idx: usize = 0;
+            let mut stack_ok = true;
+            'stack_encode: for step in &fb.steps {
+                let occ_bytes = step.bits_per_occ / 8;
+                for _occ in 0..step.repeat_count {
+                    let Some(InfosetNode::Element(ch)) = children.get(write_idx) else {
+                        stack_ok = false;
+                        break 'stack_encode;
+                    };
+                    let ElementState::Value(ref val) = ch.state else {
+                        stack_ok = false;
+                        break 'stack_encode;
+                    };
+                    let Some(dst) = stack_buf.get_mut(off..off.saturating_add(occ_bytes)) else {
+                        stack_ok = false;
+                        break 'stack_encode;
+                    };
+                    let encoded = match (step.codec, val) {
+                        (FixedBinaryScalarCodec::Int { byte_order, .. }, v) => {
+                            let raw_u64 = extract_binary_int_raw_u64(v).unwrap_or(0);
+                            encode_aligned_int_slice(dst, raw_u64, byte_order)
+                        }
+                        (FixedBinaryScalarCodec::Float32 { byte_order }, DfdlValue::Float(f)) => {
+                            let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
+                            let ordered = encode_ieee_float32_bits(*f, swap);
+                            if let Some(arr_dst) = dst.first_chunk_mut::<4>() {
+                                *arr_dst = ordered.to_be_bytes();
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        (FixedBinaryScalarCodec::Float64 { byte_order }, DfdlValue::Double(d)) => {
+                            let swap = needs_byte_swap_unparse(byte_order, fb.bit_order);
+                            let ordered = encode_ieee_float64_bits(*d, swap);
+                            if let Some(arr_dst) = dst.first_chunk_mut::<8>() {
+                                *arr_dst = ordered.to_be_bytes();
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        (
+                            FixedBinaryScalarCodec::Bool {
+                                byte_order,
+                                true_rep,
+                                false_rep,
+                                ..
+                            },
+                            DfdlValue::Boolean(b),
+                        ) => {
+                            let raw_val = encode_binary_boolean_bits(
+                                *b,
+                                step.bits_per_occ,
+                                true_rep,
+                                false_rep,
+                            );
+                            encode_aligned_int_slice(dst, raw_val, byte_order)
+                        }
+                        (
+                            FixedBinaryScalarCodec::FixedAsciiString { .. },
+                            DfdlValue::String(s),
+                        ) => {
+                            if dst.len() == s.len() {
+                                dst.copy_from_slice(s.as_bytes());
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        (
+                            FixedBinaryScalarCodec::BinaryBcdCalendar {
+                                simple_type: crate::infoset::DfdlSimpleType::Time,
+                                byte_len: 3,
+                            },
+                            DfdlValue::Time(s),
+                        ) => {
+                            let step_props = self.term_props(step.term_id)?;
+                            if let (Some(bcd), Some(arr3)) = (
+                                try_encode_bcd_hhmmss_3bytes(s, step_props, None, None),
+                                dst.first_chunk_mut::<3>(),
+                            ) {
+                                *arr3 = bcd;
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    if !encoded {
+                        stack_ok = false;
+                        break 'stack_encode;
+                    }
+                    off = off.saturating_add(occ_bytes);
+                    write_idx = write_idx.saturating_add(1);
+                }
+            }
+            if stack_ok && off == total_bytes {
+                self.writer.write_bytes(stack_buf.get(..total_bytes).unwrap_or(&[]))?;
+                self.child_cursor = self.child_cursor.saturating_add(scan_idx);
+                *total_element_count = total_element_count.saturating_add(scan_idx);
+                return Ok(true);
+            }
+        }
+
         let mut write_idx: usize = 0;
         for step in &fb.steps {
             for _occ in 0..step.repeat_count {

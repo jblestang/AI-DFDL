@@ -1226,17 +1226,18 @@ impl<'a> UnparserEngine<'a> {
             &props.in_scope_namespaces,
         )?;
         if let Some(ref lang) = lang_ref {
-            crate::kernel::shared::calendar::validate_calendar_language_syntax(lang)?;
+            if lang != "en" {
+                crate::kernel::shared::calendar::validate_calendar_language_syntax(lang)?;
+            }
         }
         let tz_ref = self.eval_calendar_prop_opt(
             props.calendar_time_zone_prop(),
             &props.in_scope_namespaces,
         )?;
-        // Fast-path: When effective pattern is standard "HHmmss" or "hhmmss" with no language or non-UTC timezone override,
+        // Fast-path: When effective pattern is standard "HHmmss" or "hhmmss" with no non-UTC timezone override,
         // extract the 6 digits of unzoned "HH:MM:SS" directly into stack storage without heap allocation.
         let s_trimmed = s_val.trim();
         if matches!(pat, "HHmmss" | "hhmmss")
-            && lang_ref.is_none()
             && tz_ref.as_deref().is_none_or(|t| t.is_empty() || t == "UTC")
             && !s_trimmed.starts_with("24:")
         {

@@ -259,12 +259,45 @@ pub struct SemanticSchema {
     expr_inventory: Vec<CompiledExprEntry>,
     unparsed_start_bits_req: Requirement,
     variable_map: VariableMap,
+    has_runtime_variables: bool,
     tunables: RuntimeTunables,
     warnings: Vec<alloc::string::String>,
     source_name: Option<alloc::string::String>,
     /// Niveau 2 (Strangler-Fig internal escape hatch): shared `Arc<ResolvedProperties>` for cold
     /// formatting details not yet lowered into dedicated SIR sub-plans (`pub(crate)` access only).
     cold_props: Vec<Option<alloc::sync::Arc<ResolvedProperties>>>,
+}
+
+/// Recursively returns `true` if `ast` (or any path predicate inside it) references `$var`.
+fn expr_ast_references_variable(ast: &crate::expr::ast::ExprAst) -> bool {
+    use crate::expr::ast::ExprAst;
+    match ast {
+        ExprAst::Literal(_) => false,
+        ExprAst::Variable(_) => true,
+        ExprAst::Path(path) => path.steps().iter().any(|step| {
+            step.predicate_ast
+                .as_ref()
+                .is_some_and(|pred| expr_ast_references_variable(pred))
+                || step
+                    .predicate_expr
+                    .as_deref()
+                    .is_some_and(|raw| raw.contains('$'))
+        }),
+        ExprAst::IfThenElse {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_ast_references_variable(cond)
+                || expr_ast_references_variable(then_expr)
+                || expr_ast_references_variable(else_expr)
+        }
+        ExprAst::Unary { expr, .. } => expr_ast_references_variable(expr),
+        ExprAst::Binary { left, right, .. } => {
+            expr_ast_references_variable(left) || expr_ast_references_variable(right)
+        }
+        ExprAst::FnCall { args, .. } => args.iter().any(expr_ast_references_variable),
+    }
 }
 
 impl SemanticSchema {
@@ -633,12 +666,25 @@ impl SemanticSchema {
             }
         }
 
+        let has_runtime_variables = variable_map.variables.len() > 4
+            || local_effects.iter().any(|eff| {
+                eff.intersects(
+                    EffectFlags::HAS_SET_VARIABLE
+                        .union(EffectFlags::HAS_NEW_VARIABLE_INSTANCE)
+                        .union(EffectFlags::HAS_LAYER),
+                )
+            })
+            || expr_inventory
+                .iter()
+                .any(|entry| entry.ast.as_ref().is_some_and(expr_ast_references_variable));
+
         Ok(Self {
             root_element_id,
             terms: semantic_terms,
             expr_inventory,
             unparsed_start_bits_req,
             variable_map: variable_map.clone(),
+            has_runtime_variables,
             tunables: RuntimeTunables {
                 unqualified_path_step_policy,
                 ..Default::default()
@@ -974,6 +1020,14 @@ impl SemanticSchema {
     #[must_use]
     pub const fn variable_map(&self) -> &VariableMap {
         &self.variable_map
+    }
+
+    /// Returns `true` when the schema declares user variables, variable statements, layers,
+    /// or expressions referencing `$var`, requiring an engine-local mutable `VariableMap`.
+    #[inline]
+    #[must_use]
+    pub const fn has_runtime_variables(&self) -> bool {
+        self.has_runtime_variables
     }
 
     /// Returns global runtime tunables carried on this schema.
@@ -1429,9 +1483,10 @@ impl SemanticSchema {
         origin: super::expr_plan::ExprOrigin,
     ) -> &[(alloc::string::String, alloc::string::String)] {
         if let Some(entry) = self.term_expr_entry(term_id, origin) {
-            if let Some(ns_env) = entry.ns_env.as_deref() {
-                return ns_env;
-            }
+            return entry.ns_env.as_deref().unwrap_or_else(|| {
+                self.cold_format_props(term_id)
+                    .map_or(&[], |p| p.in_scope_namespaces.as_slice())
+            });
         }
         if let Some(props) = self.cold_format_props(term_id) {
             if let Some(pk) = origin.property_key_name() {

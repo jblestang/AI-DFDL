@@ -739,9 +739,10 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<bool> {
         use crate::infoset::DfdlValue;
         use crate::kernel::shared::binary_scalar::{
-            decode_binary_boolean_bits, decode_binary_standard_int_bits, decode_fixed_ascii_bytes,
+            decode_aligned_int_slice, decode_aligned_raw_u64, decode_binary_boolean_bits,
+            decode_binary_standard_int_bits, decode_fixed_ascii_bytes,
             effective_int_byte_order_parse, reorder_float32_bits_parse,
-            reorder_float64_bits_parse,
+            reorder_float64_bits_parse, try_decode_bcd_hhmmss_3bytes,
         };
         use crate::schema::semantic::FixedBinaryScalarCodec;
 
@@ -777,8 +778,167 @@ impl<'a> ParserEngine<'a> {
         builder.reserve_current_children(total_occs.min(256));
         let is_hidden = self.in_hidden_group;
 
-        for step in &fb.steps {
-            for _occ in 0..step.repeat_count {
+        // Zero-vtable slice fast path when MSB-first, byte-aligned, and total wire bytes are contiguous.
+        let mut resume_from: Option<(usize, u32)> = None;
+        if fb.all_byte_aligned && self.reader.is_byte_aligned() {
+            let total_bytes = fb.total_bits / 8;
+            let base_bit = self.reader.position().0;
+            let mut off: usize = 0;
+            let mut slice_err: Option<DFDLError> = None;
+            let mut handled_aligned = false;
+
+            if let Some(wire) = self.reader.peek_bytes(total_bytes).filter(|w| w.len() == total_bytes) {
+                handled_aligned = true;
+                'aligned_steps: for (s_idx, step) in fb.steps.iter().enumerate() {
+                    let occ_bytes = step.bits_per_occ / 8;
+                    for occ_idx in 0..step.repeat_count {
+                        let start_bit = base_bit.saturating_add(off.saturating_mul(8));
+                        let Some(occ_slice) = wire.get(off..off.saturating_add(occ_bytes)) else {
+                            slice_err = Some(DFDLError::new_static(
+                                DFDLErrorKind::InternalInvariant,
+                                "Fixed-binary aligned wire slice out of bounds",
+                            ));
+                            break 'aligned_steps;
+                        };
+                        let value = match step.codec {
+                            FixedBinaryScalarCodec::Int {
+                                simple_type,
+                                byte_order,
+                                ..
+                            } => {
+                                let Some(v) = decode_aligned_int_slice(
+                                    occ_slice,
+                                    simple_type,
+                                    byte_order,
+                                ) else {
+                                    fallback_marker(&mut resume_from, s_idx, occ_idx);
+                                    break 'aligned_steps;
+                                };
+                                v
+                            }
+                            FixedBinaryScalarCodec::Float32 { byte_order } => {
+                                let Ok(arr): Result<[u8; 4], _> = occ_slice.try_into() else {
+                                    fallback_marker(&mut resume_from, s_idx, occ_idx);
+                                    break 'aligned_steps;
+                                };
+                                let f = match byte_order {
+                                    crate::io::ByteOrder::BigEndian => f32::from_be_bytes(arr),
+                                    crate::io::ByteOrder::LittleEndian => f32::from_le_bytes(arr),
+                                };
+                                DfdlValue::Float(f)
+                            }
+                            FixedBinaryScalarCodec::Float64 { byte_order } => {
+                                let Ok(arr): Result<[u8; 8], _> = occ_slice.try_into() else {
+                                    fallback_marker(&mut resume_from, s_idx, occ_idx);
+                                    break 'aligned_steps;
+                                };
+                                let d = match byte_order {
+                                    crate::io::ByteOrder::BigEndian => f64::from_be_bytes(arr),
+                                    crate::io::ByteOrder::LittleEndian => f64::from_le_bytes(arr),
+                                };
+                                DfdlValue::Double(d)
+                            }
+                            FixedBinaryScalarCodec::Bool {
+                                byte_order,
+                                true_rep,
+                                false_rep,
+                                ..
+                            } => {
+                                let Some(raw_u64) = decode_aligned_raw_u64(occ_slice, byte_order)
+                                else {
+                                    fallback_marker(&mut resume_from, s_idx, occ_idx);
+                                    break 'aligned_steps;
+                                };
+                                match decode_binary_boolean_bits(
+                                    raw_u64,
+                                    step.bits_per_occ,
+                                    crate::io::ByteOrder::BigEndian,
+                                    true_rep,
+                                    false_rep,
+                                ) {
+                                    Ok(b) => DfdlValue::Boolean(b),
+                                    Err(e) => {
+                                        off = off.saturating_add(occ_bytes);
+                                        slice_err = Some(e);
+                                        break 'aligned_steps;
+                                    }
+                                }
+                            }
+                            FixedBinaryScalarCodec::FixedAsciiString { replace_invalid, .. } => {
+                                match decode_fixed_ascii_bytes(occ_slice, replace_invalid) {
+                                    Ok(s) => DfdlValue::String(s),
+                                    Err(e) => {
+                                        off = off.saturating_add(occ_bytes);
+                                        slice_err = Some(e);
+                                        break 'aligned_steps;
+                                    }
+                                }
+                            }
+                            FixedBinaryScalarCodec::BinaryBcdCalendar {
+                                simple_type: crate::infoset::DfdlSimpleType::Time,
+                                byte_len: 3,
+                            } => {
+                                let step_props = match self.schema.cold_format_props_or_err(step.term_id) {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        slice_err = Some(e);
+                                        break 'aligned_steps;
+                                    }
+                                };
+                                let Ok(arr3): Result<[u8; 3], _> = occ_slice.try_into() else {
+                                    fallback_marker(&mut resume_from, s_idx, occ_idx);
+                                    break 'aligned_steps;
+                                };
+                                if let Some(time_str) = try_decode_bcd_hhmmss_3bytes(
+                                    arr3,
+                                    step_props,
+                                    self.dynamic_overrides.calendar_language.as_deref(),
+                                    self.dynamic_overrides.calendar_time_zone.as_deref(),
+                                ) {
+                                    DfdlValue::Time(time_str)
+                                } else {
+                                    fallback_marker(&mut resume_from, s_idx, occ_idx);
+                                    break 'aligned_steps;
+                                }
+                            }
+                            FixedBinaryScalarCodec::BinaryBcdCalendar { .. } => {
+                                fallback_marker(&mut resume_from, s_idx, occ_idx);
+                                break 'aligned_steps;
+                            }
+                        };
+                        off = off.saturating_add(occ_bytes);
+                        if let Err(e) = builder.push_simple_value_with_location(
+                            step.name.clone(),
+                            value,
+                            is_hidden,
+                            Some((start_bit, step.bits_per_occ)),
+                        ) {
+                            slice_err = Some(e);
+                            break 'aligned_steps;
+                        }
+                    }
+                }
+            }
+            if handled_aligned {
+                if off > 0 {
+                    self.reader.skip_bits(off.saturating_mul(8))?;
+                }
+                if let Some(err) = slice_err {
+                    return Err(err);
+                }
+                if resume_from.is_none() {
+                    return Ok(true);
+                }
+            }
+        }
+
+        let (start_s_idx, start_occ_idx) = resume_from.unwrap_or((0, 0));
+        for (s_idx, step) in fb.steps.iter().enumerate() {
+            if s_idx < start_s_idx {
+                continue;
+            }
+            let first_occ = if s_idx == start_s_idx { start_occ_idx } else { 0 };
+            for _occ in first_occ..step.repeat_count {
                 let start_bit = self.reader.position().0;
                 let value = match step.codec {
                     FixedBinaryScalarCodec::Int {
@@ -875,4 +1035,9 @@ impl<'a> ParserEngine<'a> {
         }
         Ok(true)
     }
+}
+
+#[inline]
+const fn fallback_marker(slot: &mut Option<(usize, u32)>, s_idx: usize, occ_idx: u32) {
+    *slot = Some((s_idx, occ_idx));
 }

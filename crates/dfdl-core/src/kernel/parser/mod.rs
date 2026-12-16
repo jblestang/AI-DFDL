@@ -91,6 +91,19 @@ pub(crate) struct DynamicPropOverrides {
 pub(crate) use checkpoint::{ParserCheckpoint, PouToken, RollbackMode};
 
 impl DynamicPropOverrides {
+    /// Returns `true` when no parent/dynamic property overrides are active.
+    #[inline]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.byte_order.is_none()
+            && self.encoding.is_none()
+            && self.text_boolean_true_rep.is_none()
+            && self.text_boolean_false_rep.is_none()
+            && self.text_standard_exponent_rep.is_none()
+            && self.calendar_language.is_none()
+            && self.calendar_time_zone.is_none()
+            && self.binary_float_rep.is_none()
+    }
+
     #[inline]
     pub(crate) fn encoding_or<'r>(
         &'r self,
@@ -165,7 +178,7 @@ impl<'a> ParserEngine<'a> {
     ) -> Self {
         let schema = schema.as_ref();
         Self {
-            active_variable_map: Some(schema.variable_map().fresh_copy()),
+            active_variable_map: None,
             schema,
             reader,
             current_occurs_index: 1,
@@ -491,16 +504,20 @@ impl<'a> ParserEngine<'a> {
     }
 
 
-    /// Parses the entire input stream into an [`InfosetDocument`], returning any collected
-    /// validation diagnostics separately instead of aborting on validation failure.
-    pub fn parse_document_with_diagnostics(
+    /// Parses the entire input stream into caller-provided `builder`, returning any collected
+    /// validation diagnostics separately without aborting on validation failure.
+    ///
+    /// Resets `builder` at entry while preserving its internal stack capacity so callers can reuse
+    /// one [`InfosetBuilder`] across multiple documents (`take_document()?.into_stripped_hidden()`).
+    pub fn parse_document_into(
         &mut self,
-    ) -> DFDLResult<(InfosetDocument, Vec<DFDLError>)> {
-        let mut builder = InfosetBuilder::new();
+        builder: &mut InfosetBuilder,
+    ) -> DFDLResult<Vec<DFDLError>> {
+        builder.reset();
         builder.push_event(InfosetEvent::StartDocument)?;
 
         let root_id = self.schema.root_element_id();
-        self.parse_term(root_id, &mut builder)?;
+        self.parse_term(root_id, builder)?;
 
         builder.push_event(InfosetEvent::EndDocument)?;
 
@@ -572,8 +589,6 @@ impl<'a> ParserEngine<'a> {
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
         }
 
-        // DFDL §14.5: hidden groups participate in parsing/expressions but must not appear in output infoset.
-        let doc = builder.build()?.into_stripped_hidden();
         if self.validation_mode == ValidationMode::Full && !self.validation_errors.is_empty() {
             let end_byte = self.reader.position().0 / 8;
             let suffix = alloc::format!("(at byte {})", end_byte);
@@ -586,7 +601,18 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
-        let val_errs = core::mem::take(&mut self.validation_errors);
+        Ok(core::mem::take(&mut self.validation_errors))
+    }
+
+    /// Parses the entire input stream into an [`InfosetDocument`], returning any collected
+    /// validation diagnostics separately instead of aborting on validation failure.
+    pub fn parse_document_with_diagnostics(
+        &mut self,
+    ) -> DFDLResult<(InfosetDocument, Vec<DFDLError>)> {
+        let mut builder = InfosetBuilder::new();
+        let val_errs = self.parse_document_into(&mut builder)?;
+        // DFDL §14.5: hidden groups participate in parsing/expressions but must not appear in output infoset.
+        let doc = builder.take_document()?.into_stripped_hidden();
         Ok((doc, val_errs))
     }
 
@@ -838,6 +864,9 @@ impl<'a> ParserEngine<'a> {
         f: impl FnOnce(&mut crate::expr::ExprContext<'_>) -> R,
     ) -> R {
         let bit_pos = self.reader.position().0;
+        if self.active_variable_map.is_none() && self.schema.has_runtime_variables() {
+            self.active_variable_map = Some(self.schema.variable_map().fresh_copy());
+        }
         let (
             variable_map,
             schema,
@@ -846,9 +875,7 @@ impl<'a> ParserEngine<'a> {
             function_registry,
             reader,
         ) = (
-            self.active_variable_map
-                .as_ref()
-                .unwrap_or_else(|| self.schema.variable_map()),
+            self.active_variable_map.as_ref(),
             self.schema,
             &self.enclosing_complex_elements,
             self.current_props,
@@ -863,7 +890,7 @@ impl<'a> ParserEngine<'a> {
             None,
             current_path,
             &[],
-            Some(variable_map),
+            variable_map,
         )
         .with_builder(builder)
         .with_occurs_index(self.current_occurs_index)

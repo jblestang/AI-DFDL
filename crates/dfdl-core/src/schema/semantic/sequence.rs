@@ -370,6 +370,8 @@ pub struct FixedBinarySequencePlan {
     pub total_bits: usize,
     /// `true` if any step carries XSD validation facets or `@fixed`.
     pub any_step_has_facets: bool,
+    /// `true` when `bit_order` is MSB-first and every step is byte-aligned (`8/16/32/64`-bit scalars).
+    pub all_byte_aligned: bool,
     /// Ordered scalar steps flattened across any pure nested `GroupRef`/`Sequence` wrappers.
     pub steps: Vec<FixedBinaryFieldStep>,
 }
@@ -689,11 +691,28 @@ impl FixedBinarySequencePlan {
             return Ok(Err(FixedBinaryIneligibilityReason::EmptySequence));
         }
 
+        let all_byte_aligned = bit_order == BitOrder::MostSignificantBitFirst
+            && cum_bits.is_multiple_of(8)
+            && steps.iter().all(|s| {
+                s.bits_per_occ.is_multiple_of(8)
+                    && match s.codec {
+                        FixedBinaryScalarCodec::Int { bits, .. }
+                        | FixedBinaryScalarCodec::Bool { bits, .. } => {
+                            matches!(bits, 8 | 16 | 32 | 64)
+                        }
+                        FixedBinaryScalarCodec::Float32 { .. }
+                        | FixedBinaryScalarCodec::Float64 { .. }
+                        | FixedBinaryScalarCodec::FixedAsciiString { .. }
+                        | FixedBinaryScalarCodec::BinaryBcdCalendar { .. } => true,
+                    }
+            });
+
         Ok(Ok(Self {
             bit_order,
             required_alignment_bits: req_align,
             total_bits: cum_bits,
             any_step_has_facets,
+            all_byte_aligned,
             steps,
         }))
     }

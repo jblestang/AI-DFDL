@@ -1909,7 +1909,7 @@ fn test_wave_pu35_domain6_unparser() {
             ByteOrder::BigEndian,
         );
         let mut eng = UnparserEngine::new(&sch, &mut bw);
-        let _ = eng.variable_map().get_variable_validated_qname(&v_qn, false).unwrap();
+        let _ = eng.variable_map_mut().get_variable_validated_qname(&v_qn, false).unwrap();
         let sem = sch.semantic();
         let term_same = sem.semantic_term(t_same).unwrap();
         let term_diff = sem.semantic_term(t_diff).unwrap();

@@ -2222,9 +2222,9 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     let mut builder = InfosetBuilder::new();
 
     let var_qn = QName::local("pvar");
-    if let Some(ref mut vm) = parser.active_variable_map {
-        vm.define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
-    }
+    parser
+        .variable_map_mut()
+        .define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(5)));
     parser.dynamic_overrides.encoding = Some(crate::encoding::EncodingKind::Utf8);
     parser.warnings.push("pre-warn".into());
 
@@ -2235,9 +2235,10 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
     builder
         .push_simple_value_with_location(QName::local("tmp"), DfdlValue::Int(12), false, None)
         .unwrap();
-    if let Some(ref mut vm) = parser.active_variable_map {
-        vm.set_variable(&var_qn, DfdlValue::Int(99)).unwrap();
-    }
+    parser
+        .variable_map_mut()
+        .set_variable(&var_qn, DfdlValue::Int(99))
+        .unwrap();
     parser.warnings.push("spec-warn".into());
     parser.validation_errors.push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
     parser.suppress_own_terminator = true;
@@ -2359,6 +2360,260 @@ fn test_parser_with_bounded_scope_restores_limits_and_outer_delims_on_ok_and_err
     assert_eq!(parser.in_scope_delimiters.len(), 1);
     assert!(parser.in_scope_terminators.is_empty());
     assert_eq!(parser.outer_bounded_terminators, 0);
+}
+
+#[test]
+fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
+    use crate::schema::ir::{
+        CompiledElement, CompiledSequence, CompiledType, LengthKind, Representation,
+        ResolvedProperties,
+    };
+
+    // 1. Variable-free schema leaves `active_variable_map` unallocated throughout parse & unparse.
+    let mut b_plain = SchemaBuilder::new();
+    let p_plain = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length: Some(1),
+        ..Default::default()
+    };
+    let e_plain = b_plain
+        .add_term_with_props(
+            QName::local("byte"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("byte"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            p_plain,
+        )
+        .unwrap();
+    b_plain.set_root(e_plain);
+    let sch_plain = b_plain.build().unwrap();
+    assert!(!sch_plain.semantic().has_runtime_variables());
+
+    let data = [0x42u8];
+    let src = SliceByteSource::new(&data);
+    let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut parser = ParserEngine::new(sch_plain.semantic(), &mut reader);
+    assert!(parser.active_variable_map.is_none());
+    let (doc, diags) = parser.parse_document_with_diagnostics().unwrap();
+    assert!(diags.is_empty());
+    assert!(parser.active_variable_map.is_none());
+
+    let mut sink = crate::io::VecByteSink::new();
+    let mut writer =
+        crate::io::BitWriter::new(&mut sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut unparser = crate::kernel::unparser::UnparserEngine::new(sch_plain.semantic(), &mut writer);
+    assert!(unparser.active_variable_map.is_none());
+    unparser.unparse_document(&doc).unwrap();
+    assert!(unparser.active_variable_map.is_none());
+    assert_eq!(writer.sink().as_slice(), data);
+
+    // 2. Schema referencing/mutating variables isolates VariableState::Read & PoU rollbacks per run.
+    let mut b_var = SchemaBuilder::new();
+    let var_qn = QName::local("v");
+    b_var
+        .variable_map
+        .define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(10)));
+    let mut p_set = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length: Some(1),
+        ..Default::default()
+    };
+    p_set.set_variables_compiled.push((var_qn.clone(), None, String::from("20")));
+    let len_prop = crate::schema::ir::DfdlProp::parse_with("{ $v div 10 }", |s| {
+        s.parse::<usize>().map_err(|_| {
+            DFDLError::new_static(DFDLErrorKind::SchemaDefinition, "invalid usize")
+        })
+    })
+    .ok();
+    let e_read = b_var
+        .add_term_with_props(
+            QName::local("lenFromVar"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("lenFromVar"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Explicit,
+                length_prop: len_prop,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let e_mut = b_var
+        .add_term_with_props(
+            QName::local("afterRead"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("afterRead"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            p_set,
+        )
+        .unwrap();
+    let seq = b_var
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: vec![e_read, e_mut],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root = b_var
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b_var.set_root(root);
+    let sch_var = b_var.build().unwrap();
+    assert!(sch_var.semantic().has_runtime_variables());
+
+    // Execute two sequential parses; reading $v before setVariable triggers a schema error on
+    // e_mut on BOTH runs because schema.variable_map() stays isolated from runtime mutations.
+    for _ in 0..2 {
+        let mut r = BitReader::new(
+            SliceByteSource::new(&[0x01, 0x02]),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut p = ParserEngine::new(sch_var.semantic(), &mut r);
+        assert!(p.active_variable_map.is_none());
+        let err = p.parse_document().unwrap_err();
+        assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+    }
+
+    // Speculative PoU rollback when active_variable_map was lazily allocated inside the PoU.
+    let mut r_pou = BitReader::new(
+        SliceByteSource::new(&[0x01, 0x02]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut p_pou = ParserEngine::new(sch_var.semantic(), &mut r_pou);
+    let mut bldr = InfosetBuilder::new();
+    let cp = p_pou.checkpoint_state(&bldr);
+    assert!(p_pou.active_variable_map.is_none());
+    p_pou
+        .variable_map_mut()
+        .set_variable_validated(&var_qn, DfdlValue::Int(77), true)
+        .unwrap();
+    assert_eq!(
+        p_pou.variable_map().get_variable_qname(&var_qn),
+        Some(&DfdlValue::Int(77))
+    );
+    p_pou.rollback_state(&mut bldr, &cp).unwrap();
+    assert_eq!(
+        p_pou.variable_map().get_variable_qname(&var_qn),
+        Some(&DfdlValue::Int(10))
+    );
+}
+
+#[test]
+fn test_parse_document_into_reuses_builder_with_identical_infoset() {
+    use crate::schema::ir::{
+        CompiledElement, CompiledType, LengthKind, Representation, ResolvedProperties,
+    };
+
+    let mut b = SchemaBuilder::new();
+    let p = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length: Some(4),
+        ..Default::default()
+    };
+    let e = b
+        .add_term_with_props(
+            QName::local("num"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("num"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::Int),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            p,
+        )
+        .unwrap();
+    let seq = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(crate::schema::ir::CompiledSequence {
+                members: alloc::vec![e],
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    let root = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b.set_root(root);
+    let schema = b.build().unwrap();
+
+    let payload = [0x00, 0x00, 0x01, 0x02];
+    let mut r_std = BitReader::new(
+        SliceByteSource::new(&payload),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let expected = ParserEngine::new(schema.semantic(), &mut r_std)
+        .parse_document()
+        .unwrap();
+
+    let mut reusable = InfosetBuilder::new();
+    let mut cap_after_first = 0usize;
+    for iter in 0..3 {
+        let mut r = BitReader::new(
+            SliceByteSource::new(&payload),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut parser = ParserEngine::new(schema.semantic(), &mut r);
+        let errs = parser.parse_document_into(&mut reusable).unwrap();
+        assert!(errs.is_empty());
+        let doc = reusable.take_document().unwrap().into_stripped_hidden();
+        assert_eq!(doc, expected);
+        if iter == 0 {
+            cap_after_first = reusable.stack_capacity();
+            assert!(cap_after_first >= 4);
+        } else {
+            assert_eq!(reusable.stack_capacity(), cap_after_first);
+        }
+    }
 }
 
 

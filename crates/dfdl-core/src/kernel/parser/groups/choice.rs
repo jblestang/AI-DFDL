@@ -104,153 +104,196 @@ impl<'a> ParserEngine<'a> {
         };
 
         if props.choice_dispatch_key_ast.is_some() || props.choice_dispatch_key.is_some() {
-            let dynamic_ast;
-            let ast = match props
-                .choice_dispatch_key_ast
-                .as_deref()
-                .or_else(|| {
-                    self.schema.term_expr_ast(
+            // Fast path: `{ xs:string(dfdlx:lookAhead(0, 8)) }` when byte-aligned with exact keys only.
+            let mut direct_branch_id: Option<crate::schema::NodeId> = None;
+            if !self.force_general_exec
+                && !self.is_general_expr_eval_forced()
+                && self.reader.is_byte_aligned()
+            {
+                if let crate::schema::semantic::ChoiceParseDispatch::Direct {
+                    key_ranges,
+                    is_jit_single_byte_lookahead: true,
+                    ..
+                } = &choice.parse_dispatch
+                {
+                    if key_ranges.is_empty() {
+                        if let Some(&b) = self.reader.peek_bytes(1).and_then(|s| s.first()) {
+                            let stack_buf = [
+                                b'0'.saturating_add(b / 100),
+                                b'0'.saturating_add((b / 10) % 10),
+                                b'0'.saturating_add(b % 10),
+                            ];
+                            let start = if b >= 100 { 0 } else if b >= 10 { 1 } else { 2 };
+                            let key_str = core::str::from_utf8(stack_buf.get(start..).unwrap_or(&[]))
+                                .unwrap_or("");
+                            if let Some(id) = choice.lookup_dispatch_key(key_str) {
+                                direct_branch_id = Some(id);
+                            } else {
+                                return Err(DFDLError::new(
+                                    DFDLErrorKind::Parse,
+                                    &alloc::format!(
+                                        "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
+                                        key_str
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let branch_id = if let Some(id) = direct_branch_id {
+                id
+            } else {
+                let dynamic_ast;
+                let ast = match props
+                    .choice_dispatch_key_ast
+                    .as_deref()
+                    .or_else(|| {
+                        self.schema.term_expr_ast(
+                            term.id,
+                            crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
+                        )
+                    }) {
+                    Some(a) => a,
+                    None => {
+                        let raw_key = props.choice_dispatch_key.as_deref().unwrap_or("");
+                        let inner = match crate::expr::PropertySyntax::parse(raw_key.trim()) {
+                            crate::expr::PropertySyntax::Expression(body) => body,
+                            crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                                return Err(crate::expr::PropertySyntax::unterminated_error(u));
+                            }
+                            crate::expr::PropertySyntax::Literal(_) => {
+                                return Err(DFDLError::new(
+                                    DFDLErrorKind::SchemaDefinition,
+                                    &alloc::format!(
+                                        "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
+                                        raw_key
+                                    ),
+                                ));
+                            }
+                        };
+                        dynamic_ast = crate::expr::parse_expr(inner)?;
+                        &dynamic_ast
+                    }
+                };
+                let current_path = if ast.needs_infoset_doc() {
+                    builder.try_current_path()?
+                } else {
+                    crate::types::InfosetPath::root()
+                };
+
+                let shared_dispatch_key = if self.is_general_expr_eval_forced() {
+                    None
+                } else {
+                    let cdk_ns = self.schema.term_origin_namespaces(
                         term.id,
                         crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
-                    )
-                }) {
-                Some(a) => a,
-                None => {
-                    let raw_key = props.choice_dispatch_key.as_deref().unwrap_or("");
-                    let inner = match crate::expr::PropertySyntax::parse(raw_key.trim()) {
-                        crate::expr::PropertySyntax::Expression(body) => body,
-                        crate::expr::PropertySyntax::UnterminatedExpression(u) => {
-                            return Err(crate::expr::PropertySyntax::unterminated_error(u));
-                        }
-                        crate::expr::PropertySyntax::Literal(_) => {
-                            return Err(DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!(
-                                    "Schema Definition Error: dfdl:choiceDispatchKey must be a DFDL expression '{{...}}', got '{}'",
-                                    raw_key
-                                ),
-                            ));
-                        }
+                    );
+                    let global_reg = if self.function_registry.is_none() {
+                        crate::expr::get_global_function_registry()
+                    } else {
+                        None
                     };
-                    dynamic_ast = crate::expr::parse_expr(inner)?;
-                    &dynamic_ast
-                }
-            };
-            let current_path = if ast.needs_infoset_doc() {
-                builder.try_current_path()?
-            } else {
-                crate::types::InfosetPath::root()
-            };
+                    let active_reg = self.function_registry.or(global_reg.as_deref());
+                    if let Some(path) = extract_simple_scalar_dispatch_path(
+                        ast,
+                        self.allow_expression_result_coercion,
+                        cdk_ns,
+                        active_reg,
+                    ) {
+                        let binding = [crate::kernel::state::SlotBinding {
+                            path,
+                            current_path: &current_path,
+                            namespaces: cdk_ns,
+                            policy: self.schema.unqualified_path_step_policy(),
+                        }];
+                        let view = crate::kernel::state::InfosetBuilderView::with_bindings(
+                            builder,
+                            &binding,
+                            self.current_occurs_index,
+                            self.reader.position().0,
+                        );
+                        crate::kernel::state::read_dispatch_int_key(
+                            &view,
+                            crate::kernel::state::ValueSlotId(0),
+                        )
+                        .ok()
+                        .flatten()
+                        .map(|n| alloc::format!("{n}"))
+                    } else {
+                        None
+                    }
+                };
 
-            let shared_dispatch_key = if self.is_general_expr_eval_forced() {
-                None
-            } else {
-                let cdk_ns = self.schema.term_origin_namespaces(
-                    term.id,
-                    crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
-                );
-                let global_reg = if self.function_registry.is_none() {
-                    crate::expr::get_global_function_registry()
+                let key_str = if let Some(fast_key) = shared_dispatch_key {
+                    fast_key
+                } else {
+                    let force_general = self.force_general_exec || self.is_general_expr_eval_forced();
+                    let dispatch_entry = self.schema.term_expr_entry(
+                        term.id,
+                        crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
+                    );
+                    let val = self.with_expr_context(
+                        builder,
+                        &current_path,
+                        Some(props),
+                        dispatch_entry.and_then(|e| e.ns_env.as_deref()),
+                        |ctx| match dispatch_entry {
+                            Some(entry) => crate::expr::eval_compiled_expr(entry, ctx, force_general),
+                            None => crate::expr::eval_expr(ast, ctx),
+                        },
+                    )?;
+                    if !self.allow_expression_result_coercion {
+                        element::validate_expression_result_coercion(
+                            &val,
+                            &crate::infoset::DfdlSimpleType::String,
+                        )?;
+                    }
+                    match val {
+                        DfdlValue::String(s) => s,
+                        DfdlValue::Int(n) => alloc::format!("{}", n),
+                        DfdlValue::Long(n) => alloc::format!("{}", n),
+                        DfdlValue::Short(n) => alloc::format!("{}", n),
+                        DfdlValue::Byte(n) => alloc::format!("{}", n),
+                        DfdlValue::UnsignedInt(n) => alloc::format!("{}", n),
+                        DfdlValue::UnsignedLong(n) => alloc::format!("{}", n),
+                        DfdlValue::UnsignedShort(n) => alloc::format!("{}", n),
+                        DfdlValue::UnsignedByte(n) => alloc::format!("{}", n),
+                        _ => alloc::format!("{}", val),
+                    }
+                };
+                if key_str.is_empty() {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Runtime Schema Definition Error: Non-empty string required for choiceDispatchKey",
+                    ));
+                }
+
+                let matched_branch_id = if let Some(choice_plan) = self.schema.choice_plan(term.id) {
+                    choice_plan.lookup_dispatch_key(&key_str)
                 } else {
                     None
                 };
-                let active_reg = self.function_registry.or(global_reg.as_deref());
-                if let Some(path) = extract_simple_scalar_dispatch_path(
-                    ast,
-                    self.allow_expression_result_coercion,
-                    cdk_ns,
-                    active_reg,
-                ) {
-                    let binding = [crate::kernel::state::SlotBinding {
-                        path,
-                        current_path: &current_path,
-                        namespaces: cdk_ns,
-                        policy: self.schema.unqualified_path_step_policy(),
-                    }];
-                    let view = crate::kernel::state::InfosetBuilderView::with_bindings(
-                        builder,
-                        &binding,
-                        self.current_occurs_index,
-                        self.reader.position().0,
-                    );
-                    crate::kernel::state::read_dispatch_int_key(
-                        &view,
-                        crate::kernel::state::ValueSlotId(0),
-                    )
-                    .ok()
-                    .flatten()
-                    .map(|n| alloc::format!("{n}"))
-                } else {
-                    None
-                }
-            };
 
-            let key_str = if let Some(fast_key) = shared_dispatch_key {
-                fast_key
-            } else {
-                let force_general = self.force_general_exec || self.is_general_expr_eval_forced();
-                let dispatch_entry = self.schema.term_expr_entry(
-                    term.id,
-                    crate::schema::semantic::ExprOrigin::ChoiceDispatchKey,
-                );
-                let val = self.with_expr_context(
-                    builder,
-                    &current_path,
-                    Some(props),
-                    dispatch_entry.and_then(|e| e.ns_env.as_deref()),
-                    |ctx| match dispatch_entry {
-                        Some(entry) => crate::expr::eval_compiled_expr(entry, ctx, force_general),
-                        None => crate::expr::eval_expr(ast, ctx),
-                    },
-                )?;
-                if !self.allow_expression_result_coercion {
-                    element::validate_expression_result_coercion(
-                        &val,
-                        &crate::infoset::DfdlSimpleType::String,
-                    )?;
-                }
-                match val {
-                    DfdlValue::String(s) => s,
-                    DfdlValue::Int(n) => alloc::format!("{}", n),
-                    DfdlValue::Long(n) => alloc::format!("{}", n),
-                    DfdlValue::Short(n) => alloc::format!("{}", n),
-                    DfdlValue::Byte(n) => alloc::format!("{}", n),
-                    DfdlValue::UnsignedInt(n) => alloc::format!("{}", n),
-                    DfdlValue::UnsignedLong(n) => alloc::format!("{}", n),
-                    DfdlValue::UnsignedShort(n) => alloc::format!("{}", n),
-                    DfdlValue::UnsignedByte(n) => alloc::format!("{}", n),
-                    _ => alloc::format!("{}", val),
-                }
-            };
-            if key_str.is_empty() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Runtime Schema Definition Error: Non-empty string required for choiceDispatchKey",
-                ));
-            }
-
-            let matched_branch_id = if let Some(choice_plan) = self.schema.choice_plan(term.id) {
-                choice_plan.lookup_dispatch_key(&key_str)
-            } else {
-                None
-            };
-
-            let branch_id = match matched_branch_id {
-                Some(id) => id,
-                None => {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::Parse,
-                        &alloc::format!(
-                            "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
-                            key_str
-                        ),
-                    ));
+                match matched_branch_id {
+                    Some(id) => id,
+                    None => {
+                        return Err(DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!(
+                                "Parse Error: Choice dispatch key ({}) failed to match any of the branch keys",
+                                key_str
+                            ),
+                        ));
+                    }
                 }
             };
 
             let branch_start_pos = self.reader.position().0;
             let limit_bit =
                 explicit_choice_bits.map(|choice_bits| branch_start_pos.saturating_add(choice_bits));
+            builder.reserve_current_children(1);
             let dispatch_res =
                 self.with_bounded_scope(builder, limit_bit, eval_term.is_some(), |this, builder| {
                     this.parse_term(branch_id, builder)
@@ -325,6 +368,7 @@ impl<'a> ParserEngine<'a> {
 
                 let limit_bit = explicit_choice_bits
                     .map(|choice_bits| cp.reader_cp.bit_position.0.saturating_add(choice_bits));
+                builder.reserve_current_children(1);
                 let branch_res =
                     self.with_bounded_scope(builder, limit_bit, eval_term.is_some(), |this, builder| {
                         this.parse_term_with_initiated_parent(

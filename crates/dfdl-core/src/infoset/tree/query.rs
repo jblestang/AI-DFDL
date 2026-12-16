@@ -120,18 +120,27 @@ pub(crate) fn find_element_in_tree<'a>(
     .map(|mut v| v.pop())
 }
 
+/// Fast-paths plain ASCII local element names without invoking `QNameRef::parse`'s whitespace/char searchers.
 #[inline]
-fn bare_local_name(s: &str) -> &str {
+pub(super) fn bare_local_name(s: &str) -> &str {
+    if !s
+        .as_bytes()
+        .iter()
+        .any(|&b| b == b':' || b == b'{' || b <= b' ' || b >= 0x80)
+    {
+        return s;
+    }
     crate::types::QNameRef::parse(s).local
 }
 
 fn non_prefixed_step_matches(
     elem: &InfosetElement,
+    clean_elem: &str,
     local_target: &str,
     policy: crate::types::UnqualifiedPathStepPolicy,
     default_ns: Option<&str>,
 ) -> bool {
-    if bare_local_name(&elem.name.local_name) != local_target {
+    if clean_elem != local_target {
         return false;
     }
     match policy {
@@ -187,7 +196,7 @@ fn step_matches_elem(
             }
         }
         StepTarget::Unprefixed(unpref) => {
-            non_prefixed_step_matches(elem, unpref.as_str(), policy, default_ns)
+            non_prefixed_step_matches(elem, clean_elem, unpref.as_str(), policy, default_ns)
         }
         StepTarget::SelfNode | StepTarget::ParentNode => false,
     }

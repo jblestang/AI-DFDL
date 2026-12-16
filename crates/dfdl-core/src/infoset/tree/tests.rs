@@ -820,3 +820,65 @@ fn test_wave_pu37_current_path_for_element_clark_and_index() {
         Some(2)
     );
 }
+
+#[test]
+fn test_bare_local_name_fast_path_parity() {
+    use super::query::bare_local_name;
+    use crate::types::QNameRef;
+
+    for sample in [
+        "",
+        "field",
+        "camelCase_123-elem",
+        "ns:foo",
+        "tns:sub_item",
+        "{urn:example}foo",
+        "  paddedName  ",
+        "donnée",
+        "  {urn:x}nœud ",
+    ] {
+        assert_eq!(
+            bare_local_name(sample),
+            QNameRef::parse(sample).local,
+            "mismatch on sample {:?}",
+            sample
+        );
+    }
+}
+
+#[test]
+fn test_infoset_builder_reset_and_take_document_retains_stack_capacity() {
+    let mut b = InfosetBuilder::new();
+    assert_eq!(b.stack.capacity(), 0);
+
+    b.push_event(InfosetEvent::StartElement {
+        name: QName::local("root"),
+        is_nil: false,
+    })
+    .unwrap();
+    let cap_after_first = b.stack.capacity();
+    assert!(cap_after_first >= 4);
+
+    b.push_simple_value_with_location(QName::local("leaf"), DfdlValue::Int(42), false, None)
+        .unwrap();
+    b.end_element(&QName::local("root")).unwrap();
+
+    let doc1 = b.take_document().unwrap();
+    assert_eq!(doc1.total_nodes, 2);
+    assert!(b.document().root.is_none());
+    assert_eq!(b.document().total_nodes, 0);
+    assert_eq!(b.stack.capacity(), cap_after_first);
+
+    // Next document reuse starts cleanly and produces an identical document.
+    b.push_event(InfosetEvent::StartElement {
+        name: QName::local("root"),
+        is_nil: false,
+    })
+    .unwrap();
+    b.push_simple_value_with_location(QName::local("leaf"), DfdlValue::Int(42), false, None)
+        .unwrap();
+    b.end_element(&QName::local("root")).unwrap();
+    b.reset();
+    assert!(b.document().root.is_none());
+    assert_eq!(b.stack.capacity(), cap_after_first);
+}

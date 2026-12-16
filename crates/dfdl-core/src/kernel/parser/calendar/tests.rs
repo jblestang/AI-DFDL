@@ -1862,3 +1862,47 @@ fn test_wave3_calendar_tz_quarter_and_strict_ws_fixes() {
         "2024/07/15"
     );
 }
+
+#[test]
+fn test_bcd_hhmmss_fast_path_with_calendar_language() {
+    use crate::error::DFDLErrorKind;
+    use crate::expr::PropertyStore;
+    use crate::io::{BitOrder, BitReader, ByteOrder, SliceByteSource};
+    use crate::kernel::parser::ParserEngine;
+
+    let build_props = |lang: &str| {
+        let mut store = PropertyStore::new();
+        store.set_property("binaryCalendarRep", "bcd").unwrap();
+        store.set_property("calendarPatternKind", "explicit").unwrap();
+        store.set_property("calendarPattern", "hhmmss").unwrap();
+        store.set_property("calendarTimeZone", "UTC").unwrap();
+        store.set_property("calendarLanguage", lang).unwrap();
+        store.to_resolved_properties(None).unwrap()
+    };
+
+    let schema = crate::schema::semantic::SemanticSchema::default();
+    let src = SliceByteSource::new(&[]);
+    let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+    let mut parser = ParserEngine::new(&schema, &mut reader);
+
+    // Valid "en" and "fr-FR" take the fast path and normalize 12 -> 00 for hhmmss.
+    assert_eq!(
+        parser
+            .parse_calendar_from_digits("123456", &build_props("en"), DfdlSimpleType::Time)
+            .unwrap(),
+        "00:34:56"
+    );
+    assert_eq!(
+        parser
+            .parse_calendar_from_digits("091522", &build_props("fr-FR"), DfdlSimpleType::Time)
+            .unwrap(),
+        "09:15:22"
+    );
+    // Runtime override with invalid calendarLanguage must still raise SchemaDefinition.
+    let ok_props = build_props("en");
+    parser.dynamic_overrides.calendar_language = Some(String::from("f@-1234"));
+    let err = parser
+        .parse_calendar_from_digits("091522", &ok_props, DfdlSimpleType::Time)
+        .unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
+}

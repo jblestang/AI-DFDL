@@ -132,6 +132,8 @@ impl EffectFlags {
     pub const HAS_REP_TYPE: Self = Self(1 << 8);
     /// Term uses delimiters, skips, automatic alignment > 1 bit, or escape schemes.
     pub const HAS_CUSTOM_FRAMING: Self = Self(1 << 9);
+    /// Term declares runtime dynamic overrides for simple scalar decoding (`encoding`, `byteOrder`, etc.).
+    pub const HAS_SIMPLE_DYNAMIC_OVERRIDES: Self = Self(1 << 10);
 
     /// Returns the union of two flag sets.
     #[inline]
@@ -206,8 +208,38 @@ impl EffectFlags {
         {
             bits |= Self::HAS_CUSTOM_FRAMING.0;
         }
+        if has_simple_dynamic_override_props(props) {
+            bits |= Self::HAS_SIMPLE_DYNAMIC_OVERRIDES.0;
+        }
         Self(bits)
     }
+}
+
+/// Returns `true` when `props` contains any dynamic override affecting simple value decoding.
+#[inline]
+#[must_use]
+pub(crate) fn has_simple_dynamic_override_props(props: &ResolvedProperties) -> bool {
+    props.encoding_prop.is_expression()
+        || props.unsignaled_utf_bits() != 0
+        || props.byte_order_prop.is_expression()
+        || props
+            .text_boolean_true_rep_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .text_boolean_false_rep_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .text_standard_exponent_rep_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .calendar_language_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .calendar_time_zone_prop()
+            .is_some_and(DfdlProp::is_expression)
+        || props
+            .binary_float_rep_prop()
+            .is_some_and(DfdlProp::is_expression)
 }
 
 /// Returns `true` if `props` contains any dynamic `{ ... }` expression property that can

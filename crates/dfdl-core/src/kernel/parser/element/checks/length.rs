@@ -145,14 +145,12 @@ impl<'a> ParserEngine<'a> {
                                 return Ok(Some(cached_len));
                             }
                         }
-                        let variable_map = self
-                            .active_variable_map
-                            .as_ref()
-                            .unwrap_or_else(|| self.schema.variable_map());
-                        let val = if let Some(slot) = term_id
+                        let direct_slot = term_id
                             .and_then(|id| self.schema.expr_plan(id))
-                            .and_then(|p| p.direct_length_var)
-                        {
+                            .and_then(|p| p.direct_length_var);
+                        let schema = self.schema;
+                        let variable_map = self.variable_map_mut();
+                        let val = if let Some(slot) = direct_slot {
                             variable_map.get_variable_validated_slot(slot, true)?
                         } else {
                             let len_ns = props.binding_namespaces(crate::expr::PropertyKey::Length);
@@ -170,7 +168,7 @@ impl<'a> ParserEngine<'a> {
                                 {
                                     if let Some(tns) = crate::expr::eval::schema_target_namespace(
                                         len_ns,
-                                        Some(self.schema),
+                                        Some(schema),
                                     ) {
                                         let tns_qn = crate::types::QName::with_namespace(
                                             tns,

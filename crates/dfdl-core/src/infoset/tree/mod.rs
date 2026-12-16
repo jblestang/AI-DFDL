@@ -94,7 +94,7 @@ impl InfosetElement {
     /// Adds a child node to a complex element using fallible allocation.
     pub fn try_add_child(&mut self, child: InfosetNode) -> DFDLResult<()> {
         if self.children.capacity() == 0 {
-            let _ = self.children.try_reserve(24);
+            let _ = self.children.try_reserve(4);
         }
         try_push(&mut self.children, child)
     }

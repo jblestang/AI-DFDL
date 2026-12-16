@@ -51,11 +51,15 @@ impl<'a> ParserEngine<'a> {
             .calendar_language
             .as_deref()
             .or_else(|| props.calendar_language_str());
+        if let Some(lang) = calendar_language {
+            if lang != "en" {
+                super::validate_calendar_language_syntax(lang)?;
+            }
+        }
 
         if simple_type == DfdlSimpleType::Time
             && default_tz.is_none()
             && eff_tz.is_none_or(|tz| tz.is_empty() || tz == "UTC")
-            && calendar_language.is_none()
             && digits.len() == 6
             && matches!(
                 props.calendar_pattern_str(),
@@ -171,25 +175,6 @@ impl<'a> ParserEngine<'a> {
         };
         // Apache Daffodil TDML ground truth (SimpleTypes.tdml / TestFakeTDL.tdml):
         // default calendarTimeZone is applied only for packed binary calendars, not bcd/ibm4690Packed.
-        let eff_tz = self
-            .dynamic_overrides
-            .calendar_time_zone
-            .as_deref()
-            .or_else(|| props.calendar_time_zone_str());
-        let default_tz =
-            if cal_rep == crate::schema::ir::BinaryCalendarRep::Packed {
-                eff_tz
-            } else {
-                None
-            };
-        let calendar_language = self
-            .dynamic_overrides
-            .calendar_language
-            .as_deref()
-            .or_else(|| props.calendar_language_str());
-        if let Some(lang) = calendar_language {
-            super::validate_calendar_language_syntax(lang)?;
-        }
         let opts = CalendarParseOpts {
             default_tz,
             days_in_first_week: props.calendar_days_in_first_week(),

@@ -498,3 +498,105 @@ fn perf_speculative_discriminator_pou_vs_non_pou_error() -> Result<(), String> {
     assert!(tail_err.message.as_str().contains("Discriminator failed"));
     Ok(())
 }
+
+#[test]
+fn w08_aligned_slice_be_le_bcd_lookahead_and_mid_error_position() -> Result<(), String> {
+    let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0" fillByte="%#r00;"
+               encoding="US-ASCII" encodingErrorPolicy="replace"
+               lengthUnits="bytes" binaryNumberRep="binary"
+               lengthKind="implicit" binaryFloatRep="ieee"
+               calendarLanguage="en" calendarTimeZone="UTC"/>
+  <xs:element name="pkt">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 8)) }">
+          <xs:element name="rec" dfdl:initiator="T" dfdl:choiceBranchKey="84">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="i32le" type="xs:int" dfdl:byteOrder="littleEndian"/>
+                <xs:element name="u16be" type="xs:unsignedShort"/>
+                <xs:element name="f32le" type="xs:float" dfdl:byteOrder="littleEndian"/>
+                <xs:element name="f64be" type="xs:double"/>
+                <xs:element name="tod" type="xs:time" dfdl:binaryCalendarRep="bcd"
+                            dfdl:calendarPatternKind="explicit" dfdl:calendarPattern="hhmmss"
+                            dfdl:lengthKind="explicit" dfdl:length="3"/>
+                <xs:element name="flag" type="xs:boolean" dfdl:binaryBooleanTrueRep="1"
+                            dfdl:binaryBooleanFalseRep="0" dfdl:lengthKind="explicit" dfdl:length="1"/>
+                <xs:element name="tag" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="4"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+        </xs:choice>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let sch = compile_xsd(xsd)?;
+    let mut wire = Vec::new();
+    wire.push(b'T');
+    wire.extend_from_slice(&(-42_i32).to_le_bytes());
+    wire.extend_from_slice(&0x1234_u16.to_be_bytes());
+    wire.extend_from_slice(&3.5_f32.to_le_bytes());
+    wire.extend_from_slice(&(-9.25_f64).to_be_bytes());
+    wire.extend_from_slice(&[0x12, 0x34, 0x56]); // 12:34:56 -> hhmmss "00:34:56"
+    wire.push(1);
+    wire.extend_from_slice(b"ABCD");
+
+    let (doc_f, pstats) = parse_with_stats(&sch, &wire, false)?;
+    let (doc_g, _) = parse_with_stats(&sch, &wire, true)?;
+    assert_eq!(doc_f, doc_g);
+    assert!(pstats.0 >= 1, "expected fused aligned sequence hit");
+
+    let (out_f, ustats) = unparse_with_stats(&sch, &doc_f, false)?;
+    let (out_g, _) = unparse_with_stats(&sch, &doc_g, true)?;
+    assert_eq!(out_f, out_g);
+    assert_eq!(out_f, wire);
+    assert!(ustats.0 >= 1, "expected fused aligned stack unparse hit");
+
+    // Corrupt `flag` (after T + 4 + 2 + 4 + 8 + 3 = byte 22 = bit 176) -> exact position preserved.
+    let mut bad_bool = wire.clone();
+    if let Some(slot) = bad_bool.get_mut(22) {
+        *slot = 7;
+    }
+    let mut r_fast = BitReader::new(
+        SliceByteSource::new(&bad_bool),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err_fast = ParserEngine::new(&sch, &mut r_fast)
+        .parse_document()
+        .err()
+        .ok_or_else(|| String::from("expected invalid boolean error on fast path"))?;
+    let mut r_gen = BitReader::new(
+        SliceByteSource::new(&bad_bool),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err_gen = ParserEngine::new(&sch, &mut r_gen)
+        .with_force_general_exec(true)
+        .parse_document()
+        .err()
+        .ok_or_else(|| String::from("expected invalid boolean error on general path"))?;
+    assert_eq!(err_fast.kind, err_gen.kind);
+    assert_eq!(r_fast.position().0, r_gen.position().0);
+
+    // Non-matching lookAhead choice byte returns exact unmatched dispatch error.
+    let mut r_miss = BitReader::new(
+        SliceByteSource::new(b"Z"),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err_miss = ParserEngine::new(&sch, &mut r_miss)
+        .parse_document()
+        .err()
+        .ok_or_else(|| String::from("expected unmatched dispatch error"))?;
+    assert_eq!(err_miss.kind, DFDLErrorKind::Parse);
+    assert!(err_miss.message.as_str().contains("(90)"));
+    Ok(())
+}

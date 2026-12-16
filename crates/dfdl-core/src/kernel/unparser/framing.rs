@@ -282,6 +282,28 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         }
     }
 
+    /// Borrows a static UTF-8/DFDL representation for standard `dfdl:outputNewLine` values without
+    /// heap allocation, falling back to [`Self::resolve_output_new_line`] for dynamic expressions.
+    pub(crate) fn resolve_output_new_line_cow(
+        &mut self,
+        props: &ResolvedProperties,
+    ) -> DFDLResult<Cow<'static, str>> {
+        match props.output_new_line_prop() {
+            Some(crate::schema::ir::DfdlProp::Constant(c)) => match c.as_str() {
+                "%LF;" | "\n" => Ok(Cow::Borrowed("\n")),
+                "%CR;%LF;" | "\r\n" => Ok(Cow::Borrowed("\r\n")),
+                "%CR;" | "\r" => Ok(Cow::Borrowed("\r")),
+                "%NEL;" | "\u{0085}" => Ok(Cow::Borrowed("\u{0085}")),
+                "%LS;" | "\u{2028}" => Ok(Cow::Borrowed("\u{2028}")),
+                _ => self.resolve_output_new_line(props).map(Cow::Owned),
+            },
+            Some(crate::schema::ir::DfdlProp::Expression(_)) => {
+                self.resolve_output_new_line(props).map(Cow::Owned)
+            }
+            None => Ok(Cow::Borrowed("\n")),
+        }
+    }
+
     /// Resolves the target newline string from `dfdl:outputNewLine`, evaluating dynamic expressions if present.
     pub(crate) fn resolve_output_new_line(&mut self, props: &ResolvedProperties) -> DFDLResult<String> {
         let eval_str: Cow<'_, str> = match props.output_new_line_prop() {
@@ -333,15 +355,53 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             }
         }
         if *eff_encoding == crate::encoding::EncodingKind::Utf8
-            || (matches!(
-                eff_encoding,
-                crate::encoding::EncodingKind::Ascii | crate::encoding::EncodingKind::Iso8859_1
-            ) && text.is_ascii())
+            || (text.is_ascii()
+                && matches!(
+                    eff_encoding,
+                    crate::encoding::EncodingKind::Ascii
+                        | crate::encoding::EncodingKind::Iso8859_1
+                        | crate::encoding::EncodingKind::Cp1252
+                        | crate::encoding::EncodingKind::Iso8859_13
+                ))
         {
             Ok(text.as_bytes().to_vec())
         } else {
             Ok(crate::encoding::encode_text_string(text, eff_encoding))
         }
+    }
+
+    /// Writes `text` directly to the writer when byte-aligned UTF-8 or ASCII-compatible,
+    /// avoiding temporary `Vec<u8>` allocations per delimiter.
+    fn write_delimiter_text_bytes(
+        &mut self,
+        text: &str,
+        props: &ResolvedProperties,
+        eff_char_bits: Option<usize>,
+    ) -> DFDLResult<()> {
+        if let Some(cb) = eff_char_bits {
+            let eff_encoding = self.eff_encoding(props);
+            return self.write_sub_byte_text(
+                text,
+                &eff_encoding,
+                cb,
+                props.encoding_error_policy_error,
+            );
+        }
+        let eff_encoding = self.eff_encoding_ref(props);
+        if *eff_encoding == crate::encoding::EncodingKind::Utf8
+            || (text.is_ascii()
+                && matches!(
+                    eff_encoding,
+                    crate::encoding::EncodingKind::Ascii
+                        | crate::encoding::EncodingKind::Iso8859_1
+                        | crate::encoding::EncodingKind::Cp1252
+                        | crate::encoding::EncodingKind::Iso8859_13
+                ))
+        {
+            return self.writer.write_bytes(text.as_bytes());
+        }
+        let encoded = self.encode_delimiter_text_bytes(text, props)?;
+        self.writer.write_bytes(&encoded)
     }
 
     /// Encodes a DFDL string literal (preserving `%#rXX;` raw bytes) into wire bytes for `unparse_nil_payload`.
@@ -387,22 +447,63 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         self.write_delimiter_first_alt(&first_alt, props)
     }
 
-    /// Encodes and writes a single already-resolved delimiter alternative.
+    /// Encodes and writes a single already-resolved delimiter alternative without MTA alignment.
     pub(super) fn write_delimiter_first_alt(
         &mut self,
         first_alt: &str,
         props: &ResolvedProperties,
     ) -> DFDLResult<()> {
+        self.write_delimiter_first_alt_with_mta(first_alt, props, false)
+    }
+
+    /// Single-pass delimiter encoder with optional mandatory text alignment (§12.1.2).
+    ///
+    /// Preserves `%ES;` semantics (empty decoded strings emit nothing and never trigger alignment)
+    /// while streaming literal UTF-8/ASCII and `%NL;` delimiters directly without heap allocation.
+    pub(super) fn write_delimiter_first_alt_with_mta(
+        &mut self,
+        first_alt: &str,
+        props: &ResolvedProperties,
+        apply_mta: bool,
+    ) -> DFDLResult<()> {
+        if first_alt.is_empty() {
+            return Ok(());
+        }
         let eff_char_bits = self.eff_encoding_char_bits(props);
+
+        // Zero-allocation fast paths for plain literals (e.g. `,`) and `%NL;`.
+        if !first_alt.contains('%') {
+            if apply_mta {
+                self.align_for_delimiter(props)?;
+                self.ensure_bit_order(props.bit_order)?;
+            }
+            return self.write_delimiter_text_bytes(first_alt, props, eff_char_bits);
+        }
+        if first_alt == "%NL;" {
+            let nl = self.resolve_output_new_line_cow(props)?;
+            if nl.is_empty() {
+                return Ok(());
+            }
+            if apply_mta {
+                self.align_for_delimiter(props)?;
+                self.ensure_bit_order(props.bit_order)?;
+            }
+            return self.write_delimiter_text_bytes(nl.as_ref(), props, eff_char_bits);
+        }
+
         if delimiter_has_raw_byte_entity(first_alt) {
-            let nl = if Self::contains_unescaped_nl_entity(first_alt) {
-                self.resolve_output_new_line(props)?
+            let nl: Cow<'static, str> = if Self::contains_unescaped_nl_entity(first_alt) {
+                self.resolve_output_new_line_cow(props)?
             } else {
-                String::from("\n")
+                Cow::Borrowed("\n")
             };
-            let pieces = decode_unparse_delimiter_pieces(first_alt, &nl);
+            let pieces = decode_unparse_delimiter_pieces(first_alt, nl.as_ref());
             if pieces.is_empty() {
                 return Ok(());
+            }
+            if apply_mta {
+                self.align_for_delimiter(props)?;
+                self.ensure_bit_order(props.bit_order)?;
             }
             for piece in pieces {
                 match piece {
@@ -411,18 +512,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                         self.writer.write_bits(u64::from(b), 8)?;
                     }
                     UnparseDelimPiece::Text(t) if !t.is_empty() => {
-                        if let Some(cb) = eff_char_bits {
-                            let eff_encoding = self.eff_encoding(props);
-                            self.write_sub_byte_text(
-                                &t,
-                                &eff_encoding,
-                                cb,
-                                props.encoding_error_policy_error,
-                            )?;
-                        } else {
-                            let encoded = self.encode_delimiter_text_bytes(&t, props)?;
-                            self.writer.write_bytes(&encoded)?;
-                        }
+                        self.write_delimiter_text_bytes(&t, props, eff_char_bits)?;
                     }
                     UnparseDelimPiece::Text(_) => {}
                 }
@@ -430,33 +520,20 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             return Ok(());
         }
 
-        let nl = if Self::contains_unescaped_nl_entity(first_alt) {
-            self.resolve_output_new_line(props)?
+        let nl: Cow<'static, str> = if Self::contains_unescaped_nl_entity(first_alt) {
+            self.resolve_output_new_line_cow(props)?
         } else {
-            String::from("\n")
+            Cow::Borrowed("\n")
         };
-        let decoded = if first_alt.contains('%') {
-            decode_unparse_delimiter(first_alt, &nl)
-        } else {
-            Cow::Borrowed(first_alt)
-        };
+        let decoded = decode_unparse_delimiter(first_alt, nl.as_ref());
         if decoded.is_empty() {
             return Ok(());
         }
-
-        if let Some(cb) = eff_char_bits {
-            let eff_encoding = self.eff_encoding(props);
-            self.write_sub_byte_text(
-                decoded.as_ref(),
-                &eff_encoding,
-                cb,
-                props.encoding_error_policy_error,
-            )?;
-        } else {
-            let encoded = self.encode_delimiter_text_bytes(decoded.as_ref(), props)?;
-            self.writer.write_bytes(&encoded)?;
+        if apply_mta {
+            self.align_for_delimiter(props)?;
+            self.ensure_bit_order(props.bit_order)?;
         }
-        Ok(())
+        self.write_delimiter_text_bytes(decoded.as_ref(), props, eff_char_bits)
     }
 
     /// Evaluates a delimiter property and extracts non-empty delimiter alternatives with ignore-case flags.

@@ -316,16 +316,15 @@ pub(crate) fn write_bit_chunk(
 impl<'a> UnparserEngine<'a> {
     pub(crate) fn try_make_expr_context(&mut self) -> DFDLResult<crate::expr::ExprContext<'_>> {
         self.current_path = self.try_current_infoset_path()?;
+        if self.active_variable_map.is_none() && self.schema.has_runtime_variables() {
+            self.active_variable_map = Some(self.schema.variable_map().fresh_copy());
+        }
 
-        let vmap = self
-            .active_variable_map
-            .as_ref()
-            .unwrap_or_else(|| self.schema.variable_map());
         let mut ctx = crate::expr::ExprContext::with_variable_map(
             self.doc,
             &self.current_path,
             &[],
-            Some(vmap),
+            self.active_variable_map.as_ref(),
         )
         .with_schema(self.schema)
         .with_occurs_index(self.current_occurs_index)
@@ -665,9 +664,9 @@ mod tests {
             .push(DFDLError::new_static(DFDLErrorKind::Validation, "pre-err"));
         unparser.skip_next_leading_sep = true;
         let var_qn = QName::local("x");
-        if let Some(ref mut vm) = unparser.active_variable_map {
-            vm.define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(7)));
-        }
+        unparser
+            .variable_map_mut()
+            .define_variable(var_qn.clone(), DfdlSimpleType::Int, Some(DfdlValue::Int(7)));
 
         // Case 1: rollback_writer == false restores OVC/diags/vars, keeps writer + cleared flag + monotonic start_bits.
         let cp_no_writer = unparser.checkpoint_for_suspension();
@@ -679,9 +678,10 @@ mod tests {
         unparser
             .validation_errors
             .push(DFDLError::new_static(DFDLErrorKind::Validation, "spec-err"));
-        if let Some(ref mut vm) = unparser.active_variable_map {
-            vm.set_variable(&var_qn, DfdlValue::Int(99)).unwrap();
-        }
+        unparser
+            .variable_map_mut()
+            .set_variable(&var_qn, DfdlValue::Int(99))
+            .unwrap();
 
         unparser.rollback_for_suspension(&cp_no_writer, false).unwrap();
         assert_eq!(unparser.writer.position().0, 8);

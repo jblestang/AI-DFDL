@@ -87,12 +87,29 @@ impl<'a> ParserEngine<'a> {
             }
             other => other,
         };
-        let overrides =
-            self.resolve_simple_dynamic_overrides(simple_type, elem_name, props, builder)?;
+        let needs_dynamic_overrides = !self.dynamic_overrides.is_empty()
+            || (simple_type == DfdlSimpleType::Boolean
+                && props.representation == Representation::Text)
+            || term_id
+                .and_then(|id| self.schema.term_analysis(id))
+                .map_or_else(
+                    || crate::schema::semantic::analysis::has_simple_dynamic_override_props(props),
+                    |a| {
+                        a.local_effects.contains(
+                            crate::schema::semantic::EffectFlags::HAS_SIMPLE_DYNAMIC_OVERRIDES,
+                        )
+                    },
+                );
+        let prev_overrides_opt = if needs_dynamic_overrides {
+            let overrides =
+                self.resolve_simple_dynamic_overrides(simple_type, elem_name, props, builder)?;
+            let prev = core::mem::take(&mut self.dynamic_overrides);
+            self.dynamic_overrides = overrides;
+            Some(prev)
+        } else {
+            None
+        };
         let rep = wire_plan.effective_representation();
-
-        let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
-        self.dynamic_overrides = overrides;
         let mut content_start_bit = self.reader.position().0;
         let val_res = (|| {
             let dynamic_len =
@@ -147,7 +164,9 @@ impl<'a> ParserEngine<'a> {
                 ),
             }
         })();
-        self.dynamic_overrides = prev_overrides;
+        if let Some(prev_overrides) = prev_overrides_opt {
+            self.dynamic_overrides = prev_overrides;
+        }
         let val = val_res?;
         let check_xml = match wire_plan {
             crate::schema::semantic::PhysicalCodecPlan::TextString { string_as_xml, .. } => {
