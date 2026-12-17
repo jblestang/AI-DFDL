@@ -1194,7 +1194,7 @@ impl<'a> ParserEngine<'a> {
         let pattern_opt = tf.and_then(|t| t.text_number_pattern.as_deref());
         let compiled_pat_cow = resolve_compiled_pattern(
             pattern_opt,
-            tf.and_then(|t| t.compiled_number_pattern.as_ref()),
+            tf.and_then(|t| t.compiled_number_pattern.as_deref()),
         );
         let compiled_pat_opt = compiled_pat_cow.as_deref();
         let text_num_rep = tf.map_or_else(Default::default, |t| t.text_number_rep);

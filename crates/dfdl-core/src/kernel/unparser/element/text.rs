@@ -232,7 +232,7 @@ impl<'a> UnparserEngine<'a> {
                     let check_policy = tf_opt
                         .map_or(TextNumberCheckPolicy::Lax, |t| t.text_number_check_policy);
                     let num_pat_opt = tf_opt.and_then(|t| t.text_number_pattern.as_deref());
-                    let compiled_pat_opt = tf_opt.and_then(|t| t.compiled_number_pattern.as_ref());
+                    let compiled_pat_opt = tf_opt.and_then(|t| t.compiled_number_pattern.as_deref());
                     crate::kernel::shared::numbers::validate_zoned_encoding(
                         &eff_enc,
                         zoned_style,
@@ -278,7 +278,7 @@ impl<'a> UnparserEngine<'a> {
                             rep,
                             f.is_sign_negative(),
                             tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
-                            tf_opt.and_then(|t| t.compiled_number_pattern.as_ref()),
+                            tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
                         ))
                     }
                     DfdlValue::Double(d) if d.is_infinite() => {
@@ -289,7 +289,7 @@ impl<'a> UnparserEngine<'a> {
                             rep,
                             d.is_sign_negative(),
                             tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
-                            tf_opt.and_then(|t| t.compiled_number_pattern.as_ref()),
+                            tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
                         ))
                     }
                     _ => None,
@@ -373,7 +373,7 @@ impl<'a> UnparserEngine<'a> {
                     alloc::borrow::Cow::Owned(crate::kernel::shared::numbers::format_text_number_with_compiled(
                         val,
                         tf_opt.and_then(|t| t.text_number_pattern.as_deref()),
-                        tf_opt.and_then(|t| t.compiled_number_pattern.as_ref()),
+                        tf_opt.and_then(|t| t.compiled_number_pattern.as_deref()),
                         &dec_first,
                         &grp,
                         exp.as_deref(),

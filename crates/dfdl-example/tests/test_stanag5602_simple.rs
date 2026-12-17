@@ -318,47 +318,47 @@ fn test_stanag5602_simple_facet_restrictions() {
         let constraints = term.validation().and_then(|v| v.constraints.as_deref());
         match term.name.local_name.as_str() {
             "sync1" => {
-                assert_eq!(constraints.unwrap().enumeration, vec!["73"]);
+                assert_eq!(constraints.unwrap().enumeration(), vec!["73"]);
                 checked_fields += 1;
             }
             "sync2" => {
-                assert_eq!(constraints.unwrap().enumeration, vec!["54"]);
+                assert_eq!(constraints.unwrap().enumeration(), vec!["54"]);
                 checked_fields += 1;
             }
             "length" => {
                 let c = constraints.unwrap();
-                assert_eq!(c.min_inclusive.as_deref(), Some("16"));
-                assert_eq!(c.max_inclusive.as_deref(), Some("517"));
+                assert_eq!(c.min_inclusive(), Some("16"));
+                assert_eq!(c.max_inclusive(), Some("517"));
                 checked_fields += 1;
             }
             "sequenceNumber" => {
                 let c = constraints.unwrap();
-                assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
+                assert_eq!(c.min_inclusive(), Some("0"));
+                assert_eq!(c.max_inclusive(), Some("65535"));
                 checked_fields += 1;
             }
             "sourceNode" => {
                 let c = constraints.unwrap();
-                assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                assert_eq!(c.max_inclusive.as_deref(), Some("255"));
+                assert_eq!(c.min_inclusive(), Some("0"));
+                assert_eq!(c.max_inclusive(), Some("255"));
                 checked_fields += 1;
             }
             "sourceSubnode" => {
                 let c = constraints.unwrap();
-                assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                assert_eq!(c.max_inclusive.as_deref(), Some("255"));
+                assert_eq!(c.min_inclusive(), Some("0"));
+                assert_eq!(c.max_inclusive(), Some("255"));
                 checked_fields += 1;
             }
             "packetSize" => {
                 let c = constraints.unwrap();
-                assert_eq!(c.min_inclusive.as_deref(), Some("4"));
-                assert_eq!(c.max_inclusive.as_deref(), Some("255"));
+                assert_eq!(c.min_inclusive(), Some("4"));
+                assert_eq!(c.max_inclusive(), Some("255"));
                 checked_fields += 1;
             }
             "transitTime" => {
                 let c = constraints.unwrap();
-                assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
+                assert_eq!(c.min_inclusive(), Some("0"));
+                assert_eq!(c.max_inclusive(), Some("65535"));
                 checked_fields += 1;
             }
             _ => {}

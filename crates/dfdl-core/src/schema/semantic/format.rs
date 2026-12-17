@@ -110,9 +110,9 @@ pub struct TextFormatPlan {
     /// Whether `dfdl:decimalSigned` is enabled (`"yes"`).
     pub decimal_signed: bool,
     /// Raw `dfdl:textNumberPattern` string, if defined.
-    pub text_number_pattern: Option<String>,
-    /// Pre-compiled `dfdl:textNumberPattern` IR parsed at schema build time.
-    pub compiled_number_pattern: Option<CompiledNumberPattern>,
+    pub text_number_pattern: Option<Box<str>>,
+    /// Pre-compiled `dfdl:textNumberPattern` IR parsed at schema build time (boxed to keep [`TextFormatPlan`] compact).
+    pub compiled_number_pattern: Option<Box<CompiledNumberPattern>>,
     /// Constant value or raw expression for `dfdl:textStandardDecimalSeparator` (default `"."`).
     pub text_standard_decimal_separator: String,
     /// Whether `dfdl:textStandardDecimalSeparator` was explicitly set in schema.
@@ -122,31 +122,31 @@ pub struct TextFormatPlan {
     /// Whether `dfdl:textStandardGroupingSeparator` was explicitly set in schema.
     pub text_standard_grouping_separator_explicit: bool,
     /// Constant value or raw expression for `dfdl:textStandardExponentRep`.
-    pub text_standard_exponent_rep: Option<String>,
+    pub text_standard_exponent_rep: Option<Box<str>>,
     /// Text number pad character (`dfdl:textNumberPadCharacter`).
-    pub text_number_pad_character: Option<String>,
+    pub text_number_pad_character: Option<Box<str>>,
     /// Representation of IEEE NaN (`dfdl:textStandardNaNRep`).
-    pub text_standard_nan_rep: Option<String>,
+    pub text_standard_nan_rep: Option<Box<str>>,
     /// Representation of IEEE Infinity (`dfdl:textStandardInfinityRep`).
-    pub text_standard_infinity_rep: Option<String>,
+    pub text_standard_infinity_rep: Option<Box<str>>,
     /// Representation of text zero (`dfdl:textStandardZeroRep`).
-    pub text_standard_zero_rep: Option<String>,
+    pub text_standard_zero_rep: Option<Box<str>>,
     /// Text number rounding mode (§13.7.1.4).
     pub text_number_rounding_mode: TextNumberRoundingMode,
     /// Whether `dfdl:textNumberRounding` is `"explicit"` (`false` = `"pattern"`).
     pub text_number_rounding_explicit: bool,
     /// Explicit rounding increment string (`dfdl:textNumberRoundingIncrement`).
-    pub text_number_rounding_increment: Option<String>,
+    pub text_number_rounding_increment: Option<Box<str>>,
     /// Zoned signed representation style (`dfdl:textZonedSignStyle`).
     pub text_zoned_sign_style: TextZonedSignStyle,
     /// Constant or raw expression for `dfdl:textBooleanTrueRep`.
-    pub text_boolean_true_rep: Option<String>,
+    pub text_boolean_true_rep: Option<Box<str>>,
     /// Constant or raw expression for `dfdl:textBooleanFalseRep`.
-    pub text_boolean_false_rep: Option<String>,
+    pub text_boolean_false_rep: Option<Box<str>>,
     /// Justification mode for text booleans (`dfdl:textBooleanJustification`).
     pub text_boolean_justification: TextJustification,
     /// Text boolean pad character (`dfdl:textBooleanPadCharacter`).
-    pub text_boolean_pad_character: Option<String>,
+    pub text_boolean_pad_character: Option<Box<str>>,
     /// Optional DFDL §13.3 bidirectional text properties.
     pub text_bidi: Option<Box<TextBidiProperties>>,
 }
@@ -200,8 +200,12 @@ impl TextFormatPlan {
             text_number_justification: props.text_number_justification,
             text_standard_base: props.text_standard_base,
             decimal_signed: props.decimal_signed,
-            text_number_pattern: extras.and_then(|e| e.text_number_pattern.clone()),
-            compiled_number_pattern: extras.and_then(|e| e.compiled_number_pattern.clone()),
+            text_number_pattern: extras
+                .and_then(|e| e.text_number_pattern.as_deref())
+                .map(Box::from),
+            compiled_number_pattern: extras
+                .and_then(|e| e.compiled_number_pattern.clone())
+                .map(Box::new),
             text_standard_decimal_separator: String::from(
                 props.text_standard_decimal_separator_str(),
             ),
@@ -212,21 +216,31 @@ impl TextFormatPlan {
             ),
             text_standard_grouping_separator_explicit: extras
                 .is_some_and(|e| e.text_standard_grouping_separator_explicit),
-            text_standard_exponent_rep: props.text_standard_exponent_rep_str().map(String::from),
-            text_number_pad_character: extras.and_then(|e| e.text_number_pad_character.clone()),
-            text_standard_nan_rep: extras.and_then(|e| e.text_standard_nan_rep.clone()),
-            text_standard_infinity_rep: extras.and_then(|e| e.text_standard_infinity_rep.clone()),
-            text_standard_zero_rep: extras.and_then(|e| e.text_standard_zero_rep.clone()),
+            text_standard_exponent_rep: props.text_standard_exponent_rep_str().map(Box::from),
+            text_number_pad_character: extras
+                .and_then(|e| e.text_number_pad_character.as_deref())
+                .map(Box::from),
+            text_standard_nan_rep: extras
+                .and_then(|e| e.text_standard_nan_rep.as_deref())
+                .map(Box::from),
+            text_standard_infinity_rep: extras
+                .and_then(|e| e.text_standard_infinity_rep.as_deref())
+                .map(Box::from),
+            text_standard_zero_rep: extras
+                .and_then(|e| e.text_standard_zero_rep.as_deref())
+                .map(Box::from),
             text_number_rounding_mode: props.text_number_rounding_mode(),
             text_number_rounding_explicit: props.text_number_rounding_explicit(),
             text_number_rounding_increment: extras
-                .and_then(|e| e.text_number_rounding_increment.clone()),
+                .and_then(|e| e.text_number_rounding_increment.as_deref())
+                .map(Box::from),
             text_zoned_sign_style: props.text_zoned_sign_style(),
-            text_boolean_true_rep: props.text_boolean_true_rep_str().map(String::from),
-            text_boolean_false_rep: props.text_boolean_false_rep_str().map(String::from),
+            text_boolean_true_rep: props.text_boolean_true_rep_str().map(Box::from),
+            text_boolean_false_rep: props.text_boolean_false_rep_str().map(Box::from),
             text_boolean_justification: props.text_boolean_justification(),
             text_boolean_pad_character: boolean
-                .and_then(|b| b.text_boolean_pad_character.clone()),
+                .and_then(|b| b.text_boolean_pad_character.as_deref())
+                .map(Box::from),
             text_bidi,
         };
         if plan == Self::default() {

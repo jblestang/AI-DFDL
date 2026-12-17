@@ -859,14 +859,16 @@ fn build_scalar_op(
     let rep_values = if matches!(codec, PhysicalCodecPlan::RepType { .. }) {
         let mut rv = Vec::new();
         if let Some(c) = constraints {
-            if !c.rep_values_numeric.is_empty() {
-                rv.reserve(c.rep_values_numeric.len());
-                for &(wire_i, _) in &c.rep_values_numeric {
+            let rv_num = c.rep_values_numeric();
+            if !rv_num.is_empty() {
+                rv.reserve(rv_num.len());
+                for &(wire_i, _) in rv_num {
                     rv.push(i128::from(wire_i));
                 }
             } else {
-                rv.reserve(c.rep_values.len());
-                for (_, rep_str) in &c.rep_values {
+                let rv_strs = c.rep_values();
+                rv.reserve(rv_strs.len());
+                for (_, rep_str) in rv_strs {
                     let parsed = rep_str.trim().parse::<i128>().map_err(|_| CapabilityDiagnostic {
                         term_id: term.id,
                         term_name: alloc::string::String::from(label),
@@ -884,9 +886,9 @@ fn build_scalar_op(
     // Logical enumeration applies directly against parsed logical/wire representation when not RepType
     // (for RepType without separate logical enum restriction, enumeration mirrors rep_values).
     let enumeration = if !matches!(codec, PhysicalCodecPlan::RepType { .. }) {
-        if let Some(c) = constraints.filter(|c| !c.enumeration.is_empty()) {
-            let mut enums = Vec::with_capacity(c.enumeration.len());
-            for raw in &c.enumeration {
+        if let Some(raw_enums) = constraints.map(|c| c.enumeration()).filter(|e| !e.is_empty()) {
+            let mut enums = Vec::with_capacity(raw_enums.len());
+            for raw in raw_enums {
                 enums.push(parse_facet_const(raw, wire_kind).map_err(|()| CapabilityDiagnostic {
                     term_id: term.id,
                     term_name: alloc::string::String::from(label),
@@ -986,40 +988,40 @@ fn compile_scalar_range(
     facets: &LoweredValidationConstraints,
     wire_kind: WireKind,
 ) -> Result<Option<ScalarRange>, ()> {
-    if facets.min_inclusive.is_none()
-        && facets.max_inclusive.is_none()
-        && facets.min_exclusive.is_none()
-        && facets.max_exclusive.is_none()
+    if facets.min_inclusive().is_none()
+        && facets.max_inclusive().is_none()
+        && facets.min_exclusive().is_none()
+        && facets.max_exclusive().is_none()
     {
         return Ok(None);
     }
     let mut range = ScalarRange::default();
     match wire_kind {
         WireKind::Int { .. } => {
-            if let Some(ref v) = facets.min_inclusive {
+            if let Some(v) = facets.min_inclusive() {
                 range.min_i128_inc = Some(v.trim().parse::<i128>().map_err(|_| ())?);
             }
-            if let Some(ref v) = facets.max_inclusive {
+            if let Some(v) = facets.max_inclusive() {
                 range.max_i128_inc = Some(v.trim().parse::<i128>().map_err(|_| ())?);
             }
-            if let Some(ref v) = facets.min_exclusive {
+            if let Some(v) = facets.min_exclusive() {
                 range.min_i128_exc = Some(v.trim().parse::<i128>().map_err(|_| ())?);
             }
-            if let Some(ref v) = facets.max_exclusive {
+            if let Some(v) = facets.max_exclusive() {
                 range.max_i128_exc = Some(v.trim().parse::<i128>().map_err(|_| ())?);
             }
         }
         WireKind::Float32 | WireKind::Float64 => {
-            if let Some(ref v) = facets.min_inclusive {
+            if let Some(v) = facets.min_inclusive() {
                 range.min_f64_inc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
             }
-            if let Some(ref v) = facets.max_inclusive {
+            if let Some(v) = facets.max_inclusive() {
                 range.max_f64_inc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
             }
-            if let Some(ref v) = facets.min_exclusive {
+            if let Some(v) = facets.min_exclusive() {
                 range.min_f64_exc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
             }
-            if let Some(ref v) = facets.max_exclusive {
+            if let Some(v) = facets.max_exclusive() {
                 range.max_f64_exc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
             }
         }

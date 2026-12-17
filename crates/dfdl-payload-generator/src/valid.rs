@@ -347,15 +347,15 @@ impl<'a> ValidPayloadBuilder<'a> {
         let constraints = validation.constraints.as_ref();
 
         // Check for enumeration facet
-        if let Some(enums) = constraints.map(|c| &c.enumeration).filter(|e| !e.is_empty()) {
+        if let Some(enums) = constraints.map(|c| c.enumeration()).filter(|e| !e.is_empty()) {
             if let Some(enum_val) = self.prng.choose(enums) {
                 return self.parse_value_from_str(enum_val, simple_type);
             }
         }
 
         // Generate bounded or nominal numeric values
-        let min_inc = constraints.and_then(|c| c.min_inclusive.as_deref());
-        let max_inc = constraints.and_then(|c| c.max_inclusive.as_deref());
+        let min_inc = constraints.and_then(|c| c.min_inclusive());
+        let max_inc = constraints.and_then(|c| c.max_inclusive());
 
         match simple_type {
             DfdlSimpleType::UnsignedByte => {

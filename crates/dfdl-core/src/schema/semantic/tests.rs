@@ -5302,10 +5302,58 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
         size_of::<PhysicalCodecPlan>()
     );
     assert!(
+        size_of::<LoweredValidationConstraints>() <= 384,
+        "LoweredValidationConstraints ({} B) must stay <= 384 B (down from 528 B) after PR 5 deduplication",
+        size_of::<LoweredValidationConstraints>()
+    );
+    assert!(
+        size_of::<TextFormatPlan>() <= 560,
+        "TextFormatPlan ({} B) must stay <= 560 B (down from 1048 B) after PR 5 compaction",
+        size_of::<TextFormatPlan>()
+    );
+    assert!(
         size_of::<ExtendedFramingPlan>() <= 160,
         "ExtendedFramingPlan ({} B) must stay <= 160 B after PR 3",
         size_of::<ExtendedFramingPlan>()
     );
+}
+
+#[test]
+fn test_pr5_validation_and_text_format_compaction() {
+    let mut props = ResolvedProperties::default();
+    props.facets.enumeration.push(alloc::string::String::from("A"));
+    props.facets.min_inclusive = Some(alloc::string::String::from("1"));
+    props.facets.max_inclusive = Some(alloc::string::String::from("9"));
+    props.facets.min_exclusive = Some(alloc::string::String::from("0"));
+    props.facets.max_exclusive = Some(alloc::string::String::from("10"));
+    props
+        .facets
+        .rep_values
+        .push((alloc::string::String::from("A"), alloc::string::String::from("65")));
+    props.facets.rep_values_numeric.push((65, alloc::string::String::from("A")));
+    props.text_number_extras_mut().text_number_pattern = Some(alloc::string::String::from("#,##0"));
+    props.text_number_extras_mut().compiled_number_pattern =
+        Some(crate::schema::ir::CompiledNumberPattern::parse_lenient("#,##0"));
+    props.text_number_extras_mut().text_standard_zero_rep = Some(alloc::string::String::from("ZERO"));
+
+    let elem = simple_elem_term(0, "c", DfdlSimpleType::String, 1, Some(1), false, props);
+    let sem = SemanticSchema::lower(&[elem]);
+    let term = sem.semantic_term(NodeId(0)).unwrap();
+
+    let v = term.validation().unwrap();
+    let c = v.constraints.as_deref().unwrap();
+    assert_eq!(c.enumeration(), &["A"]);
+    assert_eq!(c.min_inclusive(), Some("1"));
+    assert_eq!(c.max_inclusive(), Some("9"));
+    assert_eq!(c.min_exclusive(), Some("0"));
+    assert_eq!(c.max_exclusive(), Some("10"));
+    assert_eq!(c.rep_values(), &[(alloc::string::String::from("A"), alloc::string::String::from("65"))]);
+    assert_eq!(c.rep_values_numeric(), &[(65, alloc::string::String::from("A"))]);
+
+    let tf = sem.term_text_format(NodeId(0)).unwrap();
+    assert_eq!(tf.text_number_pattern.as_deref(), Some("#,##0"));
+    assert!(tf.compiled_number_pattern.as_deref().is_some());
+    assert_eq!(tf.text_standard_zero_rep.as_deref(), Some("ZERO"));
 }
 
 #[test]

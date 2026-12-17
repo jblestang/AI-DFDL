@@ -349,7 +349,7 @@ impl SemanticTerm {
     pub fn facets(&self) -> Option<&SimpleTypeFacets> {
         self.validation()
             .and_then(|v| v.constraints.as_deref())
-            .and_then(|c| c.facets.as_ref())
+            .and_then(|c| c.facets.as_deref())
     }
 
     /// Returns `true` if `xs:integer` carries `minExclusive="0"` (`xs:positiveInteger`).
@@ -358,7 +358,7 @@ impl SemanticTerm {
     pub fn is_positive_integer(&self) -> bool {
         self.validation()
             .and_then(|v| v.constraints.as_deref())
-            .is_some_and(|c| c.min_exclusive.as_deref() == Some("0"))
+            .is_some_and(|c| c.min_exclusive() == Some("0"))
     }
 
     /// Returns effective fixed string length under `dfdl:lengthKind="implicit"` (§12.3.3).

@@ -522,7 +522,7 @@ mod tests {
     fn explicit_rounding_only_when_requested() {
         let mut tf = crate::schema::semantic::TextFormatPlan {
             text_number_rounding_mode: Mode::RoundDown,
-            text_number_rounding_increment: Some("0.5".to_string()),
+            text_number_rounding_increment: Some(alloc::boxed::Box::from("0.5")),
             ..Default::default()
         };
         assert_eq!(NumberRounding::from_text_format(Some(&tf)).mode, Mode::RoundHalfEven);

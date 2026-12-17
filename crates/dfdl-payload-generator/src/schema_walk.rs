@@ -502,9 +502,9 @@ impl SchemaAnalysis {
             element_type,
             min_occurs: occurrence.min_occurs,
             max_occurs: occurrence.max_occurs,
-            min_inclusive: constraints.and_then(|c| c.min_inclusive.clone()),
-            max_inclusive: constraints.and_then(|c| c.max_inclusive.clone()),
-            enumerations: constraints.map_or_else(Vec::new, |c| c.enumeration.clone()),
+            min_inclusive: constraints.and_then(|c| c.min_inclusive().map(String::from)),
+            max_inclusive: constraints.and_then(|c| c.max_inclusive().map(String::from)),
+            enumerations: constraints.map_or_else(Vec::new, |c| c.enumeration().to_vec()),
             default_value: default_value.cloned(),
             length,
             length_expr: schema.term_expr_entry(term.id, ExprOrigin::Length).map(|e| {

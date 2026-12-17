@@ -68,22 +68,9 @@ pub struct LoweredValidationConstraints {
     pub has_union_members: bool,
     /// Declared XSD `xs:element/@fixed` logical value.
     pub fixed_value: Option<DfdlValue>,
-    /// Lowered `(logical, wire)` pairs for `dfdlx:repValues`.
-    pub rep_values: Vec<(String, String)>,
-    /// Pre-parsed numeric `(wire_int, logical)` pairs for `dfdlx:repValues` when numeric.
-    pub rep_values_numeric: Vec<(i64, String)>,
-    /// Declared XSD `enumeration` lexical values.
-    pub enumeration: Vec<String>,
-    /// Declared XSD `minInclusive` bound.
-    pub min_inclusive: Option<String>,
-    /// Declared XSD `maxInclusive` bound.
-    pub max_inclusive: Option<String>,
-    /// Declared XSD `minExclusive` bound.
-    pub min_exclusive: Option<String>,
-    /// Declared XSD `maxExclusive` bound.
-    pub max_exclusive: Option<String>,
-    /// Full XSD simple-type restriction facets lowered when `has_facet_constraints` is true.
-    pub facets: Option<SimpleTypeFacets>,
+    /// Boxed XSD simple-type restriction facets and `dfdlx:repValues` mappings lowered when any
+    /// facet or `repValues` entry is present.
+    pub facets: Option<Box<SimpleTypeFacets>>,
 }
 
 impl LoweredValidationConstraints {
@@ -95,6 +82,69 @@ impl LoweredValidationConstraints {
             || self.has_string_length_facets
             || self.has_digit_facets
             || self.has_union_members
+    }
+
+    /// Lowered `(logical, wire)` pairs for `dfdlx:repValues`.
+    #[inline]
+    #[must_use]
+    pub fn rep_values(&self) -> &[(String, String)] {
+        self.facets
+            .as_deref()
+            .map_or(&[], |f| f.rep_values.as_slice())
+    }
+
+    /// Pre-parsed numeric `(wire_int, logical)` pairs for `dfdlx:repValues`.
+    #[inline]
+    #[must_use]
+    pub fn rep_values_numeric(&self) -> &[(i64, String)] {
+        self.facets
+            .as_deref()
+            .map_or(&[], |f| f.rep_values_numeric.as_slice())
+    }
+
+    /// Declared XSD `enumeration` lexical values.
+    #[inline]
+    #[must_use]
+    pub fn enumeration(&self) -> &[String] {
+        self.facets
+            .as_deref()
+            .map_or(&[], |f| f.enumeration.as_slice())
+    }
+
+    /// Declared XSD `minInclusive` bound.
+    #[inline]
+    #[must_use]
+    pub fn min_inclusive(&self) -> Option<&str> {
+        self.facets
+            .as_deref()
+            .and_then(|f| f.min_inclusive.as_deref())
+    }
+
+    /// Declared XSD `maxInclusive` bound.
+    #[inline]
+    #[must_use]
+    pub fn max_inclusive(&self) -> Option<&str> {
+        self.facets
+            .as_deref()
+            .and_then(|f| f.max_inclusive.as_deref())
+    }
+
+    /// Declared XSD `minExclusive` bound.
+    #[inline]
+    #[must_use]
+    pub fn min_exclusive(&self) -> Option<&str> {
+        self.facets
+            .as_deref()
+            .and_then(|f| f.min_exclusive.as_deref())
+    }
+
+    /// Declared XSD `maxExclusive` bound.
+    #[inline]
+    #[must_use]
+    pub fn max_exclusive(&self) -> Option<&str> {
+        self.facets
+            .as_deref()
+            .and_then(|f| f.max_exclusive.as_deref())
     }
 }
 
@@ -149,15 +199,11 @@ impl CompiledValidationPlan {
                 } else {
                     None
                 },
-                rep_values: f.rep_values.clone(),
-                rep_values_numeric: f.rep_values_numeric.clone(),
-                enumeration: f.enumeration.clone(),
-                min_inclusive: f.min_inclusive.clone(),
-                max_inclusive: f.max_inclusive.clone(),
-                min_exclusive: f.min_exclusive.clone(),
-                max_exclusive: f.max_exclusive.clone(),
-                facets: if has_facet_constraints {
-                    Some(f.clone())
+                facets: if has_facet_constraints
+                    || !f.rep_values.is_empty()
+                    || !f.rep_values_numeric.is_empty()
+                {
+                    Some(Box::new(f.clone()))
                 } else {
                     None
                 },
@@ -195,9 +241,12 @@ impl CompiledValidationPlan {
     #[inline]
     #[must_use]
     pub fn validate_facets(&self, val: &DfdlValue) -> bool {
+        if !self.has_facet_constraints {
+            return true;
+        }
         self.constraints
             .as_deref()
-            .and_then(|c| c.facets.as_ref())
+            .and_then(|c| c.facets.as_deref())
             .is_none_or(|f| f.validate_value(val))
     }
 }

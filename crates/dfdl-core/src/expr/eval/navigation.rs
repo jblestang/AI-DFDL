@@ -345,7 +345,7 @@ fn eval_sir_dynamic_str(
 fn is_term_positive_int(term: &crate::schema::semantic::SemanticTerm) -> bool {
     term.validation()
         .and_then(|v| v.constraints.as_deref())
-        .is_some_and(|c| c.min_exclusive.as_deref() == Some("0"))
+        .is_some_and(|c| c.min_exclusive() == Some("0"))
 }
 
 pub(crate) fn calc_elem_value_length_bits(
@@ -522,7 +522,7 @@ pub(crate) fn calc_elem_value_length_bits(
                             let decimal_signed = tf.is_none_or(|t| t.decimal_signed);
                             let text_standard_base = tf.map_or(10, |t| t.text_standard_base);
                             let compiled_num_pat =
-                                tf.and_then(|t| t.compiled_number_pattern.as_ref());
+                                tf.and_then(|t| t.compiled_number_pattern.as_deref());
                             let raw_num_pat = tf.and_then(|t| t.text_number_pattern.as_deref());
                             let rounding =
                                 crate::kernel::shared::rounding::NumberRounding::from_text_format(

@@ -30,7 +30,7 @@ pub(crate) fn validate_text_number_rounding_sir(
         tf.text_standard_base,
         tf.text_number_rep,
         tf.text_number_pattern.as_deref(),
-        tf.compiled_number_pattern.as_ref(),
+        tf.compiled_number_pattern.as_deref(),
         tf.text_number_rounding_increment.as_deref(),
     )
 }

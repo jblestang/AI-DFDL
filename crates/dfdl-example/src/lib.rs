@@ -348,44 +348,44 @@ mod tests {
             match term.name.local_name.as_str() {
                 "category" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("255"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("255"));
                     checked_fields += 1;
                 }
                 "length" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("3"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
+                    assert_eq!(c.min_inclusive(), Some("3"));
+                    assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_fields += 1;
                 }
                 "sac" | "sic" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("255"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("255"));
                     checked_fields += 1;
                 }
                 "timeOfDay" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("16777215"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("16777215"));
                     checked_fields += 1;
                 }
                 "antennaRotationPeriod" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_fields += 1;
                 }
                 "height" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("-32768"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("32767"));
+                    assert_eq!(c.min_inclusive(), Some("-32768"));
+                    assert_eq!(c.max_inclusive(), Some("32767"));
                     checked_fields += 1;
                 }
                 "latitude" | "longitude" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("-8388608"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("8388607"));
+                    assert_eq!(c.min_inclusive(), Some("-8388608"));
+                    assert_eq!(c.max_inclusive(), Some("8388607"));
                     checked_fields += 1;
                 }
                 _ => {}
@@ -427,32 +427,32 @@ mod tests {
             match term.name.local_name.as_str() {
                 "rho" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
                 "theta" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
                 "flightLevel" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
                 "srl" | "srr" | "sam" | "prl" | "pam" | "rpd" | "apd" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("255"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("255"));
                     checked_cat48_facets += 1;
                 }
                 "height3d" => {
                     let c = constraints.unwrap();
-                    assert_eq!(c.min_inclusive.as_deref(), Some("0"));
-                    assert_eq!(c.max_inclusive.as_deref(), Some("65535"));
+                    assert_eq!(c.min_inclusive(), Some("0"));
+                    assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
                 _ => {}

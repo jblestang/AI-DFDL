@@ -39,7 +39,7 @@ pub(super) fn parse_zoned_text_scalar(
         }
     }
     let is_ebcdic = *eff_enc == crate::encoding::EncodingKind::Ebcdic;
-    let compiled_pat = text_fmt.and_then(|tf| tf.compiled_number_pattern.as_ref());
+    let compiled_pat = text_fmt.and_then(|tf| tf.compiled_number_pattern.as_deref());
     let zoned_str = crate::kernel::parser::numbers::parse_zoned_number_with_compiled(
         val_str,
         compiled_pat,
