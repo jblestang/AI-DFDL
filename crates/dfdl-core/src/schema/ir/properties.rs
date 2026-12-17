@@ -8,9 +8,9 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::enums::*;
-use super::escape::CompiledEscapeScheme;
-pub use super::facets::SimpleTypeFacets;
+use crate::schema::common::*;
+use crate::schema::common::CompiledEscapeScheme;
+pub use crate::schema::common::SimpleTypeFacets;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::{DfdlSimpleType, DfdlValue};
 use crate::io::traits::{BitOrder, ByteOrder};
@@ -214,13 +214,13 @@ pub struct ColdExtProperties {
     /// DFDL §16.1.5 `dfdl:occursStopValue`: whitespace-separated stop values for `occursCountKind="stopValue"`.
     pub occurs_stop_value: Option<String>,
     /// DFDL §11.1 `dfdl:utf16Width`: fixed 16-bit code units vs variable surrogate pairs.
-    pub utf16_width: super::enums::Utf16Width,
+    pub utf16_width: crate::schema::common::Utf16Width,
     /// DFDL §13.8 `dfdl:binaryFloatRep`: IEEE vs IBM System/390 hex float representation.
-    pub binary_float_rep: super::enums::BinaryFloatRep,
+    pub binary_float_rep: crate::schema::common::BinaryFloatRep,
     /// Optional dynamic expression for `dfdl:binaryFloatRep` (§13.8).
-    pub binary_float_rep_prop: Option<DfdlProp<super::enums::BinaryFloatRep>>,
+    pub binary_float_rep_prop: Option<DfdlProp<crate::schema::common::BinaryFloatRep>>,
     /// DFDL §13.7 `dfdl:binaryNumberCheckPolicy`: strict vs lax packed/BCD sign validation.
-    pub binary_number_check_policy: super::enums::BinaryNumberCheckPolicy,
+    pub binary_number_check_policy: crate::schema::common::BinaryNumberCheckPolicy,
     /// XSD `xs:element/@fixed` canonical value enforced during validation and `dfdl:checkConstraints`.
     pub fixed_value: Option<DfdlValue>,
     /// Whether `dfdl:alignment` was specified as `"implicit"` (§12.1.1).
@@ -582,28 +582,28 @@ impl ResolvedProperties {
     /// Returns `dfdl:utf16Width` (§11.1, default `Fixed`).
     #[inline]
     #[must_use]
-    pub fn utf16_width(&self) -> super::enums::Utf16Width {
+    pub fn utf16_width(&self) -> crate::schema::common::Utf16Width {
         self.ext.as_deref().map_or_else(Default::default, |e| e.utf16_width)
     }
 
     /// Returns `dfdl:binaryFloatRep` (§13.8, default `Ieee`).
     #[inline]
     #[must_use]
-    pub fn binary_float_rep(&self) -> super::enums::BinaryFloatRep {
+    pub fn binary_float_rep(&self) -> crate::schema::common::BinaryFloatRep {
         self.ext.as_deref().map_or_else(Default::default, |e| e.binary_float_rep)
     }
 
     /// Returns the optional expression property for `dfdl:binaryFloatRep` (§13.8).
     #[inline]
     #[must_use]
-    pub fn binary_float_rep_prop(&self) -> Option<&DfdlProp<super::enums::BinaryFloatRep>> {
+    pub fn binary_float_rep_prop(&self) -> Option<&DfdlProp<crate::schema::common::BinaryFloatRep>> {
         self.ext.as_deref().and_then(|e| e.binary_float_rep_prop.as_ref())
     }
 
     /// Returns `dfdl:binaryNumberCheckPolicy` (§13.7, default `Lax`).
     #[inline]
     #[must_use]
-    pub fn binary_number_check_policy(&self) -> super::enums::BinaryNumberCheckPolicy {
+    pub fn binary_number_check_policy(&self) -> crate::schema::common::BinaryNumberCheckPolicy {
         self.ext
             .as_deref()
             .map_or_else(Default::default, |e| e.binary_number_check_policy)
@@ -679,8 +679,8 @@ impl ResolvedProperties {
             }
         }
         match self.alignment_units {
-            super::enums::AlignmentUnits::Bytes => self.alignment.saturating_mul(8),
-            super::enums::AlignmentUnits::Bits => self.alignment,
+            crate::schema::common::AlignmentUnits::Bytes => self.alignment.saturating_mul(8),
+            crate::schema::common::AlignmentUnits::Bits => self.alignment,
         }
     }
 
@@ -689,11 +689,11 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn prefixed_inherits_byte_order(&self) -> bool {
-        self.length_kind == super::enums::LengthKind::Prefixed
+        self.length_kind == crate::schema::common::LengthKind::Prefixed
             && self
                 .prefix_length_type
                 .as_deref()
-                .is_none_or(super::enums::PrefixLengthDescriptor::inherits_binary_byte_order)
+                .is_none_or(crate::schema::common::PrefixLengthDescriptor::inherits_binary_byte_order)
     }
 
     /// Returns effective fixed string length under `dfdl:lengthKind="implicit"` (§12.3.3),
@@ -701,7 +701,7 @@ impl ResolvedProperties {
     #[inline]
     #[must_use]
     pub fn implicit_string_length(&self) -> Option<usize> {
-        if self.length_kind == super::enums::LengthKind::Implicit {
+        if self.length_kind == crate::schema::common::LengthKind::Implicit {
             self.facets.max_length.or(self.facets.length)
         } else {
             None

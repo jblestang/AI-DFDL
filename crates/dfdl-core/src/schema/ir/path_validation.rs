@@ -6,7 +6,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::enums::{NodeId, TestKind};
+use crate::schema::common::{NodeId, TestKind};
 use super::properties::DfdlProp;
 use super::schema::{CompiledSchema, CompiledTerm, CompiledType, TermKind};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};

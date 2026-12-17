@@ -22,7 +22,7 @@ mod pest_grammar {
     use pest_derive::Parser;
 
     #[derive(Parser)]
-    #[grammar = "schema/ir/number_pattern.pest"]
+    #[grammar = "schema/common/number_pattern.pest"]
     pub(super) struct NumberPatternPestParser;
 }
 
@@ -311,7 +311,7 @@ impl CompiledZonedPattern {
     }
 }
 
-/// Pre-compiled representation of an ICU `textNumberPattern` stored in IR [`super::TextNumberExtras`].
+/// Pre-compiled representation of an ICU `textNumberPattern` stored in IR [`crate::schema::ir::TextNumberExtras`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompiledNumberPattern {
     /// Original pattern string.

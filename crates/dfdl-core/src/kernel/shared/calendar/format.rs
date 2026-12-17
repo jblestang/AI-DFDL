@@ -52,7 +52,7 @@ pub(crate) fn format_calendar_with_pattern(
         pattern,
         lang_opt,
         tz_override_opt,
-        crate::schema::ir::CalendarFirstDayOfWeek::Sunday,
+        crate::schema::common::CalendarFirstDayOfWeek::Sunday,
         1,
         true,
     )

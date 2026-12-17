@@ -8,7 +8,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::enums::NodeId;
+use crate::schema::common::NodeId;
 use super::schema::{CompiledTerm, CompiledType, TermKind};
 use crate::types::{PathStep, StepTarget, UnqualifiedPathStepPolicy};
 

@@ -7,12 +7,6 @@
 
 extern crate alloc;
 
-mod calendar_pattern;
-mod delimiter;
-mod enums;
-mod escape;
-mod facets;
-mod number_pattern;
 pub(crate) mod path_match;
 mod path_validation;
 mod properties;
@@ -27,12 +21,7 @@ pub(crate) mod schema;
 )]
 mod tests;
 
-pub use calendar_pattern::*;
-pub use delimiter::*;
-pub use enums::*;
-pub use escape::*;
-pub use facets::*;
-pub use number_pattern::*;
+pub use crate::schema::common::*;
 pub use properties::*;
 pub use schema::{
     CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledTerm, CompiledType,

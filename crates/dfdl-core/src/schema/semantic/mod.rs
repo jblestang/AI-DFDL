@@ -36,13 +36,13 @@ mod property_lookup;
 pub mod sequence;
 pub mod validation;
 
-pub use crate::schema::ir::{
+pub use crate::schema::common::{
     is_simple_ascii_delimiter, parse_single_delim_tokens, split_delimiter_alternatives,
     validate_zoned_pattern, CalendarPatternToken, CompiledCalendarPattern, CompiledDelimToken,
     CompiledDelimiter, CompiledEscapeScheme, CompiledNumberPattern, CompiledZonedPattern,
     DelimToken, InScopeDelimiter, NumberBodyKind, PatternPadPos, PrefixLengthDescriptor,
 };
-pub(crate) use crate::schema::ir::compute_dual_grouping_sizes;
+pub(crate) use crate::schema::common::compute_dual_grouping_sizes;
 
 #[cfg(test)]
 #[allow(

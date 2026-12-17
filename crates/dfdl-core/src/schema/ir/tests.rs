@@ -733,11 +733,10 @@ use crate::types::QName;
     #[test]
     fn test_wave_c2_delimiters_escape_paths_and_facets() {
         use crate::encoding::EncodingKind;
-        use crate::schema::ir::delimiter::{
+        use crate::schema::common::{
             is_simple_ascii_delimiter, parse_single_delim_tokens, split_delimiter_alternatives,
-            CompiledDelimiter, DelimToken,
+            CompiledDelimiter, CompiledEscapeScheme, DelimToken, EscapeKind, GenerateEscapeBlock,
         };
-        use crate::schema::ir::escape::{CompiledEscapeScheme, EscapeKind, GenerateEscapeBlock};
 
         // 1. Delimiters: ASCII guard, %% split, %#rXX; raw byte, EBCDIC %NL; filtering
         assert!(!is_simple_ascii_delimiter("§"));
@@ -970,7 +969,9 @@ use crate::types::QName;
 
     #[test]
     fn test_wave_pu26_escape_scheme() {
-        use super::escape::{CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock};
+        use crate::schema::common::{
+            CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock,
+        };
 
         // P0-3: escapeEscapeCharacter != escapeCharacter preceding delimiter escapes eec as ec + eec.
         let mut scheme_all = CompiledEscapeScheme {

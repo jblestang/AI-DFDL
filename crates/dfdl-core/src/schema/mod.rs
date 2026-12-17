@@ -18,6 +18,7 @@ pub mod ir;
 #[cfg_attr(not(feature = "frontend-hir"), allow(dead_code))]
 pub(crate) mod ir;
 
+pub mod common;
 #[cfg_attr(not(feature = "frontend-hir"), allow(dead_code))]
 pub mod semantic;
 pub mod types;

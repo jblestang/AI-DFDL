@@ -6,7 +6,7 @@ extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use super::enums::NodeId;
+use crate::schema::common::NodeId;
 use super::properties::ResolvedProperties;
 use crate::infoset::value::{DfdlSimpleType, DfdlValue};
 use crate::types::QName;

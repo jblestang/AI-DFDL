@@ -733,9 +733,9 @@ pub(crate) fn text_boolean_requires_equal_length_from_framing(
 ) -> bool {
     matches!(
         framing.length_kind,
-        crate::schema::ir::LengthKind::Explicit | crate::schema::ir::LengthKind::Implicit
-    ) && (framing.text_pad_kind == crate::schema::ir::TextPadKind::None
-        || framing.text_trim_kind == crate::schema::ir::TextTrimKind::None)
+        crate::schema::common::LengthKind::Explicit | crate::schema::common::LengthKind::Implicit
+    ) && (framing.text_pad_kind == crate::schema::common::TextPadKind::None
+        || framing.text_trim_kind == crate::schema::common::TextTrimKind::None)
 }
 
 #[cfg(test)]

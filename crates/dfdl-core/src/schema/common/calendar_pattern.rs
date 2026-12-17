@@ -21,7 +21,7 @@ mod pest_grammar {
     use pest_derive::Parser;
 
     #[derive(Parser)]
-    #[grammar = "schema/ir/calendar_pattern.pest"]
+    #[grammar = "schema/common/calendar_pattern.pest"]
     pub(super) struct CalendarPatternPestParser;
 }
 
@@ -78,7 +78,7 @@ impl CalendarPatternToken {
     }
 }
 
-/// Pre-compiled `dfdl:calendarPattern` IR stored in [`super::CalendarProperties`].
+/// Pre-compiled `dfdl:calendarPattern` IR stored in [`crate::schema::ir::CalendarProperties`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CompiledCalendarPattern {
     /// Original pattern string.

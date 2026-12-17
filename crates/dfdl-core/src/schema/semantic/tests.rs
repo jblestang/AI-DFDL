@@ -5259,7 +5259,7 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
         ("NilPlan", size_of::<NilPlan>()),
     ];
 
-    std::eprintln!("=== PR 1/PR 3 HIR/SIR size_of baseline (bytes) ===");
+    std::eprintln!("=== PR 1-PR 6 HIR/SIR size_of baseline (bytes) ===");
     for (name, sz) in hir_sizes {
         assert!(sz > 0, "HIR type {} must have non-zero size", name);
         std::eprintln!("  HIR {:<30} {:>5} B", name, sz);
@@ -5302,13 +5302,13 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
         size_of::<PhysicalCodecPlan>()
     );
     assert!(
-        size_of::<LoweredValidationConstraints>() <= 384,
-        "LoweredValidationConstraints ({} B) must stay <= 384 B (down from 528 B) after PR 5 deduplication",
+        size_of::<LoweredValidationConstraints>() <= 64,
+        "LoweredValidationConstraints ({} B) must stay <= 64 B (down from 528 B) after PR 5 deduplication",
         size_of::<LoweredValidationConstraints>()
     );
     assert!(
-        size_of::<TextFormatPlan>() <= 560,
-        "TextFormatPlan ({} B) must stay <= 560 B (down from 1048 B) after PR 5 compaction",
+        size_of::<TextFormatPlan>() <= 320,
+        "TextFormatPlan ({} B) must stay <= 320 B (down from 1048 B) after PR 5 compaction",
         size_of::<TextFormatPlan>()
     );
     assert!(
@@ -5354,6 +5354,120 @@ fn test_pr5_validation_and_text_format_compaction() {
     assert_eq!(tf.text_number_pattern.as_deref(), Some("#,##0"));
     assert!(tf.compiled_number_pattern.as_deref().is_some());
     assert_eq!(tf.text_standard_zero_rep.as_deref(), Some("ZERO"));
+}
+
+#[test]
+fn test_pr6_hir_sir_architectural_boundaries() {
+    extern crate std;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.is_dir() {
+                if name != "tests" {
+                    collect_rs_files(&path, out);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" {
+                out.push(path);
+            }
+        }
+    }
+
+    fn find_non_test_pattern(src: &str, needle: &str) -> Vec<(usize, String)> {
+        let mut violations = Vec::new();
+        let mut pending_cfg_test = false;
+        let mut cfg_test_brace_depth: Option<i32> = None;
+        let mut brace_depth: i32 = 0;
+
+        for (idx, raw_line) in src.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            let code_part = trimmed.split("//").next().unwrap_or("").trim();
+            if code_part.contains("#[cfg(test)]") && cfg_test_brace_depth.is_none() {
+                pending_cfg_test = true;
+            }
+
+            let open_braces = code_part.matches('{').count() as i32;
+            let close_braces = code_part.matches('}').count() as i32;
+
+            if pending_cfg_test && !code_part.contains("#[cfg(") {
+                if open_braces > 0 {
+                    cfg_test_brace_depth = Some(brace_depth);
+                    pending_cfg_test = false;
+                } else if code_part.ends_with(';') {
+                    // Single non-braced item (e.g. `#[cfg(test)] use ...;`) ends on this line.
+                    pending_cfg_test = false;
+                    brace_depth += open_braces - close_braces;
+                    continue;
+                }
+            }
+
+            let in_cfg_test = pending_cfg_test || cfg_test_brace_depth.is_some();
+            if !in_cfg_test && code_part.contains(needle) {
+                violations.push((idx + 1, String::from(trimmed)));
+            }
+
+            brace_depth += open_braces - close_braces;
+            if let Some(entry_depth) = cfg_test_brace_depth {
+                if brace_depth <= entry_depth {
+                    cfg_test_brace_depth = None;
+                }
+            }
+        }
+        violations
+    }
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+
+    // 1. Zero non-test `schema::ir::` in `src/kernel/` and `src/expr/eval/`.
+    let mut runtime_files = Vec::new();
+    collect_rs_files(&manifest_dir.join("src/kernel"), &mut runtime_files);
+    collect_rs_files(&manifest_dir.join("src/expr/eval"), &mut runtime_files);
+    assert!(
+        !runtime_files.is_empty(),
+        "must discover runtime files under src/kernel and src/expr/eval"
+    );
+    let mut ir_violations = Vec::new();
+    for path in &runtime_files {
+        let content = fs::read_to_string(path).unwrap();
+        for (line_no, snippet) in find_non_test_pattern(&content, "schema::ir::") {
+            ir_violations.push(alloc::format!("{}:{}: {}", path.display(), line_no, snippet));
+        }
+    }
+    assert!(
+        ir_violations.is_empty(),
+        "Found forbidden non-test `schema::ir::` references in runtime engines:\n{}",
+        ir_violations.join("\n")
+    );
+
+    // 2. Zero `schema::semantic` coupling inside HIR `src/schema/ir/schema.rs`.
+    let hir_schema_src = fs::read_to_string(manifest_dir.join("src/schema/ir/schema.rs")).unwrap();
+    let hir_sem_violations = find_non_test_pattern(&hir_schema_src, "schema::semantic");
+    assert!(
+        hir_sem_violations.is_empty(),
+        "HIR src/schema/ir/schema.rs must not reference schema::semantic: {:?}",
+        hir_sem_violations
+    );
+
+    // 3. Zero `DfdlProp<` fields in `PhysicalCodecPlan` in `src/schema/semantic/codec.rs`.
+    let codec_src = fs::read_to_string(manifest_dir.join("src/schema/semantic/codec.rs")).unwrap();
+    let enum_start = codec_src
+        .find("pub enum PhysicalCodecPlan {")
+        .expect("PhysicalCodecPlan enum must exist");
+    let enum_tail = &codec_src[enum_start..];
+    let enum_end = enum_tail
+        .find("\n}\n")
+        .expect("PhysicalCodecPlan enum closing brace must exist");
+    let codec_enum_block = &enum_tail[..enum_end];
+    assert!(
+        !codec_enum_block.contains("DfdlProp<"),
+        "PhysicalCodecPlan must use RuntimeValue<T>, not DfdlProp<T>"
+    );
 }
 
 #[test]
