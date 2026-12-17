@@ -180,7 +180,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_cal.set_root(cal_root);
-            let sch_cal = sb_cal.build().unwrap();
+            let sch_cal = sb_cal.build_semantic().unwrap();
             let cal_doc = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("d"),
                 ElementState::Value(DfdlValue::Date(String::from("2026-12-04"))),
@@ -218,7 +218,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_big.set_root(big_root);
-            let sch_big = sb_big.build().unwrap();
+            let sch_big = sb_big.build_semantic().unwrap();
             let big_doc = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("n"),
                 ElementState::Value(DfdlValue::Decimal(String::from(
@@ -364,7 +364,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_b.set_root(b_root);
-            let sch_b = sb_b.build().unwrap();
+            let sch_b = sb_b.build_semantic().unwrap();
             let mut r_b = BitReader::new(
                 SliceByteSource::new(b"   NO"),
                 BitOrder::MostSignificantBitFirst,
@@ -399,7 +399,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_hb.set_root(hb);
-            let sch_hb = sb_hb.build().unwrap();
+            let sch_hb = sb_hb.build_semantic().unwrap();
             let mut r_hb = BitReader::new(
                 SliceByteSource::new(b"\xAB\xCD|"),
                 BitOrder::MostSignificantBitFirst,
@@ -434,7 +434,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_hb_unp.set_root(hb_unp_id);
-            let sch_hb_unp = sb_hb_unp.build().unwrap();
+            let sch_hb_unp = sb_hb_unp.build_semantic().unwrap();
             let bad_hb_doc = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("hb"),
                 ElementState::Value(DfdlValue::HexBinary(alloc::vec![0xF1])),
@@ -473,7 +473,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_hb_delim.set_root(hb_delim_id);
-            let sch_hb_delim = sb_hb_delim.build().unwrap();
+            let sch_hb_delim = sb_hb_delim.build_semantic().unwrap();
             let ok_hb_doc = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("hb"),
                 ElementState::Value(DfdlValue::HexBinary(alloc::vec![1, 2, 3, 4])),
@@ -530,7 +530,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_pmta.set_root(pmta_id);
-            let sch_pmta = sb_pmta.build().unwrap();
+            let sch_pmta = sb_pmta.build_semantic().unwrap();
             let mut r_pmta = BitReader::new(
                 SliceByteSource::new(b"\x20hi"),
                 BitOrder::MostSignificantBitFirst,
@@ -597,7 +597,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_seqbo.set_root(root_seqbo);
-            let sch_seqbo = sb_seqbo.build().unwrap();
+            let sch_seqbo = sb_seqbo.build_semantic().unwrap();
             let mut r_seqbo = BitReader::new(
                 SliceByteSource::new(&[0x50]),
                 BitOrder::MostSignificantBitFirst,
@@ -654,7 +654,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_lim.set_root(box_lim);
-            let sch_lim = sb_lim.build().unwrap();
+            let sch_lim = sb_lim.build_semantic().unwrap();
             let mut r_lim = BitReader::new(
                 SliceByteSource::new(&[0xC3, 0xA9]),
                 BitOrder::MostSignificantBitFirst,
@@ -702,7 +702,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_sn.set_root(sn_id);
-            let sch_sn = sb_sn.build().unwrap();
+            let sch_sn = sb_sn.build_semantic().unwrap();
             let mut w_sn = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::LeastSignificantBitFirst,
@@ -814,7 +814,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_b.set_root(root_b);
-            let sch_b = sb_b.build().unwrap();
+            let sch_b = sb_b.build_semantic().unwrap();
             let mut r_b = BitReader::new(
                 SliceByteSource::new(b"ab,cd,ef"),
                 BitOrder::MostSignificantBitFirst,
@@ -923,7 +923,7 @@ use alloc::boxed::Box;
                     )
                     .unwrap();
                 sb_ivc.set_root(rt_ivc);
-                let sch_ivc = sb_ivc.build().unwrap();
+                let sch_ivc = sb_ivc.build_semantic().unwrap();
                 let mut r_ivc = BitReader::new(
                     SliceByteSource::new(input_bytes),
                     BitOrder::MostSignificantBitFirst,
@@ -968,7 +968,7 @@ use alloc::boxed::Box;
                     )
                     .unwrap();
                 sb_ev.set_root(ev_el);
-                let sch_ev = sb_ev.build().unwrap();
+                let sch_ev = sb_ev.build_semantic().unwrap();
                 let mut r_ev = BitReader::new(
                     SliceByteSource::new(b"[]"),
                     BitOrder::MostSignificantBitFirst,
@@ -1002,7 +1002,7 @@ use alloc::boxed::Box;
                     )
                     .unwrap();
                 sb_ev_str.set_root(ev_str_el);
-                let sch_ev_str = sb_ev_str.build().unwrap();
+                let sch_ev_str = sb_ev_str.build_semantic().unwrap();
                 let mut r_ev_str = BitReader::new(
                     SliceByteSource::new(b"()"),
                     BitOrder::MostSignificantBitFirst,
@@ -1041,7 +1041,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_na.set_root(na_el);
-            let sch_na = sb_na.build().unwrap();
+            let sch_na = sb_na.build_semantic().unwrap();
             let mut r_na = BitReader::new(
                 SliceByteSource::new(b""),
                 BitOrder::MostSignificantBitFirst,
@@ -1114,7 +1114,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_ssp.set_root(rt_ssp);
-            let sch_ssp = sb_ssp.build().unwrap();
+            let sch_ssp = sb_ssp.build_semantic().unwrap();
             let mut r_ssp = BitReader::new(
                 SliceByteSource::new(b"hello"),
                 BitOrder::MostSignificantBitFirst,
@@ -1180,7 +1180,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_sv.set_root(rt_sv);
-            let sch_sv = sb_sv.build().unwrap();
+            let sch_sv = sb_sv.build_semantic().unwrap();
             let mut r_sv = BitReader::new(
                 SliceByteSource::new(b"10,20,-1"),
                 BitOrder::MostSignificantBitFirst,
@@ -1228,7 +1228,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_np.set_root(np_id);
-            let sch_np = sb_np.build().unwrap();
+            let sch_np = sb_np.build_semantic().unwrap();
             let mut wire_np = alloc::vec![1u8, b'a'];
             wire_np.extend_from_slice(b"0123456789");
             let mut r_np = BitReader::new(
@@ -1268,7 +1268,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_dl.set_root(dl_el);
-            let sch_dl = sb_dl.build().unwrap();
+            let sch_dl = sb_dl.build_semantic().unwrap();
             let mut r_dl = BitReader::new(
                 SliceByteSource::new(b"hello"),
                 BitOrder::MostSignificantBitFirst,
@@ -1363,7 +1363,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_sm.set_root(sm_rt);
-            let sch_sm = sb_sm.build().unwrap();
+            let sch_sm = sb_sm.build_semantic().unwrap();
             let mut r_sm = BitReader::new(
                 SliceByteSource::new(b"hello,world"),
                 BitOrder::MostSignificantBitFirst,
@@ -1405,7 +1405,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_eop.set_root(eop_el);
-            let sch_eop = sb_eop.build().unwrap();
+            let sch_eop = sb_eop.build_semantic().unwrap();
             let mut r_eop = BitReader::new(
                 SliceByteSource::new("é".as_bytes()),
                 BitOrder::MostSignificantBitFirst,
@@ -1446,7 +1446,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb.set_root(root);
-        let schema = sb.build().unwrap();
+        let schema = sb.build_semantic().unwrap();
         let builder = InfosetBuilder::new();
         let base_props = ResolvedProperties {
             representation: Representation::Text,

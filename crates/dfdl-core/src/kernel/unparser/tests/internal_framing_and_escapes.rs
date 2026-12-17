@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::infoset::DfdlSimpleType;
-use crate::schema::ir::CompiledSchema;
+use crate::schema::semantic::SemanticSchema;
 #[allow(unused_imports)]
 use alloc::boxed::Box;
 
@@ -178,7 +178,7 @@ fn test_wave_pu12_domain1_unparser() {
         )
         .unwrap();
     b2.set_root(r2);
-    let sch2 = b2.build().unwrap();
+    let sch2 = b2.build_semantic().unwrap();
     let mut doc2_root = InfosetElement::complex(crate::types::QName::local("root"));
     doc2_root
         .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -247,7 +247,7 @@ fn test_wave_pu12_domain1_unparser() {
             false,
         );
         let mut eng = UnparserEngine::new(&s_txt12, &mut w_bits_txt);
-        eng.write_prefix_length(5, s_txt12.semantic().semantic_term(rid_txt12).unwrap())
+        eng.write_prefix_length(5, s_txt12.semantic_term(rid_txt12).unwrap())
             .unwrap();
         assert_eq!(eng.writer.position().0, 12);
         eng.writer.write_bits(0xF, 4).unwrap();
@@ -266,7 +266,7 @@ fn test_wave_pu12_domain1_unparser() {
         );
         assert_eq!(
             UnparserEngine::new(&s_txt12, &mut w_bits_ovf)
-                .write_prefix_length(12, s_txt12.semantic().semantic_term(rid_txt12).unwrap())
+                .write_prefix_length(12, s_txt12.semantic_term(rid_txt12).unwrap())
                 .unwrap_err()
                 .kind,
             DFDLErrorKind::Unparse
@@ -302,7 +302,7 @@ fn test_wave_pu12_domain1_unparser() {
                 false,
             );
             let mut eng = UnparserEngine::new(&s_nib, &mut w_nib);
-            eng.write_prefix_length(5, s_nib.semantic().semantic_term(rid_nib).unwrap())
+            eng.write_prefix_length(5, s_nib.semantic_term(rid_nib).unwrap())
                 .unwrap();
             assert_eq!(eng.writer.position().0, 12);
             eng.writer.write_bits(0xF, 4).unwrap();
@@ -417,7 +417,7 @@ fn test_wave_pu12_domain1_unparser() {
         )
         .unwrap();
     b4.set_root(r4);
-    let sch4 = b4.build().unwrap();
+    let sch4 = b4.build_semantic().unwrap();
     let mut doc4 = InfosetElement::complex(crate::types::QName::local("root"));
     doc4.try_add_child(InfosetNode::Element(InfosetElement::simple(
         crate::types::QName::local("pad4"),
@@ -477,7 +477,7 @@ fn test_wave_pu12_domain1_unparser() {
         );
         assert_eq!(
             UnparserEngine::new(&s_nbo, &mut w5_bo)
-                .write_prefix_length(5, s_nbo.semantic().semantic_term(rid_nbo).unwrap())
+                .write_prefix_length(5, s_nbo.semantic_term(rid_nbo).unwrap())
                 .unwrap_err()
                 .kind,
             DFDLErrorKind::SchemaDefinition
@@ -516,7 +516,7 @@ fn test_wave_pu12_domain1_unparser() {
             false,
         );
         UnparserEngine::new(&s_bo2, &mut w5_bo2)
-            .write_prefix_length(5, s_bo2.semantic().semantic_term(rid_bo2).unwrap())
+            .write_prefix_length(5, s_bo2.semantic_term(rid_bo2).unwrap())
             .unwrap();
     }
     assert_eq!(w5_bo2.into_sink().into_vec(), alloc::vec![b'2', 0x00, 0x05]);
@@ -608,7 +608,7 @@ fn test_wave_pu12_domain1_unparser() {
         )
         .unwrap();
     b5c.set_root(r5c);
-    let sch5c = b5c.build().unwrap();
+    let sch5c = b5c.build_semantic().unwrap();
     let mut doc5c = InfosetElement::complex(crate::types::QName::local("root"));
     doc5c
         .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -665,7 +665,7 @@ fn test_wave_pu12_domain1_unparser() {
         );
         assert_eq!(
             UnparserEngine::new(&s_p21_yes, &mut w_p21)
-                .write_prefix_length(2, s_p21_yes.semantic().semantic_term(rid_p21_yes).unwrap())
+                .write_prefix_length(2, s_p21_yes.semantic_term(rid_p21_yes).unwrap())
                 .unwrap_err()
                 .kind,
             DFDLErrorKind::SchemaDefinition
@@ -687,7 +687,7 @@ fn test_wave_pu12_domain1_unparser() {
             false,
         );
         UnparserEngine::new(&s_p21_no, &mut w_p21_no)
-            .write_prefix_length(2, s_p21_no.semantic().semantic_term(rid_p21_no).unwrap())
+            .write_prefix_length(2, s_p21_no.semantic_term(rid_p21_no).unwrap())
             .unwrap();
     }
     assert_eq!(w_p21_no.into_sink().into_vec(), alloc::vec![0x02]);
@@ -723,7 +723,7 @@ fn test_wave_pu12_domain1_unparser() {
         )
         .unwrap();
     b22.set_root(nil_el_err);
-    let sch22_err = b22.build().unwrap();
+    let sch22_err = b22.build_semantic().unwrap();
     let nil_doc = crate::infoset::InfosetDocument::with_root(InfosetElement::simple(
         crate::types::QName::local("n"),
         ElementState::Nil,
@@ -776,7 +776,7 @@ fn test_wave_pu20_domain3_unparser() {
         .unwrap()
     }
 
-    fn run_unparse(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+    fn run_unparse(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
         let mut w = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -811,7 +811,7 @@ fn test_wave_pu20_domain3_unparser() {
             props,
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::simple(
             QName::local("root"),
             ElementState::Value(DfdlValue::String(String::from("hi"))),
@@ -842,7 +842,7 @@ fn test_wave_pu20_domain3_unparser() {
             props,
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::simple(
             QName::local("root"),
             ElementState::Value(DfdlValue::String(String::from("a"))),
@@ -875,7 +875,7 @@ fn test_wave_pu20_domain3_unparser() {
             props,
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::simple(QName::local("root"), ElementState::Nil);
         let bytes = run_unparse(&sch, &InfosetDocument::with_root(r)).unwrap();
         assert_eq!(bytes, b"--\x80");
@@ -905,7 +905,7 @@ fn test_wave_pu20_domain3_unparser() {
             props,
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::simple(QName::local("root"), ElementState::Nil);
         let err = run_unparse(&sch, &InfosetDocument::with_root(r)).unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::Unparse);
@@ -937,7 +937,7 @@ fn test_wave_pu20_domain3_unparser() {
             props,
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut w = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -966,14 +966,14 @@ fn test_wave_pu32_domain3_unparser() {
     use crate::kernel::unparser::UnparserEngine;
     use crate::schema::builder::SchemaBuilder;
     use crate::schema::ir::{
-        CompiledElement, CompiledEscapeScheme, CompiledSchema, CompiledSequence, CompiledType,
+        CompiledElement, CompiledEscapeScheme, CompiledSequence, CompiledType,
         EscapeCharacterPolicy, EscapeKind, LengthKind, LengthUnits, NilKind, Representation,
         ResolvedProperties, SeparatorPosition, SeparatorSuppressionPolicy, TermKind,
         TextJustification, TextPadKind,
     };
     use crate::types::QName;
 
-    let run_u = |sch: &CompiledSchema, doc: &InfosetDocument| -> crate::error::DFDLResult<Vec<u8>> {
+    let run_u = |sch: &crate::schema::semantic::SemanticSchema, doc: &InfosetDocument| -> crate::error::DFDLResult<Vec<u8>> {
         let sink = VecByteSink::new();
         let mut bw = crate::io::bitstream::BitWriter::new(
             sink,
@@ -1021,7 +1021,7 @@ fn test_wave_pu32_domain3_unparser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::simple(
             QName::local("root"),
             ElementState::Value(DfdlValue::String(String::from(txt))),
@@ -1114,7 +1114,7 @@ fn test_wave_pu32_domain3_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut root_el = InfosetElement::complex(QName::local("root"));
         root_el.children = alloc::vec![
             InfosetNode::Element(InfosetElement::simple(
@@ -1261,7 +1261,7 @@ fn test_wave_pu32_domain3_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let sink = VecByteSink::new();
         let mut bw = crate::io::bitstream::BitWriter::new(
             sink,
@@ -1327,7 +1327,7 @@ fn test_wave_pu32_domain3_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let ok_el = InfosetElement::complex(QName::local("root")).with_nil_attribute(Some(true));
         assert_eq!(run_u(&sch, &InfosetDocument::with_root(ok_el)).unwrap(), b"[]");
 
@@ -1436,12 +1436,12 @@ fn test_wave_pu32_domain3_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let path = crate::types::InfosetPath::parse("/root/mid/leaf");
-        let leaf_term = sch.semantic().semantic_term(leaf).unwrap();
+        let leaf_term = sch.semantic_term(leaf).unwrap();
         let esc = crate::expr::eval::navigation::apply_escape_scheme_for_elem(
             "a,b;END OUTER",
-            Some(sch.semantic()),
+            Some(&sch),
             leaf_term,
             &path,
             None,

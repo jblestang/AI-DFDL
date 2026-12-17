@@ -647,19 +647,23 @@ impl SchemaBuilder {
         })
     }
 
-    /// Builds the [`CompiledSchema`] (running all passes of [`Self::build`]) and then executes
-    /// full static XPath query-style path and expression-signature validation across all
-    /// reachable enclosing contexts (`SIR-04`), returning `(error, warnings)` on failure so
+    /// Builds the HIR [`CompiledSchema`] and explicitly lowers it into an executable
+    /// [`SemanticSchema`](crate::schema::semantic::SemanticSchema).
+    pub fn build_semantic(self) -> DFDLResult<crate::schema::semantic::SemanticSchema> {
+        let hir = self.build()?;
+        crate::schema::semantic::SemanticLowerer::lower(hir)
+    }
+
+    /// Builds the HIR [`CompiledSchema`], lowers it into [`SemanticSchema`](crate::schema::semantic::SemanticSchema),
+    /// and executes full static XPath query-style path and expression-signature validation across
+    /// all reachable enclosing contexts (`SIR-04`), returning `(error, warnings)` on failure so
     /// callers retain partial diagnostics.
     pub fn build_with_path_validation(
         self,
-    ) -> Result<CompiledSchema, (DFDLError, Vec<alloc::string::String>)> {
+    ) -> Result<crate::schema::semantic::SemanticSchema, (DFDLError, Vec<alloc::string::String>)> {
         let pre_warnings = self.warnings.clone();
-        let mut schema = self.build().map_err(|err| (err, pre_warnings))?;
-        if let Err(err) = schema.validate_query_style_paths() {
-            return Err((err, schema.into_warnings()));
-        }
-        Ok(schema)
+        let hir = self.build().map_err(|err| (err, pre_warnings))?;
+        crate::schema::semantic::SemanticLowerer::lower_with_path_validation(hir)
     }
 }
 
@@ -914,12 +918,12 @@ pub(crate) fn validate_hir_structural_parts(
 /// `textNumberRep="zoned"` float restrictions, and initiated-content representation) using the
 /// already-lowered [`SemanticSchema`](crate::schema::semantic::SemanticSchema) without rebuilding SIR plans.
 pub(crate) fn validate_sir_semantic_parts(
-    parts: &crate::schema::ir::schema::CompiledSchemaParts,
+    hir: &CompiledSchema,
     semantic: &crate::schema::semantic::SemanticSchema,
 ) -> DFDLResult<()> {
     let view = HirValidationView {
-        root_element_id: parts.root_element_id,
-        terms: &parts.terms,
+        root_element_id: hir.root_element_id(),
+        terms: hir.terms(),
     };
     for term in view.terms() {
         let framing = semantic.framing_plan(term.id).ok_or_else(|| {
@@ -930,8 +934,8 @@ pub(crate) fn validate_sir_semantic_parts(
         })?;
         let lead_bytes = framing.leading_skip_bits.div_ceil(8);
         let trail_bytes = framing.trailing_skip_bits.div_ceil(8);
-        if lead_bytes > parts.max_skip_length_in_bytes
-            || trail_bytes > parts.max_skip_length_in_bytes
+        if lead_bytes > hir.max_skip_length_in_bytes()
+            || trail_bytes > hir.max_skip_length_in_bytes()
         {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
@@ -2462,7 +2466,7 @@ mod tests {
                 )
                 .unwrap();
             sb.set_root(r);
-            assert_eq!(sb.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(sb.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
         }
         for (st, sv) in [
             (DfdlSimpleType::String, "%ES;"),
@@ -2490,7 +2494,7 @@ mod tests {
                 )
                 .unwrap();
             sb.set_root(r);
-            assert!(sb.build().is_ok());
+            assert!(sb.build_semantic().is_ok());
         }
 
         // 2. P1-13: initiatedContent="yes" validates represented members & branches.
@@ -2539,7 +2543,7 @@ mod tests {
                 )
                 .unwrap();
             sb.set_root(root);
-            assert_eq!(sb.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(sb.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
         }
 
         // GroupRef with initiator on target + non-represented IVC member inside Sequence succeeds.
@@ -2601,7 +2605,7 @@ mod tests {
                 )
                 .unwrap();
             sb.set_root(root);
-            assert!(sb.build().is_ok());
+            assert!(sb.build_semantic().is_ok());
 
             let mut sb_ch = SchemaBuilder::new();
             let br_bad = sb_ch
@@ -2643,7 +2647,7 @@ mod tests {
                 )
                 .unwrap();
             sb_ch.set_root(root_ch);
-            assert_eq!(sb_ch.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(sb_ch.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
         }
     }
 }

@@ -128,7 +128,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut root_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         root_elem
@@ -216,7 +216,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let root_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         let doc = dfdl_core::infoset::InfosetDocument::with_root(root_elem);
@@ -272,7 +272,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut root_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         root_elem
@@ -389,7 +389,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(contents_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut contents_elem =
             dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("contents"));
@@ -418,6 +418,7 @@ use dfdl_core::types::QName;
     #[test]
     fn test_p1_5_suspension_preserves_alignment_and_cursor_trailing_suppression() {
         use dfdl_core::schema::ir::{AlignmentUnits, LengthKind, LengthUnits, SeparatorPosition, SeparatorSuppressionPolicy};
+    use dfdl_core::schema::semantic::SemanticSchema;
 
         // 1. Suspended OVC (1-byte unsignedByte) followed by 4-byte aligned unsignedByte:
         // Stream layout: [lead: 1B = 0x11] [ovc_byte: 1B = 0x42] [align=4 pad: 2B = 0xEE, 0xEE] [target: 1B = 0x42]
@@ -522,7 +523,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut root_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         root_elem
@@ -616,7 +617,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bs.set_root(sr_id);
-        let schema_s = bs.build().unwrap();
+        let schema_s = bs.build_semantic().unwrap();
 
         let mut sr_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         sr_elem
@@ -716,7 +717,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         // Include infoset-present ovc_txt with stale value "X" — must still suspend and emit "100|*" (4B aligned!)
         let mut root_elem =
@@ -800,7 +801,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let doc = dfdl_core::infoset::InfosetDocument::with_root(
             dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root")),
@@ -906,7 +907,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bp.set_root(box_id);
-        let pfx_schema = bp.build().unwrap();
+        let pfx_schema = bp.build_semantic().unwrap();
 
         let mut box_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("box"));
         box_elem
@@ -983,7 +984,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bch.set_root(ch_root);
-        let ch_schema = bch.build().unwrap();
+        let ch_schema = bch.build_semantic().unwrap();
         let mut ch_r_el = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         ch_r_el
             .try_add_child(dfdl_core::infoset::tree::InfosetNode::Element(
@@ -1134,7 +1135,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bc.set_root(root_id);
-        let cross_schema = bc.build().unwrap();
+        let cross_schema = bc.build_semantic().unwrap();
 
         let mut root_el = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         root_el
@@ -1174,7 +1175,8 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
         CompiledType, DfdlProp, EmptyValueDelimiterPolicy, LengthKind, LengthUnits,
         OccursCountKind, Representation, SeparatorPosition, SeparatorSuppressionPolicy,
     };
-    use dfdl_core::schema::ir::{CompiledSchema, NodeId};
+    use dfdl_core::schema::ir::{NodeId};
+    use dfdl_core::schema::semantic::SemanticSchema;
     use dfdl_core::types::QName;
     use alloc::vec::Vec;
 
@@ -1206,7 +1208,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
         .unwrap()
     }
 
-    fn run_unparse(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+    fn run_unparse(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
         let mut w = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1254,7 +1256,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(seq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("header"), ElementState::Value(DfdlValue::String("abcdef".into()))));
         add_child(&mut r, InfosetElement::simple(QName::local("body"), ElementState::Value(DfdlValue::String("éé".into()))));
@@ -1335,7 +1337,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(rseq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut payload = InfosetElement::complex(QName::local("payload"));
         add_child(&mut payload, InfosetElement::simple(QName::local("b"), ElementState::Value(DfdlValue::UnsignedByte(0x5A))));
         let mut r = InfosetElement::complex(QName::local("root"));
@@ -1391,7 +1393,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(rseq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("a"), ElementState::Value(DfdlValue::Int(1))));
         add_child(&mut r, InfosetElement::simple(QName::local("ivc"), ElementState::Value(DfdlValue::Int(99))));
@@ -1456,7 +1458,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(seq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("n"), ElementState::Value(DfdlValue::Int(42))));
         add_child(&mut r, InfosetElement::simple(QName::local("vlen"), ElementState::NoValue));
@@ -1528,7 +1530,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(seq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("a"), ElementState::NoValue));
         add_child(&mut r, InfosetElement::simple(QName::local("b"), ElementState::NoValue));
@@ -1585,7 +1587,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(seq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("res"), ElementState::NoValue));
         add_child(&mut r, InfosetElement::simple(QName::local("flag"), ElementState::NoValue));
@@ -1634,7 +1636,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(seq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("a"), ElementState::Value(DfdlValue::String("1".into()))));
         add_child(&mut r, InfosetElement::simple(QName::local("b"), ElementState::Value(DfdlValue::String("2".into()))));
@@ -1670,7 +1672,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(ch), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let err = run_unparse(&sch, &InfosetDocument::with_root(InfosetElement::complex(QName::local("root")))).unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::Unparse);
     }
@@ -1707,7 +1709,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(seq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("a"), ElementState::NoValue));
         let out = run_unparse(&sch, &InfosetDocument::with_root(r)).unwrap();
@@ -1743,7 +1745,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(ch), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("x"), ElementState::Value(DfdlValue::String("a".into()))));
         add_child(&mut r, InfosetElement::simple(QName::local("x"), ElementState::Value(DfdlValue::String("b".into()))));
@@ -1789,7 +1791,7 @@ fn test_wave_pu17_unparser_suspensions_and_lengths() {
             .unwrap();
         let root = make_elem(&mut b, "root", CompiledType::Complex(seq), 1, Some(1), false, ResolvedProperties::default());
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(&mut r, InfosetElement::simple(QName::local("a"), ElementState::NoValue));
         add_child(&mut r, InfosetElement::simple(QName::local("b"), ElementState::Value(DfdlValue::String(alloc::string::String::new()))));

@@ -1034,7 +1034,7 @@
             panic!("failed to add root");
         };
         sb.set_root(root_id);
-        let Ok(schema) = sb.build() else {
+        let Ok(schema) = sb.build_semantic() else {
             panic!("failed to build schema");
         };
 

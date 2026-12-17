@@ -1208,7 +1208,7 @@ fn test_wave_pu33_domain4_text_numbers_zoned_coercion_hexbinary() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0xFF]),
             BitOrder::MostSignificantBitFirst,
@@ -1441,7 +1441,7 @@ fn test_wave_pu39_domain4() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0xFF]),
             BitOrder::MostSignificantBitFirst,
@@ -1522,7 +1522,7 @@ fn test_wave_pu39_domain4() {
             )
             .unwrap();
         b_delim.set_root(root_d);
-        let sch_d = b_delim.build().unwrap();
+        let sch_d = b_delim.build_semantic().unwrap();
         let mut rd_d = BitReader::new(
             SliceByteSource::new(&[0xFF]),
             BitOrder::MostSignificantBitFirst,
@@ -1602,7 +1602,7 @@ fn test_wave_pu39_domain4() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::simple(
             QName::local("root"),
             ElementState::Value(DfdlValue::String("ab".into())),
@@ -1693,7 +1693,7 @@ fn test_wave_pu45_domain4() {
         )
         .unwrap();
     sb.set_root(el_id);
-    let sch = sb.build().unwrap();
+    let sch = sb.build_semantic().unwrap();
     let mut rd = crate::io::bitstream::BitReader::new(
         crate::io::SliceByteSource::new(b"-12.34"),
         crate::io::traits::BitOrder::MostSignificantBitFirst,
@@ -1802,7 +1802,7 @@ fn test_wave_pu45_domain4() {
         )
         .unwrap();
     sb_f.set_root(f_id);
-    let sch_f = sb_f.build().unwrap();
+    let sch_f = sb_f.build_semantic().unwrap();
     let mut rd_bad_inf = crate::io::bitstream::BitReader::new(
         crate::io::SliceByteSource::new(b"-Inf"),
         crate::io::traits::BitOrder::MostSignificantBitFirst,

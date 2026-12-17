@@ -3,7 +3,7 @@ use super::*;
 fn wrap_term_root(
     mut b: crate::schema::builder::SchemaBuilder,
     term_id: crate::schema::ir::NodeId,
-) -> crate::schema::ir::CompiledSchema {
+) -> crate::schema::semantic::SemanticSchema {
     let doc_id = b
         .add_term(
             QName::local("doc"),
@@ -18,7 +18,7 @@ fn wrap_term_root(
         )
         .unwrap();
     b.set_root(doc_id);
-    b.build().unwrap()
+    b.build_semantic().unwrap()
 }
 
     /// Tests parser engine driver edge cases in `mod.rs` including reader position queries,
@@ -69,7 +69,7 @@ fn wrap_term_root(
             )
             .unwrap();
         b_seq.set_root(doc_id);
-        let schema_sde = b_seq.build().unwrap();
+        let schema_sde = b_seq.build_semantic().unwrap();
 
         let mut eng_sde = ParserEngine::new(&schema_sde, &mut r);
         let mut tree_builder = InfosetBuilder::new();
@@ -839,7 +839,7 @@ fn wrap_term_root(
         });
         let root_id = builder.add_term_with_props(QName::local("huge"), elem, props).unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let src = SliceByteSource::new(b"abcd");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -901,7 +901,7 @@ fn wrap_term_root(
             )
             .unwrap();
         sb.set_root(root_opt_id);
-        let schema_opt = sb.build().unwrap();
+        let schema_opt = sb.build_semantic().unwrap();
         let src_opt = SliceByteSource::new(b"");
         let mut r_opt = BitReader::new(src_opt, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_opt = ParserEngine::new(&schema_opt, &mut r_opt);
@@ -960,7 +960,7 @@ fn wrap_term_root(
                 )
                 .unwrap();
             sb_arr.set_root(root_id);
-            let schema_arr = sb_arr.build().unwrap();
+            let schema_arr = sb_arr.build_semantic().unwrap();
             let src_arr = SliceByteSource::new(b"/a//");
             let mut r_arr = BitReader::new(src_arr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
             let mut eng_arr = ParserEngine::new(&schema_arr, &mut r_arr);
@@ -1071,7 +1071,7 @@ fn wrap_term_root(
             )
             .unwrap();
         sb_idx.set_root(root_idx_id);
-        let schema_idx = sb_idx.build().unwrap();
+        let schema_idx = sb_idx.build_semantic().unwrap();
         let src_idx = SliceByteSource::new(b"abc");
         let mut r_idx = BitReader::new(src_idx, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_idx = ParserEngine::new(&schema_idx, &mut r_idx);

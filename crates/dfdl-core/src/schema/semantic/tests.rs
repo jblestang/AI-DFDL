@@ -1378,7 +1378,7 @@ fn test_gate5a_compilation_order_bounds_and_invariant_verification() {
         )
         .unwrap();
     cyc_builder.set_root(root_id);
-    let err = cyc_builder.build().unwrap_err();
+    let err = cyc_builder.build_semantic().unwrap_err();
     assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
 
     // 2. Chain exceeding MAX_COMPILE_GRAPH_DEPTH returns ImplementationLimit cleanly (never silently false).
@@ -1423,7 +1423,7 @@ fn test_gate5a_compilation_order_bounds_and_invariant_verification() {
         )
         .unwrap();
     deep_builder.set_root(deep_root);
-    let deep_err = deep_builder.build().unwrap_err();
+    let deep_err = deep_builder.build_semantic().unwrap_err();
     assert_eq!(deep_err.kind, DFDLErrorKind::ImplementationLimit);
 
     // 3. SemanticSchema::verify_invariants catches missing SIR plan slots.
@@ -1444,8 +1444,9 @@ fn test_gate5a_compilation_order_bounds_and_invariant_verification() {
         .unwrap();
     ok_builder.set_root(ok_root);
     let compiled = ok_builder.build().unwrap();
-    assert!(compiled.verify_sir_invariants().is_ok());
-    let mut broken_sem = compiled.semantic().clone();
+    let sem = super::lowering::SemanticLowerer::lower_ref(&compiled).unwrap();
+    assert!(sem.verify_invariants(compiled.terms()).is_ok());
+    let mut broken_sem = sem.clone();
     broken_sem.clear_codec_plan_for_test(ok_root);
     let inv_err = broken_sem.verify_invariants(compiled.terms()).unwrap_err();
     assert_eq!(inv_err.kind, DFDLErrorKind::InternalInvariant);
@@ -1873,7 +1874,7 @@ fn test_gate5c_validation_plan_statement_plan_and_unified_suspension_api() {
         )
         .unwrap();
     builder.set_root(root_id);
-    let schema = builder.build().unwrap();
+    let schema = builder.build_semantic().unwrap();
 
     let vp = schema.validation_plan(child_id).unwrap();
     assert!(vp.has_rep_type_mapping);
@@ -1888,18 +1889,9 @@ fn test_gate5c_validation_plan_statement_plan_and_unified_suspension_api() {
     assert!(sp.has_expr_discriminator);
     assert!(sp.affects_pou_commitment());
 
-    // Authoritative suspension API unification: term_can_suspend == term_can_suspend_refined.
-    assert_eq!(
-        schema.term_can_suspend(child_id),
-        schema.term_can_suspend_refined(child_id)
-    );
-    assert!(!schema.term_can_suspend(child_id));
-    // Constant expression `{ 'ieee' }` on binaryFloatRep does not reference forward nodes,
-    // and both APIs agree identically.
-    assert_eq!(
-        schema.term_can_suspend(dyn_float_id),
-        schema.term_can_suspend_refined(dyn_float_id)
-    );
+    assert!(!schema.term_can_suspend_refined(child_id));
+    // Constant expression `{ 'ieee' }` on binaryFloatRep does not reference forward nodes.
+    assert!(!schema.term_can_suspend_refined(dyn_float_id));
 }
 
 #[test]
@@ -2129,7 +2121,7 @@ fn test_gate5c_differential_unparse_backward_forward_and_predicate_value_length(
         )
         .unwrap();
     b_back.set_root(root_back);
-    let schema_back = b_back.build().unwrap();
+    let schema_back = b_back.build_semantic().unwrap();
     assert!(!schema_back.needs_unparsed_start_bits());
 
     let mut root_el = InfosetElement::complex(QName::local("root"));
@@ -2217,7 +2209,7 @@ fn test_gate5c_differential_unparse_backward_forward_and_predicate_value_length(
         )
         .unwrap();
     b_fwd.set_root(root_fwd);
-    let schema_fwd = b_fwd.build().unwrap();
+    let schema_fwd = b_fwd.build_semantic().unwrap();
     assert!(
         schema_fwd.needs_unparsed_start_bits(),
         "dfdl:valueLength inside forward OVC predicate must require unparsed_start_bits"
@@ -2601,7 +2593,7 @@ fn test_gate_b_direct_expr_id_handles_and_context_overflow_warning() {
         )
         .unwrap();
     b.set_root(root);
-    let schema = b.build().unwrap();
+    let schema = b.build_semantic().unwrap();
     let ep = schema.expr_plan(root).unwrap();
     assert!(ep.length_expr.is_some());
     assert!(ep.occurs_count_expr.is_some());
@@ -2692,9 +2684,10 @@ fn test_gate_b_direct_expr_id_handles_and_context_overflow_warning() {
         )
         .unwrap();
     ob.set_root(over_root);
-    let mut over_schema = ob.build().unwrap();
+    let over_hir = ob.build().unwrap();
+    let mut over_schema = super::lowering::SemanticLowerer::lower_ref(&over_hir).unwrap();
     assert!(over_schema.expr_plan(leaf).unwrap().context_overflow);
-    over_schema.validate_query_style_paths().unwrap();
+    over_hir.validate_query_style_paths(&mut over_schema).unwrap();
     assert!(
         over_schema
             .warnings()
@@ -2789,45 +2782,46 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
         )
         .unwrap();
     b.set_root(root_id);
-    let schema = b.build().unwrap();
-    assert!(schema.verify_sir_invariants().is_ok());
+    let hir = b.build().unwrap();
+    let schema = super::lowering::SemanticLowerer::lower_ref(&hir).unwrap();
+    assert!(schema.verify_invariants(hir.terms()).is_ok());
 
     // 1. SequencePlan member mismatch
-    let mut bad_seq = schema.semantic().clone();
+    let mut bad_seq = schema.clone();
     bad_seq.mutate_semantic_term_for_test(seq_id, |s| {
         if let SemanticTermKind::Sequence(ref mut sp) = s.kind {
             sp.members[0].member_id = NodeId(999);
         }
     });
     assert_eq!(
-        bad_seq.verify_invariants(schema.terms()).unwrap_err().kind,
+        bad_seq.verify_invariants(hir.terms()).unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 
     // 2. ChoicePlan branch mismatch
-    let mut bad_ch = schema.semantic().clone();
+    let mut bad_ch = schema.clone();
     bad_ch.mutate_semantic_term_for_test(ch_id, |s| {
         if let SemanticTermKind::Choice(ref mut cp) = s.kind {
             cp.branches[0].branch_id = NodeId(999);
         }
     });
     assert_eq!(
-        bad_ch.verify_invariants(schema.terms()).unwrap_err().kind,
+        bad_ch.verify_invariants(hir.terms()).unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 
     // 3. Out-of-bounds direct ExprId handle
-    let mut bad_expr = schema.semantic().clone();
+    let mut bad_expr = schema.clone();
     bad_expr.mutate_semantic_term_for_test(f_id, |s| {
         s.expr_plan.length_expr = Some(ExprId(99_999));
     });
     assert_eq!(
-        bad_expr.verify_invariants(schema.terms()).unwrap_err().kind,
+        bad_expr.verify_invariants(hir.terms()).unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 
     // 4. Incompatible PhysicalCodecPlan vs DfdlSimpleType
-    let mut bad_codec = schema.semantic().clone();
+    let mut bad_codec = schema.clone();
     bad_codec.mutate_semantic_term_for_test(f_id, |s| {
         if let SemanticTermKind::SimpleElement { ref mut codec, .. } = s.kind {
             *codec = PhysicalCodecPlan::BinaryFloat {
@@ -2841,17 +2835,17 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
         }
     });
     assert_eq!(
-        bad_codec.verify_invariants(schema.terms()).unwrap_err().kind,
+        bad_codec.verify_invariants(hir.terms()).unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 
     // 5. Violated constant_content_and_value_bits effect flag guard
-    let mut bad_opt = schema.semantic().clone();
+    let mut bad_opt = schema.clone();
     bad_opt.mutate_semantic_term_for_test(f_id, |s| {
         s.analysis.local_effects = EffectFlags::HAS_DYNAMIC_EXPRESSION;
     });
     assert_eq!(
-        bad_opt.verify_invariants(schema.terms()).unwrap_err().kind,
+        bad_opt.verify_invariants(hir.terms()).unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 }
@@ -3054,7 +3048,8 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
         },
     ).unwrap();
     b.set_root(root_id);
-    let schema = b.build().unwrap();
+    let hir = b.build().unwrap();
+    let schema = super::lowering::SemanticLowerer::lower_ref(&hir).unwrap();
 
     // 1. SequencePlan must qualify for FixedBinarySequencePlan with exact total_bits = 184.
     let seq_plan = schema.sequence_plan(seq_id).unwrap();
@@ -3065,7 +3060,7 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
     assert!(fb.any_step_has_facets);
 
     // 2. Negative invariant check: corrupt total_bits -> verify_invariants fails.
-    let mut bad_sem = schema.semantic().clone();
+    let mut bad_sem = schema.clone();
     bad_sem.mutate_semantic_term_for_test(seq_id, |s| {
         if let crate::schema::semantic::SemanticTermKind::Sequence(ref mut sp) = s.kind {
             if let Some(ref mut fbp) = sp.fixed_binary {
@@ -3074,7 +3069,7 @@ fn test_gate_e_fused_fixed_binary_differential_and_invariants() {
         }
     });
     assert_eq!(
-        bad_sem.verify_invariants(schema.terms()).unwrap_err().kind,
+        bad_sem.verify_invariants(hir.terms()).unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 
@@ -3209,7 +3204,7 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
         base_bin(8),
     ).unwrap();
     b.set_root(root_bad);
-    let s_bad = b.build().unwrap();
+    let s_bad = b.build_semantic().unwrap();
     let sp_bad = s_bad.sequence_plan(seq_bad).unwrap();
     assert!(sp_bad.fixed_binary.is_none());
     assert_eq!(
@@ -3247,7 +3242,7 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
         base_bin(8),
     ).unwrap();
     b2.set_root(root_ok);
-    let s_ok = b2.build().unwrap();
+    let s_ok = b2.build_semantic().unwrap();
     let fb_ok = s_ok.sequence_plan(seq_ok).unwrap().fixed_binary.as_ref().unwrap();
     assert_eq!(fb_ok.required_alignment_bits, 16);
     assert_eq!(fb_ok.total_bits, 24);
@@ -3310,7 +3305,7 @@ fn test_w01_w02_wrapper_alignment_and_negative_eligibility_reasons() {
             )
             .unwrap();
         bx.set_root(r_id);
-        let sch = bx.build().unwrap();
+        let sch = bx.build_semantic().unwrap();
         sch.sequence_plan(s_id).unwrap().fixed_binary_ineligibility
     };
 
@@ -3446,7 +3441,7 @@ fn test_w05_diamond_dag_step_budget_cap() {
         )
         .unwrap();
     b.set_root(root);
-    let sch = b.build().unwrap();
+    let sch = b.build_semantic().unwrap();
     let top_sp = sch.sequence_plan(prev_seq).unwrap();
     assert!(top_sp.fixed_binary.is_none());
     assert_eq!(
@@ -3569,7 +3564,8 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
         ResolvedProperties::default(),
     ).unwrap();
     b.set_root(root);
-    let sch = b.build().unwrap();
+    let hir = b.build().unwrap();
+    let sch = super::lowering::SemanticLowerer::lower_ref(&hir).unwrap();
 
     let e_lit = sch.term_expr_entry(l_id, ExprOrigin::Length).unwrap();
     assert!(matches!(e_lit.bound_op, Some(BoundExprOp::Literal(_))));
@@ -3620,7 +3616,7 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
     );
 
     // Negative invariant check: corrupt BoundExprOp bounds -> verify_invariants fails.
-    let mut bad_sem = sch.semantic().clone();
+    let mut bad_sem = sch.clone();
     bad_sem.mutate_expr_inventory_for_test(|inv| {
         if let Some(first_la) = inv
             .iter_mut()
@@ -3633,7 +3629,7 @@ fn test_w06_bound_expr_op_and_invariant_checks() {
             });
         }
     });
-    assert!(bad_sem.verify_invariants(sch.terms()).is_err());
+    assert!(bad_sem.verify_invariants(hir.terms()).is_err());
 }
 
 #[test]
@@ -3835,8 +3831,7 @@ fn test_term_origin_namespaces_early_return_and_override() {
         )
         .unwrap();
     b.set_root(root);
-    let schema = b.build().unwrap();
-    let sem = schema.semantic();
+    let sem = b.build_semantic().unwrap();
 
     assert_eq!(
         sem.term_origin_namespaces(e_plain, ExprOrigin::Length),
@@ -3924,8 +3919,7 @@ fn test_sir_encoding_pool_and_framing_migrated_fields() {
         .unwrap();
     b.set_root(root);
 
-    let schema = b.build().unwrap();
-    let sem = schema.semantic();
+    let sem = b.build_semantic().unwrap();
     assert!(sem.verify_self_invariants().is_ok());
 
     let fp1 = sem.framing_plan(e1).unwrap();
@@ -4029,8 +4023,7 @@ fn test_sir_namespace_pool_format_term_qname_and_overrides() {
         .unwrap();
     b.set_root(root);
 
-    let schema = b.build().unwrap();
-    let sem = schema.semantic();
+    let sem = b.build_semantic().unwrap();
     assert_eq!(sem.term_namespaces(elem_uri_only), ns.as_slice());
     assert_eq!(
         sem.semantic_term(elem_uri_only).unwrap().ns_env_id,
@@ -4075,8 +4068,7 @@ fn test_sir_nvi_vars_use_nil_for_default_validation_facets_and_effective_default
         .unwrap();
     b.set_root(e_id);
 
-    let schema = b.build().unwrap();
-    let sem = schema.semantic();
+    let sem = b.build_semantic().unwrap();
     let term = sem.semantic_term(e_id).unwrap();
 
     assert!(term.occurrence().unwrap().use_nil_for_default);
@@ -4209,8 +4201,7 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
         .unwrap();
     b.set_root(root);
 
-    let schema = b.build().unwrap();
-    let sem = schema.semantic();
+    let sem = b.build_semantic().unwrap();
     let fb = sem.sequence_plan(seq).unwrap().fixed_binary.as_ref().unwrap();
     assert_eq!(fb.steps.len(), 6);
 
@@ -4269,7 +4260,7 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut parser_fast = ParserEngine::new(sem, &mut r_fast);
+    let mut parser_fast = ParserEngine::new(&sem, &mut r_fast);
     let doc_fast = parser_fast.parse_document().unwrap();
 
     let mut r_gen = BitReader::new(
@@ -4277,7 +4268,7 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut parser_gen = ParserEngine::new(sem, &mut r_gen).with_force_general_exec(true);
+    let mut parser_gen = ParserEngine::new(&sem, &mut r_gen).with_force_general_exec(true);
     let doc_gen = parser_gen.parse_document().unwrap();
     assert_eq!(doc_fast, doc_gen);
 
@@ -4307,7 +4298,7 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut unparser_fast = UnparserEngine::new(sem, &mut w_fast);
+    let mut unparser_fast = UnparserEngine::new(&sem, &mut w_fast);
     unparser_fast.unparse_document(&doc_fast).unwrap();
     assert_eq!(w_fast.into_sink().into_vec(), wire);
 
@@ -4316,7 +4307,7 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut unparser_gen = UnparserEngine::new(sem, &mut w_gen).with_force_general_exec(true);
+    let mut unparser_gen = UnparserEngine::new(&sem, &mut w_gen).with_force_general_exec(true);
     unparser_gen.unparse_document(&doc_gen).unwrap();
     assert_eq!(w_gen.into_sink().into_vec(), wire);
 }
@@ -5023,5 +5014,150 @@ fn sir_unique_format_pool_entries_and_has_term_slot() {
     assert!(
         sem_distinct.unique_format_pool_entries() > shared_count,
         "distinct text, binary, calendar, nil, and framing extras plans must populate SIR pools"
+    );
+}
+
+/// PR 1 baseline measurement of `size_of` across core HIR and SIR data structures before
+/// physical HIR/SIR decoupling and struct consolidation.
+#[test]
+fn test_pr1_hir_sir_memory_footprint_baseline() {
+    extern crate std;
+    use core::mem::size_of;
+
+    use super::analysis::TermAnalysis;
+    use super::calendar::CalendarPlan;
+    use super::choice::ChoicePlan;
+    use super::expr_plan::{SuspensionPlan, TermExprPlan};
+    use super::format::{BinaryFormatPlan, FramingExtrasPlan, TextFormatPlan};
+    use super::framing::NilPlan;
+    use super::lowering::{SemanticTerm, SemanticTermKind, StaticDelimiterLiterals};
+    use super::sequence::{FixedBinarySequencePlan, SequencePlan};
+    use super::validation::{
+        CompiledValidationPlan, LoweredValidationConstraints, StatementPlan,
+    };
+    use crate::schema::ir::{CompiledSchema, SimpleTypeFacets};
+
+    let hir_sizes: [(&str, usize); 5] = [
+        ("CompiledSchema", size_of::<CompiledSchema>()),
+        ("CompiledTerm", size_of::<CompiledTerm>()),
+        ("ResolvedProperties", size_of::<ResolvedProperties>()),
+        ("TermKind", size_of::<TermKind>()),
+        ("SimpleTypeFacets", size_of::<SimpleTypeFacets>()),
+    ];
+
+    let sir_sizes: [(&str, usize); 21] = [
+        ("SemanticSchema", size_of::<SemanticSchema>()),
+        ("SemanticTerm", size_of::<SemanticTerm>()),
+        ("SemanticTermKind", size_of::<SemanticTermKind>()),
+        ("FramingPlan", size_of::<FramingPlan>()),
+        ("FramingExtrasPlan", size_of::<FramingExtrasPlan>()),
+        ("PhysicalCodecPlan", size_of::<PhysicalCodecPlan>()),
+        ("TermExprPlan", size_of::<TermExprPlan>()),
+        ("SuspensionPlan", size_of::<SuspensionPlan>()),
+        ("StatementPlan", size_of::<StatementPlan>()),
+        ("TermAnalysis", size_of::<TermAnalysis>()),
+        ("CompiledValidationPlan", size_of::<CompiledValidationPlan>()),
+        (
+            "LoweredValidationConstraints",
+            size_of::<LoweredValidationConstraints>(),
+        ),
+        ("SequencePlan", size_of::<SequencePlan>()),
+        (
+            "FixedBinarySequencePlan",
+            size_of::<FixedBinarySequencePlan>(),
+        ),
+        ("ChoicePlan", size_of::<ChoicePlan>()),
+        ("OccurrencePlan", size_of::<OccurrencePlan>()),
+        ("TextFormatPlan", size_of::<TextFormatPlan>()),
+        ("BinaryFormatPlan", size_of::<BinaryFormatPlan>()),
+        ("CalendarPlan", size_of::<CalendarPlan>()),
+        ("NilPlan", size_of::<NilPlan>()),
+        (
+            "StaticDelimiterLiterals",
+            size_of::<StaticDelimiterLiterals>(),
+        ),
+    ];
+
+    std::eprintln!("=== PR 1 HIR/SIR size_of baseline (bytes) ===");
+    for (name, sz) in hir_sizes {
+        assert!(sz > 0, "HIR type {} must have non-zero size", name);
+        std::eprintln!("  HIR {:<30} {:>5} B", name, sz);
+    }
+    for (name, sz) in sir_sizes {
+        assert!(sz > 0, "SIR type {} must have non-zero size", name);
+        std::eprintln!("  SIR {:<30} {:>5} B", name, sz);
+    }
+
+    let t0 = simple_elem_term(
+        0,
+        "a",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties::default(),
+    );
+    let sem_min = SemanticSchema::lower(&[t0]);
+    assert_eq!(sem_min.unique_format_pool_entries(), 1);
+    assert!(
+        size_of::<CompiledSchema>() < size_of::<SemanticSchema>(),
+        "CompiledSchema HIR ({} B) must remain smaller than SemanticSchema SIR ({} B) after decoupling",
+        size_of::<CompiledSchema>(),
+        size_of::<SemanticSchema>()
+    );
+}
+
+#[test]
+fn test_pr2_hir_and_sir_independent_lifecycle() {
+    use crate::io::bitstream::BitReader;
+    use crate::io::source::SliceByteSource;
+    use crate::io::traits::{BitOrder, ByteOrder};
+    use crate::kernel::parser::ParserEngine;
+    use crate::schema::builder::SchemaBuilder;
+
+    let mut builder = SchemaBuilder::new();
+    let leaf_id = builder
+        .add_term_with_props(
+            QName::local("x"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("x"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedByte),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties {
+                representation: Representation::Binary,
+                length_kind: LengthKind::Implicit,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    builder.set_root(leaf_id);
+
+    // 1. Construct pure HIR independently.
+    let hir = builder.build().unwrap();
+    assert_eq!(hir.root_element_id(), leaf_id);
+    assert_eq!(hir.terms().len(), 1);
+
+    // 2. Lower via both borrow and consume; drop HIR completely.
+    let sir_from_ref = super::lowering::SemanticLowerer::lower_ref(&hir).unwrap();
+    let sir_from_owned = super::lowering::SemanticLowerer::lower(hir).unwrap();
+    assert_eq!(sir_from_ref, sir_from_owned);
+
+    // 3. Execute ParserEngine purely on standalone SIR after HIR is dropped.
+    let mut reader = BitReader::new(
+        SliceByteSource::new(&[0x2A]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut parser = ParserEngine::new(&sir_from_owned, &mut reader);
+    let doc = parser.parse_document().unwrap();
+    let root = doc.root.unwrap();
+    assert_eq!(root.name.local_name, "x");
+    assert_eq!(
+        root.state,
+        crate::infoset::ElementState::Value(DfdlValue::UnsignedByte(42))
     );
 }

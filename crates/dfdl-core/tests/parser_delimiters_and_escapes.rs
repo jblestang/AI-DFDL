@@ -54,7 +54,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let src = SliceByteSource::new(b"a:b:c::");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -86,7 +86,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         builder2.set_root(root2);
-        let schema2 = builder2.build().unwrap();
+        let schema2 = builder2.build_semantic().unwrap();
 
         let mut long_payload = alloc::vec![b'x'; 5000];
         // Insert false-positive 'E' / 'e' inside the first 4096-byte chunk and across boundary
@@ -186,7 +186,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             b.set_root(root_id);
-            b.build().unwrap()
+            b.build_semantic().unwrap()
         };
 
         // 1. Strict ("no") must reject missing terminator at document EOF
@@ -258,7 +258,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         // Standalone '#' inside EscapeBlock must be preserved, and trailing "XYZ" after ']'
         // must fail terminator matching rather than being silently consumed before ','.
@@ -342,7 +342,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             b.set_root(item);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut wr = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -405,7 +405,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             b.set_root(c);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(b"[]"),
                 BitOrder::MostSignificantBitFirst,
@@ -498,7 +498,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             b.set_root(root);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
 
             // Non-nil `"NIL"` with terminator `";"` parses as String("NIL"), NOT nil.
             let mut rd1 = BitReader::new(
@@ -551,7 +551,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             b.set_root(s);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let doc_nil = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("s"),
                 ElementState::Nil,
@@ -601,7 +601,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             b2.set_root(s2);
-            let sch2 = b2.build().unwrap();
+            let sch2 = b2.build_semantic().unwrap();
             let doc_hi = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("s2"),
                 ElementState::Value(DfdlValue::String("hi".into())),
@@ -654,7 +654,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             b.set_root(e);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(b"hello"),
                 BitOrder::MostSignificantBitFirst,
@@ -713,7 +713,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             b_ic.set_root(root_ic);
-            let sch_ic = b_ic.build().unwrap();
+            let sch_ic = b_ic.build_semantic().unwrap();
             let mut rd_ic = BitReader::new(
                 SliceByteSource::new(b"Ahi"),
                 BitOrder::MostSignificantBitFirst,
@@ -774,7 +774,7 @@ fn test_wave_pu42_p1_2_and_p2_1_parser() {
         )
         .unwrap();
     sb.set_root(e_dfi);
-    let sch_dfi = sb.build().unwrap();
+    let sch_dfi = sb.build_semantic().unwrap();
     // 5-bit DFI-1661-DUI-001: 7x 'A' (00001) + '\u{00A0}' (00000) = 40 bits = 5 bytes
     let mut rd_dfi = BitReader::new(
         SliceByteSource::new(&[0x08, 0x42, 0x10, 0x84, 0x20]),
@@ -811,7 +811,7 @@ fn test_wave_pu42_p1_2_and_p2_1_parser() {
         )
         .unwrap();
     sb_iso.set_root(e_iso);
-    let sch_iso = sb_iso.build().unwrap();
+    let sch_iso = sb_iso.build_semantic().unwrap();
     let mut rd_iso = BitReader::new(
         SliceByteSource::new(&[0xC9, b'o', b'k']),
         BitOrder::MostSignificantBitFirst,
@@ -871,7 +871,7 @@ fn test_wave_pu42_p1_2_and_p2_1_parser() {
         )
         .unwrap();
     sb_u8.set_root(c_u8);
-    let sch_u8 = sb_u8.build().unwrap();
+    let sch_u8 = sb_u8.build_semantic().unwrap();
     let mut rd_u8 = BitReader::new(
         SliceByteSource::new(&[b'a', 0xFF, 0xFE]),
         BitOrder::MostSignificantBitFirst,
@@ -936,7 +936,7 @@ fn test_wave_pu42_p1_2_and_p2_1_parser() {
         )
         .unwrap();
     sb_u16.set_root(c_u16);
-    let sch_u16 = sb_u16.build().unwrap();
+    let sch_u16 = sb_u16.build_semantic().unwrap();
     let mut rd_u16 = BitReader::new(
         SliceByteSource::new(&[0x00, b'a', 0x00]),
         BitOrder::MostSignificantBitFirst,
@@ -1010,7 +1010,7 @@ fn test_wave_pu44_domain3_escapes_delims_and_nils() {
         )
         .unwrap();
     sb_eb.set_root(eb_root);
-    let sch_eb = sb_eb.build().unwrap();
+    let sch_eb = sb_eb.build_semantic().unwrap();
 
     let vals = ["a#],b", "a#]", "a#", "a##", "a###", "a#b]c"];
     let mut root_eb = dfdl_core::infoset::InfosetElement::complex(QName::local("root"));
@@ -1075,7 +1075,7 @@ fn test_wave_pu44_domain3_escapes_delims_and_nils() {
         )
         .unwrap();
     sb_nt.set_root(nt_el);
-    let sch_nt = sb_nt.build().unwrap();
+    let sch_nt = sb_nt.build_semantic().unwrap();
     let mut rd_nt = BitReader::new(SliceByteSource::new(b""), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     assert_eq!(
         ParserEngine::new(&sch_nt, &mut rd_nt).parse_document().unwrap_err().kind,
@@ -1132,7 +1132,7 @@ fn test_wave_pu44_domain3_escapes_delims_and_nils() {
         )
         .unwrap();
     sb_mta.set_root(r_mta);
-    let sch_mta = sb_mta.build().unwrap();
+    let sch_mta = sb_mta.build_semantic().unwrap();
     let mut root_mta = dfdl_core::infoset::InfosetElement::complex(QName::local("root"));
     root_mta.children.push(dfdl_core::infoset::InfosetNode::Element(
         dfdl_core::infoset::InfosetElement::simple(QName::local("a"), dfdl_core::infoset::ElementState::Value(DfdlValue::UnsignedInt(5))),
@@ -1177,7 +1177,7 @@ fn test_wave_pu44_domain3_escapes_delims_and_nils() {
         )
         .unwrap();
     sb_lc.set_root(lc_el);
-    let sch_lc = sb_lc.build().unwrap();
+    let sch_lc = sb_lc.build_semantic().unwrap();
     let mut w_lc = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     UnparserEngine::new(&sch_lc, &mut w_lc)
         .unparse_document(&dfdl_core::infoset::InfosetDocument::with_root(
@@ -1226,7 +1226,7 @@ fn test_wave_pu44_domain3_escapes_delims_and_nils() {
         )
         .unwrap();
     sb_p25.set_root(e_p25);
-    let sch_p25 = sb_p25.build().unwrap();
+    let sch_p25 = sb_p25.build_semantic().unwrap();
     let mut w_p25 = BitWriter::new(VecByteSink::new(), BitOrder::LeastSignificantBitFirst, ByteOrder::BigEndian);
     for ch in "  [abc]  ".chars() {
         let c = dfdl_core::encoding::strict_sub_byte_code(ch, &EncodingKind::Packed7Bit).unwrap();
@@ -1281,7 +1281,7 @@ fn test_wave1_p0_unmappable_escape_chars_do_not_alias_question_mark() {
         )
         .unwrap();
     sb_blk.set_root(r_blk);
-    let sch_blk = sb_blk.build().unwrap();
+    let sch_blk = sb_blk.build_semantic().unwrap();
     let mut rd_blk = BitReader::new(
         SliceByteSource::new(b"?hello?,"),
         BitOrder::MostSignificantBitFirst,
@@ -1322,7 +1322,7 @@ fn test_wave1_p0_unmappable_escape_chars_do_not_alias_question_mark() {
         )
         .unwrap();
     sb_ec.set_root(r_ec);
-    let sch_ec = sb_ec.build().unwrap();
+    let sch_ec = sb_ec.build_semantic().unwrap();
     let mut rd_ec = BitReader::new(
         SliceByteSource::new(b"a?b,"),
         BitOrder::MostSignificantBitFirst,
@@ -1369,7 +1369,7 @@ fn test_wave2_multibyte_raw_delim_and_positional_empty_slots() {
         )
         .unwrap();
     sb_u8.set_root(el_u8);
-    let sch_u8 = sb_u8.build().unwrap();
+    let sch_u8 = sb_u8.build_semantic().unwrap();
     let mut rd_u8 = BitReader::new(
         SliceByteSource::new(&[0xC3, 0xA9, 0xA9]),
         BitOrder::MostSignificantBitFirst,
@@ -1407,7 +1407,7 @@ fn test_wave2_multibyte_raw_delim_and_positional_empty_slots() {
         )
         .unwrap();
     sb_u16.set_root(el_u16);
-    let sch_u16 = sb_u16.build().unwrap();
+    let sch_u16 = sb_u16.build_semantic().unwrap();
     let mut rd_u16 = BitReader::new(
         SliceByteSource::new(&[0xD8, 0x3D, 0xDE, 0x00, 0xDE, 0x00]),
         BitOrder::MostSignificantBitFirst,
@@ -1488,7 +1488,7 @@ fn test_wave2_multibyte_raw_delim_and_positional_empty_slots() {
             )
             .unwrap();
         sb.set_root(root);
-        sb.build().unwrap()
+        sb.build_semantic().unwrap()
     };
 
     // 2. P0-7: Infix + never: ",,hello" and "1,,hello" succeed; Prefix + never: ",,,hello" succeeds.
@@ -1615,7 +1615,7 @@ fn test_wave4a_parser_escapes_eof_nils_and_control_flow() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b""),
             BitOrder::MostSignificantBitFirst,
@@ -1678,7 +1678,7 @@ fn test_wave4a_parser_escapes_eof_nils_and_control_flow() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"ab"),
             BitOrder::MostSignificantBitFirst,
@@ -1740,7 +1740,7 @@ fn test_wave4a_parser_escapes_eof_nils_and_control_flow() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"aaab"),
             BitOrder::MostSignificantBitFirst,
@@ -1786,7 +1786,7 @@ fn test_wave4a_parser_escapes_eof_nils_and_control_flow() {
             )
             .unwrap();
         sb.set_root(el);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b""),
             BitOrder::MostSignificantBitFirst,

@@ -86,7 +86,7 @@ use dfdl_core::types::QName;
         };
         let root_id = builder.add_term_with_props(root_elem.name.clone(), TermKind::Element(root_elem), ResolvedProperties::default()).unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. All elements present
         let mut root_val = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
@@ -163,7 +163,7 @@ use dfdl_core::types::QName;
         };
         let root_id = b.add_term_with_props(root.name.clone(), TermKind::Element(root), ResolvedProperties::default()).unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         // Select branch optB
         let mut root_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
@@ -235,7 +235,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let stop_schema = b.build().unwrap();
+        let stop_schema = b.build_semantic().unwrap();
 
         let mut sr = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         sr.try_add_child(dfdl_core::infoset::tree::InfosetNode::Element(
@@ -283,7 +283,7 @@ use dfdl_core::types::QName;
                 )
                 .unwrap();
             bp.set_root(eid);
-            let sch = bp.build().unwrap();
+            let sch = bp.build_semantic().unwrap();
             let doc_e = dfdl_core::infoset::InfosetDocument::with_root(
                 dfdl_core::infoset::tree::InfosetElement::simple(
                     dfdl_core::types::QName::local("e"),
@@ -364,7 +364,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bu.set_root(u_root);
-        let u_schema = bu.build().unwrap();
+        let u_schema = bu.build_semantic().unwrap();
 
         let mut ur = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         ur.try_add_child(dfdl_core::infoset::tree::InfosetNode::Element(
@@ -438,7 +438,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b_bin.set_root(root_bin);
-        let schema_bin = b_bin.build().unwrap();
+        let schema_bin = b_bin.build_semantic().unwrap();
         let mut root_el = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         root_el
             .try_add_child(dfdl_core::infoset::tree::InfosetNode::Element(
@@ -515,7 +515,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b_txt.set_root(root_txt);
-        let schema_txt = b_txt.build().unwrap();
+        let schema_txt = b_txt.build_semantic().unwrap();
         let mut root_txt_el = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         root_txt_el
             .try_add_child(dfdl_core::infoset::tree::InfosetNode::Element(
@@ -579,7 +579,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bu.set_root(u5_id);
-        let u5_schema = bu.build().unwrap();
+        let u5_schema = bu.build_semantic().unwrap();
         let over_u5 = dfdl_core::infoset::InfosetDocument::with_root(
             dfdl_core::infoset::tree::InfosetElement::simple(
                 dfdl_core::types::QName::local("u"),
@@ -664,7 +664,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bm.set_root(root_m);
-        let m_schema = bm.build().unwrap();
+        let m_schema = bm.build_semantic().unwrap();
 
         let mut root_m_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         for (name, v) in [("imp", "A"), ("ex", "1"), ("ex", "2")] {
@@ -774,7 +774,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bn.set_root(root_n);
-        let n_schema = bn.build().unwrap();
+        let n_schema = bn.build_semantic().unwrap();
 
         let mut root_n_elem = dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root"));
         root_n_elem
@@ -830,7 +830,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         be.set_root(e_id);
-        let esc_schema = be.build().unwrap();
+        let esc_schema = be.build_semantic().unwrap();
         let esc_doc = dfdl_core::infoset::InfosetDocument::with_root(
             dfdl_core::infoset::tree::InfosetElement::simple(
                 dfdl_core::types::QName::local("e"),
@@ -902,7 +902,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bh.set_root(h_root);
-        let h_schema = bh.build().unwrap();
+        let h_schema = bh.build_semantic().unwrap();
         let mut wh = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         assert!(
             UnparserEngine::new(&h_schema, &mut wh)
@@ -964,7 +964,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bb.set_root(b_root);
-        let b_schema = bb.build().unwrap();
+        let b_schema = bb.build_semantic().unwrap();
         let mut b_elem = InfosetElement::complex(dfdl_core::types::QName::local("root"));
         b_elem
             .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -1095,7 +1095,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bu.set_root(u_root);
-        let u_schema = bu.build().unwrap();
+        let u_schema = bu.build_semantic().unwrap();
         let mut u_elem = InfosetElement::complex(dfdl_core::types::QName::local("root"));
         u_elem
             .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -1202,7 +1202,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bc.set_root(c_root);
-        let c_schema = bc.build().unwrap();
+        let c_schema = bc.build_semantic().unwrap();
         let mut wc = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         UnparserEngine::new(&c_schema, &mut wc)
             .unparse_document(&dfdl_core::infoset::InfosetDocument::with_root(doc_root))
@@ -1229,7 +1229,7 @@ fn test_wave_pu30_domain1_unparser() {
     };
     use dfdl_core::types::QName;
 
-    let run_u = |sch: &dfdl_core::schema::ir::CompiledSchema, doc: &InfosetDocument, bo: BitOrder| {
+    let run_u = |sch: &dfdl_core::schema::semantic::SemanticSchema, doc: &InfosetDocument, bo: BitOrder| {
         let sink = VecByteSink::new();
         let mut w = dfdl_core::io::bitstream::BitWriter::new(sink, bo, ByteOrder::BigEndian);
         UnparserEngine::new(sch, &mut w).unparse_document(doc)?;
@@ -1253,7 +1253,7 @@ fn test_wave_pu30_domain1_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        b.build().unwrap()
+        b.build_semantic().unwrap()
     };
 
     // 1. P0-2: escapeBlock + truncateSpecifiedLengthString preserves closing block end.

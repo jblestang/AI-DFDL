@@ -572,10 +572,10 @@ mod tests {
     use crate::infoset::DfdlSimpleType;
     use crate::io::{BitOrder, BitWriter, ByteOrder, VecByteSink};
     use crate::schema::builder::SchemaBuilder;
-    use crate::schema::ir::{CompiledElement, CompiledSchema, CompiledType, TermKind};
+    use crate::schema::ir::{CompiledElement, CompiledType, TermKind};
     use crate::types::QName;
 
-    fn minimal_unparse_schema() -> CompiledSchema {
+    fn minimal_unparse_schema() -> crate::schema::semantic::SemanticSchema {
         let mut builder = SchemaBuilder::new();
         let root_id = builder
             .add_term(
@@ -591,7 +591,7 @@ mod tests {
             )
             .unwrap();
         builder.set_root(root_id);
-        builder.build().unwrap()
+        builder.build_semantic().unwrap()
     }
 
     #[test]

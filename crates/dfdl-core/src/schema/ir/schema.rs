@@ -77,11 +77,11 @@ pub struct CompiledTerm {
     pub properties: Arc<ResolvedProperties>,
 }
 
-/// Immutable, fully validated compiled DFDL schema intermediate representation.
+/// Immutable, fully validated High-Level IR (HIR) compiled DFDL schema.
 ///
-/// All fields are encapsulated behind read-only accessors and constructed through
-/// [`SchemaBuilder`](crate::schema::builder::SchemaBuilder) so HIR structure and precomputed
-/// [`SemanticSchema`](crate::schema::semantic::SemanticSchema) analyses remain consistent by construction.
+/// Represents the resolved XSD/DFDL graph (terms, types, resolved properties, tunables, and
+/// compilation warnings) prior to Semantic IR (SIR) lowering via
+/// [`SemanticLowerer`](crate::schema::semantic::SemanticLowerer).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledSchema {
     /// Root entry element `NodeId`.
@@ -104,8 +104,8 @@ pub struct CompiledSchema {
     /// Inverse of the `allowExpressionResultCoercion` tunable. Defaults to `false`, i.e.
     /// expression result automatic coercion is allowed.
     disallow_expression_result_coercion: bool,
-    /// Precomputed Semantic IR (SIR) containing per-term analyses, warnings, and physical codec plans.
-    semantic: crate::schema::semantic::SemanticSchema,
+    /// Schema Definition Warnings accumulated during HIR construction.
+    warnings: Vec<alloc::string::String>,
     /// Optional source file or model identifier associated with this compiled schema.
     source_name: Option<alloc::string::String>,
 }
@@ -127,33 +127,12 @@ pub(crate) struct CompiledSchemaParts {
 }
 
 impl CompiledSchema {
-    /// Validates HIR structural parts first, lowers [`SemanticSchema`](crate::schema::semantic::SemanticSchema)
-    /// under bounded compilation limits, verifies SIR invariants, validates SIR semantic rules,
-    /// and constructs [`CompiledSchema`].
+    /// Validates HIR structural parts and constructs an immutable HIR [`CompiledSchema`] without
+    /// eagerly lowering Semantic IR.
     pub(crate) fn try_from_builder_parts(
         parts: CompiledSchemaParts,
     ) -> crate::error::DFDLResult<Self> {
         crate::schema::builder::validate_hir_structural_parts(&parts)?;
-        let mut semantic = crate::schema::semantic::SemanticSchema::try_lower_with_context(
-            parts.root_element_id,
-            &parts.terms,
-            &parts.variable_map,
-            parts.unqualified_path_step_policy,
-        )?;
-        semantic.set_schema_metadata(
-            crate::schema::semantic::RuntimeTunables {
-                disallow_signed_integer_length_1bit: parts.disallow_signed_integer_length_1bit,
-                max_occurs_bounds: parts.max_occurs_bounds,
-                unqualified_path_step_policy: parts.unqualified_path_step_policy,
-                max_hex_binary_length_in_bytes: parts.max_hex_binary_length_in_bytes,
-                max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
-                disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
-            },
-            parts.warnings.clone(),
-            parts.source_name.clone(),
-        );
-        semantic.verify_invariants(&parts.terms)?;
-        crate::schema::builder::validate_sir_semantic_parts(&parts, &semantic)?;
         Ok(Self {
             root_element_id: parts.root_element_id,
             terms: parts.terms,
@@ -164,14 +143,31 @@ impl CompiledSchema {
             max_hex_binary_length_in_bytes: parts.max_hex_binary_length_in_bytes,
             max_skip_length_in_bytes: parts.max_skip_length_in_bytes,
             disallow_expression_result_coercion: parts.disallow_expression_result_coercion,
-            semantic,
+            warnings: parts.warnings,
             source_name: parts.source_name,
         })
     }
 
-    /// Test-only constructor allowing unit tests inside `dfdl-core` to build synthetic schemas
+    /// Consumes this HIR schema into its raw [`CompiledSchemaParts`] for explicit lowering.
+    pub(crate) fn into_parts(self) -> CompiledSchemaParts {
+        CompiledSchemaParts {
+            root_element_id: self.root_element_id,
+            terms: self.terms,
+            variable_map: self.variable_map,
+            disallow_signed_integer_length_1bit: self.disallow_signed_integer_length_1bit,
+            max_occurs_bounds: self.max_occurs_bounds,
+            unqualified_path_step_policy: self.unqualified_path_step_policy,
+            max_hex_binary_length_in_bytes: self.max_hex_binary_length_in_bytes,
+            max_skip_length_in_bytes: self.max_skip_length_in_bytes,
+            disallow_expression_result_coercion: self.disallow_expression_result_coercion,
+            warnings: self.warnings,
+            source_name: self.source_name,
+        }
+    }
+
+    /// Test-only constructor allowing unit tests inside `dfdl-core` to build synthetic HIR schemas
     /// (including intentionally malformed negative fixtures such as dangling root IDs or cyclic refs)
-    /// without failing construction; valid synthetic fixtures still receive lowered SIR plans.
+    /// without failing construction.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn new_for_test(
@@ -179,13 +175,6 @@ impl CompiledSchema {
         terms: Vec<CompiledTerm>,
         variable_map: crate::expr::variables::VariableMap,
     ) -> Self {
-        let semantic = crate::schema::semantic::SemanticSchema::try_lower_with_context(
-            root_element_id,
-            &terms,
-            &variable_map,
-            Default::default(),
-        )
-        .unwrap_or_default();
         Self {
             root_element_id,
             terms,
@@ -196,7 +185,7 @@ impl CompiledSchema {
             max_hex_binary_length_in_bytes: None,
             max_skip_length_in_bytes: crate::limits::DEFAULT_MAX_SKIP_LENGTH_IN_BYTES,
             disallow_expression_result_coercion: false,
-            semantic,
+            warnings: Vec::new(),
             source_name: None,
         }
     }
@@ -226,7 +215,7 @@ impl CompiledSchema {
     #[inline]
     #[must_use]
     pub fn warnings(&self) -> &[alloc::string::String] {
-        self.semantic.warnings()
+        &self.warnings
     }
 
     /// Returns the optional source file or model identifier associated with this schema.
@@ -278,290 +267,19 @@ impl CompiledSchema {
         self.disallow_expression_result_coercion
     }
 
-    /// Returns the precomputed Semantic IR ([`SemanticSchema`](crate::schema::semantic::SemanticSchema)).
-    #[inline]
-    #[must_use]
-    pub const fn semantic(&self) -> &crate::schema::semantic::SemanticSchema {
-        &self.semantic
-    }
-
-    /// Test-only mutable accessor for [`SemanticSchema`] invariant tests.
-    #[cfg(test)]
-    pub(crate) fn semantic_mut(&mut self) -> &mut crate::schema::semantic::SemanticSchema {
-        &mut self.semantic
-    }
-
-    /// Returns the complete [`SemanticTerm`](crate::schema::semantic::SemanticTerm) bundle for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn semantic_term(&self, id: NodeId) -> Option<&crate::schema::semantic::SemanticTerm> {
-        self.semantic.semantic_term(id)
-    }
-
-    /// Returns the precomputed [`TermAnalysis`](crate::schema::semantic::TermAnalysis) for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn term_analysis(&self, id: NodeId) -> Option<&crate::schema::semantic::TermAnalysis> {
-        self.semantic.term_analysis(id)
-    }
-
-    /// Returns the precomputed [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan) for `id`, if `id` is a simple element.
-    #[inline]
-    #[must_use]
-    pub fn codec_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::PhysicalCodecPlan> {
-        self.semantic.codec_plan(id)
-    }
-
-    /// Returns the precomputed DFDL §12 [`FramingPlan`](crate::schema::semantic::FramingPlan) for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn framing_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::FramingPlan> {
-        self.semantic.framing_plan(id)
-    }
-
-    /// Returns the precomputed [`ChoicePlan`](crate::schema::semantic::ChoicePlan) for `id`, if `id` is a choice.
-    #[inline]
-    #[must_use]
-    pub fn choice_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::ChoicePlan> {
-        self.semantic.choice_plan(id)
-    }
-
-    /// Returns the precomputed normalized [`ResolvedGroupRef`](crate::schema::semantic::ResolvedGroupRef) for `id`,
-    /// if `id` is a `GroupRef`.
-    #[inline]
-    #[must_use]
-    pub fn group_ref_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::ResolvedGroupRef> {
-        self.semantic.group_ref_plan(id)
-    }
-
-    /// Returns the precomputed [`OccurrencePlan`](crate::schema::semantic::OccurrencePlan) for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn occurrence_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::OccurrencePlan> {
-        self.semantic.occurrence_plan(id)
-    }
-
-    /// Returns the precomputed [`SequencePlan`](crate::schema::semantic::SequencePlan) for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn sequence_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::SequencePlan> {
-        self.semantic.sequence_plan(id)
-    }
-
-    /// Returns the precomputed [`CompiledValidationPlan`](crate::schema::semantic::CompiledValidationPlan)
-    /// for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn validation_plan(
-        &self,
-        id: NodeId,
-    ) -> Option<&crate::schema::semantic::CompiledValidationPlan> {
-        self.semantic.validation_plan(id)
-    }
-
-    /// Returns the precomputed [`StatementPlan`](crate::schema::semantic::StatementPlan)
-    /// for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn statement_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::StatementPlan> {
-        self.semantic.statement_plan(id)
-    }
-
-    /// Returns the unified [`ExprId`](crate::schema::semantic::ExprId) expression inventory for this schema.
-    #[inline]
-    #[must_use]
-    pub fn expr_inventory(&self) -> &[crate::schema::semantic::CompiledExprEntry] {
-        self.semantic.expr_inventory()
-    }
-
-    /// Looks up a compiled expression entry by [`ExprId`](crate::schema::semantic::ExprId).
-    #[inline]
-    #[must_use]
-    pub fn expr_entry(
-        &self,
-        id: crate::schema::semantic::ExprId,
-    ) -> Option<&crate::schema::semantic::CompiledExprEntry> {
-        self.semantic.expr_entry(id)
-    }
-
-    /// Looks up the [`CompiledExprEntry`](crate::schema::semantic::CompiledExprEntry) owned by
-    /// `term_id` for `origin`, if present.
-    #[inline]
-    #[must_use]
-    pub fn term_expr_entry(
-        &self,
-        term_id: NodeId,
-        origin: crate::schema::semantic::ExprOrigin,
-    ) -> Option<&crate::schema::semantic::CompiledExprEntry> {
-        self.semantic.term_expr_entry(term_id, origin)
-    }
-
-    /// Returns the lexical XML namespace bindings for `id`, falling back to `term`'s
-    /// `in_scope_namespaces` when no binding-specific override was needed.
-    #[inline]
-    #[must_use]
-    pub fn expr_namespaces<'a>(
-        &'a self,
-        term: &'a CompiledTerm,
-        id: crate::schema::semantic::ExprId,
-    ) -> &'a [(alloc::string::String, alloc::string::String)] {
-        self.expr_entry(id)
-            .and_then(|entry| entry.ns_env.as_deref())
-            .unwrap_or(&term.properties.in_scope_namespaces)
-    }
-
-    /// Returns the lexical XML namespace bindings for `(term, origin)` via O(1) SIR handle lookup,
-    /// falling back to per-binding provenance or `term.properties.in_scope_namespaces`.
-    #[inline]
-    #[must_use]
-    pub fn term_origin_namespaces<'a>(
-        &'a self,
-        term: &'a CompiledTerm,
-        origin: crate::schema::semantic::ExprOrigin,
-    ) -> &'a [(alloc::string::String, alloc::string::String)] {
-        if let Some(entry) = self.term_expr_entry(term.id, origin) {
-            return entry
-                .ns_env
-                .as_deref()
-                .unwrap_or(&term.properties.in_scope_namespaces);
-        }
-        if let Some(pk) = origin.property_key_name() {
-            let ns = term.properties.binding_namespaces(pk);
-            if !ns.is_empty() {
-                return ns;
-            }
-        }
-        &term.properties.in_scope_namespaces
-    }
-
-    /// Looks up the pre-parsed [`ExprAst`](crate::expr::ExprAst) owned by `term_id` for `origin`.
-    #[inline]
-    #[must_use]
-    pub fn term_expr_ast(
-        &self,
-        term_id: NodeId,
-        origin: crate::schema::semantic::ExprOrigin,
-    ) -> Option<&crate::expr::ExprAst> {
-        self.semantic.term_expr_ast(term_id, origin)
-    }
-
-    /// Returns the 3-state [`Requirement`](crate::schema::semantic::Requirement) for unparsed
-    /// start-bit tracking.
-    #[inline]
-    #[must_use]
-    pub const fn unparsed_start_bits_requirement(&self) -> crate::schema::semantic::Requirement {
-        self.semantic.unparsed_start_bits_requirement()
-    }
-
-    /// Returns `true` when the schema requires (or conservatively `Unknown`) tracking unparsed bit positions.
-    #[inline]
-    #[must_use]
-    pub const fn needs_unparsed_start_bits(&self) -> bool {
-        self.semantic.needs_unparsed_start_bits()
-    }
-
-    /// Verifies Semantic IR completeness invariants against this schema's HIR graph.
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn verify_sir_invariants(&self) -> crate::error::DFDLResult<()> {
-        self.semantic.verify_invariants(&self.terms)
-    }
-
     /// Consumes this schema and returns it with diagnostic warnings filtered by `keep`.
     ///
-    /// Filtering warnings affects only diagnostic metadata and preserves all structural HIR/SIR invariants.
+    /// Filtering warnings affects only diagnostic metadata and preserves all structural HIR invariants.
     #[must_use]
-    pub fn with_filtered_warnings(mut self, keep: impl FnMut(&str) -> bool) -> Self {
-        self.semantic = self.semantic.with_filtered_warnings(keep);
+    pub fn with_filtered_warnings(mut self, mut keep: impl FnMut(&str) -> bool) -> Self {
+        self.warnings.retain(|w| keep(w.as_str()));
         self
     }
 
     /// Consumes the schema and yields its collected compilation warnings.
     #[must_use]
     pub(crate) fn into_warnings(self) -> Vec<alloc::string::String> {
-        self.semantic.into_warnings()
-    }
-
-    /// Appends a diagnostic warning during compile-time path validation.
-    pub(super) fn push_warning(&mut self, msg: alloc::string::String) {
-        self.semantic.push_warning(msg);
-    }
-
-    /// Returns the conservative 3-state suspension [`Requirement`](crate::schema::semantic::Requirement) for `term_id`.
-    #[inline]
-    #[must_use]
-    pub fn term_suspension_requirement(
-        &self,
-        term_id: NodeId,
-    ) -> crate::schema::semantic::Requirement {
-        self.semantic.term_suspension_requirement(term_id)
-    }
-
-    /// Returns whether `term_id` (or any nested descendant) may suspend during unparsing (§9.7, §17, §18.6).
-    #[inline]
-    #[must_use]
-    pub fn term_can_suspend(&self, term_id: NodeId) -> bool {
-        self.semantic.term_can_suspend_refined(term_id)
-    }
-
-    /// Returns the precomputed [`TermExprPlan`](crate::schema::semantic::TermExprPlan) for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn expr_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::TermExprPlan> {
-        self.semantic.expr_plan(id)
-    }
-
-    /// Returns the precomputed [`SuspensionPlan`](crate::schema::semantic::SuspensionPlan) for `id`, if present.
-    #[inline]
-    #[must_use]
-    pub fn suspension_plan(&self, id: NodeId) -> Option<&crate::schema::semantic::SuspensionPlan> {
-        self.semantic.suspension_plan(id)
-    }
-
-    /// Returns refined dependency-aware suspension reachability for `term_id` (alias of [`Self::term_can_suspend`]).
-    #[inline]
-    #[must_use]
-    pub fn term_can_suspend_refined(&self, term_id: NodeId) -> bool {
-        self.term_can_suspend(term_id)
-    }
-
-    /// Returns whether `term_id` or its descendants depend on start bit offset for length measurement.
-    #[inline]
-    #[must_use]
-    pub fn term_content_depends_on_bit_offset(&self, term_id: NodeId) -> bool {
-        self.semantic.term_content_depends_on_bit_offset(term_id)
-    }
-
-    /// Evaluates backend capability compatibility from lowered Semantic IR for the root element.
-    #[inline]
-    #[must_use]
-    pub fn check_capability(
-        &self,
-        profile: crate::schema::semantic::BackendProfile,
-    ) -> crate::schema::semantic::CapabilityReport {
-        crate::schema::semantic::analyze_capability(&self.semantic, self.root_element_id, profile)
-    }
-
-    /// Evaluates backend capability compatibility from lowered Semantic IR for subtree `root_id`.
-    #[inline]
-    #[must_use]
-    pub fn check_subtree_capability(
-        &self,
-        root_id: NodeId,
-        profile: crate::schema::semantic::BackendProfile,
-    ) -> crate::schema::semantic::CapabilityReport {
-        crate::schema::semantic::analyze_capability(&self.semantic, root_id, profile)
-    }
-
-    /// Evaluates backend capability compatibility for a single `xs:choice` branch `branch_id`.
-    #[inline]
-    #[must_use]
-    pub fn check_choice_branch_capability(
-        &self,
-        branch_id: NodeId,
-        profile: crate::schema::semantic::BackendProfile,
-    ) -> crate::schema::semantic::CapabilityReport {
-        crate::schema::semantic::analyze_choice_branch_capability(&self.semantic, branch_id, profile)
+        self.warnings
     }
 
     /// Resolves a term by `NodeId` from the schema graph arena.
@@ -591,48 +309,6 @@ impl CompiledSchema {
             .iter()
             .find(|t| t.name.local_name == clean)
             .map(|t| t.id)
-    }
-
-    /// Determines whether a term has physical representation in the data stream (§9.2, §11.3).
-    ///
-    /// An element has representation if:
-    /// - It does NOT have `dfdl:inputValueCalc` specified, AND
-    /// - Either it has framing (`dfdl:initiator` / `dfdl:terminator`), OR
-    /// - It is a simple element, OR
-    /// - It is a complex element containing at least one child term that has representation.
-    #[inline]
-    #[must_use]
-    pub fn term_has_representation(&self, term_id: NodeId) -> bool {
-        self.semantic
-            .term_analysis(term_id)
-            .is_some_and(|a| a.has_representation)
-    }
-
-    /// Returns `true` if `term_id` strictly requires reading or consuming non-empty
-    /// physical representation from the bitstream (mandatory element, delimiter, or all choice branches).
-    #[inline]
-    #[must_use]
-    pub fn term_requires_representation(&self, term_id: NodeId) -> bool {
-        self.semantic
-            .term_analysis(term_id)
-            .is_some_and(|a| a.requires_representation)
-    }
-
-    /// Returns `true` if `term_id` contains mandatory zero-representation evaluation work
-    /// (such as a required `dfdl:inputValueCalc` element) that can still fail or succeed at EOF.
-    #[inline]
-    #[must_use]
-    pub fn term_has_required_zero_repr_work(&self, term_id: NodeId) -> bool {
-        self.semantic
-            .term_analysis(term_id)
-            .is_some_and(|a| a.has_required_zero_repr_work)
-    }
-
-    /// Consumes this schema and returns its lowered [`SemanticSchema`](crate::schema::semantic::SemanticSchema).
-    #[inline]
-    #[must_use]
-    pub fn into_semantic(self) -> crate::schema::semantic::SemanticSchema {
-        self.semantic
     }
 
     /// Finds a compiled element term by traversing an `InfosetPath` from schema root.
@@ -694,13 +370,5 @@ impl CompiledSchema {
         }
 
         stack.last().copied()
-    }
-}
-
-#[cfg(any(test, feature = "frontend-hir"))]
-impl AsRef<crate::schema::semantic::SemanticSchema> for CompiledSchema {
-    #[inline]
-    fn as_ref(&self) -> &crate::schema::semantic::SemanticSchema {
-        &self.semantic
     }
 }

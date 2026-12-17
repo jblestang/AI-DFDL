@@ -222,7 +222,7 @@ mod tests {
     use crate::schema::ir::{CompiledElement, CompiledType, LengthUnits, TermKind};
     use crate::types::QName;
 
-    fn dummy_schema() -> crate::schema::ir::CompiledSchema {
+    fn dummy_schema() -> crate::schema::semantic::SemanticSchema {
         let mut b = SchemaBuilder::new();
         let r = b
             .add_term(
@@ -238,7 +238,7 @@ mod tests {
             )
             .unwrap();
         b.set_root(r);
-        b.build().unwrap()
+        b.build_semantic().unwrap()
     }
 
     fn mutate_engine(
@@ -294,7 +294,7 @@ mod tests {
     }
 
     fn setup_parser<'a>(
-        schema: &'a crate::schema::ir::CompiledSchema,
+        schema: &'a crate::schema::semantic::SemanticSchema,
         reader: &'a mut BitReader<SliceByteSource<'a>>,
         var_qn: &QName,
     ) -> ParserEngine<'a> {

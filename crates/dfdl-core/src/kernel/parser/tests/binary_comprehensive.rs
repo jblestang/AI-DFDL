@@ -542,7 +542,7 @@ use super::*;
         props_hex.length_kind = LengthKind::Delimited;
         let hex_id = builder_hex.add_term_with_props(QName::local("hex_data"), TermKind::Element(elem_hex), props_hex).unwrap();
         builder_hex.set_root(hex_id);
-        let schema_hex = builder_hex.build().unwrap();
+        let schema_hex = builder_hex.build_semantic().unwrap();
         let hex_bytes = [0xAA, 0xBB, 0xCC, 0xDD];
         let src_hex = SliceByteSource::new(&hex_bytes);
         let mut reader_hex = BitReader::new(src_hex, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1002,7 +1002,7 @@ use super::*;
             )
             .unwrap();
         sb.set_root(root_id);
-        let schema = sb.build().unwrap();
+        let schema = sb.build_semantic().unwrap();
 
         let parse_bin = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
             let mut r = BitReader::new(SliceByteSource::new(bytes), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1016,7 +1016,7 @@ use super::*;
                 ByteOrder::BigEndian,
             );
             let mut u = UnparserEngine::new(&s, &mut w);
-            u.unparse_binary_value_with_plan(s.semantic().codec_plan(rid), val, s.semantic().semantic_term(rid).unwrap(), Some(st))?;
+            u.unparse_binary_value_with_plan(s.codec_plan(rid), val, s.semantic_term(rid).unwrap(), Some(st))?;
             w.flush()?;
             Ok(w.into_sink().into_vec())
         };
@@ -1109,7 +1109,7 @@ use super::*;
         p_odd.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyMMdd".into()));
         let mut w_odd = crate::io::bitstream::BitWriter::new(crate::io::VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let (sch_odd, rid_odd) = crate::kernel::unparser::tests::build_test_term_schema(p_odd.clone(), DfdlSimpleType::Date, false);
-        UnparserEngine::new(&sch_odd, &mut w_odd).unparse_binary_value_with_plan(sch_odd.semantic().codec_plan(rid_odd), &DfdlValue::Date("2023-05-15".into()), sch_odd.semantic().semantic_term(rid_odd).unwrap(), Some(DfdlSimpleType::Date)).unwrap();
+        UnparserEngine::new(&sch_odd, &mut w_odd).unparse_binary_value_with_plan(sch_odd.codec_plan(rid_odd), &DfdlValue::Date("2023-05-15".into()), sch_odd.semantic_term(rid_odd).unwrap(), Some(DfdlSimpleType::Date)).unwrap();
         assert_eq!(w_odd.position().0, 28);
         w_odd.write_bits(0, 4).unwrap();
         w_odd.flush().unwrap();
@@ -1296,7 +1296,7 @@ use super::*;
             )
             .unwrap();
         sb.set_root(root_id);
-        let schema = sb.build().unwrap();
+        let schema = sb.build_semantic().unwrap();
 
         let parse_bin = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
             let mut r = BitReader::new(
@@ -1314,7 +1314,7 @@ use super::*;
                 ByteOrder::BigEndian,
             );
             let mut u = UnparserEngine::new(&s, &mut w);
-            u.unparse_binary_value_with_plan(s.semantic().codec_plan(rid), val, s.semantic().semantic_term(rid).unwrap(), Some(st))?;
+            u.unparse_binary_value_with_plan(s.codec_plan(rid), val, s.semantic_term(rid).unwrap(), Some(st))?;
             w.flush()?;
             Ok(w.into_sink().into_vec())
         };
@@ -1456,7 +1456,7 @@ use super::*;
             )
             .unwrap();
         sb.set_root(root_id);
-        let schema = sb.build().unwrap();
+        let schema = sb.build_semantic().unwrap();
 
         let parse_bin = |bytes: &[u8], st: DfdlSimpleType, p: &ResolvedProperties, len: Option<usize>| {
             let mut r = BitReader::new(
@@ -1474,7 +1474,7 @@ use super::*;
                 ByteOrder::BigEndian,
             );
             let mut u = UnparserEngine::new(&s, &mut w);
-            u.unparse_binary_value_with_plan(s.semantic().codec_plan(rid), val, s.semantic().semantic_term(rid).unwrap(), Some(st))?;
+            u.unparse_binary_value_with_plan(s.codec_plan(rid), val, s.semantic_term(rid).unwrap(), Some(st))?;
             w.flush()?;
             Ok(w.into_sink().into_vec())
         };
@@ -1693,7 +1693,7 @@ use super::*;
                 )
                 .unwrap();
             b.set_root(root);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(&[0x20, 0x26, 0x10, 0x07]),
                 BitOrder::MostSignificantBitFirst,
@@ -1730,7 +1730,7 @@ use super::*;
                 )
                 .unwrap();
             b.set_root(n);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let doc = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("n"),
                 ElementState::Value(DfdlValue::Int(300)),
@@ -1771,7 +1771,7 @@ use super::*;
                 )
                 .unwrap();
             b.set_root(n);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(&[0, 0, 0, 1]),
                 BitOrder::MostSignificantBitFirst,
@@ -1824,7 +1824,7 @@ use super::*;
                     )
                     .unwrap();
                 b.set_root(el);
-                let sch = b.build().unwrap();
+                let sch = b.build_semantic().unwrap();
                 let mut rd = BitReader::new(
                     SliceByteSource::new(&[0, 0, 0, 1, b',']),
                     BitOrder::MostSignificantBitFirst,
@@ -1918,7 +1918,7 @@ use super::*;
                 )
                 .unwrap();
             b.set_root(root);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             // IBM 390 hex float for 1.0 is 0x4110_0000
             let input = [b'i', b'b', b'm', b'3', b'9', b'0', b'H', b'e', b'x', b':', 0x41, 0x10, 0x00, 0x00];
             let mut rd = BitReader::new(
@@ -1996,7 +1996,7 @@ fn test_wave_pu40_binary_numbers_and_pattern_guards() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[]),
             BitOrder::MostSignificantBitFirst,
@@ -2148,7 +2148,7 @@ fn test_wave3_p1_10_bcd_end_of_parent_skips_enclosing_delimiter() {
         )
         .unwrap();
     sb.set_root(root);
-    let sch = sb.build().unwrap();
+    let sch = sb.build_semantic().unwrap();
     // Bytes: [0x12, 0x34 ('4'), 0x56] = BCD 123456 inside fixed 3-byte parent, followed by separator '4' and [0x78, 0x90, 0x12]
     let data = [0x12u8, 0x34, 0x56, b'4', 0x78, 0x90, 0x12];
     let mut rd = BitReader::new(

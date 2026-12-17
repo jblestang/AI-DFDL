@@ -35,7 +35,8 @@ use crate::types::QName;
         assert_eq!(root.id, NodeId(0));
         assert_eq!(root.name.local_name, "root");
         assert_eq!(schema.find_term_by_name("root"), Some(NodeId(0)));
-        assert!(schema.term_has_representation(NodeId(0)));
+        let sem = crate::schema::semantic::SemanticLowerer::lower_for_test(&schema);
+        assert!(sem.term_analysis(NodeId(0)).is_some_and(|a| a.has_representation));
 
         let path = crate::types::InfosetPath::parse("/root");
         assert_eq!(schema.find_term_by_path(&path).map(|t| t.id), Some(NodeId(0)));
@@ -333,7 +334,7 @@ use crate::types::QName;
             s.members.push(NodeId(7));
         }
 
-        let mut schema = CompiledSchema::new_for_test(
+        let schema = CompiledSchema::new_for_test(
             NodeId(0),
             alloc::vec![
                 root_term.clone(),
@@ -361,7 +362,8 @@ use crate::types::QName;
         assert_eq!(schema.find_term_by_path(&p_choice).map(|t| t.id), Some(NodeId(6)));
 
         // Validate query style paths
-        assert!(schema.validate_query_style_paths().is_ok());
+        let mut sem = crate::schema::semantic::SemanticLowerer::lower_ref(&schema).unwrap();
+        assert!(schema.validate_query_style_paths(&mut sem).is_ok());
 
         // Check query style path with array without predicate
         let array_elem = CompiledElement {
@@ -601,8 +603,9 @@ use crate::types::QName;
             )
             .unwrap();
         b2.set_root(top_id);
-        let mut seg_schema = b2.build().unwrap();
-        assert!(seg_schema.validate_query_style_paths().is_ok());
+        let seg_schema = b2.build().unwrap();
+        let mut seg_sem = crate::schema::semantic::SemanticLowerer::lower_ref(&seg_schema).unwrap();
+        assert!(seg_schema.validate_query_style_paths(&mut seg_sem).is_ok());
     }
 
     #[test]
@@ -702,17 +705,9 @@ use crate::types::QName;
             )
             .unwrap();
         b.set_root(top_el);
-        let mut schema = b.build().unwrap();
-        assert!(schema.validate_query_style_paths().is_ok());
-        assert!(schema
-            .warnings()
-            .iter()
-            .any(|w| w.contains("deprecatedLastUpStepToResolveToArray")));
-        assert!(schema
-            .warnings()
-            .iter()
-            .any(|w| w.contains("query-style") && w.contains("dup")));
-        let sem = schema.into_semantic();
+        let schema = b.build().unwrap();
+        let mut sem = crate::schema::semantic::SemanticLowerer::lower_ref(&schema).unwrap();
+        assert!(schema.validate_query_style_paths(&mut sem).is_ok());
         assert!(sem
             .warnings()
             .iter()
@@ -847,8 +842,9 @@ use crate::types::QName;
             )
             .unwrap();
         b.set_root(doc);
-        let mut sch = b.build().unwrap();
-        assert!(sch.validate_query_style_paths().is_ok());
+        let sch = b.build().unwrap();
+        let mut sch_sem = crate::schema::semantic::SemanticLowerer::lower_ref(&sch).unwrap();
+        assert!(sch.validate_query_style_paths(&mut sch_sem).is_ok());
 
         // fn:not accepts bare array path sequences, while nested comparison inside fn:not rejects query paths.
         let build_not_schema = |expr: &str| {
@@ -908,12 +904,12 @@ use crate::types::QName;
             nb.set_root(ndoc);
             nb.build().unwrap()
         };
-        assert!(build_not_schema("{ fn:not(/doc/arr) }")
-            .validate_query_style_paths()
-            .is_ok());
-        assert!(build_not_schema("{ fn:not(/doc/arr eq 1) }")
-            .validate_query_style_paths()
-            .is_err());
+        let not_ok = build_not_schema("{ fn:not(/doc/arr) }");
+        let mut not_ok_sem = crate::schema::semantic::SemanticLowerer::lower_ref(&not_ok).unwrap();
+        assert!(not_ok.validate_query_style_paths(&mut not_ok_sem).is_ok());
+        let not_bad = build_not_schema("{ fn:not(/doc/arr eq 1) }");
+        let mut not_bad_sem = crate::schema::semantic::SemanticLowerer::lower_ref(&not_bad).unwrap();
+        assert!(not_bad.validate_query_style_paths(&mut not_bad_sem).is_err());
 
         // 4. Facets: chained extra_patterns ANDed, numeric enum value-space, zoned date, i128 bounds, exponents
         let facets = SimpleTypeFacets {
@@ -1060,8 +1056,10 @@ use crate::types::QName;
                 )
                 .unwrap();
             b.set_root(el);
+            let hir = b.build().unwrap();
+            let mut sem = crate::schema::semantic::SemanticLowerer::lower_ref(&hir).unwrap();
             assert_eq!(
-                b.build().unwrap().validate_query_style_paths().unwrap_err().kind,
+                hir.validate_query_style_paths(&mut sem).unwrap_err().kind,
                 crate::error::DFDLErrorKind::SchemaDefinition,
                 "expected SDE for {}",
                 bad_expr

@@ -7,7 +7,6 @@
 )]
 
 use super::*;
-use crate::schema::ir::CompiledSchema;
 
 
 mod framing_basic;
@@ -16,7 +15,7 @@ mod types_and_waves;
 pub(super) fn wrap_term_root(
     mut b: SchemaBuilder,
     term_id: crate::schema::ir::NodeId,
-) -> CompiledSchema {
+) -> crate::schema::semantic::SemanticSchema {
     let doc_id = b
         .add_term(
             crate::types::QName::local("doc"),
@@ -31,5 +30,5 @@ pub(super) fn wrap_term_root(
         )
         .unwrap();
     b.set_root(doc_id);
-    b.build().unwrap()
+    b.build_semantic().unwrap()
 }

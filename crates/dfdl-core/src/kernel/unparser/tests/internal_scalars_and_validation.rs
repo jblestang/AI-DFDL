@@ -83,7 +83,7 @@ use alloc::boxed::Box;
             hex_props.representation = Representation::Binary;
             let (sch_hex, rid_hex) = crate::kernel::unparser::tests::build_test_term_schema(hex_props, DfdlSimpleType::String, false);
             let mut u_hex = UnparserEngine::new(&sch_hex, &mut w_hex);
-            u_hex.unparse_binary_value_with_plan(None, &DfdlValue::String("ABCD".into()), sch_hex.semantic().semantic_term(rid_hex).unwrap(), None).unwrap();
+            u_hex.unparse_binary_value_with_plan(None, &DfdlValue::String("ABCD".into()), sch_hex.semantic_term(rid_hex).unwrap(), None).unwrap();
         }
         assert_eq!(w_hex.into_sink().into_vec(), alloc::vec![0xAB, 0xCD]);
 
@@ -96,7 +96,7 @@ use alloc::boxed::Box;
             int_props.length_units = crate::schema::ir::LengthUnits::Bits;
             let (sch_int, rid_int) = crate::kernel::unparser::tests::build_test_term_schema(int_props, DfdlSimpleType::String, false);
             let mut u_int = UnparserEngine::new(&sch_int, &mut w_int);
-            u_int.unparse_binary_value_with_plan(None, &DfdlValue::String("305419896".into()), sch_int.semantic().semantic_term(rid_int).unwrap(), None).unwrap();
+            u_int.unparse_binary_value_with_plan(None, &DfdlValue::String("305419896".into()), sch_int.semantic_term(rid_int).unwrap(), None).unwrap();
         }
         assert_eq!(w_int.into_sink().into_vec(), alloc::vec![0x12, 0x34, 0x56, 0x78]);
 
@@ -107,7 +107,7 @@ use alloc::boxed::Box;
             raw_props.representation = Representation::Binary;
             let (sch_raw, rid_raw) = crate::kernel::unparser::tests::build_test_term_schema(raw_props, DfdlSimpleType::String, false);
             let mut u_raw = UnparserEngine::new(&sch_raw, &mut w_raw);
-            u_raw.unparse_binary_value_with_plan(None, &DfdlValue::String("xyz".into()), sch_raw.semantic().semantic_term(rid_raw).unwrap(), None).unwrap();
+            u_raw.unparse_binary_value_with_plan(None, &DfdlValue::String("xyz".into()), sch_raw.semantic_term(rid_raw).unwrap(), None).unwrap();
         }
         assert_eq!(w_raw.into_sink().into_vec(), b"xyz");
 
@@ -128,7 +128,7 @@ use alloc::boxed::Box;
         {
             let (sch_pr, rid_pr) = crate::kernel::unparser::tests::build_test_term_schema(props_pad_r.clone(), DfdlSimpleType::String, false);
             let mut u_pr = UnparserEngine::new(&sch_pr, &mut w_pr);
-            u_pr.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pr.semantic().semantic_term(rid_pr).unwrap(), None, true).unwrap();
+            u_pr.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pr.semantic_term(rid_pr).unwrap(), None, true).unwrap();
         }
         assert_eq!(w_pr.into_sink().into_vec(), b"###hi");
 
@@ -138,7 +138,7 @@ use alloc::boxed::Box;
         {
             let (sch_pc, rid_pc) = crate::kernel::unparser::tests::build_test_term_schema(props_pad_c, DfdlSimpleType::String, false);
             let mut u_pc = UnparserEngine::new(&sch_pc, &mut w_pc);
-            u_pc.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pc.semantic().semantic_term(rid_pc).unwrap(), None, true).unwrap();
+            u_pc.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pc.semantic_term(rid_pc).unwrap(), None, true).unwrap();
         }
         assert_eq!(w_pc.into_sink().into_vec(), b"##hi#");
 
@@ -149,7 +149,7 @@ use alloc::boxed::Box;
         {
             let (sch_pl, rid_pl) = crate::kernel::unparser::tests::build_test_term_schema(props_pad_l, DfdlSimpleType::String, false);
             let mut u_pl = UnparserEngine::new(&sch_pl, &mut w_pl);
-            u_pl.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pl.semantic().semantic_term(rid_pl).unwrap(), None, true).unwrap();
+            u_pl.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pl.semantic_term(rid_pl).unwrap(), None, true).unwrap();
         }
         assert_eq!(w_pl.into_sink().into_vec(), b"###hi");
     }
@@ -168,12 +168,12 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
     use crate::kernel::unparser::UnparserEngine;
     use crate::schema::builder::SchemaBuilder;
     use crate::schema::ir::{
-        BinaryCalendarRep, BinaryNumberRep, CompiledElement, CompiledSchema, CompiledType,
-        DfdlProp, LengthKind, LengthUnits, Representation, ResolvedProperties, TermKind,
+        BinaryCalendarRep, BinaryNumberRep, CompiledElement, CompiledType, DfdlProp, LengthKind,
+        LengthUnits, Representation, ResolvedProperties, TermKind,
     };
     use crate::types::QName;
 
-    let run_u = |sch: &CompiledSchema, doc: &InfosetDocument| -> crate::error::DFDLResult<Vec<u8>> {
+    let run_u = |sch: &crate::schema::semantic::SemanticSchema, doc: &InfosetDocument| -> crate::error::DFDLResult<Vec<u8>> {
         let sink = VecByteSink::new();
         let mut bw = crate::io::bitstream::BitWriter::new(
             sink,
@@ -184,7 +184,7 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
         bw.flush()?;
         Ok(bw.into_sink().into_vec())
     };
-    let run_p = |sch: &CompiledSchema, wire: &[u8]| -> crate::error::DFDLResult<InfosetDocument> {
+    let run_p = |sch: &crate::schema::semantic::SemanticSchema, wire: &[u8]| -> crate::error::DFDLResult<InfosetDocument> {
         let mut br = crate::io::bitstream::BitReader::new(
             crate::io::SliceByteSource::new(wire),
             BitOrder::MostSignificantBitFirst,
@@ -222,7 +222,7 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let err = run_p(&sch, &[0x20, 0x24, 0x05, 0x01]).unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
 
@@ -244,7 +244,7 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
             )
             .unwrap();
         b2.set_root(root2);
-        let sch2 = b2.build().unwrap();
+        let sch2 = b2.build_semantic().unwrap();
         let err2 = run_p(&sch2, &[0x20, 0x24, 0x05, 0x01]).unwrap_err();
         assert_eq!(err2.kind, DFDLErrorKind::SchemaDefinition);
     }
@@ -265,20 +265,21 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
                 }),
                 properties: alloc::sync::Arc::new(p),
             };
-            let s = crate::schema::ir::CompiledSchema::new_for_test(
+            let hir = crate::schema::ir::CompiledSchema::new_for_test(
                 crate::schema::types::NodeId(0),
                 alloc::vec![term],
                 crate::expr::variables::VariableMap::new(),
             );
+            let s = crate::schema::semantic::SemanticLowerer::lower_for_test(&hir);
             let mut bw2 = crate::io::bitstream::BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
             let mut e2 = UnparserEngine::new(&s, &mut bw2);
-            let sterm = s.semantic().semantic_term(crate::schema::types::NodeId(0)).unwrap();
+            let sterm = s.semantic_term(crate::schema::types::NodeId(0)).unwrap();
             e2.unparse_binary_value_with_plan(
-                s.semantic().codec_plan(crate::schema::types::NodeId(0)),
+                s.codec_plan(crate::schema::types::NodeId(0)),
                 val,
                 sterm,
                 Some(st),
@@ -395,7 +396,7 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let doc = InfosetElement::simple(QName::local("d"), ElementState::Value(DfdlValue::Date("2024-03-01".into())));
         let bytes = run_u(&sch, &InfosetDocument::with_root(doc)).unwrap();
         assert_eq!(bytes, b"March 2024");
@@ -592,7 +593,7 @@ fn test_wave_pu47_domain6_unparser() {
         )
         .unwrap();
     sb.set_root(root_el);
-    let sch = sb.build().unwrap();
+    let sch = sb.build_semantic().unwrap();
     let mut r_el = InfosetElement::complex(QName::local("root"));
     r_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
         QName::local("hdr"),
@@ -713,7 +714,7 @@ fn test_wave_pu47_domain6_unparser() {
         )
         .unwrap();
     sb_p.set_root(root_p);
-    let sch_p = sb_p.build().unwrap();
+    let sch_p = sb_p.build_semantic().unwrap();
     let mut bw_p = BitWriter::new(
         VecByteSink::new(),
         BitOrder::MostSignificantBitFirst,
@@ -868,7 +869,7 @@ fn test_wave_pu47_domain6_unparser() {
         )
         .unwrap();
     sb_vl.set_root(vl_root);
-    let sch_vl = sb_vl.build().unwrap();
+    let sch_vl = sb_vl.build_semantic().unwrap();
     let mut vl_r = InfosetElement::complex(QName::local("root"));
     vl_r.try_add_child(InfosetNode::Element(InfosetElement::simple(
         QName::local("e"),
@@ -883,7 +884,7 @@ fn test_wave_pu47_domain6_unparser() {
     let vl_doc = InfosetDocument::with_root(vl_r);
     let root_path = crate::types::InfosetPath::parse("/root");
     let mut vl_ctx = crate::expr::eval::ExprContext::new(Some(&vl_doc), &root_path, &[]);
-    vl_ctx.schema = Some(sch_vl.semantic());
+    vl_ctx.schema = Some(&sch_vl);
     assert_eq!(
         crate::expr::eval_expr(&crate::expr::parse_expr("dfdl:valueLength(e, 'bytes')").unwrap(), &mut vl_ctx).unwrap(),
         DfdlValue::Long(2)
@@ -935,7 +936,7 @@ fn test_wave_pu47_domain6_unparser() {
         };
         let root_id = b1.add_term_with_props(root.name.clone(), TermKind::Element(root), ResolvedProperties::default()).unwrap();
         b1.set_root(root_id);
-        let schema1 = b1.build().unwrap();
+        let schema1 = b1.build_semantic().unwrap();
 
         let mut root_elem = crate::infoset::tree::InfosetElement::complex(crate::types::QName::local("root"));
         root_elem.try_add_child(crate::infoset::tree::InfosetNode::Element(
@@ -968,7 +969,7 @@ fn test_wave_pu47_domain6_unparser() {
         p_nil.nil_value_prop = Some("NIL".into());
         let id_nil = b2.add_term_with_props(nil_el.name.clone(), TermKind::Element(nil_el), p_nil).unwrap();
         b2.set_root(id_nil);
-        let schema2 = b2.build().unwrap();
+        let schema2 = b2.build_semantic().unwrap();
 
         let mut nil_item = crate::infoset::tree::InfosetElement::simple(crate::types::QName::local("item"), crate::infoset::state::ElementState::Nil);
         nil_item.nil_attribute = Some(true);
@@ -1080,7 +1081,7 @@ fn test_wave_pu36_domain1_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r_el = InfosetElement::complex(QName::local("root"));
         r_el.children.push(crate::infoset::tree::InfosetNode::Element(
             InfosetElement::simple(QName::local("b3"), ElementState::Value(DfdlValue::UnsignedByte(5))),
@@ -1132,7 +1133,7 @@ fn test_wave_pu36_domain1_unparser() {
             )
             .unwrap();
         sb.set_root(s);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::simple(
             QName::local("root"),
             ElementState::Value(DfdlValue::String("xyz".into())),
@@ -1283,7 +1284,7 @@ fn test_wave_pu36_domain1_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r_el = InfosetElement::complex(QName::local("root"));
         let mut w_el = InfosetElement::complex(QName::local("wrapped"));
         w_el.children
@@ -1320,7 +1321,7 @@ fn test_wave_pu18_domain1_unparser() {
         AlignmentKind, DfdlProp, LengthKind, LengthUnits, NilKind, Representation,
     };
     use crate::schema::ir::{
-        CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledType, NodeId,
+        CompiledChoice, CompiledElement, CompiledSequence, CompiledType, NodeId,
     };
     use crate::types::QName;
 
@@ -1352,7 +1353,7 @@ fn test_wave_pu18_domain1_unparser() {
         .unwrap()
     }
 
-    fn run_unparse(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+    fn run_unparse(schema: &crate::schema::semantic::SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
         let mut w = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1431,7 +1432,7 @@ fn test_wave_pu18_domain1_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(
             &mut r,
@@ -1492,7 +1493,7 @@ fn test_wave_pu18_domain1_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(
             &mut r,
@@ -1556,7 +1557,7 @@ fn test_wave_pu18_domain1_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         add_child(
             &mut r,
@@ -1594,7 +1595,7 @@ fn test_wave_pu18_domain1_unparser() {
             nil_props,
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::simple(QName::local("root"), ElementState::Nil);
         let err = run_unparse(&sch, &InfosetDocument::with_root(r)).unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::Unparse);
@@ -1643,10 +1644,10 @@ fn test_unparse_binary_bcd_time_precompiled_and_fallback_patterns() {
             .add_term_with_props(QName::local("t"), TermKind::Element(elem), props)
             .unwrap();
         b.set_root(root);
-        b.build().unwrap()
+        b.build_semantic().unwrap()
     };
 
-    let unparse_bytes = |sch: &crate::schema::ir::CompiledSchema, doc: &InfosetDocument| {
+    let unparse_bytes = |sch: &crate::schema::semantic::SemanticSchema, doc: &InfosetDocument| {
         let mut writer = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1713,7 +1714,7 @@ fn test_try_current_infoset_path_key_parity() {
         )
         .unwrap();
     b.set_root(r);
-    let sch = b.build().unwrap();
+    let sch = b.build_semantic().unwrap();
     let mut writer = BitWriter::new(
         VecByteSink::new(),
         BitOrder::MostSignificantBitFirst,
@@ -1800,7 +1801,7 @@ fn test_bcd_hhmmss_parse_and_unparse_fast_path_parity() {
             )
             .unwrap();
         b.set_root(root);
-        b.build().unwrap()
+        b.build_semantic().unwrap()
     };
 
     // HHmmss roundtrip across edge hours 00:00:00, 01:02:03, 12:00:00, 13:05:09, 23:59:59.

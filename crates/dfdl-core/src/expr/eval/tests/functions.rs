@@ -2077,7 +2077,7 @@ use super::*;
             )
             .unwrap();
         pb.set_root(proot);
-        let pschema = pb.build().unwrap();
+        let pschema = pb.build_semantic().unwrap();
 
         let mut reader = BitReader::new(
             SliceByteSource::new(&[]),
@@ -2141,7 +2141,7 @@ use super::*;
             )
             .unwrap();
         ub.set_root(uroot);
-        let uschema = ub.build().unwrap();
+        let uschema = ub.build_semantic().unwrap();
 
         let mut u_root_el = InfosetElement::complex(QName::local("root"));
         u_root_el
@@ -2192,8 +2192,12 @@ use super::*;
             )
             .unwrap();
         sb.set_root(bad_root);
-        let mut bad_schema = sb.build().unwrap();
-        let val_err = bad_schema.validate_query_style_paths().unwrap_err();
+        let bad_hir = sb.build().unwrap();
+        let mut bad_semantic =
+            crate::schema::semantic::SemanticLowerer::lower_ref(&bad_hir).unwrap();
+        let val_err = bad_hir
+            .validate_query_style_paths(&mut bad_semantic)
+            .unwrap_err();
         assert_eq!(val_err.kind, DFDLErrorKind::SchemaDefinition);
         assert!(val_err.message.as_str().contains("myfn:abs"));
     }

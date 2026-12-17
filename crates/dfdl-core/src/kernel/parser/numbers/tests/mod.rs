@@ -57,7 +57,7 @@ pub(super) fn parse_with_props(
         )
         .unwrap();
     sb.set_root(el);
-    let sch = sb.build().unwrap();
+    let sch = sb.build_semantic().unwrap();
     let mut reader = BitReader::new(
         SliceByteSource::new(input),
         BitOrder::MostSignificantBitFirst,
@@ -105,7 +105,7 @@ pub(super) fn unparse_with_props(
         )
         .unwrap();
     sb.set_root(el);
-    let sch = sb.build().unwrap();
+    let sch = sb.build_semantic().unwrap();
     let mut writer = BitWriter::new(
         VecByteSink::new(),
         BitOrder::MostSignificantBitFirst,

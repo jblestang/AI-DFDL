@@ -710,7 +710,7 @@ use super::*;
             )
             .unwrap();
         sb.set_root(root_id);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
 
         let mut root_el = InfosetElement::complex(QName::local("root"));
         root_el.children.push(InfosetNode::Element(InfosetElement::simple(

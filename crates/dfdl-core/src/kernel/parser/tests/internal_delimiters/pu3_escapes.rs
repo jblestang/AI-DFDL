@@ -44,7 +44,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb.set_root(root);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
             // Per DFDL / Daffodil DelimitedTests.tdml::delimsCheck, greedy %WSP*; consumes '\n'
             // so %WSP*;%NL; must fail on "hello   \n".
             let mut r_fail = BitReader::new(
@@ -75,7 +75,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_end.set_root(root_end);
-            let sch_end = sb_end.build().unwrap();
+            let sch_end = sb_end.build_semantic().unwrap();
             let mut r = BitReader::new(
                 SliceByteSource::new(b"hello   END"),
                 BitOrder::MostSignificantBitFirst,
@@ -142,7 +142,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_ebc.set_root(e_root);
-            let sch_ebc = sb_ebc.build().unwrap();
+            let sch_ebc = sb_ebc.build_semantic().unwrap();
             let mut r_q = BitReader::new(
                 SliceByteSource::new(&[0x6F]),
                 BitOrder::MostSignificantBitFirst,
@@ -241,7 +241,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb.set_root(root);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
             let mut r = BitReader::new(
                 SliceByteSource::new(b"a::"),
                 BitOrder::MostSignificantBitFirst,
@@ -339,7 +339,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_adexp.set_root(root_adexp);
-            let sch_adexp = sb_adexp.build().unwrap();
+            let sch_adexp = sb_adexp.build_semantic().unwrap();
             let mut r_adexp = BitReader::new(
                 SliceByteSource::new(b"-TAG -VAL"),
                 BitOrder::MostSignificantBitFirst,
@@ -394,7 +394,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb.set_root(s_id);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
 
             // P0-14: protected spaces inside block are NOT stripped.
             let mut r_sp = BitReader::new(
@@ -488,7 +488,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_bnd.set_root(bnd_id);
-            let sch_bnd = sb_bnd.build().unwrap();
+            let sch_bnd = sb_bnd.build_semantic().unwrap();
             let mut r_bad = BitReader::new(
                 SliceByteSource::new(b"\"ab\"cd"),
                 BitOrder::MostSignificantBitFirst,
@@ -525,7 +525,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb.set_root(root);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
             let mut big = alloc::vec![b'0'; 1_050_000];
             big[0] = b'a';
             big[1] = b'b';
@@ -572,7 +572,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb.set_root(n_str);
-            let sch_nil = sb.build().unwrap();
+            let sch_nil = sb.build_semantic().unwrap();
             let mut r_nil = BitReader::new(
                 SliceByteSource::new(b"{1}"),
                 BitOrder::MostSignificantBitFirst,
@@ -606,7 +606,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_nv.set_root(nv_id);
-            let sch_nv = sb_nv.build().unwrap();
+            let sch_nv = sb_nv.build_semantic().unwrap();
             let mut r_nv = BitReader::new(
                 SliceByteSource::new(b"NIL;"),
                 BitOrder::MostSignificantBitFirst,
@@ -691,7 +691,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_cx.set_root(rt_cx);
-            let sch_cx = sb_cx.build().unwrap();
+            let sch_cx = sb_cx.build_semantic().unwrap();
             let mut r_cx = BitReader::new(
                 SliceByteSource::new(b"hi"),
                 BitOrder::MostSignificantBitFirst,
@@ -762,7 +762,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_np.set_root(np_id);
-            let sch_np = sb_np.build().unwrap();
+            let sch_np = sb_np.build_semantic().unwrap();
             // outer=1 byte (8 bits) + inner=4 bytes (value "hi" 2B + outer 1B + inner 1B = 4) -> payload = 2B ("hi")
             let mut r_np = BitReader::new(
                 SliceByteSource::new(b"\x01\x04hi"),
@@ -871,7 +871,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_ec.set_root(ec_rt);
-            let sch_ec = sb_ec.build().unwrap();
+            let sch_ec = sb_ec.build_semantic().unwrap();
             let mut r_ec = BitReader::new(
                 SliceByteSource::new(b"a/:::b"),
                 BitOrder::MostSignificantBitFirst,
@@ -916,7 +916,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_eb.set_root(eb_el);
-            let sch_eb = sb_eb.build().unwrap();
+            let sch_eb = sb_eb.build_semantic().unwrap();
             let mut r_eb = BitReader::new(
                 SliceByteSource::new(b"[abc,%%]"),
                 BitOrder::MostSignificantBitFirst,
@@ -1000,7 +1000,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_rn.set_root(rn_el);
-            let sch_rn = sb_rn.build().unwrap();
+            let sch_rn = sb_rn.build_semantic().unwrap();
             let mut r_rn = BitReader::new(
                 SliceByteSource::new(&[0xFF]),
                 BitOrder::MostSignificantBitFirst,
@@ -1037,7 +1037,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_nr.set_root(nr_el);
-            let sch_nr = sb_nr.build().unwrap();
+            let sch_nr = sb_nr.build_semantic().unwrap();
             let mut r_nr = BitReader::new(
                 SliceByteSource::new(b"NIL  "),
                 BitOrder::MostSignificantBitFirst,
@@ -1124,7 +1124,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             sb_cx.set_root(cx_el);
-            let sch_cx = sb_cx.build().unwrap();
+            let sch_cx = sb_cx.build_semantic().unwrap();
             let mut r_cx = BitReader::new(
                 SliceByteSource::new(b"   "),
                 BitOrder::MostSignificantBitFirst,

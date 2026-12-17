@@ -110,6 +110,8 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
     assert!(is_fixed_42, "expected Element with default Int(42), got {:?}", root_term.kind);
     assert_eq!(root_term.properties.fixed_value(), Some(&DfdlValue::Int(42)));
 
+    let semantic = dfdl_core::schema::semantic::SemanticLowerer::lower(compiled).unwrap();
+
     // Runtime parse/unparse enforcement of xs:element/@fixed under Limited vs Off
     let mut reader_bad = dfdl_core::io::BitReader::new(
         dfdl_core::io::SliceByteSource::new(b"99"),
@@ -117,7 +119,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
     let mut parser_limited =
-        dfdl_core::kernel::parser::ParserEngine::new(compiled.semantic(), &mut reader_bad);
+        dfdl_core::kernel::parser::ParserEngine::new(&semantic, &mut reader_bad);
     parser_limited.set_validation_mode(dfdl_core::kernel::ValidationMode::Limited);
     let parse_err = parser_limited.parse_document().unwrap_err();
     assert!(alloc::format!("{}", parse_err).contains("fixed value '42'"));
@@ -128,7 +130,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
     let mut parser_off =
-        dfdl_core::kernel::parser::ParserEngine::new(compiled.semantic(), &mut reader_off);
+        dfdl_core::kernel::parser::ParserEngine::new(&semantic, &mut reader_off);
     parser_off.set_validation_mode(dfdl_core::kernel::ValidationMode::Off);
     let doc_bad = parser_off.parse_document().unwrap();
     assert!(parser_off.validation_errors().is_empty());
@@ -139,7 +141,7 @@ fn test_wave_s1_p0_2_fixed_attribute_and_complex_default_rejection() {
         dfdl_core::io::traits::ByteOrder::BigEndian,
     );
     let mut unparser =
-        dfdl_core::kernel::unparser::UnparserEngine::new(compiled.semantic(), &mut writer);
+        dfdl_core::kernel::unparser::UnparserEngine::new(&semantic, &mut writer);
     unparser.set_validation_mode(dfdl_core::kernel::ValidationMode::Full);
     let unparse_res = unparser.unparse_document(&doc_bad);
     let unparse_err_msg = unparse_res

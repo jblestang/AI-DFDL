@@ -108,7 +108,7 @@ fn test_wave_pu12_domain1_parser() {
         )
         .unwrap();
     b0.set_root(root0);
-    let sch0 = b0.build().unwrap();
+    let sch0 = b0.build_semantic().unwrap();
     let input0 = b"IBM037,\xC1\xC2,ok";
     let mut r0 = BitReader::new(
         SliceByteSource::new(input0),
@@ -209,7 +209,7 @@ fn test_wave_pu12_domain1_parser() {
         )
         .unwrap();
     b0u.set_root(u_root);
-    let sch0u = b0u.build().unwrap();
+    let sch0u = b0u.build_semantic().unwrap();
     let input0u = [0x41, 0x00, 0x00, 0x2C, 0x00, 0x5A];
     let mut r0u = BitReader::new(
         SliceByteSource::new(&input0u),
@@ -335,7 +335,7 @@ fn test_wave_pu12_domain1_parser() {
             )
             .unwrap();
         b1.set_root(r1);
-        let sch1 = b1.build().unwrap();
+        let sch1 = b1.build_semantic().unwrap();
         let mut br1 = BitReader::new(
             SliceByteSource::new(&[0b101_00000, 0x42]),
             BitOrder::MostSignificantBitFirst,
@@ -429,7 +429,7 @@ fn test_wave_pu12_domain1_parser() {
         )
         .unwrap();
     b2.set_root(r2);
-    let sch2 = b2.build().unwrap();
+    let sch2 = b2.build_semantic().unwrap();
     let mut br2 = BitReader::new(
         SliceByteSource::new(b"littleEndian,\x05\x00hello"),
         BitOrder::MostSignificantBitFirst,
@@ -481,7 +481,7 @@ fn test_wave_pu21_domain4_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"1.0E1"),
             BitOrder::MostSignificantBitFirst,
@@ -514,7 +514,7 @@ fn test_wave_pu21_domain4_parser() {
             )
             .unwrap();
         b2.set_root(r2);
-        let sch2 = b2.build().unwrap();
+        let sch2 = b2.build_semantic().unwrap();
         let mut rd2 = BitReader::new(
             SliceByteSource::new(b"2.0"),
             BitOrder::MostSignificantBitFirst,
@@ -564,7 +564,7 @@ fn test_wave_pu21_domain4_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"true"),
             BitOrder::MostSignificantBitFirst,
@@ -601,7 +601,7 @@ fn test_wave_pu21_domain4_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"$INF"),
             BitOrder::MostSignificantBitFirst,
@@ -650,7 +650,7 @@ fn test_wave_pu21_domain4_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b".12"),
             BitOrder::MostSignificantBitFirst,
@@ -757,7 +757,7 @@ fn test_wave_pu21_domain4_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b",|12"),
             BitOrder::MostSignificantBitFirst,
@@ -798,7 +798,7 @@ fn test_wave_pu21_domain4_parser() {
                 )
                 .unwrap();
             b_ic.set_root(r_ic);
-            let sch_ic = b_ic.build().unwrap();
+            let sch_ic = b_ic.build_semantic().unwrap();
             let mut rd_ic = BitReader::new(
                 SliceByteSource::new(b"1D2d1"),
                 BitOrder::MostSignificantBitFirst,

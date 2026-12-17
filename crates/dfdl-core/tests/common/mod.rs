@@ -23,9 +23,9 @@ use dfdl_core::kernel::parser::{ParserEngine, ValidationMode};
 use dfdl_core::kernel::unparser::UnparserEngine;
 use dfdl_core::schema::builder::SchemaBuilder;
 use dfdl_core::schema::ir::{
-    CompiledElement, CompiledSchema, CompiledSequence, CompiledType, NodeId, ResolvedProperties,
-    TermKind,
+    CompiledElement, CompiledSequence, CompiledType, NodeId, ResolvedProperties, TermKind,
 };
+use dfdl_core::schema::semantic::SemanticSchema;
 use dfdl_core::types::QName;
 
 /// Adds a simple scalar element term to `builder` and returns its [`TermId`].
@@ -79,11 +79,11 @@ pub fn single_element_schema(
     name: &str,
     simple_type: DfdlSimpleType,
     props: ResolvedProperties,
-) -> CompiledSchema {
+) -> SemanticSchema {
     let mut builder = SchemaBuilder::new();
     let root_id = simple_elem(&mut builder, name, simple_type, props);
     builder.set_root(root_id);
-    builder.build().unwrap()
+    builder.build_semantic().unwrap()
 }
 
 /// Builds a compiled schema rooted at complex `root_name` containing a sequence of `members`.
@@ -93,7 +93,7 @@ pub fn seq_schema(
     root_props: ResolvedProperties,
     members: Vec<NodeId>,
     mut builder: SchemaBuilder,
-) -> CompiledSchema {
+) -> SemanticSchema {
     let seq_id = builder
         .add_term_with_props(
             QName::local("seq"),
@@ -103,17 +103,17 @@ pub fn seq_schema(
         .unwrap();
     let root_id = complex_elem(&mut builder, root_name, seq_id, root_props);
     builder.set_root(root_id);
-    builder.build().unwrap()
+    builder.build_semantic().unwrap()
 }
 
 /// Parses `bytes` under `schema` with default settings (`ValidationMode::Off`).
-pub fn parse_bytes(schema: &CompiledSchema, bytes: &[u8]) -> DFDLResult<InfosetDocument> {
+pub fn parse_bytes(schema: &SemanticSchema, bytes: &[u8]) -> DFDLResult<InfosetDocument> {
     parse_bytes_with_mode(schema, bytes, ValidationMode::Off)
 }
 
 /// Parses `bytes` under `schema` using the specified `mode`.
 pub fn parse_bytes_with_mode(
-    schema: &CompiledSchema,
+    schema: &SemanticSchema,
     bytes: &[u8],
     mode: ValidationMode,
 ) -> DFDLResult<InfosetDocument> {
@@ -128,7 +128,7 @@ pub fn parse_bytes_with_mode(
 }
 
 /// Unparses `doc` under `schema` and returns the emitted bytes.
-pub fn unparse_doc(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+pub fn unparse_doc(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
     let mut writer = BitWriter::new(
         VecByteSink::new(),
         BitOrder::MostSignificantBitFirst,
@@ -143,13 +143,13 @@ pub fn unparse_doc(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult
 }
 
 /// Unparses a single simple root element `(name, val)` under `schema`.
-pub fn unparse_single(schema: &CompiledSchema, name: &str, val: DfdlValue) -> DFDLResult<Vec<u8>> {
+pub fn unparse_single(schema: &SemanticSchema, name: &str, val: DfdlValue) -> DFDLResult<Vec<u8>> {
     let doc = doc_simple(name, val);
     unparse_doc(schema, &doc)
 }
 
 /// Parses `bytes` under `schema`, asserts unparse reproduces the bytes identically, and returns the doc.
-pub fn roundtrip(schema: &CompiledSchema, bytes: &[u8]) -> InfosetDocument {
+pub fn roundtrip(schema: &SemanticSchema, bytes: &[u8]) -> InfosetDocument {
     let doc = parse_bytes(schema, bytes).unwrap();
     let out = unparse_doc(schema, &doc).unwrap();
     assert_eq!(out, bytes);

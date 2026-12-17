@@ -43,7 +43,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb.set_root(id);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
             let doc = crate::infoset::InfosetDocument::with_root(
                 crate::infoset::InfosetElement::simple(
                     crate::types::QName::local("s"),
@@ -92,7 +92,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb.set_root(center_id);
-            let sch_c = sb.build().unwrap();
+            let sch_c = sb.build_semantic().unwrap();
             let mut w_c = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -140,7 +140,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_r.set_root(right_id);
-            let sch_r = sb_r.build().unwrap();
+            let sch_r = sb_r.build_semantic().unwrap();
             let mut w_r = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -184,7 +184,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb.set_root(sid);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
             let mut w = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -228,7 +228,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_sub.set_root(sub_id);
-            let sch_sub = sb_sub.build().unwrap();
+            let sch_sub = sb_sub.build_semantic().unwrap();
             let mut w_sub = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -276,7 +276,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb.set_root(nid);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
             let mut w = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -318,7 +318,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_lc.set_root(lc_id);
-            let sch_lc = sb_lc.build().unwrap();
+            let sch_lc = sb_lc.build_semantic().unwrap();
             let mut w_lc = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -366,7 +366,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_cf.set_root(cf_id);
-            let sch_cf = sb_cf.build().unwrap();
+            let sch_cf = sb_cf.build_semantic().unwrap();
             let mut w_cf = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -417,7 +417,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_pua.set_root(pua_id);
-            let sch_pua = sb_pua.build().unwrap();
+            let sch_pua = sb_pua.build_semantic().unwrap();
             let pua_doc = crate::infoset::InfosetDocument::with_root(
                 crate::infoset::InfosetElement::simple(
                     crate::types::QName::local("s"),
@@ -469,7 +469,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_pfx.set_root(pfx_id);
-            let sch_pfx = sb_pfx.build().unwrap();
+            let sch_pfx = sb_pfx.build_semantic().unwrap();
             let mut w_pfx = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -513,7 +513,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_onl.set_root(onl_id);
-            let sch_onl = sb_onl.build().unwrap();
+            let sch_onl = sb_onl.build_semantic().unwrap();
             let mut w_onl = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -558,7 +558,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_trunc.set_root(tr_id);
-            let sch_trunc = sb_trunc.build().unwrap();
+            let sch_trunc = sb_trunc.build_semantic().unwrap();
             let mut w_trunc = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -605,7 +605,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_sub.set_root(sub_id);
-            let sch_sub = sb_sub.build().unwrap();
+            let sch_sub = sb_sub.build_semantic().unwrap();
             let mut w_sub = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::LeastSignificantBitFirst,
@@ -660,7 +660,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_np.set_root(np_id);
-            let sch_np = sb_np.build().unwrap();
+            let sch_np = sb_np.build_semantic().unwrap();
             let mut w_np = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -739,7 +739,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_ch.set_root(ch_rt);
-            let sch_ch = sb_ch.build().unwrap();
+            let sch_ch = sb_ch.build_semantic().unwrap();
             let mut r_root = crate::infoset::InfosetElement::complex(crate::types::QName::local("r"));
             r_root.children.push(crate::infoset::InfosetNode::Element(
                 crate::infoset::InfosetElement::simple(
@@ -791,7 +791,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_pf.set_root(pf_el);
-            let sch_pf = sb_pf.build().unwrap();
+            let sch_pf = sb_pf.build_semantic().unwrap();
             let mut w_pf = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -835,7 +835,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_rn.set_root(rn_el);
-            let sch_rn = sb_rn.build().unwrap();
+            let sch_rn = sb_rn.build_semantic().unwrap();
             let mut w_rn = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -878,7 +878,7 @@ use alloc::vec;
                 )
                 .unwrap();
             sb_hb.set_root(hb_el);
-            let sch_hb = sb_hb.build().unwrap();
+            let sch_hb = sb_hb.build_semantic().unwrap();
             let mut w_hb = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
@@ -959,7 +959,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_p01.set_root(el_p01);
-        let sch_p01 = sb_p01.build().unwrap();
+        let sch_p01 = sb_p01.build_semantic().unwrap();
         let val_12 = alloc::string::String::from("0123456789ab");
         let mut w_p01 = BitWriter::new(
             VecByteSink::new(),
@@ -1034,7 +1034,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_p02_err.set_root(el_p02_err);
-        let sch_p02_err = sb_p02_err.build().unwrap();
+        let sch_p02_err = sb_p02_err.build_semantic().unwrap();
         let mut w_p02_err = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1077,7 +1077,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_p02_ok.set_root(el_p02_ok);
-        let sch_p02_ok = sb_p02_ok.build().unwrap();
+        let sch_p02_ok = sb_p02_ok.build_semantic().unwrap();
         let mut w_p02_ok = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1150,7 +1150,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_p11.set_root(c_nil);
-        let sch_p11 = sb_p11.build().unwrap();
+        let sch_p11 = sb_p11.build_semantic().unwrap();
         let mut w_p11 = BitWriter::new(
             VecByteSink::new(),
             BitOrder::LeastSignificantBitFirst,
@@ -1175,7 +1175,6 @@ use alloc::vec;
         let doc_p11 = b_p11.build().unwrap();
         assert_eq!(doc_p11.root.as_ref().unwrap().state, ElementState::Nil);
         if sch_p11
-            .semantic()
             .semantic_term(c_nil)
             .is_some_and(|t| t.complex_child_id().is_some())
         {
@@ -1208,7 +1207,7 @@ use alloc::vec;
                     )
                     .unwrap();
                 sb.set_root(rt);
-                (sb.build().unwrap(), rt)
+                (sb.build_semantic().unwrap(), rt)
             };
             let mut w_p11_lit = BitWriter::new(
                 VecByteSink::new(),
@@ -1217,7 +1216,7 @@ use alloc::vec;
             );
             let (sch_lit, rt_lit) = make_lit_sch("NIL");
             UnparserEngine::new(&sch_lit, &mut w_p11_lit)
-                .unparse_nil_payload_for_term(sch_lit.semantic().semantic_term(rt_lit).unwrap(), "NIL")
+                .unparse_nil_payload_for_term(sch_lit.semantic_term(rt_lit).unwrap(), "NIL")
                 .unwrap();
             assert_eq!(w_p11_lit.position().0, 24);
             let bytes_lit = w_p11_lit.into_sink().into_vec();
@@ -1229,7 +1228,7 @@ use alloc::vec;
             );
             let (sch_es, rt_es) = make_lit_sch("%ES;");
             UnparserEngine::new(&sch_es, &mut w_p11_es)
-                .unparse_nil_payload_for_term(sch_es.semantic().semantic_term(rt_es).unwrap(), "%ES;")
+                .unparse_nil_payload_for_term(sch_es.semantic_term(rt_es).unwrap(), "%ES;")
                 .unwrap();
             assert_eq!(w_p11_es.position().0, 24);
         }
@@ -1267,7 +1266,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_p13.set_root(el_p13);
-        let sch_p13 = sb_p13.build().unwrap();
+        let sch_p13 = sb_p13.build_semantic().unwrap();
         let mut w_p13 = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1328,7 +1327,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_p14.set_root(el_p14);
-        let sch_p14 = sb_p14.build().unwrap();
+        let sch_p14 = sb_p14.build_semantic().unwrap();
         let mut w_p14 = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1429,7 +1428,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_p15.set_root(root_p15);
-        let sch_p15 = sb_p15.build().unwrap();
+        let sch_p15 = sb_p15.build_semantic().unwrap();
         let mut root_node = crate::infoset::InfosetElement::complex(crate::types::QName::local("root"));
         root_node.children.push(crate::infoset::InfosetNode::Element(
             crate::infoset::InfosetElement::simple(
@@ -1534,7 +1533,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_b.set_root(b_el);
-        let sch_b = sb_b.build().unwrap();
+        let sch_b = sb_b.build_semantic().unwrap();
         let mut wb_true = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         UnparserEngine::new(&sch_b, &mut wb_true)
             .unparse_document(&InfosetDocument::with_root(InfosetElement::simple(

@@ -61,7 +61,7 @@ mod tests {
             .add_term_with_props(QName::local("HeaderVal"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Unparse DfdlValue::Int(0x12345678) to bitstream
         let doc = crate::infoset::tree::InfosetDocument::with_root(
@@ -160,7 +160,7 @@ mod tests {
             .unwrap();
 
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Parse text stream "10,20,30"
         let data = b"10,20,30";
@@ -263,7 +263,7 @@ mod tests {
             .unwrap();
 
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Stream starts with "B:42" -> Branch A fails ("A:"), rolls back and Branch B succeeds!
         let data = b"B:42";
@@ -365,7 +365,7 @@ mod tests {
             .unwrap();
 
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // Data "99" -> OptA parses "99" but discriminator { false } fails branch! Rollback -> OptB parses "99" and discriminator { true } succeeds!
         let data = b"99";
@@ -406,7 +406,7 @@ mod tests {
             .add_term_with_props(QName::local("NullableVal"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Parse bitstream "NIL"
         let data = b"NIL";
@@ -460,7 +460,7 @@ mod tests {
             .add_term_with_props(QName::local("NullableVal"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Parse bitstream "123" (non-nil)
         let data = b"123";
@@ -514,7 +514,7 @@ mod tests {
             .add_term_with_props(QName::local("NullableVal"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let doc = crate::infoset::tree::InfosetDocument::with_root(
             crate::infoset::tree::InfosetElement::simple(
@@ -563,7 +563,7 @@ mod tests {
             .add_term_with_props(QName::local("PaddedVal"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Parse text stream "  42  " -> trimmed to "42" -> Int(42)
         let data = b"  42  ";
@@ -621,7 +621,7 @@ mod tests {
             .add_term_with_props(QName::local("HeadTailVal"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // Parse text stream "00123" -> trimmed head '0's -> String("123")
         let data = b"00123";
@@ -679,7 +679,7 @@ mod tests {
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // Parse stream with 0 bytes (no data read from bitstream)
         let data = b"";
@@ -724,7 +724,7 @@ mod tests {
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let doc = crate::infoset::tree::InfosetDocument::with_root(
             crate::infoset::tree::InfosetElement::simple(
@@ -777,7 +777,7 @@ mod tests {
             .add_term_with_props(QName::local("AssertVal"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let data = b"42";
         let src = SliceByteSource::new(data);
@@ -825,7 +825,7 @@ mod tests {
             .add_term_with_props(QName::local("AssertVal"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let data = b"42";
         let src = SliceByteSource::new(data);
@@ -885,7 +885,7 @@ mod tests {
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let data = b"42";
         let src = SliceByteSource::new(data);
@@ -977,7 +977,7 @@ mod tests {
             .add_term(QName::local("Record"), TermKind::Element(root_elem))
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Parse bitstream "9942"
         let data = b"9942";
@@ -1040,7 +1040,7 @@ mod tests {
             .add_term_with_props(QName::local("BinaryInt"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1-byte input stream (requires 4 bytes for binary Int)
         let short_bytes = b"\x01";
@@ -1078,7 +1078,7 @@ mod tests {
             .add_term_with_props(QName::local("Field"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let doc = crate::infoset::tree::InfosetDocument::with_root(
             crate::infoset::tree::InfosetElement::simple(
@@ -1123,7 +1123,7 @@ mod tests {
             .add_term_with_props(QName::local("Num"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Parser fails when dynamic length exceeds 32 bits for xs:int
         let src = SliceByteSource::new(&[0xFF; 8]);
@@ -1163,7 +1163,7 @@ mod tests {
             .add_term_with_props(QName::local("Base16Num"), TermKind::Element(elem), props.clone())
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Parsing leading sign with base 16 is rejected
         let src = SliceByteSource::new(b"-0");
@@ -1178,7 +1178,7 @@ mod tests {
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let val = DfdlValue::Int(-1);
-        let root_term = schema.semantic().semantic_term(root_id).unwrap();
+        let root_term = schema.semantic_term(root_id).unwrap();
         let res_unparse = unparser.unparse_text_value_for_type_with_trunc(&val, root_term, None, true);
         assert!(res_unparse.is_err());
         assert!(alloc::format!("{}", res_unparse.unwrap_err()).contains("Unable to unparse negative value"));
@@ -1250,7 +1250,7 @@ mod tests {
             .unwrap();
 
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let src = SliceByteSource::new(&[0xF3, 0x34, 0x35, 0x36]);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1309,7 +1309,7 @@ mod tests {
             .unwrap();
 
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Only 2 elements provided with separator "a,b": fails because maxOccurs (3) required with 'never'
         let src1 = SliceByteSource::new(b"a,b");
@@ -1351,7 +1351,7 @@ mod tests {
             .add_term_with_props(QName::local("e1"), TermKind::Element(elem), elem_props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // Document has 2 significant bits (0xC0 has 2 bits 11 padded with zeros).
         // Parser consumes 1 bit. 1 bit remains -> Left over data error.
@@ -1398,8 +1398,8 @@ mod tests {
             .add_term_with_props(QName::local("e1"), TermKind::Element(elem), elem_props)
             .unwrap();
         builder.set_root(root_id);
-        let mut schema = builder.build().unwrap();
-        schema.semantic_mut().clear_term_for_test(root_id);
+        let mut schema = builder.build_semantic().unwrap();
+        schema.clear_term_for_test(root_id);
 
         let src = SliceByteSource::new(&[0x42]);
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);

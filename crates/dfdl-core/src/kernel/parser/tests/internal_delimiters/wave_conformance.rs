@@ -48,7 +48,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         )
         .unwrap();
     b0.set_root(num_el);
-    let sch0 = b0.build().unwrap();
+    let sch0 = b0.build_semantic().unwrap();
     let mut rd0 = BitReader::new(
         SliceByteSource::new(b"[42]"),
         BitOrder::MostSignificantBitFirst,
@@ -86,7 +86,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         )
         .unwrap();
     b1.set_root(blk_el);
-    let sch1 = b1.build().unwrap();
+    let sch1 = b1.build_semantic().unwrap();
     let mut rd1_ok = BitReader::new(
         SliceByteSource::new(b"<a!x!!"),
         BitOrder::MostSignificantBitFirst,
@@ -137,7 +137,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         )
         .unwrap();
     b2.set_root(s2);
-    let sch2 = b2.build().unwrap();
+    let sch2 = b2.build_semantic().unwrap();
     let mut rd2 = BitReader::new(
         SliceByteSource::new(b"  / foo  "),
         BitOrder::MostSignificantBitFirst,
@@ -172,7 +172,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         )
         .unwrap();
     b3.set_root(hb3);
-    let sch3 = b3.build().unwrap();
+    let sch3 = b3.build_semantic().unwrap();
     let mut rd3 = BitReader::new(
         SliceByteSource::new(&[0xDE, 0xAD, 0xBE]),
         BitOrder::MostSignificantBitFirst,
@@ -207,7 +207,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         )
         .unwrap();
     b4.set_root(s4);
-    let sch4 = b4.build().unwrap();
+    let sch4 = b4.build_semantic().unwrap();
     let mut rd4 = BitReader::new(
         SliceByteSource::new(b"abcd"),
         BitOrder::MostSignificantBitFirst,
@@ -277,7 +277,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         )
         .unwrap();
     b5.set_root(a5);
-    let sch5 = b5.build().unwrap();
+    let sch5 = b5.build_semantic().unwrap();
     let mut rd5 = BitReader::new(
         NoPeekSource(b"hello,", 0),
         BitOrder::MostSignificantBitFirst,
@@ -313,7 +313,7 @@ fn test_wave_pu14_delimiters_escapes_nils_parser() {
         )
         .unwrap();
     b6.set_root(bad_pat);
-    assert_eq!(b6.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+    assert_eq!(b6.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
 }
 
 
@@ -424,7 +424,7 @@ fn test_wave_pu20_domain3_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(br"\\\word/\\\"),
             BitOrder::MostSignificantBitFirst,
@@ -475,7 +475,7 @@ fn test_wave_pu20_domain3_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"a/b/,c,"),
             BitOrder::MostSignificantBitFirst,
@@ -517,7 +517,7 @@ fn test_wave_pu20_domain3_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"hi\xFF\xFF"),
             BitOrder::MostSignificantBitFirst,
@@ -565,7 +565,7 @@ fn test_wave_pu20_domain3_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"--\x00"),
             BitOrder::MostSignificantBitFirst,
@@ -602,7 +602,7 @@ fn test_wave_pu20_domain3_parser() {
             )
             .unwrap();
         b2.set_root(r2);
-        let sch2 = b2.build().unwrap();
+        let sch2 = b2.build_semantic().unwrap();
         let mut rd2 = BitReader::new(
             SliceByteSource::new(b"42"),
             BitOrder::MostSignificantBitFirst,
@@ -666,7 +666,7 @@ fn test_wave_pu20_domain3_parser() {
             )
             .unwrap();
         b.set_root(box_el);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"hi."),
             BitOrder::MostSignificantBitFirst,
@@ -706,7 +706,7 @@ fn test_wave_pu20_domain3_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"[a####,"),
             BitOrder::MostSignificantBitFirst,
@@ -790,7 +790,7 @@ fn test_wave_pu32_domain3_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"a/,bc"),
             BitOrder::MostSignificantBitFirst,
@@ -827,7 +827,7 @@ fn test_wave_pu32_domain3_parser() {
                 )
                 .unwrap();
             b.set_root(e);
-            assert_eq!(b.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(b.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
         }
         assert_eq!(
             validate_dfdl_property_entities("separator", "%WSP*;%WSP*;").unwrap_err().kind,
@@ -859,7 +859,7 @@ fn test_wave_pu32_domain3_parser() {
             )
             .unwrap();
         b_exp.set_root(e_exp);
-        assert!(b_exp.build().is_ok());
+        assert!(b_exp.build_semantic().is_ok());
     }
 
     // P1-15: Raw byte mixing SDE + valid multi-alt + %% + EBCDIC %#r6B; escape round-trip
@@ -907,7 +907,7 @@ fn test_wave_pu32_domain3_parser() {
                 )
                 .unwrap();
             b.set_root(r);
-            assert_eq!(b.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(b.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
         }
 
         // EVDP Initiator/Terminator without matching delimiter -> SDE
@@ -934,7 +934,7 @@ fn test_wave_pu32_domain3_parser() {
                 )
                 .unwrap();
             b.set_root(r);
-            assert_eq!(b.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(b.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
         }
 
         // NVDP Initiator/Terminator without matching delimiter -> SDE; Both with empty passes
@@ -963,7 +963,7 @@ fn test_wave_pu32_domain3_parser() {
                 )
                 .unwrap();
             b.set_root(r);
-            assert_eq!(b.build().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
+            assert_eq!(b.build_semantic().unwrap_err().kind, DFDLErrorKind::SchemaDefinition);
         }
     }
 
@@ -995,7 +995,7 @@ fn test_wave_pu32_domain3_parser() {
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b""),
             BitOrder::MostSignificantBitFirst,

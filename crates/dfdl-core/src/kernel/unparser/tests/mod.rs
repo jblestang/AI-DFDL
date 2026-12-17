@@ -59,10 +59,10 @@ pub(super) use crate::schema::ir::{LengthKind, Representation, ResolvedPropertie
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
         {
             let mut unparser = UnparserEngine::new(&schema, &mut writer);
-            let root_term = schema.semantic().semantic_term(root_id).unwrap();
+            let root_term = schema.semantic_term(root_id).unwrap();
             unparser.unparse_simple_value_for_term(root_term, val, None).unwrap();
         }
         writer.flush().unwrap();
@@ -73,7 +73,7 @@ pub(super) use crate::schema::ir::{LengthKind, Representation, ResolvedPropertie
         props: ResolvedProperties,
         simple_type: crate::infoset::DfdlSimpleType,
         disallow_1bit_signed: bool,
-    ) -> (crate::schema::ir::CompiledSchema, crate::schema::types::NodeId) {
+    ) -> (crate::schema::semantic::SemanticSchema, crate::schema::types::NodeId) {
         let mut b = SchemaBuilder::new();
         b.set_disallow_signed_integer_length_1bit(disallow_1bit_signed);
         let elem = crate::schema::ir::CompiledElement {
@@ -92,7 +92,7 @@ pub(super) use crate::schema::ir::{LengthKind, Representation, ResolvedPropertie
             )
             .unwrap();
         b.set_root(root_id);
-        (b.build().unwrap(), root_id)
+        (b.build_semantic().unwrap(), root_id)
     }
 
 

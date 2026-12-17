@@ -1033,7 +1033,7 @@ mod tests {
             )
             .unwrap();
         sb.set_root(int4);
-        let schema = sb.build().unwrap();
+        let schema = sb.build_semantic().unwrap();
         assert_eq!(
             schema
                 .term_analysis(int4)
@@ -1047,7 +1047,7 @@ mod tests {
         let elem_ok = InfosetElement::simple(QName::local("nibble"), ElementState::Value(DfdlValue::UnsignedInt(9)));
         let doc_ok = InfosetDocument::with_root(elem_ok.clone());
         let req_ok = MeasurementRequest {
-            schema: schema.semantic(),
+            schema: &schema,
             doc: Some(&doc_ok),
             elem: &elem_ok,
             path: &path,

@@ -243,7 +243,7 @@ fn test_evaluate_property_str_at_expressions_and_literals() {
         )
         .unwrap();
     builder.set_root(root_id);
-    let schema = builder.build().unwrap();
+    let schema = builder.build_semantic().unwrap();
 
     let source = SliceByteSource::new(b"test");
     let mut reader = BitReader::new(source, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);

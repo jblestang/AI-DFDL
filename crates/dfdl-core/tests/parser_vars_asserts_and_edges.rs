@@ -25,6 +25,7 @@ use dfdl_core::kernel::parser::{ParserEngine, ValidationMode};
 use dfdl_core::kernel::unparser::UnparserEngine;
 use dfdl_core::schema::builder::SchemaBuilder;
 use dfdl_core::schema::ir::*;
+use dfdl_core::schema::semantic::SemanticSchema;
 use dfdl_core::types::QName;
 
     #[test]
@@ -117,7 +118,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let src = SliceByteSource::new(b"3X");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -211,7 +212,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let src = SliceByteSource::new(b"1");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -252,9 +253,9 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(long_id);
-        let schema_long = b.build().unwrap();
+        let schema_long = b.build_semantic().unwrap();
 
-        let parse_with = |schema: &CompiledSchema, input: &[u8]| {
+        let parse_with = |schema: &SemanticSchema, input: &[u8]| {
             let mut r = BitReader::new(
                 SliceByteSource::new(input),
                 BitOrder::MostSignificantBitFirst,
@@ -295,7 +296,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b2.set_root(nni_id);
-        let schema_nni = b2.build().unwrap();
+        let schema_nni = b2.build_semantic().unwrap();
         assert!(parse_with(&schema_nni, b"1.5").contains("xs:nonNegativeInteger"));
         assert!(parse_with(&schema_nni, b"abc").contains("xs:nonNegativeInteger"));
     }
@@ -307,6 +308,7 @@ use dfdl_core::types::QName;
     fn test_wave_c4a_p0_16_nvi_scoping_and_atomic_rollback() {
         use dfdl_core::expr::parse_expr;
         use dfdl_core::schema::ir::{LengthUnits, SeparatorPosition, SeparatorSuppressionPolicy};
+    use dfdl_core::schema::semantic::SemanticSchema;
 
         let mut b = SchemaBuilder::new();
         // Outer variable v initialized to "outer".
@@ -464,7 +466,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut reader = BitReader::new(
             SliceByteSource::new(b"AB"),
@@ -545,7 +547,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b1.set_root(root1);
-        let s1 = b1.build().unwrap();
+        let s1 = b1.build_semantic().unwrap();
         assert!(s1.term_has_representation(seq_align));
         assert!(s1.term_requires_representation(seq_skip));
 
@@ -623,7 +625,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bp.set_root(p_root);
-        let p_schema = bp.build().unwrap();
+        let p_schema = bp.build_semantic().unwrap();
         // Nibbles: 2 6 0 3 1 5 C (28 bits: 2026-03-15 + 'C' sign), followed by 0x5 (4 bits) -> [0x26, 0x03, 0x15, 0xC5]
         let mut r_cal = BitReader::new(
             SliceByteSource::new(&[0x26, 0x03, 0x15, 0xC5]),
@@ -689,7 +691,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bu.set_root(u_root);
-        let u_schema = bu.build().unwrap();
+        let u_schema = bu.build_semantic().unwrap();
         // Trailing comma after empty/present item must fail under trailingEmptyStrict.
         let mut r_bad_u = BitReader::new(
             SliceByteSource::new(b"x,"),

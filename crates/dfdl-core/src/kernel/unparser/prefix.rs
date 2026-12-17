@@ -465,7 +465,7 @@ mod tests {
             )
             .unwrap();
         sb.set_root(root);
-        let schema = sb.build().unwrap();
+        let schema = sb.build_semantic().unwrap();
         assert_eq!(
             schema
                 .term_analysis(root)

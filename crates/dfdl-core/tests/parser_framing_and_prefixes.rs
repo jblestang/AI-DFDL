@@ -73,7 +73,7 @@ use dfdl_core::types::QName;
             panic!("failed to add term");
         };
         b.set_root(root_id);
-        let Ok(schema) = b.build() else {
+        let Ok(schema) = b.build_semantic() else {
             panic!("failed to build");
         };
 
@@ -137,7 +137,7 @@ use dfdl_core::types::QName;
                 panic!("failed to add float term");
             };
             bf.set_root(rid);
-            let Ok(sf) = bf.build() else {
+            let Ok(sf) = bf.build_semantic() else {
                 panic!("failed to build float schema");
             };
             let mut rf = BitReader::new(
@@ -276,7 +276,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema1 = b.build().unwrap();
+        let schema1 = b.build_semantic().unwrap();
 
         // Stream: '[' + 3 ICAO chars ('A'=1, 'B'=2, 'C'=3 => 18 bits: 000001_000010_000011 + 6 pad bits) -> wait:
         // body_seq aligns imp to 8 bits automatically (`UTF-8` default MTA=8), consuming remaining 6 bits, then reads "XYZ".
@@ -358,7 +358,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bc.set_root(ch_root);
-        let ch_schema = bc.build().unwrap();
+        let ch_schema = bc.build_semantic().unwrap();
         let mut rc = BitReader::new(
             SliceByteSource::new(b"ABC"),
             BitOrder::MostSignificantBitFirst,
@@ -445,7 +445,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bt.set_root(t_root);
-        let t_schema = bt.build().unwrap();
+        let t_schema = bt.build_semantic().unwrap();
         // Input ",,tail": outer separator matches at inner/trail boundary without inner swallowing both.
         let mut rt = BitReader::new(
             SliceByteSource::new(b",,tail"),
@@ -501,7 +501,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bp.set_root(p_id);
-        let p_schema = bp.build().unwrap();
+        let p_schema = bp.build_semantic().unwrap();
         let mut rp = BitReader::new(
             SliceByteSource::new(b"\x03\x00abc"),
             BitOrder::MostSignificantBitFirst,
@@ -539,7 +539,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bn.set_root(n_id);
-        let n_schema = bn.build().unwrap();
+        let n_schema = bn.build_semantic().unwrap();
         let mut rn = BitReader::new(
             SliceByteSource::new(b"ab"),
             BitOrder::MostSignificantBitFirst,
@@ -578,7 +578,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bs.set_root(icao_id);
-        let icao_schema = bs.build().unwrap();
+        let icao_schema = bs.build_semantic().unwrap();
         let mut r_icao = BitReader::new(
             SliceByteSource::new(&[0xFC]), // top 6 bits = 63 (0b111111, unmapped in ICAO)
             BitOrder::MostSignificantBitFirst,
@@ -619,7 +619,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bb.set_root(blk_id);
-        let blk_schema = bb.build().unwrap();
+        let blk_schema = bb.build_semantic().unwrap();
         let mut r_blk = BitReader::new(
             SliceByteSource::new(b"[hi]___;"),
             BitOrder::MostSignificantBitFirst,
@@ -674,7 +674,7 @@ fn test_wave_pu18_domain1_parser() {
             )
             .unwrap();
         b.set_root(s);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         // '2' = 0x32 (0110010 in 7 MSBF bits) + 1 alignment bit 0 => 0x64, then "hi".
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0x64, b'h', b'i']),
@@ -721,7 +721,7 @@ fn test_wave_pu18_domain1_parser() {
             )
             .unwrap();
         b.set_root(s);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let data = [0u8, 0, 0, 0, 0, 0, 0, 0, 2, b'o', b'k'];
         let mut rd = BitReader::new(
             SliceByteSource::new(&data),
@@ -805,7 +805,7 @@ fn test_wave_pu18_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         // 'A' (1000001) + 'B' (1000010) + 2-bit value 3 (11) = 10000011 00001011 = 0x83, 0x0B.
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0x83, 0x0B]),
@@ -855,7 +855,7 @@ fn test_wave_pu18_domain1_parser() {
             )
             .unwrap();
         b.set_root(s);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0x20, b'a']),
             BitOrder::MostSignificantBitFirst,
@@ -963,7 +963,7 @@ fn test_wave_pu18_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         // 'A' (8 bits) + 5 leftover bits (00000) in bounded 13-bit parent + 3-bit tail 101 (5) = [b'A', 0x05].
         let mut rd = BitReader::new(
             SliceByteSource::new(&[b'A', 0x05]),
@@ -1050,7 +1050,7 @@ fn test_wave_pu18_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0x00, b'A']),
             BitOrder::MostSignificantBitFirst,
@@ -1123,7 +1123,7 @@ fn test_wave_pu18_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0x00]),
             BitOrder::MostSignificantBitFirst,
@@ -1169,7 +1169,7 @@ fn test_wave_pu18_domain1_parser() {
             )
             .unwrap();
         b.set_root(s);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         // EBCDIC '3' = 0xF3, raw fillByte '*' = 0x5C, then ASCII "ABC".
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0xF3, 0x5C, b'A', b'B', b'C']),
@@ -1235,7 +1235,7 @@ fn test_wave_pu30_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(input),
             BitOrder::MostSignificantBitFirst,
@@ -1289,7 +1289,7 @@ fn test_wave_pu30_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         // "€€9ab": prefix is 7 bytes, total_len=9 -> payload = 9 - 7 = 2 bytes ("ab")
         let mut rd = BitReader::new(
             SliceByteSource::new("€€9ab".as_bytes()),
@@ -1328,7 +1328,7 @@ fn test_wave_pu30_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0x00, 0x00, 0x00, 0x41]),
             BitOrder::MostSignificantBitFirst,
@@ -1363,7 +1363,7 @@ fn test_wave_pu30_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         // 0xAB in MSBF = high nibble A (10), low nibble B (11) even when reader starts in LSBF!
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0xAB]),
@@ -1405,7 +1405,7 @@ fn test_wave_pu30_domain1_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0xF0, 0xF0, 0xF0, 0xF0]),
             BitOrder::MostSignificantBitFirst,

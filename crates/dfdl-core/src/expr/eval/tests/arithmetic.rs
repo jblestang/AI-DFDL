@@ -373,14 +373,15 @@ use super::*;
             properties: alloc::sync::Arc::new(props),
         };
 
-        let schema = crate::schema::ir::CompiledSchema::new_for_test(
+        let hir = crate::schema::ir::CompiledSchema::new_for_test(
             crate::schema::NodeId(0),
             alloc::vec![term],
             Default::default(),
         );
+        let schema = crate::schema::semantic::SemanticLowerer::lower_for_test(&hir);
 
         let path = InfosetPath::parse("/z");
-        let len = calc_elem_value_length(&elem, Some(schema.semantic()), &path, None);
+        let len = calc_elem_value_length(&elem, Some(&schema), &path, None);
         // "$5Z0" has 4 bytes
         assert_eq!(len, 4);
     }

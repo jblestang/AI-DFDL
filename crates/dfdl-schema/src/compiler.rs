@@ -432,9 +432,55 @@ impl<'a> SchemaCompiler<'a> {
     where
         R: crate::resolver::SchemaResolver,
     {
-        let (res, warnings) =
-            self.compile_hir_with_resolver_root_and_warnings(schema_xml, resolver, target_root);
-        (res.map(CompiledSchema::into_semantic), warnings)
+        let (res, pre_warnings) =
+            self.compile_hir_raw_with_resolver_root_and_warnings(schema_xml, resolver, target_root);
+        let hir = match res {
+            Ok(h) => h,
+            Err(e) => return (Err(e), pre_warnings),
+        };
+        let mut semantic = match dfdl_core::schema::semantic::SemanticLowerer::lower_ref_with_path_validation(&hir) {
+            Ok(s) => s,
+            Err((e, warns)) => {
+                let err_str = alloc::format!("{}", e);
+                let filtered = warns
+                    .into_iter()
+                    .filter(|w| {
+                        !self.is_warning_suppressed(w)
+                            && w.as_str() != err_str
+                            && !err_str.contains(w.as_str())
+                    })
+                    .collect();
+                return (Err(e), filtered);
+            }
+        };
+        if let Err(e) = Self::validate_unordered_sequence_ivc(&hir) {
+            let err_str = alloc::format!("{}", e);
+            let filtered = semantic
+                .warnings()
+                .iter()
+                .filter(|w| {
+                    !self.is_warning_suppressed(w)
+                        && w.as_str() != err_str
+                        && !err_str.contains(w.as_str())
+                })
+                .cloned()
+                .collect();
+            return (Err(e), filtered);
+        }
+        drop(hir);
+        if !self.suppressed_warnings.is_empty() {
+            semantic = semantic.with_filtered_warnings(|w| !self.is_warning_suppressed(w));
+        }
+        if self.escalate_warnings {
+            if let Some((first_warn, rest)) = semantic.warnings().split_first() {
+                return (
+                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, first_warn)),
+                    rest.to_vec(),
+                );
+            }
+        }
+        let warnings = semantic.warnings().to_vec();
+        (Ok(semantic), warnings)
     }
 
     /// Compiles an XSD schema document into raw HIR [`CompiledSchema`] for internal frontend tests.
@@ -476,7 +522,38 @@ impl<'a> SchemaCompiler<'a> {
             .0
     }
 
+    #[cfg(test)]
     fn compile_hir_with_resolver_root_and_warnings<R>(
+        &self,
+        schema_xml: &str,
+        resolver: R,
+        target_root: Option<&str>,
+    ) -> (DFDLResult<CompiledSchema>, Vec<alloc::string::String>)
+    where
+        R: crate::resolver::SchemaResolver,
+    {
+        let (res, pre_warnings) =
+            self.compile_hir_raw_with_resolver_root_and_warnings(schema_xml, resolver, target_root);
+        let mut compiled = match res {
+            Ok(c) => c,
+            Err(e) => return (Err(e), pre_warnings),
+        };
+        if !self.suppressed_warnings.is_empty() {
+            compiled = compiled.with_filtered_warnings(|w| !self.is_warning_suppressed(w));
+        }
+        if self.escalate_warnings {
+            if let Some((first_warn, rest)) = compiled.warnings().split_first() {
+                return (
+                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, first_warn)),
+                    rest.to_vec(),
+                );
+            }
+        }
+        let warnings = compiled.warnings().to_vec();
+        (Ok(compiled), warnings)
+    }
+
+    fn compile_hir_raw_with_resolver_root_and_warnings<R>(
         &self,
         schema_xml: &str,
         mut resolver: R,
@@ -578,7 +655,7 @@ impl<'a> SchemaCompiler<'a> {
             return (Err(e), warns);
         }
         let mut early_warnings = Vec::new();
-        let mut compiled = match self.lower_schema_to_ir_with_root_and_warnings(
+        let compiled = match self.lower_schema_to_ir_with_root_and_warnings(
             &xsd_schema,
             target_root,
             &mut early_warnings,
@@ -586,17 +663,6 @@ impl<'a> SchemaCompiler<'a> {
             Ok(c) => c,
             Err(e) => return (Err(e), early_warnings),
         };
-        if !self.suppressed_warnings.is_empty() {
-            compiled = compiled.with_filtered_warnings(|w| !self.is_warning_suppressed(w));
-        }
-        if self.escalate_warnings {
-            if let Some((first_warn, rest)) = compiled.warnings().split_first() {
-                return (
-                    Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, first_warn)),
-                    rest.to_vec(),
-                );
-            }
-        }
         let warnings = compiled.warnings().to_vec();
         (Ok(compiled), warnings)
     }

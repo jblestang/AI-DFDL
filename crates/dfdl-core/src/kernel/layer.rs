@@ -477,7 +477,7 @@ mod tests {
                 )
                 .unwrap();
             b.set_root(root);
-            b.build().unwrap()
+            b.build_semantic().unwrap()
         };
 
         let make_doc = |text: &str| {

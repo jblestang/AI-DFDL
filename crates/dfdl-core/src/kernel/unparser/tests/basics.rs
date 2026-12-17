@@ -66,12 +66,12 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let val = DfdlValue::Double(0.555);
         let res = unparser.unparse_text_value_for_type_with_trunc(
             &val,
-            schema.semantic().semantic_term(root_id).unwrap(),
+            schema.semantic_term(root_id).unwrap(),
             None,
             true,
         );
@@ -107,13 +107,13 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
         {
             let mut unparser = UnparserEngine::new(&schema, &mut writer);
             unparser
                 .unparse_text_value_for_type_with_trunc(
                     val,
-                    schema.semantic().semantic_term(root_id).unwrap(),
+                    schema.semantic_term(root_id).unwrap(),
                     None,
                     true,
                 )
@@ -226,7 +226,7 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Element with nil_attribute: Some(true) on non-nillable element
         let mut unparser1 = UnparserEngine::new(&schema, &mut writer);
@@ -290,7 +290,7 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema1 = builder.build().unwrap();
+        let schema1 = builder.build_semantic().unwrap();
 
         let mut unparser1 = UnparserEngine::new(&schema1, &mut writer1);
         let mut bad_simple_elem = crate::infoset::tree::InfosetElement::complex(
@@ -379,7 +379,7 @@ use super::*;
             )
             .unwrap();
         builder2.set_root(choice_root_id);
-        let schema2 = builder2.build().unwrap();
+        let schema2 = builder2.build_semantic().unwrap();
 
         let mut unparser2 = UnparserEngine::new(&schema2, &mut writer2);
         let mut bad_choice_elem = crate::infoset::tree::InfosetElement::complex(
@@ -432,7 +432,7 @@ use super::*;
         let mut unparser = UnparserEngine::new(&schema_r, &mut writer);
         unparser
             .unparse_simple_value_for_term(
-                schema_r.semantic().semantic_term(root_r).unwrap(),
+                schema_r.semantic_term(root_r).unwrap(),
                 &DfdlValue::String(String::from("12345678")),
                 None,
             )
@@ -445,7 +445,7 @@ use super::*;
         let mut unparser_pad = UnparserEngine::new(&schema_r, &mut writer_pad);
         unparser_pad
             .unparse_simple_value_for_term(
-                schema_r.semantic().semantic_term(root_r).unwrap(),
+                schema_r.semantic_term(root_r).unwrap(),
                 &DfdlValue::String(String::from("12")),
                 None,
             )
@@ -460,7 +460,7 @@ use super::*;
         let mut unparser_ctr = UnparserEngine::new(&schema_c, &mut writer_ctr);
         let err = unparser_ctr
             .unparse_simple_value_for_term(
-                schema_c.semantic().semantic_term(root_c).unwrap(),
+                schema_c.semantic_term(root_c).unwrap(),
                 &DfdlValue::String(String::from("1234567")),
                 None,
             )
@@ -487,7 +487,7 @@ use super::*;
         let (sch_r, rid_r) = super::build_test_term_schema(props_right, crate::infoset::DfdlSimpleType::Int, false);
         let mut writer_r = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser_r = UnparserEngine::new(&sch_r, &mut writer_r);
-        unparser_r.unparse_simple_value_for_term(sch_r.semantic().semantic_term(rid_r).unwrap(), &DfdlValue::Int(20), None).unwrap();
+        unparser_r.unparse_simple_value_for_term(sch_r.semantic_term(rid_r).unwrap(), &DfdlValue::Int(20), None).unwrap();
         writer_r.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_r.into_sink().as_slice()).unwrap(), "xx20");
 
@@ -497,7 +497,7 @@ use super::*;
         let (sch_l, rid_l) = super::build_test_term_schema(props_left, crate::infoset::DfdlSimpleType::Int, false);
         let mut writer_l = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser_l = UnparserEngine::new(&sch_l, &mut writer_l);
-        unparser_l.unparse_simple_value_for_term(sch_l.semantic().semantic_term(rid_l).unwrap(), &DfdlValue::Int(20), None).unwrap();
+        unparser_l.unparse_simple_value_for_term(sch_l.semantic_term(rid_l).unwrap(), &DfdlValue::Int(20), None).unwrap();
         writer_l.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_l.into_sink().as_slice()).unwrap(), "20xx");
 
@@ -507,7 +507,7 @@ use super::*;
         let (sch_c, rid_c) = super::build_test_term_schema(props_ctr, crate::infoset::DfdlSimpleType::Int, false);
         let mut writer_c = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser_c = UnparserEngine::new(&sch_c, &mut writer_c);
-        unparser_c.unparse_simple_value_for_term(sch_c.semantic().semantic_term(rid_c).unwrap(), &DfdlValue::Int(20), None).unwrap();
+        unparser_c.unparse_simple_value_for_term(sch_c.semantic_term(rid_c).unwrap(), &DfdlValue::Int(20), None).unwrap();
         writer_c.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_c.into_sink().as_slice()).unwrap(), "x20x");
     }
@@ -595,7 +595,7 @@ use super::*;
         };
         let payload_id = builder.add_term_with_props(crate::types::QName::local("payload"), TermKind::Element(payload_elem), ResolvedProperties::default()).unwrap();
         builder.set_root(payload_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut payload_node = crate::infoset::tree::InfosetElement::complex(crate::types::QName::local("payload"));
         payload_node.try_add_child(crate::infoset::tree::InfosetNode::Element(
@@ -657,7 +657,7 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
@@ -688,7 +688,7 @@ use super::*;
         let (sch_u, rid_u) = super::build_test_term_schema(props_u, crate::infoset::DfdlSimpleType::Decimal, false);
         let mut writer1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser1 = UnparserEngine::new(&sch_u, &mut writer1);
-        let err1 = unparser1.unparse_simple_value_for_term(sch_u.semantic().semantic_term(rid_u).unwrap(), &DfdlValue::Decimal(String::from("1")), None).unwrap_err();
+        let err1 = unparser1.unparse_simple_value_for_term(sch_u.semantic_term(rid_u).unwrap(), &DfdlValue::Decimal(String::from("1")), None).unwrap_err();
         assert!(err1.message.as_str().contains("unsigned binary number: minimum length is 1 bit(s), but 0 out of range"));
 
         // 2. Signed binary decimal with 1 bit when disallow_signed_integer_length_1bit is true -> error
@@ -703,7 +703,7 @@ use super::*;
         let (schema_disallow, d_id) = super::build_test_term_schema(props_s, crate::infoset::DfdlSimpleType::Int, true);
         let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser2 = UnparserEngine::new(&schema_disallow, &mut writer2);
-        let err2 = unparser2.unparse_simple_value_for_term(schema_disallow.semantic().semantic_term(d_id).unwrap(), &DfdlValue::Decimal(String::from("1")), None).unwrap_err();
+        let err2 = unparser2.unparse_simple_value_for_term(schema_disallow.semantic_term(d_id).unwrap(), &DfdlValue::Decimal(String::from("1")), None).unwrap_err();
         assert!(err2.message.as_str().contains("signed binary number: minimum length is 2 bit(s), but 1 out of range"));
 
         // 3. Binary decimal unparsing with virtual decimal point
@@ -720,7 +720,7 @@ use super::*;
         let mut writer3 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser3 = UnparserEngine::new(&sch_sc, &mut writer3);
         // "12.34" * 10^2 = 1234 (0x04D2)
-        unparser3.unparse_simple_value_for_term(sch_sc.semantic().semantic_term(rid_sc).unwrap(), &DfdlValue::Decimal(String::from("12.34")), None).unwrap();
+        unparser3.unparse_simple_value_for_term(sch_sc.semantic_term(rid_sc).unwrap(), &DfdlValue::Decimal(String::from("12.34")), None).unwrap();
         writer3.flush().unwrap();
         assert_eq!(writer3.into_sink().into_vec().as_slice(), &[0x04, 0xD2]);
     }
@@ -779,7 +779,7 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut root_infoset = InfosetElement::complex(crate::types::QName::with_namespace("http://example.com", "root", None));
         let expected_child = InfosetElement::simple(

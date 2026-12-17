@@ -710,7 +710,7 @@ use super::*;
             .add_term_with_props(QName::local("elemB"), circ_elem, circ_props)
             .unwrap();
         b_circ.set_root(circ_id);
-        let schema_circ = b_circ.build().unwrap();
+        let schema_circ = b_circ.build_semantic().unwrap();
 
         let ast_vl_circ = ExprAst::FnCall {
             name: QName::with_namespace(
@@ -1080,7 +1080,7 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let sch = builder.build().unwrap();
+        let sch = builder.build_semantic().unwrap();
 
         let p_comp = InfosetPath::root();
         let mut doc2 = InfosetDocument::new();
@@ -1213,7 +1213,7 @@ use super::*;
             )
             .unwrap();
         b.set_root(r_id);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
 
         let mut ovc_map = BTreeMap::new();
         ovc_map.insert(String::from("/root/len"), DfdlValue::Int(15));
@@ -1398,7 +1398,7 @@ use super::*;
             )
             .unwrap();
         b_len.set_root(len_root);
-        let len_sch = b_len.build().unwrap();
+        let len_sch = b_len.build_semantic().unwrap();
         let mut ldoc_root = InfosetElement::complex(QName::local("lroot"));
         ldoc_root.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("binBool"),

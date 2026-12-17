@@ -25,6 +25,7 @@ use dfdl_core::kernel::parser::{ParserEngine, ValidationMode};
 use dfdl_core::kernel::unparser::UnparserEngine;
 use dfdl_core::schema::builder::SchemaBuilder;
 use dfdl_core::schema::ir::*;
+use dfdl_core::schema::semantic::SemanticSchema;
 use dfdl_core::types::QName;
 
 #[test]
@@ -62,7 +63,7 @@ fn test_wave_pu23b_domain6_unparser() {
         .unwrap()
     }
 
-    fn run_unparse(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+    fn run_unparse(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
         let mut w = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -163,7 +164,7 @@ fn test_wave_pu23b_domain6_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("hdrLen"),
@@ -256,7 +257,7 @@ fn test_wave_pu23b_domain6_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("a"),
@@ -322,7 +323,7 @@ fn test_wave_pu23b_domain6_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("item"),
@@ -407,7 +408,7 @@ fn test_wave_pu23b_domain6_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("a"),
@@ -513,7 +514,7 @@ fn test_wave_pu23b_domain6_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children
             .push(InfosetNode::Element(InfosetElement::complex(QName::local("c"))));
@@ -602,7 +603,7 @@ fn test_wave_pu23b_domain6_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         for _ in 0..2 {
             let mut row_el = InfosetElement::complex(QName::local("row"));
@@ -701,7 +702,7 @@ fn test_wave_pu23b_domain6_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("x"),
@@ -770,7 +771,7 @@ fn test_wave_pu23b_domain6_unparser() {
             ResolvedProperties::default(),
         );
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::complex(QName::local("root"));
         let out = run_unparse(&sch, &InfosetDocument::with_root(r)).unwrap();
         assert_eq!(out, b"[42]");
@@ -791,11 +792,11 @@ fn test_wave_pu29_domain6_unparser() {
     use dfdl_core::kernel::unparser::UnparserEngine;
     use dfdl_core::schema::SchemaBuilder;
     use dfdl_core::schema::ir::{
-        CompiledElement, CompiledSchema, CompiledSequence, CompiledType, DfdlProp, LengthKind,
+        CompiledElement, CompiledSequence, CompiledType, DfdlProp, LengthKind,
         LengthUnits, Representation, TermKind, TextPadKind,
     };
 
-    let run_u = |sch: &CompiledSchema, doc: &InfosetDocument| -> DFDLResult<Vec<u8>> {
+    let run_u = |sch: &SemanticSchema, doc: &InfosetDocument| -> DFDLResult<Vec<u8>> {
         let mut w = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -886,7 +887,7 @@ fn test_wave_pu29_domain6_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("b"),
@@ -1016,7 +1017,7 @@ fn test_wave_pu29_domain6_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("ivc1"),
@@ -1147,7 +1148,7 @@ fn test_wave_pu29_domain6_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::complex(QName::local("root"));
         assert_eq!(
             run_u(&sch, &InfosetDocument::with_root(r)).unwrap(),
@@ -1293,7 +1294,7 @@ fn test_wave_pu29_domain6_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         let mut g_el = InfosetElement::complex(QName::local("grp"));
         g_el.children.push(InfosetNode::Element(InfosetElement::simple(
@@ -1456,7 +1457,7 @@ fn test_wave_pu29_domain6_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("yi"),
@@ -1574,7 +1575,7 @@ fn test_wave_pu41_domain6_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("body"),
@@ -1669,7 +1670,7 @@ fn test_wave_pu41_domain6_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("a"),
@@ -1901,7 +1902,7 @@ fn test_wave_pu41_domain6_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("hx"),
@@ -2032,7 +2033,7 @@ fn test_wave_pu41_domain6_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("real"),
@@ -2125,7 +2126,7 @@ fn test_wave_pu41_domain6_unparser() {
             )
             .unwrap();
         sb2.set_root(root2);
-        let sch2 = sb2.build().unwrap();
+        let sch2 = sb2.build_semantic().unwrap();
         let mut r2 = InfosetElement::complex(QName::local("root2"));
         r2.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("tag"),
@@ -2190,7 +2191,7 @@ fn test_wave_pu41_domain6_unparser() {
                 )
                 .unwrap();
             sb.set_root(root);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
             let doc = InfosetDocument::with_root(InfosetElement::complex(QName::local("root")));
             let mut bw = BitWriter::new(
                 VecByteSink::new(),
@@ -2279,7 +2280,7 @@ fn test_wave_pu41_domain6_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("root"));
         r.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("opt"),
@@ -2342,7 +2343,7 @@ fn test_wave_pu41_domain6_unparser() {
             )
             .unwrap();
         sb3.set_root(root3);
-        let sch3 = sb3.build().unwrap();
+        let sch3 = sb3.build_semantic().unwrap();
         let mut r3 = InfosetElement::complex(QName::local("root"));
         r3.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("ivc"),
@@ -2463,7 +2464,7 @@ fn test_wave2_stopvalue_implicit_min1_and_omitted_dyn_sep_suspensions() {
         )
         .unwrap();
     sb_sv1.set_root(root_sv1);
-    let sch_sv1 = sb_sv1.build().unwrap();
+    let sch_sv1 = sb_sv1.build_semantic().unwrap();
     let mut w_sv1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     UnparserEngine::new(&sch_sv1, &mut w_sv1)
         .unparse_document(&InfosetDocument::with_root(InfosetElement::complex(QName::local("r"))))
@@ -2522,7 +2523,7 @@ fn test_wave2_stopvalue_implicit_min1_and_omitted_dyn_sep_suspensions() {
         )
         .unwrap();
     sb_sv2.set_root(root_sv2);
-    let sch_sv2 = sb_sv2.build().unwrap();
+    let sch_sv2 = sb_sv2.build_semantic().unwrap();
     let mut r_sv2 = InfosetElement::complex(QName::local("r"));
     r_sv2.try_add_child(InfosetNode::Element(InfosetElement::simple(QName::local("items"), ElementState::Value(DfdlValue::String("foo".into()))))).unwrap();
     r_sv2.try_add_child(InfosetNode::Element(InfosetElement::simple(QName::local("items"), ElementState::Value(DfdlValue::String("".into()))))).unwrap();
@@ -2599,7 +2600,7 @@ fn test_wave2_stopvalue_implicit_min1_and_omitted_dyn_sep_suspensions() {
         )
         .unwrap();
     sb_min1.set_root(root_min1);
-    let sch_min1 = sb_min1.build().unwrap();
+    let sch_min1 = sb_min1.build_semantic().unwrap();
     let mut r_min1 = InfosetElement::complex(QName::local("r"));
     r_min1.try_add_child(InfosetNode::Element(InfosetElement::simple(QName::local("b"), ElementState::Value(DfdlValue::String("B".into()))))).unwrap();
     let mut w_min1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -2702,7 +2703,7 @@ fn test_wave2_stopvalue_implicit_min1_and_omitted_dyn_sep_suspensions() {
         )
         .unwrap();
     sb_om.set_root(root_om);
-    let sch_om = sb_om.build().unwrap();
+    let sch_om = sb_om.build_semantic().unwrap();
     let mut r_om = InfosetElement::complex(QName::local("r"));
     r_om.try_add_child(InfosetNode::Element(InfosetElement::simple(QName::local("a"), ElementState::Value(DfdlValue::String("A".into()))))).unwrap();
     r_om.try_add_child(InfosetNode::Element(InfosetElement::simple(QName::local("c"), ElementState::Value(DfdlValue::String("C".into()))))).unwrap();

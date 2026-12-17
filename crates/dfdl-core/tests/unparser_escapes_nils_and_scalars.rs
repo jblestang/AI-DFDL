@@ -62,7 +62,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b_nil.set_root(nil_id);
-        let nil_schema = b_nil.build().unwrap();
+        let nil_schema = b_nil.build_semantic().unwrap();
         let nil_wire = [0x00u8, b'0', 0x00, b'0'];
         let mut r_nil = dfdl_core::io::bitstream::BitReader::new(
             dfdl_core::io::SliceByteSource::new(&nil_wire),
@@ -108,7 +108,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b_trunc.set_root(t_id);
-        let trunc_schema = b_trunc.build().unwrap();
+        let trunc_schema = b_trunc.build_semantic().unwrap();
         let trunc_doc = dfdl_core::infoset::InfosetDocument::with_root(
             dfdl_core::infoset::tree::InfosetElement::simple(
                 dfdl_core::types::QName::local("s"),
@@ -146,7 +146,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b_dec.set_root(dec_id);
-        let dec_schema = b_dec.build().unwrap();
+        let dec_schema = b_dec.build_semantic().unwrap();
         let dec_doc = dfdl_core::infoset::InfosetDocument::with_root(
             dfdl_core::infoset::tree::InfosetElement::simple(
                 dfdl_core::types::QName::local("d"),
@@ -231,7 +231,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b_bo.set_root(root_bo);
-        let bo_schema = b_bo.build().unwrap();
+        let bo_schema = b_bo.build_semantic().unwrap();
         let bo_doc = dfdl_core::infoset::InfosetDocument::with_root(
             dfdl_core::infoset::tree::InfosetElement::complex(dfdl_core::types::QName::local("root")),
         );
@@ -311,7 +311,7 @@ fn test_wave_pu14_delimiters_escapes_nils_unparser() {
         )
         .unwrap();
     b1.set_root(r1);
-    let sch1 = b1.build().unwrap();
+    let sch1 = b1.build_semantic().unwrap();
     let mut d1 = InfosetElement::complex(QName::local("root"));
     d1.try_add_child(InfosetNode::Element(InfosetElement::simple(
         QName::local("s1"),
@@ -402,7 +402,7 @@ fn test_wave_pu14_delimiters_escapes_nils_unparser() {
         )
         .unwrap();
     b2.set_root(r2);
-    let sch2 = b2.build().unwrap();
+    let sch2 = b2.build_semantic().unwrap();
     let mut d2 = InfosetElement::complex(QName::local("root"));
     d2.try_add_child(InfosetNode::Element(InfosetElement::simple(
         QName::local("eb"),
@@ -446,7 +446,7 @@ fn test_wave_pu14_delimiters_escapes_nils_unparser() {
         )
         .unwrap();
     b3.set_root(short_bin_nil);
-    let sch3 = b3.build().unwrap();
+    let sch3 = b3.build_semantic().unwrap();
     let nil3 = InfosetDocument::with_root(InfosetElement::simple(QName::local("bn"), ElementState::Nil));
     let mut w3 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     assert_eq!(
@@ -477,7 +477,7 @@ fn test_wave_pu14_delimiters_escapes_nils_unparser() {
         )
         .unwrap();
     b4.set_root(bad_log_nil);
-    let sch4 = b4.build().unwrap();
+    let sch4 = b4.build_semantic().unwrap();
     let nil4 = InfosetDocument::with_root(InfosetElement::simple(QName::local("ln"), ElementState::Nil));
     let mut w4 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     assert_eq!(
@@ -506,7 +506,7 @@ fn test_wave_pu14_delimiters_escapes_nils_unparser() {
         )
         .unwrap();
     b5.set_root(imp5);
-    let sch5 = b5.build().unwrap();
+    let sch5 = b5.build_semantic().unwrap();
     let d5 = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("s"),
         ElementState::Value(DfdlValue::String("a".into())),
@@ -528,6 +528,7 @@ fn test_wave_pu21_domain4_unparser() {
     use dfdl_core::expr::parse_expr;
     use dfdl_core::infoset::DfdlSimpleType;
     use dfdl_core::schema::ir::{CompiledElement, CompiledType, DfdlProp, TextPadKind, TextTrimKind};
+    use dfdl_core::schema::semantic::SemanticSchema;
 
     fn make_elem(
         b: &mut SchemaBuilder,
@@ -550,7 +551,7 @@ fn test_wave_pu21_domain4_unparser() {
         .unwrap()
     }
 
-    fn run_unparse(schema: &CompiledSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+    fn run_unparse(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
         let mut w = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -579,7 +580,7 @@ fn test_wave_pu21_domain4_unparser() {
         };
         let root = make_elem(&mut b, "root", CompiledType::Simple(DfdlSimpleType::Boolean), props);
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::simple(QName::local("root"), ElementState::Value(DfdlValue::Boolean(true)));
         let err = run_unparse(&sch, &InfosetDocument::with_root(r)).unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
@@ -597,7 +598,7 @@ fn test_wave_pu21_domain4_unparser() {
         props.text_number_extras_mut().text_standard_zero_rep = Some(String::from("{0}"));
         let root = make_elem(&mut b, "root", CompiledType::Simple(DfdlSimpleType::Int), props);
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::simple(QName::local("root"), ElementState::Value(DfdlValue::Int(0)));
         let bytes = run_unparse(&sch, &InfosetDocument::with_root(r)).unwrap();
         assert_eq!(bytes, b"{0}");
@@ -620,7 +621,7 @@ fn test_wave_pu21_domain4_unparser() {
         props.text_number_extras_mut().text_standard_grouping_separator_explicit = true;
         let root = make_elem(&mut b, "root", CompiledType::Simple(DfdlSimpleType::Int), props);
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let r = InfosetElement::simple(QName::local("root"), ElementState::Value(DfdlValue::Int(12)));
         let err = run_unparse(&sch, &InfosetDocument::with_root(r)).unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
@@ -662,7 +663,7 @@ fn test_wave_pu26_p1_19_bounded_nil_unparse() {
         )
         .unwrap();
     b1.set_root(el1);
-    let sch1 = b1.build().unwrap();
+    let sch1 = b1.build_semantic().unwrap();
     let doc1 = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("n1"),
         ElementState::Nil,
@@ -702,7 +703,7 @@ fn test_wave_pu26_p1_19_bounded_nil_unparse() {
         )
         .unwrap();
     b2.set_root(el2);
-    let sch2 = b2.build().unwrap();
+    let sch2 = b2.build_semantic().unwrap();
     let doc2 = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("n2"),
         ElementState::Nil,
@@ -770,7 +771,7 @@ fn test_exclusions_reassessment_fixes() {
             )
             .unwrap();
         b_static.set_root(r_static);
-        let sch_static = b_static.build().unwrap();
+        let sch_static = b_static.build_semantic().unwrap();
         let mut br_static = dfdl_core::io::bitstream::BitReader::new(
             dfdl_core::io::SliceByteSource::new(&[0x00]),
             BitOrder::MostSignificantBitFirst,
@@ -808,7 +809,7 @@ fn test_exclusions_reassessment_fixes() {
             )
             .unwrap();
         b_dyn.set_root(r_dyn);
-        let sch_dyn = b_dyn.build().unwrap();
+        let sch_dyn = b_dyn.build_semantic().unwrap();
         let mut br_dyn = dfdl_core::io::bitstream::BitReader::new(
             dfdl_core::io::SliceByteSource::new(&[0x00]),
             BitOrder::MostSignificantBitFirst,
@@ -867,7 +868,7 @@ fn test_exclusions_reassessment_fixes() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut br = dfdl_core::io::bitstream::BitReader::new(
             dfdl_core::io::SliceByteSource::new(wire),
             BitOrder::MostSignificantBitFirst,
@@ -1011,7 +1012,7 @@ fn test_exclusions_reassessment_fixes() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
 
         let mut root_one = InfosetElement::complex(QName::local("root"));
         root_one.children.push(InfosetNode::Element(
@@ -1153,7 +1154,7 @@ fn test_wave_pu38_domain3_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r_el = InfosetElement::complex(QName::local("root"));
         r_el.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("a"),
@@ -1233,7 +1234,7 @@ fn test_wave_pu38_domain3_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r_el = InfosetElement::complex(QName::local("root"));
         r_el.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("a"),
@@ -1321,7 +1322,7 @@ fn test_wave_pu38_domain3_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r_el = InfosetElement::complex(QName::local("root"));
         r_el.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("s"),
@@ -1380,7 +1381,7 @@ fn test_wave_pu38_domain3_unparser() {
             )
             .unwrap();
         sb.set_root(r);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::simple(
             QName::local("root"),
             ElementState::Nil,
@@ -1423,7 +1424,7 @@ fn test_wave_pu38_domain3_unparser() {
             )
             .unwrap();
         sb.set_root(r);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::simple(
             QName::local("root"),
             ElementState::Nil,
@@ -1623,7 +1624,7 @@ fn test_wave_pu38_domain3_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut boxed_el = InfosetElement::complex(QName::local("boxed"));
         boxed_el.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("s"),
@@ -1764,7 +1765,7 @@ fn test_wave_pu38_domain3_unparser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r_el = InfosetElement::complex(QName::local("root"));
         r_el.children.push(InfosetNode::Element(InfosetElement::simple(
             QName::local("a"),
@@ -1833,7 +1834,7 @@ fn test_wave_pu40_binary_calendar_unparse_validation() {
         )
         .unwrap();
     sb.set_root(root);
-    let sch = sb.build().unwrap();
+    let sch = sb.build_semantic().unwrap();
 
     for bad in ["25:00:00", "12:60:00", "12:00:61", "12:00:00extra"] {
         let doc = InfosetDocument::with_root(InfosetElement::simple(

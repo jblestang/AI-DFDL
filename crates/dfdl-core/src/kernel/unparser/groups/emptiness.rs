@@ -1111,8 +1111,8 @@ mod tests {
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
-        let sem = schema.semantic();
+        let schema = b.build_semantic().unwrap();
+        let sem = &schema;
         let seq_plan = sem.sequence_plan(seq_id).unwrap();
         let mut parent = InfosetElement::complex(QName::local("root"));
         parent.children = children;
@@ -1164,7 +1164,7 @@ mod tests {
             )
             .unwrap();
         b.set_root(leaf);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut writer = BitWriter::new(
             VecByteSink::new(),
@@ -1173,9 +1173,9 @@ mod tests {
         );
         // Leave writer unaligned by 3 bits.
         writer.write_bits(0b101, 3).unwrap();
-        let mut unparser = UnparserEngine::new(schema.semantic(), &mut writer);
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
 
-        let leaf_lf = schema.semantic().semantic_term(leaf).unwrap();
+        let leaf_lf = schema.semantic_term(leaf).unwrap();
         // %ES; must not align or write bytes.
         unparser.write_delimiter_with_mta("%ES;", leaf_lf, true).unwrap();
         assert_eq!(unparser.writer.position().0, 3);
@@ -1208,15 +1208,15 @@ mod tests {
             )
             .unwrap();
         b_crlf.set_root(leaf_crlf_id);
-        let schema_crlf = b_crlf.build().unwrap();
+        let schema_crlf = b_crlf.build_semantic().unwrap();
         let mut w_crlf = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut u_crlf = UnparserEngine::new(schema_crlf.semantic(), &mut w_crlf);
+        let mut u_crlf = UnparserEngine::new(&schema_crlf, &mut w_crlf);
         u_crlf
-            .write_delimiter_with_mta("%NL;", schema_crlf.semantic().semantic_term(leaf_crlf_id).unwrap(), true)
+            .write_delimiter_with_mta("%NL;", schema_crlf.semantic_term(leaf_crlf_id).unwrap(), true)
             .unwrap();
         let _ = InfosetDocument::new();
         drop(unparser);

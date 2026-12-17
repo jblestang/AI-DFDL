@@ -65,7 +65,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bs.set_root(bs_root);
-        let bs_schema = bs.build().unwrap();
+        let bs_schema = bs.build_semantic().unwrap();
         let mut bs_root_elem = InfosetElement::complex(crate::types::QName::local("root"));
         bs_root_elem
             .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -119,7 +119,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bp.set_root(po_el);
-        let po_schema = bp.build().unwrap();
+        let po_schema = bp.build_semantic().unwrap();
         let po_doc = crate::infoset::InfosetDocument::with_root(InfosetElement::simple(
             crate::types::QName::local("v"),
             ElementState::Value(DfdlValue::String("ok".into())),
@@ -228,7 +228,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bu.set_root(bu_root);
-        let bu_schema = bu.build().unwrap();
+        let bu_schema = bu.build_semantic().unwrap();
         let mut u_root = InfosetElement::complex(crate::types::QName::local("root"));
         u_root
             .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -311,7 +311,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bpx.set_root(pfx_bytes_box);
-        let pfx_bytes_schema = bpx.build().unwrap();
+        let pfx_bytes_schema = bpx.build_semantic().unwrap();
         let mut pb_root = InfosetElement::complex(crate::types::QName::local("box"));
         pb_root
             .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -372,7 +372,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bcar.set_root(carry_id);
-        let carry_schema = bcar.build().unwrap();
+        let carry_schema = bcar.build_semantic().unwrap();
         let carry_doc = crate::infoset::InfosetDocument::with_root(InfosetElement::simple(
             crate::types::QName::local("msg"),
             ElementState::Value(DfdlValue::String("ABCDEFGH".into())),
@@ -419,7 +419,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bnil.set_root(nil_el);
-        let nil_schema = bnil.build().unwrap();
+        let nil_schema = bnil.build_semantic().unwrap();
         let nil_doc = crate::infoset::InfosetDocument::with_root(InfosetElement::simple(
             crate::types::QName::local("n"),
             ElementState::Nil,
@@ -460,7 +460,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bes.set_root(esc_el);
-        let esc_schema = bes.build().unwrap();
+        let esc_schema = bes.build_semantic().unwrap();
         let esc_doc = crate::infoset::InfosetDocument::with_root(InfosetElement::simple(
             crate::types::QName::local("s"),
             ElementState::Value(DfdlValue::String("a,b".into())),
@@ -542,7 +542,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bc.set_root(bc_root);
-        let bc_schema = bc.build().unwrap();
+        let bc_schema = bc.build_semantic().unwrap();
         let bc_doc = crate::infoset::InfosetDocument::with_root(InfosetElement::complex(
             crate::types::QName::local("root"),
         ));
@@ -598,7 +598,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         be.set_root(be_root);
-        let be_schema = be.build().unwrap();
+        let be_schema = be.build_semantic().unwrap();
         let be_doc = crate::infoset::InfosetDocument::with_root(InfosetElement::complex(
             crate::types::QName::local("root"),
         ));
@@ -676,7 +676,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bsep.set_root(bsep_root);
-        let bsep_schema = bsep.build().unwrap();
+        let bsep_schema = bsep.build_semantic().unwrap();
         let mut r_sep = InfosetElement::complex(crate::types::QName::local("root"));
         r_sep
             .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -770,7 +770,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bch.set_root(bch_root);
-        let bch_schema = bch.build().unwrap();
+        let bch_schema = bch.build_semantic().unwrap();
         let mut w_dummy = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -803,7 +803,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bmi.set_root(empty_int);
-        let bmi_schema = bmi.build().unwrap();
+        let bmi_schema = bmi.build_semantic().unwrap();
         let mut w_ei = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -915,7 +915,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bhov.set_root(bhov_root);
-        let bhov_schema = bhov.build().unwrap();
+        let bhov_schema = bhov.build_semantic().unwrap();
         let mut bhov_elem = InfosetElement::complex(crate::types::QName::local("root"));
         bhov_elem
             .try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -1161,7 +1161,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut box_elem = InfosetElement::complex(crate::types::QName::local("box"));
         box_elem
@@ -1226,7 +1226,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bp.set_root(prop_read_id);
-        let p_schema = bp.build().unwrap();
+        let p_schema = bp.build_semantic().unwrap();
         let src = SliceByteSource::new(&[]);
         let mut r = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let p_doc = ParserEngine::new(&p_schema, &mut r).parse_document().unwrap();
@@ -1251,7 +1251,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bm.set_root(ns_root);
-        let ns_schema = bm.build().unwrap();
+        let ns_schema = bm.build_semantic().unwrap();
         let bad_ns_doc = crate::infoset::InfosetDocument::with_root(InfosetElement::simple(
             crate::types::QName::with_namespace("http://wrong.example", "r", None),
             ElementState::Value(DfdlValue::String("x".into())),
@@ -1328,7 +1328,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             bc.set_root(cr);
-            bc.build().unwrap()
+            bc.build_semantic().unwrap()
         };
         let mut cr_elem = InfosetElement::complex(crate::types::QName::local("cr"));
         cr_elem
@@ -1441,7 +1441,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bch_pu.set_root(pu_root);
-        let pu_sch = bch_pu.build().unwrap();
+        let pu_sch = bch_pu.build_semantic().unwrap();
         let mut w_pu = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1497,7 +1497,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         bstop.set_root(root_stop);
-        let stop_sch = bstop.build().unwrap();
+        let stop_sch = bstop.build_semantic().unwrap();
         let stop_doc = crate::infoset::InfosetDocument::with_root(
             InfosetElement::complex(crate::types::QName::local("root")),
         );
@@ -1526,7 +1526,7 @@ fn test_wave_pu35_domain6_unparser() {
     use crate::kernel::ValidationMode;
     use crate::schema::builder::SchemaBuilder;
     use crate::schema::ir::{
-        CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledType,
+        CompiledChoice, CompiledElement, CompiledSequence, CompiledType,
         DfdlProp, LengthKind, LengthUnits, NilKind, OccursCountKind, Representation,
         ResolvedProperties, TermKind,
     };
@@ -1575,7 +1575,7 @@ fn test_wave_pu35_domain6_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::complex(QName::local("root")));
         let mut bw = crate::io::bitstream::BitWriter::new(
             VecByteSink::new(),
@@ -1659,7 +1659,7 @@ fn test_wave_pu35_domain6_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut r_el = InfosetElement::complex(QName::local("root"));
         r_el.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("s"),
@@ -1678,7 +1678,7 @@ fn test_wave_pu35_domain6_unparser() {
         assert_eq!(
             crate::kernel::unparser::element::measure_element_content_bits_ex(
                 &crate::kernel::unparser::measure::MeasurementRequest {
-                    schema: sch.semantic(),
+                    schema: &sch,
                     doc: Some(&doc),
                     elem: s_el,
                     path: &crate::types::InfosetPath::parse("/root/s"),
@@ -1701,7 +1701,7 @@ fn test_wave_pu35_domain6_unparser() {
         assert_eq!(
             crate::kernel::unparser::element::measure_element_content_bits_ex(
                 &crate::kernel::unparser::measure::MeasurementRequest {
-                    schema: sch.semantic(),
+                    schema: &sch,
                     doc: Some(&doc),
                     elem: n_el,
                     path: &crate::types::InfosetPath::parse("/root/n"),
@@ -1839,7 +1839,7 @@ fn test_wave_pu35_domain6_unparser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut bw = crate::io::bitstream::BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1902,7 +1902,7 @@ fn test_wave_pu35_domain6_unparser() {
             )
             .unwrap();
         b.set_root(t_same);
-        let sch: CompiledSchema = b.build().unwrap();
+        let sch: crate::schema::semantic::SemanticSchema = b.build_semantic().unwrap();
         let mut bw = crate::io::bitstream::BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,
@@ -1910,7 +1910,7 @@ fn test_wave_pu35_domain6_unparser() {
         );
         let mut eng = UnparserEngine::new(&sch, &mut bw);
         let _ = eng.variable_map_mut().get_variable_validated_qname(&v_qn, false).unwrap();
-        let sem = sch.semantic();
+        let sem = &sch;
         let term_same = sem.semantic_term(t_same).unwrap();
         let term_diff = sem.semantic_term(t_diff).unwrap();
         assert_eq!(
@@ -1961,7 +1961,7 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
             )
             .unwrap();
         sb.set_root(el);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::simple(
             QName::local("e"),
             ElementState::Value(DfdlValue::String("x".into())),
@@ -2021,7 +2021,7 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut r = InfosetElement::complex(QName::local("r"));
         r.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("s"),
@@ -2031,7 +2031,7 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
         let doc = InfosetDocument::with_root(r);
         let rp = crate::types::InfosetPath::parse("/r");
         let mut ctx = crate::expr::eval::ExprContext::new(Some(&doc), &rp, &[]);
-        ctx.schema = Some(sch.semantic());
+        ctx.schema = Some(&sch);
         assert_eq!(
             crate::expr::eval_expr(&crate::expr::parse_expr("dfdl:valueLength(s, 'bytes')").unwrap(), &mut ctx).unwrap(),
             DfdlValue::Long(2)
@@ -2063,7 +2063,7 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
             )
             .unwrap();
         sb.set_root(el);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::simple(
             QName::local("e"),
             ElementState::NoValue,
@@ -2119,7 +2119,7 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let doc = InfosetDocument::with_root(InfosetElement::complex(QName::local("r")));
         let mut w = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         UnparserEngine::new(&sch, &mut w).unparse_document(&doc).unwrap();
@@ -2147,9 +2147,9 @@ fn test_wave4a_unparser_framing_val_len_defaults_ivc_and_suspend() {
             )
             .unwrap();
         sb.set_root(f_el);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let _ = BinaryFloatRep::Ieee;
-        assert!(sch.term_can_suspend(f_el));
+        assert!(sch.term_can_suspend_refined(f_el));
     }
 }
 
@@ -2230,7 +2230,7 @@ fn test_gate4_zero_suspension_backward_ovc_and_dependency_guided_chain() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         assert!(!sch.term_can_suspend_refined(b_el));
 
         use crate::infoset::tree::InfosetNode;
@@ -2367,7 +2367,7 @@ fn test_gate4_zero_suspension_backward_ovc_and_dependency_guided_chain() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         assert!(sch.term_can_suspend_refined(ovc_a));
         assert!(sch.term_can_suspend_refined(ovc_b));
 
@@ -2413,7 +2413,7 @@ fn test_gate4_zero_suspension_backward_ovc_and_dependency_guided_chain() {
             pre_tail_warn_len: 0,
         };
         let order = crate::kernel::unparser::groups::order_ready_segments(
-            sch.semantic(),
+            &sch,
             &[mk_seg(ovc_a), mk_seg(ovc_b)],
             &[false, false],
         );

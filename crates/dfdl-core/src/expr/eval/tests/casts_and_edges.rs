@@ -1026,7 +1026,7 @@ use super::*;
                 )
                 .unwrap();
             b.set_root(r_id);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut root = InfosetElement::complex(QName::local("root"));
             root.try_add_child(InfosetNode::Element(InfosetElement::simple(
                 QName::local("arr"),
@@ -1036,7 +1036,7 @@ use super::*;
             let doc = InfosetDocument::with_root(root);
             let cur = InfosetPath::parse("/root/arr");
             let mut ctx = ExprContext::new(Some(&doc), &cur, &[]);
-            ctx.schema = Some(sch.semantic());
+            ctx.schema = Some(&sch);
             ctx.occurs_index = 1;
             ctx.in_array_context = true;
             let err = eval_expr(&parse_expr("../arr[1] + 1").unwrap(), &mut ctx).unwrap_err();
@@ -1240,7 +1240,7 @@ use super::*;
             )
             .unwrap();
         b.set_root(root_id);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
 
         let mut root = InfosetElement::complex(QName::local("root"));
         root.try_add_child(InfosetNode::Element(InfosetElement::simple(
@@ -1297,7 +1297,7 @@ use super::*;
             (String::from("p"), String::from("urn:inner")),
         ];
         let mut ctx = ExprContext::new(Some(&doc), &cur_a, &[]);
-        ctx.schema = Some(sch.semantic());
+        ctx.schema = Some(&sch);
         ctx.is_parsing = false;
         ctx.ovc_values = Some(&ovc_vals);
         ctx.in_scope_namespaces = &ns_shadow;
@@ -1538,7 +1538,7 @@ use super::*;
             )
             .unwrap();
         b1.set_root(s_elem);
-        let sch1 = b1.build().unwrap();
+        let sch1 = b1.build_semantic().unwrap();
         let mut root_s = InfosetElement::simple(QName::local("s"), ElementState::Value(DfdlValue::String("abcd".into())));
         root_s.location = Some((0, 32));
         let doc1 = InfosetDocument::with_root(root_s);
@@ -1653,7 +1653,7 @@ use super::*;
             )
             .unwrap();
         b2.set_root(root2);
-        let sch2 = b2.build().unwrap();
+        let sch2 = b2.build_semantic().unwrap();
         let mut r2 = InfosetElement::complex(QName::local("root"));
         r2.try_add_child(InfosetNode::Element(InfosetElement::simple(
             QName::local("B"),
@@ -1884,7 +1884,7 @@ use super::*;
         use crate::expr::parse_expr;
         use crate::infoset::{DfdlSimpleType, ElementState, InfosetBuilder, InfosetDocument, InfosetElement, InfosetNode};
         use crate::schema::ir::{
-            CompiledElement, CompiledSchema, CompiledSequence, CompiledType, LengthKind,
+            CompiledElement, CompiledSequence, CompiledType, LengthKind,
             LengthUnits, ResolvedProperties, SimpleTypeFacets, TermKind,
         };
         use crate::schema::SchemaBuilder;
@@ -1976,7 +1976,7 @@ use super::*;
             )
             .unwrap();
         sb.set_root(r_el);
-        let sch: CompiledSchema = sb.build().unwrap();
+        let sch: crate::schema::semantic::SemanticSchema = sb.build_semantic().unwrap();
 
         let mut root_node = InfosetElement::complex(QName::local("root"));
         root_node
@@ -1997,7 +1997,7 @@ use super::*;
         let doc = InfosetDocument::with_root(root_node);
         let rp = InfosetPath::parse("/root");
         let mut ctx = ExprContext::new(Some(&doc), &rp, &[]);
-        ctx.schema = Some(sch.semantic());
+        ctx.schema = Some(&sch);
 
         // P2-17: fn:not(c) is false for empty complex, fn:not(h) is FORG0006 for empty hexBinary.
         assert_eq!(

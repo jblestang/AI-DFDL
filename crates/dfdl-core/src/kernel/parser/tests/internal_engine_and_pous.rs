@@ -29,7 +29,7 @@ use alloc::boxed::Box;
         };
         let root_id = builder.add_term(QName::local("root"), TermKind::Element(empty_elem)).unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // 1. Verify Fix A: Numeric DfdlValue instead of Decimal(String) when scale == 0
         let data = [0x12, 0x34, 0xFE, 0x00, 0x00, 0x01, 0x02, 0x03];
@@ -136,7 +136,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_stop.set_root(stop_root);
-        let stop_schema = sb_stop.build().unwrap();
+        let stop_schema = sb_stop.build_semantic().unwrap();
         let mut r_stop = BitReader::new(
             SliceByteSource::new(b"a,,STOP"),
             BitOrder::MostSignificantBitFirst,
@@ -198,7 +198,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_stop_int.set_root(stop_int_root);
-        let stop_int_schema = sb_stop_int.build().unwrap();
+        let stop_int_schema = sb_stop_int.build_semantic().unwrap();
         let mut r_bad_int = BitReader::new(
             SliceByteSource::new(b"1,abc,-1"),
             BitOrder::MostSignificantBitFirst,
@@ -233,7 +233,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_init.set_root(e_init);
-        let init_schema = sb_init.build().unwrap();
+        let init_schema = sb_init.build_semantic().unwrap();
         let mut r_init = BitReader::new(
             SliceByteSource::new(b"["),
             BitOrder::MostSignificantBitFirst,
@@ -291,7 +291,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_term.set_root(term_root);
-        let term_schema = sb_term.build().unwrap();
+        let term_schema = sb_term.build_semantic().unwrap();
         let mut r_term = BitReader::new(
             SliceByteSource::new(b"]"),
             BitOrder::MostSignificantBitFirst,
@@ -335,7 +335,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_layer.set_root(l_root);
-        let l_schema = sb_layer.build().unwrap();
+        let l_schema = sb_layer.build_semantic().unwrap();
         let mut r_l = BitReader::new(
             SliceByteSource::new(b""),
             BitOrder::MostSignificantBitFirst,
@@ -387,7 +387,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_pat.set_root(e_pat);
-        let pat_schema = sb_pat.build().unwrap();
+        let pat_schema = sb_pat.build_semantic().unwrap();
         let mut r_nl = BitReader::new(
             SliceByteSource::new(b"\n"),
             BitOrder::MostSignificantBitFirst,
@@ -421,7 +421,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_pad.set_root(e_pad);
-        let pad_schema = sb_pad.build().unwrap();
+        let pad_schema = sb_pad.build_semantic().unwrap();
         let mut r_pad = BitReader::new(
             SliceByteSource::new(b"    "),
             BitOrder::MostSignificantBitFirst,
@@ -521,7 +521,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_v.set_root(v_root);
-        let v_schema = sb_v.build().unwrap();
+        let v_schema = sb_v.build_semantic().unwrap();
         // b1 needs 5 chars; input "hi" is 2 chars so b1 fails after reading $v via length_prop,
         // rolls back $v state to Defined, and b2 succeeds setting $v=9.
         let mut r_v = BitReader::new(
@@ -578,7 +578,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(e_zero);
-        let sch_zero = b.build().unwrap();
+        let sch_zero = b.build_semantic().unwrap();
         let mut rd_zero = BitReader::new(
             SliceByteSource::new(b"abc"),
             BitOrder::MostSignificantBitFirst,
@@ -655,7 +655,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b_ok.set_root(root_ok);
-        let sch_ok = b_ok.build().unwrap();
+        let sch_ok = b_ok.build_semantic().unwrap();
         let mut rd_ok = BitReader::new(
             SliceByteSource::new(b"A\xFF"),
             BitOrder::MostSignificantBitFirst,
@@ -691,8 +691,8 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(child);
-        let sch = b.build().unwrap();
-        let sem = sch.semantic();
+        let sch = b.build_semantic().unwrap();
+        let sem = &sch;
         let term = sem.semantic_term(child).unwrap();
         assert!(term.is_element());
         let mut rd = BitReader::new(
@@ -767,7 +767,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"AB"),
             BitOrder::MostSignificantBitFirst,
@@ -831,7 +831,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"X"),
             BitOrder::MostSignificantBitFirst,
@@ -912,7 +912,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b",x"),
             BitOrder::MostSignificantBitFirst,
@@ -1004,7 +1004,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"a,"),
             BitOrder::MostSignificantBitFirst,
@@ -1094,7 +1094,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"10ok"),
             BitOrder::MostSignificantBitFirst,
@@ -1195,7 +1195,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"-,ok"),
             BitOrder::MostSignificantBitFirst,
@@ -1278,7 +1278,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"a,b,c"),
             BitOrder::MostSignificantBitFirst,
@@ -1386,7 +1386,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"0fallback"),
             BitOrder::MostSignificantBitFirst,
@@ -1442,7 +1442,7 @@ fn test_wave_pu19_domain2_parser() {
             )
             .unwrap();
         b.set_root(root);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b""),
             BitOrder::MostSignificantBitFirst,
@@ -1536,7 +1536,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         )
         .unwrap();
     b4.set_root(r4);
-    let sch4 = b4.build().unwrap();
+    let sch4 = b4.build_semantic().unwrap();
     let mut rd4 = BitReader::new(
         SliceByteSource::new(b""),
         BitOrder::MostSignificantBitFirst,
@@ -1638,7 +1638,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         )
         .unwrap();
     b5.set_root(r5);
-    let sch5 = b5.build().unwrap();
+    let sch5 = b5.build_semantic().unwrap();
     let mut rd5 = BitReader::new(
         SliceByteSource::new(b"A:9"),
         BitOrder::MostSignificantBitFirst,
@@ -1723,7 +1723,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         )
         .unwrap();
     b7.set_root(r7);
-    let sch7 = b7.build().unwrap();
+    let sch7 = b7.build_semantic().unwrap();
     let mut rd7 = BitReader::new(
         SliceByteSource::new(b"A:5"),
         BitOrder::MostSignificantBitFirst,
@@ -1810,7 +1810,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         )
         .unwrap();
     b6.set_root(r6);
-    let sch6 = b6.build().unwrap();
+    let sch6 = b6.build_semantic().unwrap();
     let mut rd6 = BitReader::new(
         SliceByteSource::new(b"42"),
         BitOrder::MostSignificantBitFirst,
@@ -1887,7 +1887,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         )
         .unwrap();
     b7s.set_root(r7s);
-    let sch7s = b7s.build().unwrap();
+    let sch7s = b7s.build_semantic().unwrap();
     let mut rd7s = BitReader::new(
         SliceByteSource::new(b"foo,"),
         BitOrder::MostSignificantBitFirst,
@@ -1997,7 +1997,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         )
         .unwrap();
     b13.set_root(r13);
-    let sch13 = b13.build().unwrap();
+    let sch13 = b13.build_semantic().unwrap();
     let mut rd13 = BitReader::new(
         SliceByteSource::new(b"1,2,"),
         BitOrder::MostSignificantBitFirst,
@@ -2090,7 +2090,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         )
         .unwrap();
     b25.set_root(r25);
-    let sch25 = b25.build().unwrap();
+    let sch25 = b25.build_semantic().unwrap();
     let mut rd25 = BitReader::new(
         SliceByteSource::new(b"foo,bar,baz"),
         BitOrder::MostSignificantBitFirst,
@@ -2179,7 +2179,7 @@ fn test_wave_pu13_groups_unordered_layers_and_eof() {
         )
         .unwrap();
     b10.set_root(r10);
-    let sch10 = b10.build().unwrap();
+    let sch10 = b10.build_semantic().unwrap();
     let mut rd10 = BitReader::new(
         SliceByteSource::new(b"a,b//,rest"),
         BitOrder::MostSignificantBitFirst,
@@ -2212,7 +2212,7 @@ fn test_parser_checkpoint_state_preserves_dynamic_overrides() {
         )
         .unwrap();
     b.set_root(r);
-    let schema = b.build().unwrap();
+    let schema = b.build_semantic().unwrap();
 
     let data = [0x11, 0x22, 0x33];
     let src = SliceByteSource::new(&data);
@@ -2303,7 +2303,7 @@ fn test_parser_with_bounded_scope_restores_limits_and_outer_delims_on_ok_and_err
         )
         .unwrap();
     b.set_root(r);
-    let schema = b.build().unwrap();
+    let schema = b.build_semantic().unwrap();
 
     let data = [0xAA, 0xBB, 0xCC, 0xDD];
     let src = SliceByteSource::new(&data);
@@ -2391,13 +2391,13 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
         )
         .unwrap();
     b_plain.set_root(e_plain);
-    let sch_plain = b_plain.build().unwrap();
-    assert!(!sch_plain.semantic().has_runtime_variables());
+    let sch_plain = b_plain.build_semantic().unwrap();
+    assert!(!sch_plain.has_runtime_variables());
 
     let data = [0x42u8];
     let src = SliceByteSource::new(&data);
     let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-    let mut parser = ParserEngine::new(sch_plain.semantic(), &mut reader);
+    let mut parser = ParserEngine::new(&sch_plain, &mut reader);
     assert!(parser.active_variable_map.is_none());
     let (doc, diags) = parser.parse_document_with_diagnostics().unwrap();
     assert!(diags.is_empty());
@@ -2406,7 +2406,7 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
     let mut sink = crate::io::VecByteSink::new();
     let mut writer =
         crate::io::BitWriter::new(&mut sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-    let mut unparser = crate::kernel::unparser::UnparserEngine::new(sch_plain.semantic(), &mut writer);
+    let mut unparser = crate::kernel::unparser::UnparserEngine::new(&sch_plain, &mut writer);
     assert!(unparser.active_variable_map.is_none());
     unparser.unparse_document(&doc).unwrap();
     assert!(unparser.active_variable_map.is_none());
@@ -2488,8 +2488,8 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
         )
         .unwrap();
     b_var.set_root(root);
-    let sch_var = b_var.build().unwrap();
-    assert!(sch_var.semantic().has_runtime_variables());
+    let sch_var = b_var.build_semantic().unwrap();
+    assert!(sch_var.has_runtime_variables());
 
     // Execute two sequential parses; reading $v before setVariable triggers a schema error on
     // e_mut on BOTH runs because schema.variable_map() stays isolated from runtime mutations.
@@ -2499,7 +2499,7 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut p = ParserEngine::new(sch_var.semantic(), &mut r);
+        let mut p = ParserEngine::new(&sch_var, &mut r);
         assert!(p.active_variable_map.is_none());
         let err = p.parse_document().unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::SchemaDefinition);
@@ -2511,7 +2511,7 @@ fn test_lazy_variable_map_zero_alloc_on_var_free_and_isolated_across_runs() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut p_pou = ParserEngine::new(sch_var.semantic(), &mut r_pou);
+    let mut p_pou = ParserEngine::new(&sch_var, &mut r_pou);
     let mut bldr = InfosetBuilder::new();
     let cp = p_pou.checkpoint_state(&bldr);
     assert!(p_pou.active_variable_map.is_none());
@@ -2581,7 +2581,7 @@ fn test_parse_document_into_reuses_builder_with_identical_infoset() {
         )
         .unwrap();
     b.set_root(root);
-    let schema = b.build().unwrap();
+    let schema = b.build_semantic().unwrap();
 
     let payload = [0x00, 0x00, 0x01, 0x02];
     let mut r_std = BitReader::new(
@@ -2589,7 +2589,7 @@ fn test_parse_document_into_reuses_builder_with_identical_infoset() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let expected = ParserEngine::new(schema.semantic(), &mut r_std)
+    let expected = ParserEngine::new(&schema, &mut r_std)
         .parse_document()
         .unwrap();
 
@@ -2601,7 +2601,7 @@ fn test_parse_document_into_reuses_builder_with_identical_infoset() {
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
-        let mut parser = ParserEngine::new(schema.semantic(), &mut r);
+        let mut parser = ParserEngine::new(&schema, &mut r);
         let errs = parser.parse_document_into(&mut reusable).unwrap();
         assert!(errs.is_empty());
         let doc = reusable.take_document().unwrap().into_stripped_hidden();

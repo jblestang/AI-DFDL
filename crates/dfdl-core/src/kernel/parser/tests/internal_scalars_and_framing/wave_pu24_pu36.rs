@@ -138,7 +138,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         b_p01.set_root(root_p01);
-        let sch_p01 = b_p01.build().unwrap();
+        let sch_p01 = b_p01.build_semantic().unwrap();
         let wire_p01 = [0x01, 0x02, 0x00, 0x03, 0x04, b'/', b'/'];
         let mut rd_p01 = BitReader::new(
             SliceByteSource::new(&wire_p01),
@@ -240,7 +240,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         b_unb.set_root(root_unb);
-        let sch_unb = b_unb.build().unwrap();
+        let sch_unb = b_unb.build_semantic().unwrap();
         let mut rd_unb = BitReader::new(
             SliceByteSource::new(&[0b1010_1000, 0xAA]),
             BitOrder::MostSignificantBitFirst,
@@ -300,7 +300,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             b_p02.set_root(el_p02);
-            let sch_p02 = b_p02.build().unwrap();
+            let sch_p02 = b_p02.build_semantic().unwrap();
             let wire = match rep {
                 BinaryNumberRep::Bcd => [0x00, 0x4F],
                 BinaryNumberRep::Packed => [0x04, 0xCF],
@@ -370,7 +370,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             b_p12.set_root(el_p12);
-            let sch_p12 = b_p12.build().unwrap();
+            let sch_p12 = b_p12.build_semantic().unwrap();
             let mut expected = if bo == ByteOrder::BigEndian {
                 let mut v = vec![0u8; 15];
                 v.push(2);
@@ -429,7 +429,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             b_p13.set_root(el_p13);
-            let sch_p13 = b_p13.build().unwrap();
+            let sch_p13 = b_p13.build_semantic().unwrap();
             let wire = "°°8hello".as_bytes();
             let mut rd = BitReader::new(
                 SliceByteSource::new(wire),
@@ -523,7 +523,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             b_p14.set_root(root_id);
-            let sch_p14 = b_p14.build().unwrap();
+            let sch_p14 = b_p14.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(&[0b101_00000, b'A', b'B']),
                 BitOrder::MostSignificantBitFirst,
@@ -616,7 +616,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             b_p15.set_root(root);
-            let sch = b_p15.build().unwrap();
+            let sch = b_p15.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(&[0xA0, 0xFF]),
                 BitOrder::MostSignificantBitFirst,
@@ -671,7 +671,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             b_p16.set_root(el);
-            let sch = b_p16.build().unwrap();
+            let sch = b_p16.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(b"hi"),
                 BitOrder::MostSignificantBitFirst,
@@ -725,7 +725,7 @@ use alloc::boxed::Box;
                 )
                 .unwrap();
             b_p21.set_root(el);
-            let sch = b_p21.build().unwrap();
+            let sch = b_p21.build_semantic().unwrap();
             let doc_in = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("icao"),
                 ElementState::Value(DfdlValue::String("BC".into())),
@@ -828,7 +828,7 @@ fn test_wave_pu36_domain1_parser() {
             )
             .unwrap();
         sb.set_root(r);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut rd_bad = BitReader::new(
             SliceByteSource::new(&[0xFF, b'a']),
             BitOrder::MostSignificantBitFirst,
@@ -873,7 +873,7 @@ fn test_wave_pu36_domain1_parser() {
             )
             .unwrap();
         sb.set_root(r);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut rd_empty = BitReader::new(
             SliceByteSource::new(b""),
             BitOrder::MostSignificantBitFirst,
@@ -958,7 +958,7 @@ fn test_wave_pu36_domain1_parser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(&[0xBA]),
             BitOrder::MostSignificantBitFirst,
@@ -1045,7 +1045,7 @@ fn test_wave_pu36_domain1_parser() {
                 )
                 .unwrap();
             sb.set_root(root);
-            let sch = sb.build().unwrap();
+            let sch = sb.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(&[0xAB, 0xCD]),
                 BitOrder::MostSignificantBitFirst,
@@ -1090,7 +1090,7 @@ fn test_wave_pu36_domain1_parser() {
             )
             .unwrap();
         sb.set_root(el);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
 
         let mut rd_ok = BitReader::new(
             SliceByteSource::new(b"L005hello"),
@@ -1252,7 +1252,7 @@ fn test_wave_pu36_domain1_parser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut bytes = Vec::new();
         bytes.extend_from_slice(b"UTF-16BE");
         bytes.push(8);
@@ -1359,7 +1359,7 @@ fn test_wave_pu36_domain1_parser() {
             )
             .unwrap();
         sb.set_root(root);
-        let sch = sb.build().unwrap();
+        let sch = sb.build_semantic().unwrap();
         let mut input = b"littleEndian".to_vec();
         input.extend_from_slice(&[0x34, 0x12]);
         let mut rd = BitReader::new(

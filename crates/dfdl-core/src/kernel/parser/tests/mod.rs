@@ -27,11 +27,13 @@
     pub(super) use alloc::string::ToString;
     pub(super) use alloc::vec;
 
-    pub(super) fn dummy_schema() -> CompiledSchema {
+    pub(super) fn dummy_schema() -> crate::schema::semantic::SemanticSchema {
         dummy_schema_with_max_hex(None)
     }
 
-    pub(super) fn dummy_schema_with_max_hex(max_hex: Option<usize>) -> CompiledSchema {
+    pub(super) fn dummy_schema_with_max_hex(
+        max_hex: Option<usize>,
+    ) -> crate::schema::semantic::SemanticSchema {
         let mut builder = SchemaBuilder::new();
         builder.max_hex_binary_length_in_bytes = max_hex;
         let elem = CompiledElement {
@@ -46,7 +48,7 @@
             .add_term(crate::types::QName::local("root"), TermKind::Element(elem))
             .unwrap();
         builder.set_root(root);
-        builder.build().unwrap()
+        builder.build_semantic().unwrap()
     }
 
 
@@ -113,8 +115,8 @@ mod internal_scalars_and_framing;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
-        let sem = schema.semantic();
+        let schema = builder.build_semantic().unwrap();
+        let sem = &schema;
         let a_term = sem.semantic_term(a_id).unwrap();
         let src = SliceByteSource::new(b"foo,,");
         let mut reader = crate::io::bitstream::BitReader::new(
@@ -178,14 +180,15 @@ mod internal_scalars_and_framing;
                 }),
                 properties: alloc::sync::Arc::new(bin_props),
             };
-            let mut compiled = CompiledSchema::new_for_test(
+            let hir = CompiledSchema::new_for_test(
                 crate::schema::types::NodeId(0),
                 alloc::vec![term_ir],
                 self.schema.variable_map().clone(),
             );
-            compiled.semantic_mut().set_tunables_for_test(self.schema.tunables());
+            let mut compiled = crate::schema::semantic::SemanticLowerer::lower_for_test(&hir);
+            compiled.set_tunables_for_test(self.schema.tunables());
             let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
-            let prev_schema = core::mem::replace(&mut self.schema, sch.semantic());
+            let prev_schema = core::mem::replace(&mut self.schema, sch);
             let sterm = self.schema.semantic_term(crate::schema::types::NodeId(0)).unwrap();
             let plan = self.schema.codec_plan(crate::schema::types::NodeId(0)).unwrap();
             let res = self.parse_binary_value_with_plan(plan, simple_type, sterm, dynamic_len);
@@ -214,14 +217,15 @@ mod internal_scalars_and_framing;
                 }),
                 properties: alloc::sync::Arc::new(props.clone()),
             };
-            let mut compiled = CompiledSchema::new_for_test(
+            let hir = CompiledSchema::new_for_test(
                 crate::schema::types::NodeId(0),
                 alloc::vec![term_ir],
                 self.schema.variable_map().clone(),
             );
-            compiled.semantic_mut().set_tunables_for_test(self.schema.tunables());
+            let mut compiled = crate::schema::semantic::SemanticLowerer::lower_for_test(&hir);
+            compiled.set_tunables_for_test(self.schema.tunables());
             let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
-            let prev_schema = core::mem::replace(&mut self.schema, sch.semantic());
+            let prev_schema = core::mem::replace(&mut self.schema, sch);
             let sterm = self.schema.semantic_term(crate::schema::types::NodeId(0)).unwrap();
             let plan = self.schema.codec_plan(crate::schema::types::NodeId(0)).unwrap();
             let res = self.parse_text_value_with_plan(
@@ -275,14 +279,15 @@ mod internal_scalars_and_framing;
                 }),
                 properties: alloc::sync::Arc::new(props.clone()),
             };
-            let mut compiled = CompiledSchema::new_for_test(
+            let hir = CompiledSchema::new_for_test(
                 crate::schema::types::NodeId(0),
                 alloc::vec![term_ir],
                 self.schema.variable_map().clone(),
             );
-            compiled.semantic_mut().set_tunables_for_test(self.schema.tunables());
+            let mut compiled = crate::schema::semantic::SemanticLowerer::lower_for_test(&hir);
+            compiled.set_tunables_for_test(self.schema.tunables());
             let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
-            let prev_schema = core::mem::replace(&mut self.schema, sch.semantic());
+            let prev_schema = core::mem::replace(&mut self.schema, sch);
             let sterm = self.schema.semantic_term(crate::schema::types::NodeId(0)).unwrap();
             let res = self.evaluate_length_property_for_term_rep(
                 sterm,
@@ -314,14 +319,15 @@ mod internal_scalars_and_framing;
                 }),
                 properties: alloc::sync::Arc::new(props.clone()),
             };
-            let mut compiled = CompiledSchema::new_for_test(
+            let hir = CompiledSchema::new_for_test(
                 crate::schema::types::NodeId(0),
                 alloc::vec![term_ir],
                 self.schema.variable_map().clone(),
             );
-            compiled.semantic_mut().set_tunables_for_test(self.schema.tunables());
+            let mut compiled = crate::schema::semantic::SemanticLowerer::lower_for_test(&hir);
+            compiled.set_tunables_for_test(self.schema.tunables());
             let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
-            let prev_schema = core::mem::replace(&mut self.schema, sch.semantic());
+            let prev_schema = core::mem::replace(&mut self.schema, sch);
             let sterm = self.schema.semantic_term(crate::schema::types::NodeId(0)).unwrap();
             let plan = self.schema.codec_plan(crate::schema::types::NodeId(0)).unwrap();
             let res = self.parse_simple_value_with_resolved_plan(

@@ -18,7 +18,7 @@ use crate::schema::ir::{
     SimpleTypeFacets, TermKind,
 };
 use crate::schema::semantic::{CapabilityStatus, UnsupportedReason, ValidationCheckKind, ValidationSeverity};
-use crate::schema::ir::CompiledSchema;
+use crate::schema::semantic::SemanticSchema;
 use crate::types::QName;
 
 fn base_bin_props() -> ResolvedProperties {
@@ -58,7 +58,7 @@ fn add_elem(
     .unwrap()
 }
 
-fn build_packet_schema(props_fn: impl FnOnce(&mut SchemaBuilder, &mut Vec<NodeId>)) -> CompiledSchema {
+fn build_packet_schema(props_fn: impl FnOnce(&mut SchemaBuilder, &mut Vec<NodeId>)) -> crate::schema::semantic::SemanticSchema {
     let mut b = SchemaBuilder::new();
     let mut members = Vec::new();
     props_fn(&mut b, &mut members);
@@ -84,10 +84,10 @@ fn build_packet_schema(props_fn: impl FnOnce(&mut SchemaBuilder, &mut Vec<NodeId
         )
         .unwrap();
     b.set_root(root_id);
-    b.build().unwrap()
+    b.build_semantic().unwrap()
 }
 
-fn parse_with_reference(schema: &CompiledSchema, bytes: &[u8]) -> (bool, usize, usize) {
+fn parse_with_reference(schema: &SemanticSchema, bytes: &[u8]) -> (bool, usize, usize) {
     let src = SliceByteSource::new(bytes);
     let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
     let mut parser = ParserEngine::new(schema, &mut reader);
@@ -128,7 +128,7 @@ fn test_validator_differential_mixed_scalars_arrays_and_truncation() {
         members.push(add_elem(b, "samples", DfdlSimpleType::UnsignedShort, 2, Some(2), arr_props));
     });
 
-    let plan = ValidatorPlan::compile(schema.semantic()).expect("validator plan");
+    let plan = ValidatorPlan::compile(&schema).expect("validator plan");
     assert!(plan.skipped_field_count() >= 4, "unconstrained integers must use SkipCheckedBits");
     assert!(plan.checked_field_count() >= 2, "fixed header & ascii string must be checked");
     assert_eq!(plan.exact_wire_bits(), Some(8 + 4 + 4 + 16 + 24 + 32));
@@ -210,7 +210,7 @@ fn test_validator_severity_profiles_rep_type_and_bounded_issues() {
         members.push(add_elem(b, "code", DfdlSimpleType::String, 1, Some(1), rep_props));
     });
 
-    let plan = ValidatorPlan::compile(schema.semantic()).expect("plan");
+    let plan = ValidatorPlan::compile(&schema).expect("plan");
 
     // 1. Strict default mode reports errors on fixed/enum/range mismatches.
     let mut strict = PortableValidator::new(plan.clone(), ValidatorConfig::default());
@@ -314,9 +314,9 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
         )
         .unwrap();
     b.set_root(root_id);
-    let schema = b.build().unwrap();
+    let schema = b.build_semantic().unwrap();
 
-    let plan = ValidatorPlan::compile(schema.semantic()).expect("tagged choice plan");
+    let plan = ValidatorPlan::compile(&schema).expect("tagged choice plan");
     assert_eq!(plan.slot_count(), 1, "msgType tag must be retained in ValueSlotId(0)");
     assert!(matches!(
         &plan.ops()[0],
@@ -365,8 +365,8 @@ fn test_validator_tagged_choice_liveness_rollback_and_unsupported_rejection() {
         )
         .unwrap();
     b_bad.set_root(d_root);
-    let bad_schema = b_bad.build().unwrap();
-    let cap_err = ValidatorPlan::compile(bad_schema.semantic()).unwrap_err();
+    let bad_schema = b_bad.build_semantic().unwrap();
+    let cap_err = ValidatorPlan::compile(&bad_schema).unwrap_err();
     assert_eq!(cap_err.status, CapabilityStatus::Unsupported);
     assert!(cap_err
         .reasons
@@ -433,9 +433,9 @@ fn test_parser_engine_and_portable_validator_shared_choice_dispatch_parity() {
         )
         .unwrap();
     b.set_root(root_id);
-    let schema = b.build().unwrap();
+    let schema = b.build_semantic().unwrap();
 
-    let plan = ValidatorPlan::compile(schema.semantic()).expect("plan");
+    let plan = ValidatorPlan::compile(&schema).expect("plan");
     let mut validator = PortableValidator::new(plan, ValidatorConfig::default());
 
     for (payload, expected_ok) in [

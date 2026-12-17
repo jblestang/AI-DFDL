@@ -77,8 +77,8 @@ pub use format::{
 };
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::{
-    NamespaceEnvId, RuntimeTunables, SemanticSchema, SemanticTerm, SemanticTermKind,
-    StaticDelimiterLiterals,
+    NamespaceEnvId, RuntimeTunables, SemanticLowerer, SemanticSchema, SemanticTerm,
+    SemanticTermKind, StaticDelimiterLiterals,
 };
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,

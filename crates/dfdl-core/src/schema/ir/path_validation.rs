@@ -24,17 +24,23 @@ enum PathTargetResolution<'a> {
 
 impl CompiledSchema {
     #[inline]
-    fn term_elem_contexts(&self, term_id: NodeId) -> (&[Vec<NodeId>], bool) {
-        self.expr_plan(term_id).map_or((&[][..], false), |ep| {
+    fn term_elem_contexts(
+        semantic: &crate::schema::semantic::SemanticSchema,
+        term_id: NodeId,
+    ) -> (&[Vec<NodeId>], bool) {
+        semantic.expr_plan(term_id).map_or((&[][..], false), |ep| {
             (ep.elem_contexts.as_slice(), ep.context_overflow)
         })
     }
 
     /// Validates all path expressions in the compiled schema to ensure query-style paths
     /// (paths referencing array elements without index predicates) and static function signatures
-    /// conform to DFDL §18, recording path-related warnings onto `self.warnings`.
-    pub fn validate_query_style_paths(&mut self) -> DFDLResult<()> {
-        let ambig_counts = self.collect_ambiguous_count_targets();
+    /// conform to DFDL §18, recording path-related warnings onto `semantic`.
+    pub(crate) fn validate_query_style_paths(
+        &self,
+        semantic: &mut crate::schema::semantic::SemanticSchema,
+    ) -> DFDLResult<()> {
+        let ambig_counts = self.collect_ambiguous_count_targets(semantic);
         let mut path_warnings: Vec<String> = Vec::new();
         let validation_res: DFDLResult<()> = (|| {
             for term in self.terms() {
@@ -53,35 +59,35 @@ impl CompiledSchema {
                     }
                 };
                 if let Some(expr_str) = term.properties.input_value_calc_str() {
-                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::InputValueCalc);
+                    let origin_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::InputValueCalc);
                     crate::expr::validate_expression_namespaces(expr_str, origin_ns).map_err(with_elem_ctx)?;
                 }
                 if let Some(expr_str) = term.properties.output_value_calc_str() {
-                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::OutputValueCalc);
+                    let origin_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
                     crate::expr::validate_expression_namespaces(expr_str, origin_ns).map_err(with_elem_ctx)?;
                 }
                 if let Some(expr_str) = term.properties.length_expr_str() {
-                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::Length);
+                    let origin_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::Length);
                     crate::expr::validate_expression_namespaces(expr_str, origin_ns).map_err(with_elem_ctx)?;
                 }
                 if let Some(expr_str) = term.properties.occurs_count_expr_str() {
-                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::OccursCount);
+                    let origin_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::OccursCount);
                     crate::expr::validate_expression_namespaces(expr_str, origin_ns).map_err(with_elem_ctx)?;
                 }
                 if term.properties.discriminator_test_kind == TestKind::Expression {
                     if let Some(ref expr_str) = term.properties.discriminator {
-                        let origin_ns = self.term_origin_namespaces(term, ExprOrigin::Discriminator);
+                        let origin_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::Discriminator);
                         crate::expr::validate_expression_namespaces(expr_str, origin_ns)
                             .map_err(&with_elem_ctx)?;
                     }
                 }
                 if let Some(expr_str) = term.properties.byte_order_expr_str() {
-                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::DynamicProperty("byteOrder"));
+                    let origin_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::DynamicProperty("byteOrder"));
                     crate::expr::validate_expression_namespaces(expr_str, origin_ns)
                         .map_err(&with_elem_ctx)?;
                 }
                 if let Some(ref expr_str) = term.properties.choice_dispatch_key {
-                    let origin_ns = self.term_origin_namespaces(term, ExprOrigin::ChoiceDispatchKey);
+                    let origin_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::ChoiceDispatchKey);
                     crate::expr::validate_expression_namespaces(expr_str, origin_ns)
                         .map_err(&with_elem_ctx)?;
                 }
@@ -135,8 +141,8 @@ impl CompiledSchema {
                     ),
                 ] {
                     if let Some(expr_str) = prop_expr {
-                        let origin_ns = self
-                            .term_origin_namespaces(term, ExprOrigin::DynamicProperty(prop_name));
+                        let origin_ns = semantic
+                            .term_origin_namespaces(term.id, ExprOrigin::DynamicProperty(prop_name));
                         crate::expr::validate_expression_namespaces(expr_str, origin_ns)
                             .map_err(&with_elem_ctx)?;
                     }
@@ -173,7 +179,7 @@ impl CompiledSchema {
                     }
                 }
             }
-            let (elem_contexts, overflowed) = self.term_elem_contexts(term.id);
+            let (elem_contexts, overflowed) = Self::term_elem_contexts(semantic, term.id);
             if overflowed {
                 path_warnings.push(alloc::format!(
                     "Schema Definition Warning: Enclosing element context limit reached on '{}'; static path validation could not inspect all paths",
@@ -181,7 +187,7 @@ impl CompiledSchema {
                 ));
             }
             if elem_contexts.is_empty() {
-                self.validate_term_exprs(term, None, &ambig_counts, &mut path_warnings)?;
+                self.validate_term_exprs(semantic, term, None, &ambig_counts, &mut path_warnings)?;
             } else {
                 for ctx_stack in elem_contexts {
                     let stack_opt = if ctx_stack.is_empty() {
@@ -189,15 +195,15 @@ impl CompiledSchema {
                     } else {
                         Some(ctx_stack.as_slice())
                     };
-                    self.validate_term_exprs(term, stack_opt, &ambig_counts, &mut path_warnings)?;
+                    self.validate_term_exprs(semantic, term, stack_opt, &ambig_counts, &mut path_warnings)?;
                 }
             }
             }
             Ok(())
         })();
         for w in path_warnings {
-            if !self.warnings().contains(&w) {
-                self.push_warning(w);
+            if !semantic.warnings().contains(&w) {
+                semantic.push_warning(w);
             }
         }
         validation_res
@@ -205,6 +211,7 @@ impl CompiledSchema {
 
     fn validate_term_exprs(
         &self,
+        semantic: &crate::schema::semantic::SemanticSchema,
         term: &CompiledTerm,
         ctx_stack: Option<&[NodeId]>,
         count_mults: &alloc::collections::BTreeMap<(String, String), (bool, bool, bool)>,
@@ -258,12 +265,12 @@ impl CompiledSchema {
             let ast_opt = match prop {
                 DfdlProp::Expression(expr) => Some(&expr.ast),
                 DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
-                    self.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
+                    semantic.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
                 }
                 DfdlProp::Constant(_) => None,
             };
             if let Some(ast) = ast_opt {
-                let ivc_ns = self.term_origin_namespaces(term, ExprOrigin::InputValueCalc);
+                let ivc_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::InputValueCalc);
                 wrap_past_root(
                     raw,
                     self.check_ast_query_paths(ast, ctx_stack, ivc_ns, count_mults, warnings),
@@ -275,12 +282,12 @@ impl CompiledSchema {
             let ast_opt = match prop {
                 DfdlProp::Expression(expr) => Some(&expr.ast),
                 DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
-                    self.term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
+                    semantic.term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
                 }
                 DfdlProp::Constant(_) => None,
             };
             if let Some(ast) = ast_opt {
-                let ovc_ns = self.term_origin_namespaces(term, ExprOrigin::OutputValueCalc);
+                let ovc_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
                 wrap_past_root(
                     raw,
                     self.check_ast_query_paths(ast, ctx_stack, ovc_ns, count_mults, warnings),
@@ -294,7 +301,7 @@ impl CompiledSchema {
                 .as_ref()
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
-            let len_ns = self.term_origin_namespaces(term, ExprOrigin::Length);
+            let len_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::Length);
             wrap_past_root(
                 raw,
                 self.check_ast_query_paths(&expr.ast, ctx_stack, len_ns, count_mults, warnings),
@@ -308,7 +315,7 @@ impl CompiledSchema {
                 .as_ref()
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
-            let oc_ns = self.term_origin_namespaces(term, ExprOrigin::OccursCount);
+            let oc_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::OccursCount);
             wrap_past_root(
                 raw,
                 self.check_ast_query_paths(&expr.ast, ctx_stack, oc_ns, count_mults, warnings),
@@ -322,7 +329,7 @@ impl CompiledSchema {
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
             let term_ns =
-                self.term_origin_namespaces(term, ExprOrigin::DynamicProperty("terminator"));
+                semantic.term_origin_namespaces(term.id, ExprOrigin::DynamicProperty("terminator"));
             wrap_past_root(
                 raw,
                 self.check_ast_query_paths(&expr.ast, ctx_stack, term_ns, count_mults, warnings),
@@ -336,7 +343,7 @@ impl CompiledSchema {
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
             let init_ns =
-                self.term_origin_namespaces(term, ExprOrigin::DynamicProperty("initiator"));
+                semantic.term_origin_namespaces(term.id, ExprOrigin::DynamicProperty("initiator"));
             wrap_past_root(
                 raw,
                 self.check_ast_query_paths(&expr.ast, ctx_stack, init_ns, count_mults, warnings),
@@ -350,7 +357,7 @@ impl CompiledSchema {
                 .and_then(DfdlProp::raw_expr)
                 .unwrap_or("");
             let sep_ns =
-                self.term_origin_namespaces(term, ExprOrigin::DynamicProperty("separator"));
+                semantic.term_origin_namespaces(term.id, ExprOrigin::DynamicProperty("separator"));
             wrap_past_root(
                 raw,
                 self.check_ast_query_paths(&expr.ast, ctx_stack, sep_ns, count_mults, warnings),
@@ -362,9 +369,9 @@ impl CompiledSchema {
                     .properties
                     .discriminator_ast
                     .as_deref()
-                    .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Discriminator))
+                    .or_else(|| semantic.term_expr_ast(term.id, ExprOrigin::Discriminator))
                 {
-                    let disc_ns = self.term_origin_namespaces(term, ExprOrigin::Discriminator);
+                    let disc_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::Discriminator);
                     wrap_past_root(
                         expr_str,
                         self.check_ast_query_paths(ast, ctx_stack, disc_ns, count_mults, warnings),
@@ -379,7 +386,7 @@ impl CompiledSchema {
             let assert_ast = assert
                 .test_ast
                 .as_ref()
-                .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Assert(assert_idx)));
+                .or_else(|| semantic.term_expr_ast(term.id, ExprOrigin::Assert(assert_idx)));
             if let TermKind::Element(ref el) = term.kind {
                 if matches!(el.type_ir, CompiledType::Complex(_)) {
                     if let Some(ast) = assert_ast {
@@ -467,7 +474,7 @@ impl CompiledSchema {
         {
             if let Some(ast) = ast_opt
                 .as_ref()
-                .or_else(|| self.term_expr_ast(term.id, ExprOrigin::SetVariable(sv_idx)))
+                .or_else(|| semantic.term_expr_ast(term.id, ExprOrigin::SetVariable(sv_idx)))
             {
                 wrap_past_root(
                     expr_str,
@@ -483,7 +490,7 @@ impl CompiledSchema {
         {
             if let Some(ast) = ast_opt
                 .as_ref()
-                .or_else(|| self.term_expr_ast(term.id, ExprOrigin::NewVariableInstance(nvi_idx)))
+                .or_else(|| semantic.term_expr_ast(term.id, ExprOrigin::NewVariableInstance(nvi_idx)))
             {
                 let raw = expr_opt.as_deref().unwrap_or("");
                 wrap_past_root(
@@ -497,7 +504,7 @@ impl CompiledSchema {
                 .properties
                 .choice_dispatch_key_ast
                 .as_deref()
-                .or_else(|| self.term_expr_ast(term.id, ExprOrigin::ChoiceDispatchKey))
+                .or_else(|| semantic.term_expr_ast(term.id, ExprOrigin::ChoiceDispatchKey))
             {
                 let raw = term.properties.choice_dispatch_key.as_deref().unwrap_or("");
                 wrap_past_root(
@@ -747,11 +754,12 @@ impl CompiledSchema {
     /// Collects `(seen_req_scalar, seen_optional, seen_array)` per `(path_str, last_step_raw)` across all `fn:count` sites.
     fn collect_ambiguous_count_targets(
         &self,
+        semantic: &crate::schema::semantic::SemanticSchema,
     ) -> alloc::collections::BTreeMap<(String, String), (bool, bool, bool)> {
         let mut seen: alloc::collections::BTreeMap<(String, String), (bool, bool, bool)> =
             alloc::collections::BTreeMap::new();
         for term in self.terms() {
-            let (elem_contexts, _) = self.term_elem_contexts(term.id);
+            let (elem_contexts, _) = Self::term_elem_contexts(semantic, term.id);
             let single_none = [None];
             let multi_ctxs: Vec<Option<&[NodeId]>>;
             let ctx_iter_slice: &[Option<&[NodeId]>] = if elem_contexts.is_empty() {
@@ -766,13 +774,14 @@ impl CompiledSchema {
             for &ctx_stack in ctx_iter_slice {
                 let ns = &term.properties.in_scope_namespaces;
                 if let Some(ref prop) = term.properties.input_value_calc_prop {
-                    let ivc_ns = self.term_origin_namespaces(term, ExprOrigin::InputValueCalc);
+                    let ivc_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::InputValueCalc);
                     match prop {
                         DfdlProp::Expression(e) => {
                             self.collect_count_targets_in_ast(&e.ast, ctx_stack, ivc_ns, &mut seen)
                         }
                         DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
-                            if let Some(ast) = self.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
+                            if let Some(ast) =
+                                semantic.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
                             {
                                 self.collect_count_targets_in_ast(ast, ctx_stack, ivc_ns, &mut seen);
                             }
@@ -781,14 +790,14 @@ impl CompiledSchema {
                     }
                 }
                 if let Some(ref prop) = term.properties.output_value_calc_prop {
-                    let ovc_ns = self.term_origin_namespaces(term, ExprOrigin::OutputValueCalc);
+                    let ovc_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
                     match prop {
                         DfdlProp::Expression(e) => {
                             self.collect_count_targets_in_ast(&e.ast, ctx_stack, ovc_ns, &mut seen)
                         }
                         DfdlProp::Constant(s) if s.trim_start().starts_with('{') => {
                             if let Some(ast) =
-                                self.term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
+                                semantic.term_expr_ast(term.id, ExprOrigin::OutputValueCalc)
                             {
                                 self.collect_count_targets_in_ast(ast, ctx_stack, ovc_ns, &mut seen);
                             }
@@ -797,7 +806,7 @@ impl CompiledSchema {
                     }
                 }
                 if let Some(DfdlProp::Expression(ref e)) = term.properties.occurs_count_prop {
-                    let oc_ns = self.term_origin_namespaces(term, ExprOrigin::OccursCount);
+                    let oc_ns = semantic.term_origin_namespaces(term.id, ExprOrigin::OccursCount);
                     self.collect_count_targets_in_ast(&e.ast, ctx_stack, oc_ns, &mut seen);
                 }
                 if term.properties.discriminator_test_kind == TestKind::Expression {
@@ -805,9 +814,10 @@ impl CompiledSchema {
                         .properties
                         .discriminator_ast
                         .as_deref()
-                        .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Discriminator))
+                        .or_else(|| semantic.term_expr_ast(term.id, ExprOrigin::Discriminator))
                     {
-                        let disc_ns = self.term_origin_namespaces(term, ExprOrigin::Discriminator);
+                        let disc_ns =
+                            semantic.term_origin_namespaces(term.id, ExprOrigin::Discriminator);
                         self.collect_count_targets_in_ast(ast, ctx_stack, disc_ns, &mut seen);
                     }
                 }
@@ -816,7 +826,7 @@ impl CompiledSchema {
                         if let Some(ast) = assert
                             .test_ast
                             .as_ref()
-                            .or_else(|| self.term_expr_ast(term.id, ExprOrigin::Assert(idx)))
+                            .or_else(|| semantic.term_expr_ast(term.id, ExprOrigin::Assert(idx)))
                         {
                             self.collect_count_targets_in_ast(ast, ctx_stack, ns, &mut seen);
                         }

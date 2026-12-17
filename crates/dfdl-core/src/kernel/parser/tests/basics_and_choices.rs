@@ -376,7 +376,7 @@ use super::*;
             )
             .unwrap();
         builder.set_root(doc_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let bytes = b"a/b/";
         let src = SliceByteSource::new(bytes);
@@ -393,7 +393,7 @@ use super::*;
 
     #[test]
     fn test_choice_direct_dispatch_and_errors() {
-        let build_schema = |dispatch_key: &str| -> (CompiledSchema, NodeId) {
+        let build_schema = |dispatch_key: &str| -> (crate::schema::semantic::SemanticSchema, NodeId) {
             let mut builder = SchemaBuilder::new();
             let mut inty_props = ResolvedProperties::default();
             inty_props.representation = Representation::Text;
@@ -462,7 +462,7 @@ use super::*;
                 )
                 .unwrap();
             builder.set_root(doc_id);
-            (builder.build().unwrap(), choice_id)
+            (builder.build_semantic().unwrap(), choice_id)
         };
 
         // 1. Successful dispatch
@@ -631,7 +631,7 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // Data has b first, then a:
         let data = b"b:second,a:first";
@@ -746,7 +746,7 @@ use super::*;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         // Data contains ONLY a and b separated by a single comma; calc has no representation!
         let data = b"21,50";
@@ -851,7 +851,7 @@ use super::*;
             .unwrap();
         builder.set_root(root_id);
 
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let data = [0b10101010];
         let src = SliceByteSource::new(&data);
@@ -941,7 +941,7 @@ use super::*;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let src = SliceByteSource::new(b"a");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1053,7 +1053,7 @@ use super::*;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let src = SliceByteSource::new(b"1X");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1195,7 +1195,7 @@ use super::*;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let src = SliceByteSource::new(b"Z");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1313,7 +1313,7 @@ use super::*;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         // len=6 => occursCount = 6 div 3 = 2 entries (10, 20), tail length = 6 div 2 = 3 ("ABC")
         let data = [6u8, 10u8, 20u8, b'A', b'B', b'C'];
@@ -1467,7 +1467,7 @@ use super::*;
             )
             .unwrap();
         b.set_root(r);
-        let sch = b.build().unwrap();
+        let sch = b.build_semantic().unwrap();
         let mut rd = BitReader::new(
             SliceByteSource::new(b"abc"),
             BitOrder::MostSignificantBitFirst,
@@ -1483,7 +1483,7 @@ use super::*;
 
         // P0-3b: assert missing optional sibling path raises fatal SDE under ProcessingError
         // (assertSDENotPE1), while missing-node eval error propagates as backtrackable PE under RecoverableError.
-        let build_bm_assert = |failure_type: FailureType| -> CompiledSchema {
+        let build_bm_assert = |failure_type: FailureType| -> crate::schema::semantic::SemanticSchema {
             let mut bm = SchemaBuilder::new();
             let opt_s = bm
                 .add_term_with_props(
@@ -1581,7 +1581,7 @@ use super::*;
                 )
                 .unwrap();
             bm.set_root(rm);
-            bm.build().unwrap()
+            bm.build_semantic().unwrap()
         };
         let schm = build_bm_assert(FailureType::ProcessingError);
         let mut rdm = BitReader::new(
@@ -1668,7 +1668,7 @@ use super::*;
             )
             .unwrap();
         b6.set_root(r6);
-        let sch6 = b6.build().unwrap();
+        let sch6 = b6.build_semantic().unwrap();
         let mut rd6 = BitReader::new(
             SliceByteSource::new(&[0x00, b'A']),
             BitOrder::MostSignificantBitFirst,
@@ -1753,7 +1753,7 @@ use super::*;
             )
             .unwrap();
         b23.set_root(r23);
-        let sch23 = b23.build().unwrap();
+        let sch23 = b23.build_semantic().unwrap();
         let mut rd23 = BitReader::new(
             SliceByteSource::new(b",ok"),
             BitOrder::MostSignificantBitFirst,
@@ -1799,7 +1799,7 @@ use super::*;
         };
         use crate::types::UnqualifiedPathStepPolicy;
 
-        fn assert_diff_parity(schema: &crate::schema::ir::CompiledSchema, data: &[u8]) -> Result<crate::infoset::InfosetDocument, DFDLError> {
+        fn assert_diff_parity(schema: &crate::schema::semantic::SemanticSchema, data: &[u8]) -> Result<crate::infoset::InfosetDocument, DFDLError> {
             let mut r_fast = BitReader::new(
                 SliceByteSource::new(data),
                 BitOrder::MostSignificantBitFirst,
@@ -1964,7 +1964,7 @@ use super::*;
             )
             .unwrap();
         b1.set_root(root1);
-        let sch1 = b1.build().unwrap();
+        let sch1 = b1.build_semantic().unwrap();
 
         // Repeated occurrence (cnt = 2, tag = 2, items = [77, 88])
         assert_diff_parity(&sch1, &[2, 2, 77, 88]).unwrap();
@@ -2080,7 +2080,7 @@ use super::*;
                 )
                 .unwrap();
             b.set_root(root);
-            b.build().unwrap()
+            b.build_semantic().unwrap()
         };
 
         // 2a. Valid parent::root/tag vs invalid parent::wrongRoot/tag
@@ -2219,7 +2219,7 @@ use super::*;
             )
             .unwrap();
         b_ns.set_root(root_ns);
-        let sch_clark = b_ns.build().unwrap();
+        let sch_clark = b_ns.build_semantic().unwrap();
         assert_diff_parity(&sch_clark, &[1, 42]).unwrap();
     }
 

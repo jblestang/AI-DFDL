@@ -123,7 +123,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         assert!(schema.term_has_representation(rep_id));
         assert!(!schema.term_requires_representation(rep_id));
@@ -206,7 +206,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut r = BitReader::new(
             SliceByteSource::new(b"a,b,STOP,after"),
@@ -269,7 +269,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(nil_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut r = BitReader::new(
             SliceByteSource::new(b","),
@@ -329,7 +329,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         bu.set_root(root_id);
-        let u_schema = bu.build().unwrap();
+        let u_schema = bu.build_semantic().unwrap();
 
         // Under ValidationMode::Off, parsed < minOccurs must succeed (validation-only per §16.1.4)
         let mut ru_off = BitReader::new(
@@ -410,7 +410,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut r = BitReader::new(
             SliceByteSource::new(&[0, b'a', 0, b'b', 0, b'c']),
@@ -504,7 +504,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut r_off = BitReader::new(
             SliceByteSource::new(&[1u8, 9u8]),
@@ -630,7 +630,7 @@ use dfdl_core::types::QName;
             )
             .unwrap();
         be.set_root(eroot);
-        let esc_schema = be.build().unwrap();
+        let esc_schema = be.build_semantic().unwrap();
 
         // Encode "A9ZBZ": ICAO codes A=1, '9'=57, 'Z'=26, B=2, 'Z'=26 -> 5 * 6 = 30 bits MSB-first.
         let mut enc_buf = Vec::new();
@@ -754,7 +754,7 @@ fn test_wave_pu31_domain2_parser() {
                 )
                 .unwrap();
             b.set_root(root);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut rd_ok = BitReader::new(
                 SliceByteSource::new(b"[42]"),
                 BitOrder::MostSignificantBitFirst,
@@ -869,7 +869,7 @@ fn test_wave_pu31_domain2_parser() {
                 )
                 .unwrap();
             b.set_root(root);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut rd_bad = BitReader::new(
                 SliceByteSource::new(b"hello,world,"),
                 BitOrder::MostSignificantBitFirst,
@@ -957,7 +957,7 @@ fn test_wave_pu31_domain2_parser() {
                 )
                 .unwrap();
             b.set_root(root);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(b"x"),
                 BitOrder::MostSignificantBitFirst,
@@ -1068,7 +1068,7 @@ fn test_wave_pu31_domain2_parser() {
                 )
                 .unwrap();
             b2.set_root(root2);
-            let sch2 = b2.build().unwrap();
+            let sch2 = b2.build_semantic().unwrap();
             let mut rd2 = BitReader::new(
                 SliceByteSource::new(b"H"),
                 BitOrder::MostSignificantBitFirst,
@@ -1226,7 +1226,7 @@ fn test_wave_pu31_domain2_parser() {
                 )
                 .unwrap();
             b.set_root(root);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             let mut rd = BitReader::new(
                 SliceByteSource::new(b"P!"),
                 BitOrder::MostSignificantBitFirst,
@@ -1336,7 +1336,7 @@ fn test_wave_pu31_domain2_parser() {
                 )
                 .unwrap();
             b.set_root(root);
-            let sch = b.build().unwrap();
+            let sch = b.build_semantic().unwrap();
             // Wire order: gseq ("X:hi") then "," then a ("A:ok") -> schema order must reorder to [a, gx].
             let mut rd = BitReader::new(
                 SliceByteSource::new(b"X:hi,A:ok"),

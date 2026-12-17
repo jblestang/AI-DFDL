@@ -269,7 +269,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         b_u16.set_root(root_u16);
-        let schema_u16 = b_u16.build().unwrap();
+        let schema_u16 = b_u16.build_semantic().unwrap();
         let u16_data = [0x01, 0x00, 0x2C, 0x00, 0x00, 0x2C, 0x00, b'A'];
         let mut r_u16 = BitReader::new(
             SliceByteSource::new(&u16_data),
@@ -305,7 +305,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         s_ebcdic.set_root(ebcdic_id);
-        let schema_ebc = s_ebcdic.build().unwrap();
+        let schema_ebc = s_ebcdic.build_semantic().unwrap();
         // IBM037: SP=0x40, HT=0x05, LF=0x25, NEL=0x15
         let ebc_wsp = [0x40u8, 0x05u8];
         let mut r_ebc = BitReader::new(
@@ -334,7 +334,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         s_utf8.set_root(u8_id);
-        let schema_u8 = s_utf8.build().unwrap();
+        let schema_u8 = s_utf8.build_semantic().unwrap();
         // UTF-8 rejects raw 0x85 as %NL;, accepts NBSP (0xC2 0xA0) + VT (0x0B) + FF (0x0C) in %WSP+;
         let mut r_raw85 = BitReader::new(
             SliceByteSource::new(&[0x85u8]),
@@ -377,7 +377,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         b_skip.set_root(skip_root);
-        let schema_skip = b_skip.build().unwrap();
+        let schema_skip = b_skip.build_semantic().unwrap();
         let mut skip_bytes = alloc::vec![0u8; 23];
         skip_bytes[12] = 0x5A;
         let mut r_skip = BitReader::new(
@@ -498,7 +498,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         b_eop.set_root(root_eop);
-        let schema_eop = b_eop.build().unwrap();
+        let schema_eop = b_eop.build_semantic().unwrap();
         let eop_data = b"\x01ABCDtrailing";
         let mut r_eop = BitReader::new(
             SliceByteSource::new(eop_data),
@@ -632,7 +632,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_sub.set_root(sub_root);
-        let sub_schema = sb_sub.build().unwrap();
+        let sub_schema = sb_sub.build_semantic().unwrap();
         // Low 4 bits = 0xA ('A'), middle 2 bits = unused 00, top 2 bits = 0b11 (3) => 0xCA.
         let mut r_sub = BitReader::new(
             SliceByteSource::new(&[0xCAu8]),
@@ -728,7 +728,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb_u16.set_root(u16_root);
-        let u16_schema = sb_u16.build().unwrap();
+        let u16_schema = sb_u16.build_semantic().unwrap();
         let mut r_u16 = BitReader::new(
             SliceByteSource::new(&[0xD8, 0x3D, 0xDE, 0x00]),
             BitOrder::MostSignificantBitFirst,
@@ -775,7 +775,7 @@ use alloc::boxed::Box;
             )
             .unwrap();
         sb.set_root(root);
-        let schema = sb.build().unwrap();
+        let schema = sb.build_semantic().unwrap();
 
         // 1. %NL; fast stop-table handles all UTF-8 newlines and preserves false-positive
         // stop bytes (`©` 0xC2 0xA9, `—` 0xE2 0x80 0x94).

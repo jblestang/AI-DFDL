@@ -563,17 +563,21 @@ impl SchemaCompiler<'_> {
             );
         }
 
-        let compiled = match core::mem::take(builder).build_with_path_validation() {
-            Ok(c) => c,
-            Err((err, warns)) => {
-                for w in warns {
-                    builder.add_warning(w);
-                }
-                return Err(err);
+        let pre_warnings = builder.warnings.clone();
+        match core::mem::take(builder).build() {
+            Ok(c) => Ok(c),
+            Err(err) => {
+                builder.warnings = pre_warnings;
+                Err(err)
             }
-        };
-        // DFDL §14.2: Reject dfdl:inputValueCalc on direct element members of unordered sequences
-        // after expression path validation so invalid-path diagnostics take precedence.
+        }
+    }
+
+    /// DFDL §14.2: Rejects `dfdl:inputValueCalc` on direct element members of unordered sequences.
+    ///
+    /// Invoked after static XPath path validation during full compilation so invalid-path
+    /// diagnostics retain precedence.
+    pub(crate) fn validate_unordered_sequence_ivc(compiled: &CompiledSchema) -> DFDLResult<()> {
         fn find_unordered_parent_step(ast: &dfdl_core::expr::ExprAst) -> Option<String> {
             use dfdl_core::expr::ExprAst;
             match ast {
@@ -639,7 +643,7 @@ impl SchemaCompiler<'_> {
                 }
             }
         }
-        Ok(compiled)
+        Ok(())
     }
 
     /// Collects `xs:appinfo` source/missing-source warnings from a property store,

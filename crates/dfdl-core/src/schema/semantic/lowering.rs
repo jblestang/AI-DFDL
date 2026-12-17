@@ -3,7 +3,7 @@
 //! Computes cycle-safe [`TermAnalysis`] tables, DFDL §12 [`FramingPlan`]s, precompiled
 //! [`ChoicePlan`]s, normalized [`ResolvedGroupRef`] metadata, and extended
 //! [`PhysicalCodecPlan`] entries for every term in a
-//! [`CompiledSchema`](crate::schema::ir::CompiledSchema) during `SchemaBuilder::build()`.
+//! [`CompiledSchema`](crate::schema::ir::CompiledSchema) via [`SemanticLowerer`].
 
 extern crate alloc;
 use alloc::vec;
@@ -37,9 +37,9 @@ use crate::infoset::DfdlSimpleType;
 use crate::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_COMPILE_SCHEMA_TERMS};
 use crate::schema::ir::CompiledEscapeScheme;
 use crate::schema::ir::{
-    BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledTerm, CompiledType, DfdlProp,
-    LengthKind, NodeId, OccursCountKind, PrefixLengthDescriptor, ResolvedProperties, SequenceKind,
-    SimpleTypeFacets, TermKind,
+    BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledSchema, CompiledTerm, CompiledType,
+    DfdlProp, LengthKind, NodeId, OccursCountKind, PrefixLengthDescriptor, ResolvedProperties,
+    SequenceKind, SimpleTypeFacets, TermKind,
 };
 use crate::types::UnqualifiedPathStepPolicy;
 
@@ -1433,6 +1433,19 @@ impl SemanticSchema {
         self.source_name = source_name;
     }
 
+    /// Extracts [`RuntimeTunables`] from an HIR [`CompiledSchema`].
+    #[inline]
+    fn tunables_from_hir(hir: &CompiledSchema) -> RuntimeTunables {
+        RuntimeTunables {
+            disallow_signed_integer_length_1bit: hir.disallow_signed_integer_length_1bit(),
+            max_occurs_bounds: hir.max_occurs_bounds(),
+            unqualified_path_step_policy: hir.unqualified_path_step_policy(),
+            max_hex_binary_length_in_bytes: hir.max_hex_binary_length_in_bytes(),
+            max_skip_length_in_bytes: hir.max_skip_length_in_bytes(),
+            disallow_expression_result_coercion: hir.disallow_expression_result_coercion(),
+        }
+    }
+
     /// Returns the root entry element [`NodeId`].
     #[inline]
     #[must_use]
@@ -2369,6 +2382,112 @@ impl SemanticSchema {
         f: F,
     ) {
         f(&mut self.expr_inventory);
+    }
+}
+
+/// Explicit HIR-to-SIR lowering driver converting an HIR [`CompiledSchema`] into a standalone
+/// [`SemanticSchema`] without coupling HIR storage to runtime SIR plans.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SemanticLowerer;
+
+impl SemanticLowerer {
+    /// Consumes an HIR [`CompiledSchema`], lowers all SIR plans, verifies SIR invariants and
+    /// SIR-level semantic rules, transfers metadata/warnings, and returns [`SemanticSchema`].
+    pub fn lower(hir: CompiledSchema) -> DFDLResult<SemanticSchema> {
+        let mut semantic = SemanticSchema::try_lower_with_context(
+            hir.root_element_id(),
+            hir.terms(),
+            hir.variable_map(),
+            hir.unqualified_path_step_policy(),
+        )?;
+        semantic.verify_invariants(hir.terms())?;
+        crate::schema::builder::validate_sir_semantic_parts(&hir, &semantic)?;
+        let tunables = SemanticSchema::tunables_from_hir(&hir);
+        let parts = hir.into_parts();
+        semantic.set_schema_metadata(tunables, parts.warnings, parts.source_name);
+        Ok(semantic)
+    }
+
+    /// Borrows an HIR [`CompiledSchema`], lowers all SIR plans, verifies SIR invariants and
+    /// SIR-level semantic rules, and returns a standalone [`SemanticSchema`].
+    pub fn lower_ref(hir: &CompiledSchema) -> DFDLResult<SemanticSchema> {
+        let mut semantic = SemanticSchema::try_lower_with_context(
+            hir.root_element_id(),
+            hir.terms(),
+            hir.variable_map(),
+            hir.unqualified_path_step_policy(),
+        )?;
+        semantic.verify_invariants(hir.terms())?;
+        crate::schema::builder::validate_sir_semantic_parts(hir, &semantic)?;
+        semantic.set_schema_metadata(
+            SemanticSchema::tunables_from_hir(hir),
+            hir.warnings().to_vec(),
+            hir.source_name().map(alloc::string::String::from),
+        );
+        Ok(semantic)
+    }
+
+    /// Consumes an HIR [`CompiledSchema`], lowers to [`SemanticSchema`], and executes static XPath
+    /// query-style path and expression-signature validation across all enclosing contexts (`SIR-04`).
+    pub fn lower_with_path_validation(
+        hir: CompiledSchema,
+    ) -> Result<SemanticSchema, (DFDLError, Vec<alloc::string::String>)> {
+        let mut semantic = match SemanticSchema::try_lower_with_context(
+            hir.root_element_id(),
+            hir.terms(),
+            hir.variable_map(),
+            hir.unqualified_path_step_policy(),
+        ) {
+            Ok(s) => s,
+            Err(err) => return Err((err, hir.into_warnings())),
+        };
+        if let Err(err) = semantic.verify_invariants(hir.terms()) {
+            return Err((err, hir.into_warnings()));
+        }
+        if let Err(err) = crate::schema::builder::validate_sir_semantic_parts(&hir, &semantic) {
+            return Err((err, hir.into_warnings()));
+        }
+        semantic.set_schema_metadata(
+            SemanticSchema::tunables_from_hir(&hir),
+            hir.warnings().to_vec(),
+            hir.source_name().map(alloc::string::String::from),
+        );
+        if let Err(err) = hir.validate_query_style_paths(&mut semantic) {
+            return Err((err, semantic.into_warnings()));
+        }
+        Ok(semantic)
+    }
+
+    /// Borrows an HIR [`CompiledSchema`], lowers to [`SemanticSchema`], and executes static XPath
+    /// query-style path and expression-signature validation without consuming `hir`.
+    pub fn lower_ref_with_path_validation(
+        hir: &CompiledSchema,
+    ) -> Result<SemanticSchema, (DFDLError, Vec<alloc::string::String>)> {
+        let mut semantic = Self::lower_ref(hir).map_err(|err| (err, hir.warnings().to_vec()))?;
+        if let Err(err) = hir.validate_query_style_paths(&mut semantic) {
+            return Err((err, semantic.into_warnings()));
+        }
+        Ok(semantic)
+    }
+
+    /// Test-only lenient lowering for synthetic or intentionally malformed fixtures created via
+    /// [`CompiledSchema::new_for_test`].
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn lower_for_test(hir: &CompiledSchema) -> SemanticSchema {
+        let mut semantic = SemanticSchema::try_lower_with_context(
+            hir.root_element_id(),
+            hir.terms(),
+            hir.variable_map(),
+            hir.unqualified_path_step_policy(),
+        )
+        .unwrap_or_default();
+        semantic.set_schema_metadata(
+            SemanticSchema::tunables_from_hir(hir),
+            hir.warnings().to_vec(),
+            hir.source_name().map(alloc::string::String::from),
+        );
+        semantic
     }
 }
 

@@ -379,7 +379,7 @@ use super::*;
             .expect("add root term");
         builder.set_root(root_id);
 
-        let schema = builder.build().expect("build schema");
+        let schema = builder.build_semantic().expect("build schema");
 
         // Input data contains mixed casing: '1,y,YES,0,NO,n;'
         let input = b"1,y,YES,0,NO,n;";
@@ -473,7 +473,7 @@ use super::*;
             .add_term(QName::local("e4"), TermKind::Element(root_elem))
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let data = [0xFF, 0xFE, 0x00, 0x01, 0x00, 0x01];
         let src = SliceByteSource::new(&data);
@@ -547,7 +547,7 @@ use super::*;
             .add_term(QName::local("LP_01"), TermKind::Element(root_elem))
             .expect("register root term");
         builder.set_root(root_id);
-        let schema = builder.build().expect("build schema");
+        let schema = builder.build_semantic().expect("build schema");
 
         // Step 6: Execute parser on an empty byte buffer (0 bytes)
         let data = [];
@@ -764,7 +764,7 @@ use super::*;
             .add_term(QName::local("root"), TermKind::Element(root_elem))
             .expect("add root");
         builder.set_root(root_id);
-        let schema = builder.build().expect("build schema");
+        let schema = builder.build_semantic().expect("build schema");
 
         // Step 14: Parse input data "tfa"
         let data = b"tfa";
@@ -837,7 +837,7 @@ use super::*;
             )
             .unwrap();
         b_sv.set_root(sv_root);
-        let sch_sv = b_sv.build().unwrap();
+        let sch_sv = b_sv.build_semantic().unwrap();
         let mut r_sv = BitReader::new(
             SliceByteSource::new(b"123"),
             BitOrder::MostSignificantBitFirst,
@@ -897,7 +897,7 @@ use super::*;
             )
             .unwrap();
         b_es.set_root(es_root);
-        let sch_es = b_es.build().unwrap();
+        let sch_es = b_es.build_semantic().unwrap();
         let mut r_es = BitReader::new(
             SliceByteSource::new(b"x"),
             BitOrder::MostSignificantBitFirst,
@@ -961,7 +961,7 @@ use super::*;
             )
             .unwrap();
         b_un.set_root(un_root);
-        let sch_un = b_un.build().unwrap();
+        let sch_un = b_un.build_semantic().unwrap();
         let mut r_un = BitReader::new(
             SliceByteSource::new(b"xyz"),
             BitOrder::MostSignificantBitFirst,
@@ -1021,7 +1021,7 @@ use super::*;
                 )
                 .unwrap();
             b8.set_root(r8);
-            let sch8 = b8.build().unwrap();
+            let sch8 = b8.build_semantic().unwrap();
             let mut br8 = BitReader::new(
                 SliceByteSource::new(b"1,,,2"),
                 BitOrder::MostSignificantBitFirst,
@@ -1042,7 +1042,7 @@ use super::*;
         // - occursCount="{ dfdl:contentLength(.., 'bytes') }" inside explicit vs prefixed complex parent.
         // - occursIndex() ignores hidden-group element sharing same local name & different-NS sibling.
         // - non-represented IVC fixed min=0, max=0 produces 0 occurrences.
-        let build_b11_box = |is_explicit: bool| -> CompiledSchema {
+        let build_b11_box = |is_explicit: bool| -> crate::schema::semantic::SemanticSchema {
             let mut b11 = SchemaBuilder::new();
             let hid_item = b11
                 .add_term_with_props(
@@ -1189,7 +1189,7 @@ use super::*;
                 )
                 .unwrap();
             b11.set_root(box11);
-            b11.build().unwrap()
+            b11.build_semantic().unwrap()
         };
         let sch11 = build_b11_box(true);
         let mut br11_explicit = BitReader::new(

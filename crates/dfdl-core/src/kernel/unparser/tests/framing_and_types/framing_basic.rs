@@ -29,7 +29,7 @@ use alloc::vec;
             .add_term(crate::types::QName::local("root"), TermKind::Element(root_elem))
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser.active_delimiters.push((alloc::string::String::from(","), false, false));
@@ -91,7 +91,7 @@ use alloc::vec;
             .add_term_with_props(crate::types::QName::local("f"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::LeastSignificantBitFirst, ByteOrder::LittleEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
@@ -157,7 +157,7 @@ use alloc::vec;
             .add_term_with_props(crate::types::QName::local("root"), TermKind::Element(root_elem), ResolvedProperties::default())
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
@@ -219,7 +219,7 @@ use alloc::vec;
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut engine = UnparserEngine::new(&schema, &mut writer);
 
-        let term = schema.semantic().semantic_term(root_id).unwrap();
+        let term = schema.semantic_term(root_id).unwrap();
         let res = engine.resolve_delimiter_string(",", term).unwrap();
         assert!(matches!(res, Cow::Borrowed(_)));
         assert_eq!(res.as_ref(), ",");
@@ -293,7 +293,7 @@ use alloc::vec;
             .add_term_with_props(crate::types::QName::local("val"), TermKind::Element(elem), bcd_props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
@@ -324,7 +324,7 @@ use alloc::vec;
             .add_term_with_props(crate::types::QName::local("ibm"), TermKind::Element(elem2), ibm_props)
             .unwrap();
         builder2.set_root(root_id2);
-        let schema2 = builder2.build().unwrap();
+        let schema2 = builder2.build_semantic().unwrap();
 
         let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser2 = UnparserEngine::new(&schema2, &mut writer2);
@@ -356,7 +356,7 @@ use alloc::vec;
             .add_term_with_props(crate::types::QName::local("hexElem"), TermKind::Element(elem), props)
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
@@ -399,7 +399,7 @@ use alloc::vec;
             .add_term_with_props(crate::types::QName::local("expectedRoot"), TermKind::Element(elem), ResolvedProperties::default())
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
@@ -451,7 +451,7 @@ use alloc::vec;
         };
         let root_bo_id = builder_bo.add_term_with_props(crate::types::QName::local("root_bo"), TermKind::Element(elem_bo), props_lsbf).unwrap();
         builder_bo.set_root(root_bo_id);
-        let schema_bo = builder_bo.build().unwrap();
+        let schema_bo = builder_bo.build_semantic().unwrap();
 
         let mut writer_bo = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         // Write unaligned 3 bits
@@ -486,7 +486,7 @@ use alloc::vec;
         };
         let parent_id = builder_occ.add_term_with_props(crate::types::QName::local("container"), TermKind::Element(parent_elem), ResolvedProperties::default()).unwrap();
         builder_occ.set_root(parent_id);
-        let schema_occ = builder_occ.build().unwrap();
+        let schema_occ = builder_occ.build_semantic().unwrap();
 
         // Too few occurrences (1 found, minOccurs is 2)
         let mut elem_too_few = InfosetElement::complex(crate::types::QName::local("container"));
@@ -545,7 +545,7 @@ use alloc::vec;
             )
             .unwrap();
         builder_skip.set_root(skip_root_id);
-        let schema_skip = builder_skip.build().unwrap();
+        let schema_skip = builder_skip.build_semantic().unwrap();
 
         let mut writer_skip = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser_skip = UnparserEngine::new(&schema_skip, &mut writer_skip);
@@ -571,11 +571,12 @@ use alloc::vec;
         assert!(err_bo_seq.message.as_str().contains("Can only change bitOrder on a byte boundary"));
 
         // 5. Missing root Term NodeId from compiled schema graph in unparse_document (lines 140-145)
-        let schema_missing_root = CompiledSchema::new_for_test(
+        let hir_missing_root = CompiledSchema::new_for_test(
             NodeId(999999),
-            schema_skip.terms().to_vec(),
+            alloc::vec![],
             schema_skip.variable_map().clone(),
         );
+        let schema_missing_root = crate::schema::semantic::SemanticLowerer::lower_for_test(&hir_missing_root);
         let mut writer_miss = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser_miss = UnparserEngine::new(&schema_missing_root, &mut writer_miss);
         let doc_dummy = InfosetDocument::with_root(elem_dummy.clone());
@@ -663,7 +664,7 @@ use alloc::vec;
             )
             .unwrap();
         b_bomb.set_root(bomb_root_id);
-        let schema_bomb = b_bomb.build().unwrap();
+        let schema_bomb = b_bomb.build_semantic().unwrap();
 
         // PE bomb
         let mut w1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -765,7 +766,7 @@ use alloc::vec;
             )
             .unwrap();
         b_bomb.set_root(bomb_root_id);
-        let schema_bomb = b_bomb.build().unwrap();
+        let schema_bomb = b_bomb.build_semantic().unwrap();
 
         let mut w_b1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut u_b1 = UnparserEngine::new(&schema_bomb, &mut w_b1);
@@ -903,13 +904,13 @@ use alloc::vec;
             )
             .unwrap();
         builder.set_root(root_id);
-        let schema = builder.build().unwrap();
+        let schema = builder.build_semantic().unwrap();
 
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser
             .unparse_simple_value_for_term(
-                schema.semantic().semantic_term(root_id).unwrap(),
+                schema.semantic_term(root_id).unwrap(),
                 &DfdlValue::DateTime("1970-01-01T00:01:05+00:00".into()),
                 None,
             )
@@ -971,7 +972,7 @@ use alloc::vec;
             }),
         ).unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         let mut root_elem = crate::infoset::InfosetElement::complex(crate::types::QName::local("root"));
         for _ in 0..2 {
@@ -1022,7 +1023,7 @@ use alloc::vec;
                 panic!("failed to add term");
             };
             sb.set_root(rid);
-            let Ok(schema) = sb.build() else {
+            let Ok(schema) = sb.build_semantic() else {
                 panic!("failed to build schema");
             };
             let doc = crate::infoset::InfosetDocument::with_root(
@@ -1168,7 +1169,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_end.set_root(end_id);
-        let end_schema = sb_end.build().unwrap();
+        let end_schema = sb_end.build_semantic().unwrap();
         let end_doc = crate::infoset::InfosetDocument::with_root(
             crate::infoset::InfosetElement::simple(
                 crate::types::QName::local("b3"),
@@ -1211,7 +1212,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_ovc.set_root(i8_id);
-        let s8_schema = sb_ovc.build().unwrap();
+        let s8_schema = sb_ovc.build_semantic().unwrap();
         let bad_s8_doc = crate::infoset::InfosetDocument::with_root(
             crate::infoset::InfosetElement::simple(
                 crate::types::QName::local("s8"),
@@ -1261,7 +1262,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_bad_text_align.set_root(bad_txt_id);
-        let err_txt = sb_bad_text_align.build().unwrap_err();
+        let err_txt = sb_bad_text_align.build_semantic().unwrap_err();
         assert!(err_txt.message.as_str().contains("encoding specified alignment"));
 
         // 5. P2-4: HexBinary with fill_byte_defined=false succeeds when exact length, fails when padding needed.
@@ -1289,7 +1290,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_hex.set_root(hb_id);
-        let hb_schema = sb_hex.build().unwrap();
+        let hb_schema = sb_hex.build_semantic().unwrap();
         let exact_hb = crate::infoset::InfosetDocument::with_root(
             crate::infoset::InfosetElement::simple(
                 crate::types::QName::local("hb"),
@@ -1348,7 +1349,7 @@ use alloc::vec;
             )
             .unwrap();
         sb_hbd.set_root(hbd_id);
-        let hbd_schema = sb_hbd.build().unwrap();
+        let hbd_schema = sb_hbd.build_semantic().unwrap();
         let mut w_hbd_pad = BitWriter::new(
             VecByteSink::new(),
             BitOrder::MostSignificantBitFirst,

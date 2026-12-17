@@ -1032,17 +1032,21 @@ mod tests {
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         assert_eq!(
-            schema.check_capability(BackendProfile::FullInterpreter).status,
+            super::analyze_capability(&schema, schema.root_element_id(), BackendProfile::FullInterpreter).status,
             CapabilityStatus::Supported
         );
         assert_eq!(
-            schema.check_capability(BackendProfile::NativeJitDecoder).status,
+            super::analyze_capability(&schema, schema.root_element_id(), BackendProfile::NativeJitDecoder).status,
             CapabilityStatus::Supported
         );
-        let val_rep = schema.check_capability(BackendProfile::PortableBinaryValidator);
+        let val_rep = super::analyze_capability(
+            &schema,
+            schema.root_element_id(),
+            BackendProfile::PortableBinaryValidator,
+        );
         assert_eq!(val_rep.status, CapabilityStatus::Supported);
         assert_eq!(val_rep.supported_term_count, 3);
 
@@ -1098,8 +1102,12 @@ mod tests {
             )
             .unwrap();
         b2.set_root(bad_root);
-        let bad_schema = b2.build().unwrap();
-        let bad_rep = bad_schema.check_capability(BackendProfile::PortableBinaryValidator);
+        let bad_schema = b2.build_semantic().unwrap();
+        let bad_rep = super::analyze_capability(
+            &bad_schema,
+            bad_schema.root_element_id(),
+            BackendProfile::PortableBinaryValidator,
+        );
         assert_eq!(bad_rep.status, CapabilityStatus::Unsupported);
         assert!(bad_rep
             .reasons
@@ -1221,18 +1229,20 @@ mod tests {
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         // 1. FullInterpreter subtree check must count only the 4 reachable terms (root, choice, 2 branches),
         // ignoring the 2 detached terms in `schema.terms()`.
-        let full_rep = schema.check_subtree_capability(root_id, BackendProfile::FullInterpreter);
+        let full_rep =
+            super::analyze_capability(&schema, root_id, BackendProfile::FullInterpreter);
         assert_eq!(full_rep.status, CapabilityStatus::Supported);
         assert_eq!(full_rep.supported_term_count, 4);
         assert!(full_rep.guards.is_empty());
 
         // 2. NativeJitDecoder supports the choice with an explicit PartialChoiceBranchFiltering guard
         // because 1 branch is JIT-eligible while 1 branch carries an assert.
-        let jit_rep = schema.check_subtree_capability(root_id, BackendProfile::NativeJitDecoder);
+        let jit_rep =
+            super::analyze_capability(&schema, root_id, BackendProfile::NativeJitDecoder);
         assert_eq!(jit_rep.status, CapabilityStatus::SupportedWithGuards);
         assert!(jit_rep.is_supported());
         assert_eq!(
@@ -1333,11 +1343,11 @@ mod tests {
             )
             .unwrap();
         b.set_root(root_id);
-        let schema = b.build().unwrap();
+        let schema = b.build_semantic().unwrap();
 
         // Reachable DAG nodes: root, outerSeq, grefA, grefB, sharedSeq, leaf = 6 unique nodes
         // (sharedSeq and leaf visited once despite 2 incoming GroupRefs; detached excluded).
-        let rep = schema.check_subtree_capability(root_id, BackendProfile::FullInterpreter);
+        let rep = super::analyze_capability(&schema, root_id, BackendProfile::FullInterpreter);
         assert_eq!(rep.status, CapabilityStatus::Supported);
         assert_eq!(rep.supported_term_count, 6);
     }
