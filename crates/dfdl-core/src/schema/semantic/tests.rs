@@ -5995,3 +5995,248 @@ fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
         DFDLErrorKind::InternalInvariant
     );
 }
+
+#[test]
+fn test_qual_17_02_schema_capabilities_edge_cases_and_mutations() {
+    use super::lowering::SchemaCapabilities;
+    use crate::error::DFDLErrorKind;
+    use crate::schema::ir::DfdlPropExpr;
+
+    fn dyn_expr<T>(expr_str: &str, raw: &str) -> DfdlProp<T> {
+        let ast = crate::expr::parse_expr(expr_str).unwrap();
+        DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: alloc::string::String::from(raw),
+            ast,
+        }))
+    }
+
+    // 1. Hidden GroupRef sets HAS_HIDDEN_GROUPS; clearing capabilities fails verification.
+    let target_child = simple_elem_term(
+        2,
+        "h_leaf",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties::default(),
+    );
+    let hidden_seq = CompiledTerm {
+        id: NodeId(1),
+        name: QName::local("h_seq"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: alloc::vec![NodeId(2)],
+        }),
+        properties: alloc::sync::Arc::new(ResolvedProperties::default()),
+    };
+    let mut gref_props = ResolvedProperties {
+        is_hidden: true,
+        ..Default::default()
+    };
+    gref_props.ext_mut().hidden_group_ref = Some(alloc::string::String::from("h_seq"));
+    let hidden_ref = CompiledTerm {
+        id: NodeId(0),
+        name: QName::local("h_ref"),
+        kind: TermKind::GroupRef(NodeId(1)),
+        properties: alloc::sync::Arc::new(gref_props),
+    };
+    let hidden_terms = [hidden_ref, hidden_seq, target_child];
+    let mut hidden_sem = SemanticSchema::lower(&hidden_terms);
+    assert!(hidden_sem.capabilities().has_hidden_groups());
+    hidden_sem.verify_invariants(&hidden_terms).unwrap();
+    hidden_sem.set_capabilities_for_test(SchemaCapabilities::from_flags(false, false, false));
+    assert_eq!(
+        hidden_sem.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+
+    // 2. dfdl:property(...) conservatively sets HAS_LENGTH_FN_EXPRS; unparsed expr entry must also require it.
+    let dyn_prop_elem = simple_elem_term(
+        0,
+        "dyn_prop",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            input_value_calc_prop: Some(dyn_expr(
+                "dfdl:property('length')",
+                "{ dfdl:property('length') }",
+            )),
+            ..Default::default()
+        },
+    );
+    let mut prop_sem = SemanticSchema::lower(&[dyn_prop_elem]);
+    assert!(prop_sem.capabilities().has_length_fn_exprs());
+    prop_sem.set_capabilities_for_test(SchemaCapabilities::from_flags(false, false, false));
+    assert_eq!(
+        prop_sem.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+
+    // Unparsed expression entry + cleared capabilities must be rejected by verify_capabilities.
+    let plain_ivc_elem = simple_elem_term(
+        0,
+        "ivc",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties {
+            input_value_calc_prop: Some(dyn_expr("42", "{ 42 }")),
+            ..Default::default()
+        },
+    );
+    let mut unparsed_sem = SemanticSchema::lower(&[plain_ivc_elem]);
+    assert!(!unparsed_sem.capabilities().has_length_fn_exprs());
+    unparsed_sem.mutate_expr_inventory_for_test(|inv| {
+        if let Some(entry) = inv.first_mut() {
+            entry.parsed = false;
+        }
+    });
+    assert_eq!(
+        unparsed_sem.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+
+    // 3. Unsignaled UTF-16 sets HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF; clearing capabilities fails.
+    let mut utf16_props = ResolvedProperties {
+        encoding: EncodingKind::Utf16Be,
+        encoding_prop: DfdlProp::Constant(EncodingKind::Utf16Be),
+        ..Default::default()
+    };
+    utf16_props.ext_mut().unsignaled_utf_bits = 16;
+    let utf16_elem = simple_elem_term(0, "u16", DfdlSimpleType::String, 1, Some(1), false, utf16_props);
+    let mut utf16_sem = SemanticSchema::lower(&[utf16_elem]);
+    assert!(utf16_sem.capabilities().has_dynamic_bo_enc_or_unsignaled_utf());
+    utf16_sem.set_capabilities_for_test(SchemaCapabilities::from_flags(false, false, false));
+    assert_eq!(
+        utf16_sem.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+}
+
+#[test]
+fn test_qual_17_02_property_based_lowering_invariants() {
+    use crate::schema::ir::DfdlPropExpr;
+
+    fn next_u64(state: &mut u64) -> u64 {
+        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state
+    }
+    fn expr_prop<T>(expr: &str, raw: &str) -> DfdlProp<T> {
+        let ast = crate::expr::parse_expr(expr).unwrap();
+        DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: alloc::string::String::from(raw),
+            ast,
+        }))
+    }
+
+    let mut rng = 0x5EED_1702_A1DF_0001u64;
+    for case_idx in 0..36u32 {
+        let use_hidden = (next_u64(&mut rng) & 1) != 0;
+        let use_len_fn = (next_u64(&mut rng) & 1) != 0;
+        let use_dyn_bo = (next_u64(&mut rng) & 1) != 0;
+        let use_dyn_enc = (next_u64(&mut rng) & 1) != 0;
+        let use_unsignaled_utf = (next_u64(&mut rng) & 1) != 0;
+        let use_dyn_len = (next_u64(&mut rng) & 1) != 0;
+        let use_choice = (next_u64(&mut rng) & 1) != 0;
+
+        let mut leaf_props = ResolvedProperties {
+            byte_order_prop: if use_dyn_bo {
+                expr_prop("'bigEndian'", "{ 'bigEndian' }")
+            } else {
+                DfdlProp::Constant(ByteOrder::BigEndian)
+            },
+            encoding: if use_unsignaled_utf {
+                EncodingKind::Utf16Be
+            } else {
+                EncodingKind::Ascii
+            },
+            encoding_prop: if use_dyn_enc {
+                expr_prop("'ASCII'", "{ 'ASCII' }")
+            } else if use_unsignaled_utf {
+                DfdlProp::Constant(EncodingKind::Utf16Be)
+            } else {
+                DfdlProp::Constant(EncodingKind::Ascii)
+            },
+            length_kind: if use_dyn_len {
+                LengthKind::Explicit
+            } else {
+                LengthKind::Implicit
+            },
+            length_prop: if use_dyn_len {
+                Some(expr_prop("2", "{ 2 }"))
+            } else {
+                None
+            },
+            input_value_calc_prop: if use_len_fn {
+                Some(expr_prop(
+                    "dfdl:contentLength(../e0, 'bytes')",
+                    "{ dfdl:contentLength(../e0, 'bytes') }",
+                ))
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        if use_unsignaled_utf {
+            leaf_props.ext_mut().unsignaled_utf_bits = 16;
+        }
+        if use_hidden {
+            leaf_props.is_hidden = true;
+        }
+
+        let e0 = simple_elem_term(
+            1,
+            "e0",
+            DfdlSimpleType::Int,
+            1,
+            Some(1),
+            false,
+            ResolvedProperties::default(),
+        );
+        let e1 = simple_elem_term(
+            2,
+            "e1",
+            if use_len_fn || use_dyn_len {
+                DfdlSimpleType::Int
+            } else {
+                DfdlSimpleType::String
+            },
+            1,
+            Some(1),
+            false,
+            leaf_props,
+        );
+        let container_kind = if use_choice {
+            TermKind::Choice(CompiledChoice {
+                branches: alloc::vec![NodeId(1), NodeId(2)],
+            })
+        } else {
+            TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![NodeId(1), NodeId(2)],
+            })
+        };
+        let root = CompiledTerm {
+            id: NodeId(0),
+            name: QName::local("root"),
+            kind: container_kind,
+            properties: alloc::sync::Arc::new(ResolvedProperties::default()),
+        };
+        let terms = [root, e0, e1];
+        let sem = SemanticSchema::lower(&terms);
+        sem.verify_invariants(&terms)
+            .unwrap_or_else(|e| panic!("case {case_idx} failed verify_invariants: {e:?}"));
+        sem.verify_self_invariants()
+            .unwrap_or_else(|e| panic!("case {case_idx} failed verify_self_invariants: {e:?}"));
+
+        let caps = sem.capabilities();
+        assert_eq!(caps.has_hidden_groups(), use_hidden, "case {case_idx}");
+        assert_eq!(caps.has_length_fn_exprs(), use_len_fn, "case {case_idx}");
+        assert_eq!(
+            caps.has_dynamic_bo_enc_or_unsignaled_utf(),
+            use_dyn_bo || use_dyn_enc || use_unsignaled_utf,
+            "case {case_idx}"
+        );
+    }
+}

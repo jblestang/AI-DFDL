@@ -1278,9 +1278,12 @@ impl SemanticSchema {
         prop_ns_overrides.sort_by_key(|(nid, _, _)| nid.0);
 
         let has_length_fn_exprs = has_length_fn_fallback_raw
-            || expr_inventory
-                .iter()
-                .any(|entry| entry.ast.as_ref().is_some_and(expr_ast_uses_length_fn));
+            || expr_inventory.iter().any(|entry| {
+                !entry.parsed
+                    || entry.deps.uses_length_fn
+                    || entry.deps.uses_dynamic_property_fn
+                    || entry.ast.as_ref().is_some_and(expr_ast_uses_length_fn)
+            });
         let capabilities = SchemaCapabilities::from_flags(
             has_hidden_groups,
             has_length_fn_exprs,
@@ -1742,6 +1745,7 @@ impl SemanticSchema {
                 }
             }
         }
+        self.verify_capabilities()?;
         Ok(())
     }
 
@@ -2056,6 +2060,53 @@ impl SemanticSchema {
         Ok(())
     }
 
+    /// Verifies that [`SchemaCapabilities`] conservatively reflects every semantic requirement
+    /// present in terms, expressions, extended framing fallbacks, and suspension plans.
+    pub(crate) fn verify_capabilities(&self) -> DFDLResult<()> {
+        let missing = |msg: &'static str| {
+            DFDLResult::<()>::Err(DFDLError::new_static(DFDLErrorKind::InternalInvariant, msg))
+        };
+        let needs_hidden = self.terms.iter().flatten().any(|sem| {
+            sem.framing.is_hidden
+                || matches!(sem.kind, SemanticTermKind::GroupRef(ref gr) if gr.chain_is_hidden)
+        });
+        if needs_hidden && !self.capabilities.has_hidden_groups() {
+            return missing(
+                "Internal SIR invariant error: SchemaCapabilities missing HAS_HIDDEN_GROUPS",
+            );
+        }
+        let needs_dynamic_bo_enc_or_utf = self.terms.iter().flatten().any(|sem| {
+            sem.framing.unsignaled_utf_bits != 0
+                || sem.framing.has_dynamic_byte_order
+                || sem.framing.has_dynamic_encoding
+        });
+        if needs_dynamic_bo_enc_or_utf && !self.capabilities.has_dynamic_bo_enc_or_unsignaled_utf() {
+            return missing(
+                "Internal SIR invariant error: SchemaCapabilities missing HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF",
+            );
+        }
+        let needs_length_fn = self.expr_inventory.iter().any(|entry| {
+            !entry.parsed
+                || entry.deps.uses_length_fn
+                || entry.deps.uses_dynamic_property_fn
+                || entry.ast.as_ref().is_some_and(expr_ast_uses_length_fn)
+        }) || self.suspension_plans.iter().any(|sp| sp.uses_length_fn)
+            || self.expr_plans.iter().any(|ep| ep.dynamic_prop_has_length_fn)
+            || self.extended_framing.iter().any(|ef| {
+                ef.ivc_fallback_raw.as_deref().is_some_and(|s| {
+                    s.contains("valueLength") || s.contains("contentLength")
+                }) || ef.ovc_fallback_raw.as_deref().is_some_and(|s| {
+                    s.contains("valueLength") || s.contains("contentLength")
+                })
+            });
+        if needs_length_fn && !self.capabilities.has_length_fn_exprs() {
+            return missing(
+                "Internal SIR invariant error: SchemaCapabilities missing HAS_LENGTH_FN_EXPRS",
+            );
+        }
+        Ok(())
+    }
+
     /// Verifies Semantic IR self-consistency directly against `SemanticSchema` without consulting HIR.
     pub(crate) fn verify_self_invariants(&self) -> DFDLResult<()> {
         let missing = |msg: &'static str| {
@@ -2262,6 +2313,7 @@ impl SemanticSchema {
                 }
             }
         }
+        self.verify_capabilities()?;
         Ok(())
     }
 
@@ -2941,6 +2993,12 @@ impl SemanticSchema {
         f: F,
     ) {
         f(&mut self.expr_inventory);
+    }
+
+    /// Test-only helper overriding `capabilities` for negative invariant verification.
+    #[cfg(test)]
+    pub(crate) fn set_capabilities_for_test(&mut self, caps: SchemaCapabilities) {
+        self.capabilities = caps;
     }
 }
 
