@@ -841,7 +841,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         &mut self,
         raw: &str,
         precompiled_ast: Option<&crate::expr::ExprAst>,
-        key: &str,
+        key: &'static str,
         allow_empty: bool,
     ) -> DFDLResult<String> {
         if !crate::expr::is_expression(raw) {
@@ -851,8 +851,19 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             };
             return Ok(String::from(lit));
         }
-        let evaluated: alloc::borrow::Cow<'_, str> = if let Some(ast) = precompiled_ast {
+        let esc_origin = crate::schema::semantic::ExprOrigin::EscapeScheme(key);
+        let ast_opt = precompiled_ast.or_else(|| {
+            self.current_term_id
+                .and_then(|tid| self.schema.term_expr_ast(tid, esc_origin))
+        });
+        let evaluated: alloc::borrow::Cow<'_, str> = if let Some(ast) = ast_opt {
+            let ns_override = self
+                .current_term_id
+                .map(|tid| self.schema.term_origin_namespaces(tid, esc_origin));
             let mut ctx = self.try_make_expr_context()?;
+            if let Some(ns) = ns_override {
+                ctx.in_scope_namespaces = ns;
+            }
             let val = crate::expr::eval_expr(ast, &mut ctx)?;
             alloc::borrow::Cow::Owned(alloc::format!("{}", val))
         } else {

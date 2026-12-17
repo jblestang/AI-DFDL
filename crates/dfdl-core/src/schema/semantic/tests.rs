@@ -5779,3 +5779,219 @@ fn test_aud_17_01_constant_length_single_authority() {
     .unwrap_err();
     assert_eq!(err.kind, DFDLErrorKind::InternalInvariant);
 }
+
+#[test]
+fn test_aud_17_02_zero_runtime_reparsing_on_compiled_schemas() {
+    use super::expr_plan::ExprOrigin;
+    use crate::io::bitstream::{BitReader, BitWriter};
+    use crate::io::sink::VecByteSink;
+    use crate::io::source::SliceByteSource;
+    use crate::io::traits::{BitOrder, ByteOrder};
+    use crate::kernel::parser::ParserEngine;
+    use crate::kernel::unparser::UnparserEngine;
+    use crate::schema::builder::SchemaBuilder;
+    use crate::schema::common::{
+        CompiledAssert, CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, FailureType,
+        NilKind, TestKind,
+    };
+    use crate::schema::ir::DfdlPropExpr;
+
+    // Pair valid precompiled ASTs with unparseable raw text (`{ %%%must_not_reparse }`) so any
+    // runtime fallback to `parse_expr()` would immediately fail parse/unparse/lookup.
+    let poisoned_raw = "{ %%%must_not_reparse }";
+    let mut b = SchemaBuilder::new();
+
+    let mut leaf_a_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        choice_branch_key: Some(alloc::string::String::from("a")),
+        escape_scheme: Some(alloc::boxed::Box::new(CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeCharacter,
+            escape_character_policy: EscapeCharacterPolicy::All,
+            escape_character: Some(alloc::string::String::from(poisoned_raw)),
+            escape_character_ast: Some(alloc::boxed::Box::new(
+                crate::expr::parse_expr("'^'").unwrap(),
+            )),
+            ..Default::default()
+        })),
+        nil_kind: NilKind::LiteralValue,
+        nil_value_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: alloc::string::String::from(poisoned_raw),
+            ast: crate::expr::parse_expr("'NIL'").unwrap(),
+        }))),
+        ..Default::default()
+    };
+    leaf_a_props.ext_mut().use_nil_for_default = true;
+    leaf_a_props.asserts.push(CompiledAssert {
+        test_kind: TestKind::Expression,
+        test_expr: alloc::string::String::from(poisoned_raw),
+        test_ast: Some(crate::expr::parse_expr("fn:true()").unwrap()),
+        compiled_regex: None,
+        message: None,
+        failure_type: FailureType::ProcessingError,
+    });
+    let leaf_a = b
+        .add_term_with_props(
+            QName::local("a"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("a"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: true,
+                default_value: None,
+            }),
+            leaf_a_props,
+        )
+        .unwrap();
+
+    // Also test a scheme without `escape_character_ast`, verifying EscapeScheme ExprId resolution
+    // in SIR without falling back to DynamicProperty or runtime reparsing.
+    let leaf_b_props = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        choice_branch_key: Some(alloc::string::String::from("b")),
+        escape_scheme: Some(alloc::boxed::Box::new(CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeCharacter,
+            escape_character_policy: EscapeCharacterPolicy::All,
+            escape_character: Some(alloc::string::String::from("{ '^' }")),
+            escape_character_ast: None,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let leaf_b = b
+        .add_term_with_props(
+            QName::local("b"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("b"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            leaf_b_props,
+        )
+        .unwrap();
+
+    let choice_props = ResolvedProperties {
+        choice_dispatch_key: Some(alloc::string::String::from(poisoned_raw)),
+        choice_dispatch_key_ast: Some(alloc::boxed::Box::new(
+            crate::expr::parse_expr("'a'").unwrap(),
+        )),
+        ..Default::default()
+    };
+    let ch_id = b
+        .add_term_with_props(
+            QName::local("ch"),
+            TermKind::Choice(CompiledChoice {
+                branches: alloc::vec![leaf_a, leaf_b],
+            }),
+            choice_props,
+        )
+        .unwrap();
+
+    let seq_props = ResolvedProperties {
+        separator_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: alloc::string::String::from(poisoned_raw),
+            ast: crate::expr::parse_expr("','").unwrap(),
+        }))),
+        ..Default::default()
+    };
+    let seq_id = b
+        .add_term_with_props(
+            QName::local("seq"),
+            TermKind::Sequence(CompiledSequence {
+                members: alloc::vec![ch_id],
+            }),
+            seq_props,
+        )
+        .unwrap();
+    let root_id = b
+        .add_term_with_props(
+            QName::local("root"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("root"),
+                type_ir: CompiledType::Complex(seq_id),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            ResolvedProperties::default(),
+        )
+        .unwrap();
+    b.set_root(root_id);
+
+    let sem = b.build_semantic().unwrap();
+
+    // Verify EscapeScheme AST lookup works even when CompiledEscapeScheme.escape_character_ast is None.
+    assert!(sem
+        .term_expr_ast(leaf_b, ExprOrigin::EscapeScheme("escapeCharacter"))
+        .is_some());
+    assert!(sem.lookup_dfdl_property_ast(leaf_b, "escapeCharacter").is_some());
+
+    // Roundtrip executes purely via precompiled ASTs despite poisoned raw expression strings.
+    let mut reader = BitReader::new(
+        SliceByteSource::new(b"hi^,there"),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut parser = ParserEngine::new(&sem, &mut reader);
+    let doc = parser.parse_document().unwrap();
+
+    let mut sink = VecByteSink::new();
+    {
+        let mut writer = BitWriter::new(
+            &mut sink,
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut unparser = UnparserEngine::new(&sem, &mut writer);
+        unparser.unparse_document(&doc).unwrap();
+    }
+    assert_eq!(sink.into_vec(), b"hi^,there");
+    assert_eq!(sem.lookup_dfdl_property(leaf_a, "escapeCharacter").unwrap(), poisoned_raw);
+    assert!(sem.lookup_dfdl_property_ast(leaf_a, "escapeCharacter").is_some());
+}
+
+#[test]
+fn test_aud_17_02_runtime_value_dynamic_none_rejected() {
+    use super::expr_plan::RuntimeValue;
+    use super::lowering::SemanticTermKind;
+    use crate::error::DFDLErrorKind;
+    use crate::io::traits::BitOrder;
+    use crate::schema::ir::DfdlPropExpr;
+
+    let dyn_ast = crate::expr::parse_expr("'littleEndian'").unwrap();
+    let props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length_prop: Some(DfdlProp::Constant(2)),
+        byte_order_prop: DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: alloc::string::String::from("{ 'littleEndian' }"),
+            ast: dyn_ast,
+        })),
+        ..Default::default()
+    };
+    let elem = simple_elem_term(0, "x", DfdlSimpleType::UnsignedShort, 1, Some(1), false, props);
+    let mut bad = SemanticSchema::lower(&[elem]);
+    bad.mutate_semantic_term_for_test(NodeId(0), |s| {
+        if let SemanticTermKind::SimpleElement { ref mut codec, .. } = s.kind {
+            *codec = PhysicalCodecPlan::BinaryStandardInt {
+                simple_type: DfdlSimpleType::UnsignedShort,
+                signed: false,
+                implicit_bits: 16,
+                explicit_bits: Some(16),
+                dynamic_length: false,
+                byte_order: RuntimeValue::Dynamic(None),
+                bit_order: BitOrder::MostSignificantBitFirst,
+            };
+        }
+    });
+    assert_eq!(
+        bad.verify_self_invariants().unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+}

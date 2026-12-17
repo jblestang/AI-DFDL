@@ -112,34 +112,44 @@ pub(crate) fn apply_escape_scheme_for_elem(
     let Some(scheme) = sch.term_escape_scheme(term.id) else {
         return s.to_string();
     };
-    let eval_escape_char =
-        |raw_opt: Option<&str>, ast_opt: Option<&ExprAst>| -> Option<String> {
-            let raw = raw_opt?;
-            if let Some(ast) = ast_opt {
-                if let Some(c) = ctx.filter(|c| c.depth < super::context::MAX_EVAL_DEPTH) {
-                    let mut sub_ctx = c.derive_for_path(current_path);
-                    if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
-                        let s_val = alloc::format!("{}", v);
-                        return Some(crate::expr::properties::decode_dfdl_character_entities(&s_val));
-                    }
+    let eval_escape_char = |raw_opt: Option<&str>,
+                            ast_opt: Option<&ExprAst>,
+                            esc_key: &'static str|
+     -> Option<String> {
+        let raw = raw_opt?;
+        let origin = crate::schema::semantic::ExprOrigin::EscapeScheme(esc_key);
+        let sir_ast = ast_opt.or_else(|| sch.term_expr_ast(term.id, origin));
+        if let Some(ast) = sir_ast {
+            if let Some(c) = ctx.filter(|c| c.depth < super::context::MAX_EVAL_DEPTH) {
+                let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term.id);
+                let ns = sch.term_origin_namespaces(term.id, origin);
+                if !ns.is_empty() {
+                    sub_ctx = sub_ctx.with_namespaces(ns);
                 }
-                return Some(crate::expr::properties::decode_dfdl_character_entities(raw));
+                if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
+                    let s_val = alloc::format!("{}", v);
+                    return Some(crate::expr::properties::decode_dfdl_character_entities(&s_val));
+                }
             }
-            if crate::expr::is_expression(raw) {
-                let v = eval_prop_str_with_ctx(raw, ctx, current_path)
-                    .unwrap_or_else(|| raw.to_string());
-                Some(crate::expr::properties::decode_dfdl_character_entities(&v))
-            } else {
-                Some(raw.to_string())
-            }
-        };
+            return Some(crate::expr::properties::decode_dfdl_character_entities(raw));
+        }
+        if crate::expr::is_expression(raw) {
+            let v = eval_prop_str_with_ctx(raw, ctx, current_path)
+                .unwrap_or_else(|| raw.to_string());
+            Some(crate::expr::properties::decode_dfdl_character_entities(&v))
+        } else {
+            Some(raw.to_string())
+        }
+    };
     let eval_ec = eval_escape_char(
         scheme.escape_character.as_deref(),
         scheme.escape_character_ast.as_deref(),
+        "escapeCharacter",
     );
     let eval_eec = eval_escape_char(
         scheme.escape_escape_character.as_deref(),
         scheme.escape_escape_character_ast.as_deref(),
+        "escapeEscapeCharacter",
     );
     let eval_bs = scheme.escape_block_start.as_deref();
     let eval_be = scheme.escape_block_end.as_deref();
@@ -329,7 +339,7 @@ fn eval_sir_dynamic_str(
     if let Some(ast) = sch.term_expr_ast(term_id, origin) {
         if let Some(c) = ctx.filter(|c| c.depth < super::context::MAX_EVAL_DEPTH) {
             let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term_id);
-            let term_ns = sch.term_namespaces(term_id);
+            let term_ns = sch.term_origin_namespaces(term_id, origin);
             if !term_ns.is_empty() {
                 sub_ctx = sub_ctx.with_namespaces(term_ns);
             }
@@ -396,7 +406,19 @@ pub(crate) fn calc_elem_value_length_bits(
                         .and_then(|n| n.nil_value.as_deref());
                     if nil_kind == crate::schema::types::NilKind::LiteralValue {
                         if let Some(nil_raw) = nil_value_raw {
-                            let eval_raw = eval_prop_str_with_ctx(nil_raw, ctx, current_path);
+                            let eval_raw = eval_sir_dynamic_str(
+                                sch,
+                                term.id,
+                                crate::schema::semantic::ExprOrigin::DynamicProperty("nilValue"),
+                                None,
+                                ctx,
+                                current_path,
+                            )
+                            .or_else(|| {
+                                crate::expr::is_expression(nil_raw)
+                                    .then(|| eval_prop_str_with_ctx(nil_raw, ctx, current_path))
+                                    .flatten()
+                            });
                             let src = eval_raw.as_deref().unwrap_or(nil_raw);
                             if let Some(first_nil) = src.split_whitespace().next() {
                                 let decoded =
@@ -418,7 +440,19 @@ pub(crate) fn calc_elem_value_length_bits(
                         }
                     } else if nil_kind == crate::schema::types::NilKind::LogicalValue {
                         if let (Some(st), Some(nil_raw)) = (term.simple_type(), nil_value_raw) {
-                            let eval_raw = eval_prop_str_with_ctx(nil_raw, ctx, current_path);
+                            let eval_raw = eval_sir_dynamic_str(
+                                sch,
+                                term.id,
+                                crate::schema::semantic::ExprOrigin::DynamicProperty("nilValue"),
+                                None,
+                                ctx,
+                                current_path,
+                            )
+                            .or_else(|| {
+                                crate::expr::is_expression(nil_raw)
+                                    .then(|| eval_prop_str_with_ctx(nil_raw, ctx, current_path))
+                                    .flatten()
+                            });
                             let src = eval_raw.as_deref().unwrap_or(nil_raw);
                             if let Some(first_nil) = src.split_whitespace().next() {
                                 let decoded =

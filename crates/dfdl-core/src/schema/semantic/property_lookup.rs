@@ -76,10 +76,16 @@ impl SemanticSchema {
             }
             PropertyKey::EscapeCharacter => self
                 .term_escape_scheme(term_id)
-                .and_then(|s| s.escape_character_ast.as_deref()),
+                .and_then(|s| s.escape_character_ast.as_deref())
+                .or_else(|| {
+                    self.term_expr_ast(term_id, ExprOrigin::EscapeScheme("escapeCharacter"))
+                }),
             PropertyKey::EscapeEscapeCharacter => self
                 .term_escape_scheme(term_id)
-                .and_then(|s| s.escape_escape_character_ast.as_deref()),
+                .and_then(|s| s.escape_escape_character_ast.as_deref())
+                .or_else(|| {
+                    self.term_expr_ast(term_id, ExprOrigin::EscapeScheme("escapeEscapeCharacter"))
+                }),
             _ => None,
         }
     }

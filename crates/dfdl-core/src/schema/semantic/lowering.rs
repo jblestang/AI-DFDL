@@ -1568,67 +1568,7 @@ impl SemanticSchema {
                             "Internal SIR invariant error: PhysicalCodecPlan incompatible with element simple type",
                         );
                     }
-                    let check_codec_expr =
-                        |prop_expr: Option<ExprId>, ep_expr: Option<ExprId>| -> DFDLResult<()> {
-                            if let Some(eid) = prop_expr {
-                                verify_expr_id(eid, term.id)?;
-                                if ep_expr != Some(eid) {
-                                    return missing(
-                                        "Internal SIR invariant error: codec RuntimeValue ExprId disagrees with TermExprPlan",
-                                    );
-                                }
-                            }
-                            Ok(())
-                        };
-                    fn check_codec_tree<F>(
-                        c: &PhysicalCodecPlan,
-                        ep: &TermExprPlan,
-                        check: &F,
-                    ) -> DFDLResult<()>
-                    where
-                        F: Fn(Option<ExprId>, Option<ExprId>) -> DFDLResult<()>,
-                    {
-                        match c {
-                            PhysicalCodecPlan::BinaryStandardInt { byte_order, .. }
-                            | PhysicalCodecPlan::BinaryDecimalOrBigInt { byte_order, .. }
-                            | PhysicalCodecPlan::BinaryBoolean { byte_order, .. }
-                            | PhysicalCodecPlan::BinaryHex { byte_order, .. } => {
-                                if let RuntimeValue::Dynamic(bo_eid) = *byte_order {
-                                    check(bo_eid, ep.byte_order_expr)?;
-                                }
-                            }
-                            PhysicalCodecPlan::BinaryFloat {
-                                byte_order,
-                                float_rep,
-                                ..
-                            } => {
-                                if let RuntimeValue::Dynamic(bo_eid) = *byte_order {
-                                    check(bo_eid, ep.byte_order_expr)?;
-                                }
-                                if let RuntimeValue::Dynamic(fr_eid) = *float_rep {
-                                    check(fr_eid, ep.binary_float_rep_expr)?;
-                                }
-                            }
-                            PhysicalCodecPlan::TextString { encoding, .. }
-                            | PhysicalCodecPlan::TextNumber { encoding, .. }
-                            | PhysicalCodecPlan::TextBoolean { encoding, .. }
-                            | PhysicalCodecPlan::TextCalendar { encoding, .. }
-                            | PhysicalCodecPlan::TextHexBinary { encoding, .. } => {
-                                if let RuntimeValue::Dynamic(enc_eid) = *encoding {
-                                    check(enc_eid, ep.encoding_expr)?;
-                                }
-                            }
-                            PhysicalCodecPlan::BinaryPacked { .. }
-                            | PhysicalCodecPlan::BinaryBcd { .. }
-                            | PhysicalCodecPlan::BinaryCalendar { .. }
-                            | PhysicalCodecPlan::BinaryString { .. } => {}
-                            PhysicalCodecPlan::RepType { wire_plan, .. } => {
-                                check_codec_tree(wire_plan, ep, check)?;
-                            }
-                        }
-                        Ok(())
-                    }
-                    check_codec_tree(codec, ep, &check_codec_expr)?;
+                    self.verify_codec_runtime_values(term.id, codec, ep)?;
                 }
                 (TermKind::Element(elem), SemanticTermKind::ComplexElement { .. }) => {
                     let CompiledType::Complex(child_id) = elem.type_ir else {
@@ -2034,6 +1974,88 @@ impl SemanticSchema {
         (id.0 as usize) < self.terms.len()
     }
 
+    /// Verifies that every [`RuntimeValue::Dynamic`] property in `codec` carries a bound,
+    /// owner-valid [`ExprId`] matching `ep` and the expected dynamic property origin.
+    fn verify_codec_runtime_values(
+        &self,
+        term_id: NodeId,
+        codec: &PhysicalCodecPlan,
+        ep: &TermExprPlan,
+    ) -> DFDLResult<()> {
+        let check = |prop_name: &'static str,
+                     prop_expr: Option<ExprId>,
+                     ep_expr: Option<ExprId>|
+         -> DFDLResult<()> {
+            let Some(eid) = prop_expr else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR invariant error: RuntimeValue::Dynamic(None) retained on lowered SemanticSchema",
+                ));
+            };
+            let Some(entry) = self.expr_entry(eid) else {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR invariant error: out-of-bounds codec RuntimeValue ExprId",
+                ));
+            };
+            if entry.id != eid
+                || entry.owner != term_id
+                || entry.origin != super::expr_plan::ExprOrigin::DynamicProperty(prop_name)
+            {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR invariant error: codec RuntimeValue ExprId owner or origin mismatch",
+                ));
+            }
+            if ep_expr != Some(eid) {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal SIR invariant error: codec RuntimeValue ExprId disagrees with TermExprPlan",
+                ));
+            }
+            Ok(())
+        };
+        match codec {
+            PhysicalCodecPlan::BinaryStandardInt { byte_order, .. }
+            | PhysicalCodecPlan::BinaryDecimalOrBigInt { byte_order, .. }
+            | PhysicalCodecPlan::BinaryBoolean { byte_order, .. }
+            | PhysicalCodecPlan::BinaryHex { byte_order, .. } => {
+                if let RuntimeValue::Dynamic(bo_eid) = *byte_order {
+                    check("byteOrder", bo_eid, ep.byte_order_expr)?;
+                }
+            }
+            PhysicalCodecPlan::BinaryFloat {
+                byte_order,
+                float_rep,
+                ..
+            } => {
+                if let RuntimeValue::Dynamic(bo_eid) = *byte_order {
+                    check("byteOrder", bo_eid, ep.byte_order_expr)?;
+                }
+                if let RuntimeValue::Dynamic(fr_eid) = *float_rep {
+                    check("binaryFloatRep", fr_eid, ep.binary_float_rep_expr)?;
+                }
+            }
+            PhysicalCodecPlan::TextString { encoding, .. }
+            | PhysicalCodecPlan::TextNumber { encoding, .. }
+            | PhysicalCodecPlan::TextBoolean { encoding, .. }
+            | PhysicalCodecPlan::TextCalendar { encoding, .. }
+            | PhysicalCodecPlan::TextHexBinary { encoding, .. } => {
+                if let RuntimeValue::Dynamic(enc_eid) = *encoding {
+                    check("encoding", enc_eid, ep.encoding_expr)?;
+                }
+            }
+            PhysicalCodecPlan::BinaryPacked { .. }
+            | PhysicalCodecPlan::BinaryBcd { .. }
+            | PhysicalCodecPlan::BinaryCalendar { .. }
+            | PhysicalCodecPlan::BinaryString { .. } => {}
+            PhysicalCodecPlan::RepType { wire_plan, .. } => {
+                self.verify_codec_runtime_values(term_id, wire_plan, ep)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Verifies Semantic IR self-consistency directly against `SemanticSchema` without consulting HIR.
     pub(crate) fn verify_self_invariants(&self) -> DFDLResult<()> {
         let missing = |msg: &'static str| {
@@ -2202,6 +2224,7 @@ impl SemanticSchema {
                             "Internal SIR invariant error: PhysicalCodecPlan incompatible with element simple type",
                         );
                     }
+                    self.verify_codec_runtime_values(sem.id, codec, ep)?;
                 }
                 SemanticTermKind::ComplexElement { child_id, .. } => {
                     if self.semantic_term(*child_id).is_none() {

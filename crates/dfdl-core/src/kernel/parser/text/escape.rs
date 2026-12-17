@@ -193,9 +193,14 @@ impl<'a> ParserEngine<'a> {
             };
             return Ok((!allow_empty || !lit.is_empty()).then(|| String::from(lit)));
         }
-        let origin = crate::schema::semantic::ExprOrigin::DynamicProperty(key);
+        let origin = crate::schema::semantic::ExprOrigin::EscapeScheme(key);
         let ns = self.schema.term_origin_namespaces(term.id, origin);
-        let evaluated = if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+        let precompiled = self.schema.term_expr_ast(term.id, origin).or(match key {
+            "escapeCharacter" => scheme.escape_character_ast.as_deref(),
+            "escapeEscapeCharacter" => scheme.escape_escape_character_ast.as_deref(),
+            _ => None,
+        });
+        let evaluated = if let Some(ast) = precompiled {
             self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?
         } else {
             self.evaluate_property_str_at_with_namespaces(raw, builder, elem_name, Some(ns))?

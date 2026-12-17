@@ -2041,7 +2041,7 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         prop_raw: Option<&str>,
         precompiled_ast: Option<&crate::expr::ExprAst>,
-        prop_key: &str,
+        prop_key: &'static str,
         allow_empty: bool,
         term: &SemanticTerm,
     ) -> DFDLResult<()> {
