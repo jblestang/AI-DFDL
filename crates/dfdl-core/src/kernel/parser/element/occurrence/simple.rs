@@ -181,12 +181,14 @@ impl<'a> ParserEngine<'a> {
             && simple_term.is_some_and(|t| {
                 !Self::is_empty_only_delimiter(t) && self.peek_literal_delimiter(t)
             });
-        let extras = term.framing_extras(self.schema);
         let stop_allows_es = state.check_stop_value
             && crate::kernel::parser::element::stop_value_allows_es(
-                extras.and_then(|fe| fe.occurs_stop_value.as_deref()),
+                term.extended_framing(self.schema)
+                    .and_then(|fe| fe.occurs_stop_value.as_deref()),
             );
-        let use_nil_for_default = extras.is_some_and(|fe| fe.use_nil_for_default);
+        let use_nil_for_default = term
+            .occurrence()
+            .is_some_and(|occ| occ.use_nil_for_default);
         let eepp = term.framing.empty_element_parse_policy;
         let fixed_val = term.fixed_value();
         let known_to_exist = (!state.is_occurrence_pou && !state.check_stop_value)
@@ -278,7 +280,7 @@ impl<'a> ParserEngine<'a> {
                         && term.framing.length_kind == LengthKind::Delimited
                         && !term.framing.terminator.is_none()
                     {
-                        let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+                        let static_term = self.schema.static_delim_raw(term.framing.terminator);
                         if let Ok(Some(term_str)) = self.eval_sir_string_prop_opt(
                             term,
                             "terminator",

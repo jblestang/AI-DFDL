@@ -111,9 +111,7 @@ impl<'a> ParserEngine<'a> {
         sep_policy: SeparatorSuppressionPolicy,
         outer_delims_len: usize,
     ) -> DFDLResult<()> {
-        let initiated_content = seq_term
-            .framing_extras(self.schema)
-            .is_some_and(|fe| fe.initiated_content);
+        let initiated_content = seq.initiated_content;
         let initial_child_count = builder.current_child_count();
         let mut counts = alloc::vec![0usize; seq.members.len()];
         let mut total_element_count: usize = 0;

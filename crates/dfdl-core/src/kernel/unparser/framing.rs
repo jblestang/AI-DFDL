@@ -13,7 +13,8 @@ use crate::io::traits::{ByteOrder, ByteSink};
 use crate::schema::semantic::{DelimiterKind, ExprOrigin, SemanticSchema, SemanticTerm};
 use super::{value_into_string, UnparserEngine};
 
-/// Core `dfdl:fillByte` resolution shared by SIR runtime and test helpers.
+/// Core `dfdl:fillByte` resolution shared by unit test helpers.
+#[cfg(test)]
 pub(crate) fn fill_byte_value_core(
     fill_byte_defined: bool,
     fill_byte: u8,
@@ -54,16 +55,21 @@ pub(crate) fn fill_byte_value_sir(
     term: &SemanticTerm,
 ) -> DFDLResult<u64> {
     let f = &term.framing;
-    let raw = schema
-        .term_framing_extras(term.id)
-        .and_then(|e| e.fill_byte_raw.as_deref());
-    fill_byte_value_core(
-        f.fill_byte_defined,
-        f.fill_byte,
-        raw,
-        f.has_dynamic_encoding,
-        schema.encoding(f.encoding_id),
-    )
+    if !f.fill_byte_defined {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: Property fillByte is not defined.",
+        ));
+    }
+    if let Some(unmapped) = f.fill_byte_unmappable {
+        let msg = alloc::format!(
+            "Schema Definition Error: fillByte character '{}' is not representable in encoding '{}'",
+            unmapped,
+            schema.encoding(f.encoding_id).as_str()
+        );
+        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+    }
+    Ok(u64::from(f.fill_byte))
 }
 
 /// Test-only `dfdl:fillByte` resolver for hand-built `ResolvedProperties` unit tests.
@@ -80,15 +86,14 @@ pub(crate) fn fill_byte_value(props: &crate::schema::ir::ResolvedProperties) -> 
 
 /// Extracts the low `count` bits of `fill_byte` for sub-byte alignment/unused fill regions
 /// (matching Daffodil `DataOutputStreamImplMixin::skip` across MSBF and LSBF).
-/// Extracts the low `count` bits of `fill_byte` for sub-byte alignment and unused padding
-/// (Apache Daffodil / TDML low-bit `fillByte` parity).
 #[inline]
 fn fill_low_bits(fill_byte: u8, count: usize) -> u8 {
     let mask = ((1u16 << count).saturating_sub(1)) as u8;
     fill_byte & mask
 }
 
-/// Writes `pad_bits` bits of `fillByte` padding, splitting at byte boundaries so full bytes stay aligned.
+/// Writes `pad_bits` bits of `fillByte` padding, splitting at byte boundaries and streaming full
+/// bytes in 64-byte chunks via [`BitWriter::write_bytes`].
 pub(crate) fn write_fill_padding(
     writer: &mut BitWriter<dyn ByteSink + '_>,
     fill: u64,
@@ -108,9 +113,16 @@ pub(crate) fn write_fill_padding(
         remaining = remaining.saturating_sub(head);
     }
 
-    let full_bytes = remaining / 8;
-    for _ in 0..full_bytes {
-        writer.write_bits(u64::from(fill_byte), 8)?;
+    let mut full_bytes = remaining / 8;
+    if full_bytes > 0 {
+        let buf = [fill_byte; 64];
+        while full_bytes > 0 {
+            let chunk = full_bytes.min(buf.len());
+            if let Some(slice) = buf.get(..chunk) {
+                writer.write_bytes(slice)?;
+            }
+            full_bytes = full_bytes.saturating_sub(chunk);
+        }
     }
 
     let rem_bits = remaining % 8;
@@ -212,10 +224,14 @@ impl<'a> UnparserEngine<'a> {
         raw_delim: &'d str,
         term: &'d SemanticTerm,
     ) -> DFDLResult<(Cow<'d, str>, &'d str)> {
-        let extras = self.schema.term_framing_extras(term.id);
-        let match_sep = extras.and_then(|e| e.separator_raw.as_deref()) == Some(raw_delim);
-        let match_init = extras.and_then(|e| e.initiator_raw.as_deref()) == Some(raw_delim);
-        let match_term = extras.and_then(|e| e.terminator_raw.as_deref()) == Some(raw_delim);
+        let match_raw_or_dyn = |kind: DelimiterKind, dyn_raw: Option<&str>| -> bool {
+            self.schema.static_delim_raw(kind) == Some(raw_delim) || dyn_raw == Some(raw_delim)
+        };
+        let pi = if prop_hint.is_empty() {
+            self.schema.term_property_introspection(term.id)
+        } else {
+            None
+        };
 
         let (matched_known, prop_name, is_dyn, ast_id) = match prop_hint {
             "separator" => (
@@ -236,24 +252,42 @@ impl<'a> UnparserEngine<'a> {
                 term.framing.terminator == DelimiterKind::Dynamic,
                 term.expr_plan.terminator_expr,
             ),
-            _ if match_sep => (
-                true,
-                "separator",
-                term.framing.separator == DelimiterKind::Dynamic,
-                term.expr_plan.separator_expr,
-            ),
-            _ if match_init => (
-                true,
-                "initiator",
-                term.framing.initiator == DelimiterKind::Dynamic,
-                term.expr_plan.initiator_expr,
-            ),
-            _ if match_term => (
-                true,
-                "terminator",
-                term.framing.terminator == DelimiterKind::Dynamic,
-                term.expr_plan.terminator_expr,
-            ),
+            _ if match_raw_or_dyn(
+                term.framing.separator,
+                pi.and_then(|p| p.separator_dyn_raw.as_deref()),
+            ) =>
+            {
+                (
+                    true,
+                    "separator",
+                    term.framing.separator == DelimiterKind::Dynamic,
+                    term.expr_plan.separator_expr,
+                )
+            }
+            _ if match_raw_or_dyn(
+                term.framing.initiator,
+                pi.and_then(|p| p.initiator_dyn_raw.as_deref()),
+            ) =>
+            {
+                (
+                    true,
+                    "initiator",
+                    term.framing.initiator == DelimiterKind::Dynamic,
+                    term.expr_plan.initiator_expr,
+                )
+            }
+            _ if match_raw_or_dyn(
+                term.framing.terminator,
+                pi.and_then(|p| p.terminator_dyn_raw.as_deref()),
+            ) =>
+            {
+                (
+                    true,
+                    "terminator",
+                    term.framing.terminator == DelimiterKind::Dynamic,
+                    term.expr_plan.terminator_expr,
+                )
+            }
             _ => (false, "delimiter", false, None),
         };
 
@@ -419,7 +453,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         }
         match self
             .schema
-            .term_framing_extras(term.id)
+            .term_extended_framing(term.id)
             .and_then(|e| e.output_new_line.as_deref())
         {
             Some("%LF;" | "\n") | None => Ok(Cow::Borrowed("\n")),
@@ -442,7 +476,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             Cow::Owned(value_into_string(val))
         } else if let Some(raw) = self
             .schema
-            .term_framing_extras(term.id)
+            .term_extended_framing(term.id)
             .and_then(|e| e.output_new_line.as_deref())
         {
             Cow::Borrowed(raw)
@@ -670,6 +704,115 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         self.write_delimiter_text_bytes(decoded.as_ref(), term, eff_char_bits)
     }
 
+    /// Emits `term`'s initiator or terminator delimiter using precompiled static data when constant
+    /// or dynamic AST evaluation when runtime-computed (§12.1–§12.3).
+    pub(crate) fn emit_term_delimiter(
+        &mut self,
+        term: &SemanticTerm,
+        prop_name: &'static str,
+        kind: DelimiterKind,
+    ) -> DFDLResult<()> {
+        match kind {
+            DelimiterKind::None => Ok(()),
+            DelimiterKind::Static(sd_id) => {
+                let Some(sd) = self.schema.static_delim(sd_id) else {
+                    return Ok(());
+                };
+                if let Some(decoded) = sd.unparse_decoded_text.as_deref() {
+                    if decoded.is_empty() {
+                        return Ok(());
+                    }
+                    self.align_for_delimiter(term)?;
+                    self.ensure_bit_order(term.framing.bit_order)?;
+                    let eff_char_bits = self.eff_encoding_char_bits(term);
+                    return self.write_delimiter_text_bytes(decoded, term, eff_char_bits);
+                }
+                self.write_delimiter_first_alt_with_mta(&sd.unparse_first_alt, term, true)
+            }
+            DelimiterKind::Dynamic => {
+                let origin = ExprOrigin::DynamicProperty(prop_name);
+                let evaluated = if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+                    let mut ctx = self.try_make_expr_context()?;
+                    let val = crate::expr::eval_expr(ast, &mut ctx)?;
+                    let s = value_into_string(val);
+                    crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+                        prop_name, &s,
+                    )?;
+                    s
+                } else {
+                    let pi = self.schema.term_property_introspection(term.id);
+                    let raw = match prop_name {
+                        "initiator" => pi.and_then(|p| p.initiator_dyn_raw.as_deref()),
+                        "terminator" => pi.and_then(|p| p.terminator_dyn_raw.as_deref()),
+                        "separator" => pi.and_then(|p| p.separator_dyn_raw.as_deref()),
+                        _ => None,
+                    };
+                    let Some(raw_str) = raw.filter(|s| !s.is_empty()) else {
+                        return Ok(());
+                    };
+                    let (s, _) = self.eval_delimiter_spec(prop_name, raw_str, term)?;
+                    s.into_owned()
+                };
+                if evaluated.is_empty() {
+                    return Ok(());
+                }
+                let first_alt =
+                    crate::kernel::shared::delimiters::first_delimiter_alternative(&evaluated);
+                self.write_delimiter_first_alt_with_mta(first_alt, term, true)
+            }
+        }
+    }
+
+    /// Evaluates `kind` for `term` and pushes its non-empty delimiter alternatives onto
+    /// `self.active_delimiters`.
+    pub(crate) fn push_term_active_delimiters(
+        &mut self,
+        prop_name: &'static str,
+        kind: DelimiterKind,
+        term: &SemanticTerm,
+        allow_defer: bool,
+    ) -> DFDLResult<()> {
+        match kind {
+            DelimiterKind::None => Ok(()),
+            DelimiterKind::Static(sd_id) => {
+                let Some(sd) = self.schema.static_delim(sd_id) else {
+                    return Ok(());
+                };
+                if !sd.raw.is_empty() {
+                    let alts = crate::kernel::shared::delimiters::split_delimiter_alternatives(
+                        &sd.raw,
+                    );
+                    let ic = term.framing.ignore_case;
+                    for alt in alts {
+                        if !alt.is_empty() && alt != "%ES;" {
+                            self.active_delimiters.push((alt, ic, false));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            DelimiterKind::Dynamic => {
+                let pi = self.schema.term_property_introspection(term.id);
+                let raw = match prop_name {
+                    "separator" => pi.and_then(|p| p.separator_dyn_raw.as_deref()),
+                    "terminator" => pi.and_then(|p| p.terminator_dyn_raw.as_deref()),
+                    "initiator" => pi.and_then(|p| p.initiator_dyn_raw.as_deref()),
+                    _ => None,
+                };
+                let raw_or_placeholder = raw.unwrap_or("{}");
+                match self.extract_delimiter_tokens(prop_name, raw_or_placeholder, term) {
+                    Ok(tokens) => {
+                        self.active_delimiters
+                            .extend(tokens.into_iter().map(|(tok, ic)| (tok, ic, true)));
+                        Ok(())
+                    }
+                    Err(e) if allow_defer && e.is_suspension_retryable() => Ok(()),
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
     /// Evaluates a delimiter property and extracts non-empty delimiter alternatives with ignore-case flags.
     pub(crate) fn extract_delimiter_tokens(
         &mut self,
@@ -798,9 +941,9 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         val_len: usize,
         term: &SemanticTerm,
     ) -> DFDLResult<()> {
-        let extras = self.schema.term_framing_extras(term.id);
+        let ext_framing = self.schema.term_extended_framing(term.id);
         let owned_fallback;
-        let desc = if let Some(d) = extras.and_then(|e| e.prefix_length_type.as_deref()) {
+        let desc = if let Some(d) = ext_framing.and_then(|e| e.prefix_length_type.as_deref()) {
             d
         } else {
             owned_fallback =
@@ -808,7 +951,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             &owned_fallback
         };
         let parent_enc = self.eff_encoding_ref(term).clone();
-        let include_prefix_len = extras.is_some_and(|e| e.prefix_includes_prefix_length);
+        let include_prefix_len = ext_framing.is_some_and(|e| e.prefix_includes_prefix_length);
         self.write_prefix_length_desc(
             val_len,
             desc,

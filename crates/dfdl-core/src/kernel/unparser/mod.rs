@@ -448,7 +448,7 @@ impl<'a> UnparserEngine<'a> {
                 .framing
                 .explicit_length
                 .or_else(|| {
-                    term.framing_extras(self.schema)
+                    term.extended_framing(self.schema)
                         .and_then(|fe| fe.length_prop_constant)
                 }),
         }
@@ -480,16 +480,16 @@ impl<'a> UnparserEngine<'a> {
 
     /// Returns `true` when `term` declares `dfdl:outputValueCalc`.
     #[inline]
+    #[must_use]
     pub(crate) fn has_ovc(&self, term: &SemanticTerm) -> bool {
-        term.framing_extras(self.schema)
-            .is_some_and(|fe| fe.output_value_calc_raw.is_some())
+        term.has_ovc()
     }
 
     /// Returns `true` when `term` declares `dfdl:inputValueCalc`.
     #[inline]
+    #[must_use]
     pub(crate) fn has_ivc(&self, term: &SemanticTerm) -> bool {
-        term.framing_extras(self.schema)
-            .is_some_and(|fe| fe.input_value_calc_raw.is_some())
+        term.has_ivc()
     }
 
     /// Evaluates a dynamic DFDL string property from SIR [`ExprOrigin::DynamicProperty`] if present,
@@ -614,6 +614,13 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
         reads_byte_order: bool,
     ) -> DFDLResult<()> {
+        if !self
+            .schema
+            .capabilities()
+            .has_dynamic_bo_enc_or_unsignaled_utf()
+        {
+            return Ok(());
+        }
         let enc_origin = ExprOrigin::DynamicProperty("encoding");
         let schema = self.schema;
         let dyn_encoding_opt = if let Some(ast) = schema.term_expr_ast(term.id, enc_origin) {
@@ -670,9 +677,10 @@ impl<'a> UnparserEngine<'a> {
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
-            if let Some(fb) = term
-                .framing_extras(self.schema)
-                .and_then(|fe| fe.fill_byte_raw.as_deref())
+            if let Some(fb) = self
+                .schema
+                .term_property_introspection(term.id)
+                .and_then(|pi| pi.fill_byte_raw.as_deref())
             {
                 let is_raw = fb.starts_with("%#r") && fb.ends_with(';') && fb.matches(';').count() == 1;
                 if !is_raw {
@@ -936,15 +944,7 @@ impl<'a> UnparserEngine<'a> {
                     self.writer.set_bit_order(framing.bit_order);
                 }
                 self.apply_left_framing(framing, term)?;
-                if let Some(init) = term
-                    .framing_extras(self.schema)
-                    .and_then(|fe| fe.initiator_raw.as_deref())
-                {
-                    if !self.resolve_delimiter_string(init, term)?.is_empty() {
-                        self.align_for_delimiter(term)?;
-                        self.write_evaluated_delimiter(init, term)?;
-                    }
-                }
+                self.emit_term_delimiter(term, "initiator", framing.initiator)?;
             }
 
             let res = match &term.kind {
@@ -954,7 +954,7 @@ impl<'a> UnparserEngine<'a> {
                 }
                 SemanticTermKind::Sequence(seq) => {
                     if let Some(layer_name) = term
-                        .framing_extras(self.schema)
+                        .extended_framing(self.schema)
                         .and_then(|fe| fe.layer.as_deref())
                     {
                         self.unparse_layered_sequence_term(term, seq, parent_elem, layer_name)
@@ -1004,16 +1004,7 @@ impl<'a> UnparserEngine<'a> {
         saved_bit_order: crate::io::traits::BitOrder,
     ) -> DFDLResult<()> {
         if emit_terminator && !framing.terminator.is_none() {
-            if let Some(term_str) = term
-                .framing_extras(self.schema)
-                .and_then(|fe| fe.terminator_raw.as_deref())
-            {
-                if !self.resolve_delimiter_string(term_str, term)?.is_empty() {
-                    self.align_for_delimiter(term)?;
-                    self.ensure_bit_order(framing.bit_order)?;
-                    self.write_evaluated_delimiter(term_str, term)?;
-                }
-            }
+            self.emit_term_delimiter(term, "terminator", framing.terminator)?;
         }
         if framing.trailing_skip_bits > 0 {
             self.ensure_bit_order(framing.bit_order)?;
@@ -1057,9 +1048,9 @@ impl<'a> UnparserEngine<'a> {
         term_id: NodeId,
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
-        let fe_opt = term.framing_extras(self.schema);
-        let occurs_count_kind = fe_opt.map(|f| f.occurs_count_kind).unwrap_or_default();
-        let use_nil_for_default = fe_opt.is_some_and(|f| f.use_nil_for_default);
+        let occ = term.occurrence();
+        let occurs_count_kind = occ.map(|o| o.occurs_count_kind).unwrap_or_default();
+        let use_nil_for_default = occ.is_some_and(|o| o.use_nil_for_default);
         let has_ivc = self.has_ivc(term);
         let has_ovc = self.has_ovc(term);
 
@@ -1408,17 +1399,14 @@ impl<'a> UnparserEngine<'a> {
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
         let framing = &term.framing;
-        let fe_opt = term.framing_extras(self.schema);
 
-        if choice.has_constant_dispatch_key() {
-            if let Some(cdk) = fe_opt.and_then(|fe| fe.choice_dispatch_key.as_deref()) {
-                let w = alloc::format!(
-                    "Schema Definition Warning: DFDL property was ignored: choiceDispatchKey=\"{}\"",
-                    cdk
-                );
-                if !self.warnings.contains(&w) {
-                    self.warnings.push(w);
-                }
+        if let Some(cdk) = choice.constant_dispatch_key_raw() {
+            let w = alloc::format!(
+                "Schema Definition Warning: DFDL property was ignored: choiceDispatchKey=\"{}\"",
+                cdk
+            );
+            if !self.warnings.contains(&w) {
+                self.warnings.push(w);
             }
         }
 
@@ -1486,7 +1474,7 @@ impl<'a> UnparserEngine<'a> {
             ));
         };
 
-        let choice_len_kind = fe_opt.map_or(LengthKind::Implicit, |fe| fe.choice_length_kind);
+        let choice_len_kind = choice.choice_length_kind;
         let start_pos = self.writer.position().0;
         if let Some(chosen_branch) = chosen_branch_opt {
             let saved_explicit_delims = if choice_len_kind == LengthKind::Explicit {
@@ -1496,24 +1484,14 @@ impl<'a> UnparserEngine<'a> {
             };
             let saved_delims_len = self.active_delimiters.len();
             if choice_len_kind != LengthKind::Explicit {
-                if let Some(term_str) = fe_opt.and_then(|fe| fe.terminator_raw.as_deref()) {
-                    if !term_str.is_empty() {
-                        let is_dyn = self
-                            .schema
-                            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("terminator"))
-                            .is_some();
-                        match self.extract_delimiter_tokens("terminator", term_str, term) {
-                            Ok(term_tokens) => {
-                                self.active_delimiters
-                                    .extend(term_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
-                            }
-                            Err(e) if is_dyn && e.is_suspension_retryable() => {}
-                            Err(e) => {
-                                self.active_delimiters.truncate(saved_delims_len);
-                                return Err(e);
-                            }
-                        }
-                    }
+                if let Err(e) = self.push_term_active_delimiters(
+                    "terminator",
+                    framing.terminator,
+                    term,
+                    true,
+                ) {
+                    self.active_delimiters.truncate(saved_delims_len);
+                    return Err(e);
                 }
             }
             let branch_res = self.unparse_term(chosen_branch, parent_elem);
@@ -1551,27 +1529,14 @@ impl<'a> UnparserEngine<'a> {
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
         let saved_delims_len = self.active_delimiters.len();
-        if let Some(term_str) = term
-            .framing_extras(self.schema)
-            .and_then(|fe| fe.terminator_raw.as_deref())
-        {
-            if !term_str.is_empty() {
-                let is_dyn = self
-                    .schema
-                    .term_expr_ast(term.id, ExprOrigin::DynamicProperty("terminator"))
-                    .is_some();
-                match self.extract_delimiter_tokens("terminator", term_str, term) {
-                    Ok(term_tokens) => {
-                        self.active_delimiters
-                            .extend(term_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
-                    }
-                    Err(e) if is_dyn && e.is_suspension_retryable() => {}
-                    Err(e) => {
-                        self.active_delimiters.truncate(saved_delims_len);
-                        return Err(e);
-                    }
-                }
-            }
+        if let Err(e) = self.push_term_active_delimiters(
+            "terminator",
+            term.framing.terminator,
+            term,
+            true,
+        ) {
+            self.active_delimiters.truncate(saved_delims_len);
+            return Err(e);
         }
         let g_res = self.unparse_term(target_id, parent_elem);
         self.active_delimiters.truncate(saved_delims_len);
@@ -1819,7 +1784,6 @@ impl<'a> UnparserEngine<'a> {
         let saved_delims_len = self.active_delimiters.len();
         let has_ivc = self.has_ivc(term);
         let has_ovc = self.has_ovc(term);
-        let fe_opt = term.framing_extras(self.schema);
         let nil_delim_policy = term
             .nil_plan(self.schema)
             .map_or(NilValueDelimiterPolicy::None, |n| n.nil_value_delimiter_policy);
@@ -1875,12 +1839,7 @@ impl<'a> UnparserEngine<'a> {
                 true
             };
             if emit_initiator {
-                if let Some(init) = fe_opt.and_then(|fe| fe.initiator_raw.as_deref()) {
-                    if !self.resolve_delimiter_string(init, term)?.is_empty() {
-                        self.align_for_delimiter(term)?;
-                        self.write_evaluated_delimiter(init, term)?;
-                    }
-                }
+                self.emit_term_delimiter(term, "initiator", framing.initiator)?;
             }
             if self.schema.needs_unparsed_start_bits() {
                 self.unparsed_start_bits
@@ -2047,26 +2006,13 @@ impl<'a> UnparserEngine<'a> {
             }
         }
 
-        if let Some(term_str) = term
-            .framing_extras(self.schema)
-            .and_then(|fe| fe.terminator_raw.as_deref())
-        {
-            if !term_str.is_empty() {
-                let is_dyn = self
-                    .schema
-                    .term_expr_ast(term.id, ExprOrigin::DynamicProperty("terminator"))
-                    .is_some();
-                let can_defer_dyn = is_dyn && (is_complex || self.has_ovc(term));
-                match self.extract_delimiter_tokens("terminator", term_str, term) {
-                    Ok(term_tokens) => {
-                        self.active_delimiters
-                            .extend(term_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
-                    }
-                    Err(e) if can_defer_dyn && e.is_suspension_retryable() => {}
-                    Err(e) => return Err(e),
-                }
-            }
-        }
+        let allow_defer = is_complex || self.has_ovc(term);
+        self.push_term_active_delimiters(
+            "terminator",
+            term.framing.terminator,
+            term,
+            allow_defer,
+        )?;
 
         let is_simple_string = term.simple_type() == Some(crate::infoset::DfdlSimpleType::String);
         if is_simple_string
@@ -2140,12 +2086,9 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
         elem: &InfosetElement,
     ) -> DFDLResult<Option<(DfdlValue, bool)>> {
-        let Some(ovc_raw) = term
-            .framing_extras(self.schema)
-            .and_then(|fe| fe.output_value_calc_raw.as_deref())
-        else {
+        if !self.has_ovc(term) {
             return Ok(None);
-        };
+        }
         let mut is_measurement_placeholder = false;
         let schema = self.schema;
         let sir_ast = schema.term_expr_ast(term.id, ExprOrigin::OutputValueCalc);
@@ -2153,7 +2096,10 @@ impl<'a> UnparserEngine<'a> {
         ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
         let eval_res = if let Some(sir_ast) = sir_ast {
             crate::expr::eval_expr(sir_ast, &mut ctx)
-        } else {
+        } else if let Some(ovc_raw) = term
+            .extended_framing(schema)
+            .and_then(|fe| fe.ovc_fallback_raw.as_deref())
+        {
             let inner = match crate::expr::PropertySyntax::parse(ovc_raw) {
                 crate::expr::PropertySyntax::Expression(body) => body,
                 crate::expr::PropertySyntax::UnterminatedExpression(u) => {
@@ -2162,6 +2108,8 @@ impl<'a> UnparserEngine<'a> {
                 crate::expr::PropertySyntax::Literal(lit) => lit.trim(),
             };
             crate::expr::parse_expr(inner).and_then(|ast| crate::expr::eval_expr(&ast, &mut ctx))
+        } else {
+            return Ok(None);
         };
         let raw_val = match eval_res {
             Ok(v) => v,

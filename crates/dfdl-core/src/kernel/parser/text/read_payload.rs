@@ -181,9 +181,7 @@ impl<'a> ParserEngine<'a> {
         let eval_sep = if term.framing.separator.is_none() {
             None
         } else {
-            let static_sep = term
-                .framing_extras(self.schema)
-                .and_then(|fe| fe.separator_raw.as_deref());
+            let static_sep = self.schema.static_delim_raw(term.framing.separator);
             self.eval_sir_string_prop_opt(term, "separator", static_sep, builder, elem_name)?
                 .filter(|s| !s.is_empty())
         };
@@ -192,9 +190,7 @@ impl<'a> ParserEngine<'a> {
         let eval_term = if self.suppress_own_terminator || term.framing.terminator.is_none() {
             None
         } else {
-            let static_term = term
-                .framing_extras(self.schema)
-                .and_then(|fe| fe.terminator_raw.as_deref());
+            let static_term = self.schema.static_delim_raw(term.framing.terminator);
             self.eval_sir_string_prop_opt(term, "terminator", static_term, builder, elem_name)?
                 .filter(|s| !s.is_empty())
         };

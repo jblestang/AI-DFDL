@@ -44,7 +44,7 @@ impl<'a> ParserEngine<'a> {
                     self.evaluate_length_property_slow(term, elem_name, builder, rep)
                 } else {
                     Ok(term.framing.explicit_length.or_else(|| {
-                        term.framing_extras(self.schema)
+                        term.extended_framing(self.schema)
                             .and_then(|fe| fe.length_prop_constant)
                     }))
                 }
@@ -72,10 +72,10 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         rep: Representation,
     ) -> DFDLResult<Option<usize>> {
-        let extras = term.framing_extras(self.schema);
+        let ext_framing = term.extended_framing(self.schema);
         if term.framing.length_kind == LengthKind::Prefixed {
             let owned_fallback;
-            let desc = if let Some(d) = extras.and_then(|e| e.prefix_length_type.as_deref()) {
+            let desc = if let Some(d) = ext_framing.and_then(|e| e.prefix_length_type.as_deref()) {
                 d
             } else {
                 owned_fallback = PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
@@ -86,7 +86,7 @@ impl<'a> ParserEngine<'a> {
                 desc,
                 term,
                 elem_name,
-                include_prefix_len: extras.is_some_and(|e| e.prefix_includes_prefix_length),
+                include_prefix_len: ext_framing.is_some_and(|e| e.prefix_includes_prefix_length),
                 parent_units: term.framing.length_units,
                 parent_encoding: &parent_enc,
                 builder,
@@ -96,7 +96,7 @@ impl<'a> ParserEngine<'a> {
         }
 
         if term.framing.length_kind == LengthKind::Pattern {
-            if let Some(lp_str) = extras.and_then(|e| e.length_pattern.as_deref()) {
+            if let Some(lp_str) = ext_framing.and_then(|e| e.length_pattern.as_deref()) {
                 return self.evaluate_pattern_length(term, lp_str).map(Some);
             }
         }
@@ -117,7 +117,7 @@ impl<'a> ParserEngine<'a> {
             let len_origin = ExprOrigin::Length;
             let Some(ast) = self.schema.term_expr_ast(term.id, len_origin) else {
                 return Ok(term.framing.explicit_length.or_else(|| {
-                    extras.and_then(|fe| fe.length_prop_constant)
+                    ext_framing.and_then(|fe| fe.length_prop_constant)
                 }));
             };
             // Fast path for direct variable references (e.g. {$word-padding-bits})
@@ -272,7 +272,7 @@ impl<'a> ParserEngine<'a> {
         };
         let fallback_re;
         let compiled_re = if let Some(cached) = term
-            .framing_extras(self.schema)
+            .extended_framing(self.schema)
             .and_then(|e| e.length_pattern_regex.as_ref())
         {
             Some(cached.as_ref())

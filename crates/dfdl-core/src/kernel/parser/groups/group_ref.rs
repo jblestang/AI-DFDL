@@ -7,7 +7,7 @@ extern crate alloc;
 use super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::semantic::{DelimiterKind, SemanticTerm};
+use crate::schema::semantic::SemanticTerm;
 use crate::schema::types::{AlignmentKind, NodeId};
 
 impl<'a> ParserEngine<'a> {
@@ -19,19 +19,26 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-    let extras = term.framing_extras(self.schema);
     let g_res: DFDLResult<()> = (|| -> DFDLResult<()> {
-        let static_init = extras.and_then(|fe| fe.initiator_raw.as_deref());
-        let eval_init = match (term.framing.initiator, static_init) {
-            (DelimiterKind::None, _) => None,
-            (DelimiterKind::Static { .. }, Some(s)) if s.trim().is_empty() => None,
-            _ => {
-                let evaluated = self.evaluate_delim_sir_cow(
-                    term,
-                    "initiator",
-                    static_init,
-                    builder,
-                )?;
+        let (eval_init, init_is_empty) = match self.schema.delimiter_static(term.framing.initiator)
+        {
+            Some(sd) if sd.is_whitespace_only => (None, true),
+            Some(sd) => {
+                if parent_initiated_content && sd.can_match_empty {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Runtime Schema Definition Error: GroupRef initiator evaluated to empty under dfdl:initiatedContent='yes'",
+                    ));
+                }
+                if sd.raw.is_empty() {
+                    (None, true)
+                } else {
+                    (Some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref())), sd.is_empty)
+                }
+            }
+            None if term.framing.initiator.is_none() => (None, true),
+            None => {
+                let evaluated = self.evaluate_delim_sir_cow(term, "initiator", None, builder)?;
                 let is_empty_init = evaluated.is_empty()
                     || evaluated
                         .split_whitespace()
@@ -43,14 +50,14 @@ impl<'a> ParserEngine<'a> {
                     ));
                 }
                 if evaluated.is_empty() {
-                    None
+                    (None, true)
                 } else {
-                    Some(evaluated)
+                    let only_empty = Self::is_empty_only_delimiter(&evaluated);
+                    (Some(evaluated), only_empty)
                 }
             }
         };
         if let Some(ref init) = eval_init {
-            let init_is_empty = Self::is_empty_only_delimiter(init);
             let pre_mta_cp = self.reader.checkpoint();
             if !init_is_empty {
                 let enc = self.eff_encoding_sir(term);
@@ -64,7 +71,7 @@ impl<'a> ParserEngine<'a> {
             self.on_initiator_matched(false, parent_initiated_content);
         }
 
-        let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+        let static_term = self.schema.static_delim_raw(term.framing.terminator);
         let eval_term = if !term.framing.terminator.is_none() {
             let evaluated = self
                 .evaluate_delim_sir_cow(term, "terminator", static_term, builder)?

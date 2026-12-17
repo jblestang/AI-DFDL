@@ -3,8 +3,8 @@
 //! Mirrors [`ResolvedProperties::lookup_dfdl_property`](crate::schema::ir::ResolvedProperties::lookup_dfdl_property)
 //! and [`ResolvedProperties::lookup_dfdl_property_ast`](crate::schema::ir::ResolvedProperties::lookup_dfdl_property_ast)
 //! purely from lowered SIR pools (`FramingPlan`, `TextFormatPlan`, `BinaryFormatPlan`,
-//! `CalendarPlan`, `FramingExtrasPlan`, `NilPlan`, `CompiledEscapeScheme`, and `TermExprPlan`)
-//! so expression evaluation never falls back to cold HIR property storage.
+//! `CalendarPlan`, `ExtendedFramingPlan`, `PropertyIntrospectionPlan`, `NilPlan`,
+//! `CompiledEscapeScheme`, and `TermExprPlan`) without consulting HIR property storage.
 
 extern crate alloc;
 use alloc::borrow::Cow;
@@ -14,14 +14,15 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::properties::keys::PropertyKey;
 use crate::schema::ir::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberCheckPolicy, BinaryNumberRep,
-    CalendarCheckPolicy, CalendarFirstDayOfWeek, NilKind, NilValueDelimiterPolicy, NodeId,
-    OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind,
+    CalendarCheckPolicy, CalendarFirstDayOfWeek, LengthKind, NilKind, NilValueDelimiterPolicy,
+    NodeId, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind,
     TextJustification, TextNumberCheckPolicy, TextNumberRep, TextNumberRoundingMode,
     TextZonedSignStyle,
 };
 
 use super::expr_plan::ExprOrigin;
-use super::lowering::SemanticSchema;
+use super::framing::DelimiterKind;
+use super::lowering::{SemanticSchema, SemanticTermKind};
 
 impl SemanticSchema {
     /// Returns the pre-compiled AST for `prop_name` when stored as a dynamic `{ expr }`
@@ -33,7 +34,7 @@ impl SemanticSchema {
         prop_name: &str,
     ) -> Option<&crate::expr::ast::ExprAst> {
         let key = (!prop_name.contains(':')).then(|| PropertyKey::parse(prop_name)).flatten()?;
-        let extras = self.term_framing_extras(term_id);
+        let pi = self.term_property_introspection(term_id);
         match key {
             PropertyKey::ByteOrder => self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("byteOrder")),
             PropertyKey::Encoding => self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("encoding")),
@@ -62,12 +63,12 @@ impl SemanticSchema {
             PropertyKey::NilValue => self.term_expr_ast(term_id, ExprOrigin::DynamicProperty("nilValue")),
             PropertyKey::BinaryFloatRep => self
                 .term_expr_ast(term_id, ExprOrigin::DynamicProperty("binaryFloatRep")),
-            PropertyKey::InputValueCalc => extras
-                .is_some_and(|e| e.input_value_calc_is_expr)
+            PropertyKey::InputValueCalc => pi
+                .is_some_and(|p| p.input_value_calc_is_expr)
                 .then(|| self.term_expr_ast(term_id, ExprOrigin::InputValueCalc))
                 .flatten(),
-            PropertyKey::OutputValueCalc => extras
-                .is_some_and(|e| e.output_value_calc_is_expr)
+            PropertyKey::OutputValueCalc => pi
+                .is_some_and(|p| p.output_value_calc_is_expr)
                 .then(|| self.term_expr_ast(term_id, ExprOrigin::OutputValueCalc))
                 .flatten(),
             PropertyKey::ChoiceDispatchKey => {
@@ -99,7 +100,8 @@ impl SemanticSchema {
             .ok_or_else(sde)?;
         let term = self.semantic_term(term_id).ok_or_else(sde)?;
         let framing = &term.framing;
-        let extras = self.term_framing_extras(term_id);
+        let ext = self.term_extended_framing(term_id);
+        let pi = self.term_property_introspection(term_id);
         let text_fmt = self.term_text_format(term_id);
         let bin_fmt = self.term_binary_format(term_id);
         let cal = self.term_calendar(term_id);
@@ -108,18 +110,16 @@ impl SemanticSchema {
         match key {
             // §11 Common
             PropertyKey::ByteOrder => Ok(Cow::Borrowed(
-                extras
-                    .and_then(|e| e.byte_order_raw.as_deref())
+                pi.and_then(|p| p.byte_order_raw.as_deref())
                     .unwrap_or_else(|| framing.byte_order.as_str()),
             )),
             PropertyKey::BitOrder => Ok(Cow::Borrowed(framing.bit_order.as_str())),
             PropertyKey::Encoding => Ok(Cow::Borrowed(
-                extras
-                    .and_then(|e| e.encoding_raw.as_deref())
+                pi.and_then(|p| p.encoding_raw.as_deref())
                     .unwrap_or_else(|| self.encoding(framing.encoding_id).as_str()),
             )),
             PropertyKey::EncodingErrorPolicy => {
-                if !extras.is_none_or(|e| e.encoding_error_policy_defined) {
+                if !pi.is_none_or(|p| p.encoding_error_policy_defined) {
                     Err(sde())
                 } else {
                     Ok(Cow::Borrowed(if framing.encoding_error_policy_error {
@@ -134,8 +134,8 @@ impl SemanticSchema {
 
             // §12.1–§12.2 Framing & Delimiters
             PropertyKey::Alignment => {
-                let is_implicit = extras.is_some_and(|e| e.alignment_is_implicit);
-                let align_raw = extras.map_or(1, |e| e.alignment);
+                let is_implicit = pi.is_some_and(|p| p.alignment_is_implicit);
+                let align_raw = pi.map_or(1, |p| p.alignment);
                 Ok(if is_implicit || align_raw == 0 {
                     Cow::Borrowed("implicit")
                 } else {
@@ -143,21 +143,20 @@ impl SemanticSchema {
                 })
             }
             PropertyKey::AlignmentUnits => Ok(Cow::Borrowed(
-                extras
-                    .map_or_else(Default::default, |e| e.alignment_units)
+                pi.map_or_else(Default::default, |p| p.alignment_units)
                     .as_str(),
             )),
             PropertyKey::AlignmentKind => Ok(Cow::Borrowed(framing.alignment_kind.as_str())),
             PropertyKey::LeadingSkip => Ok(Cow::Owned(alloc::format!(
                 "{}",
-                extras.map_or(0, |e| e.leading_skip)
+                pi.map_or(0, |p| p.leading_skip)
             ))),
             PropertyKey::TrailingSkip => Ok(Cow::Owned(alloc::format!(
                 "{}",
-                extras.map_or(0, |e| e.trailing_skip)
+                pi.map_or(0, |p| p.trailing_skip)
             ))),
             PropertyKey::FillByte => {
-                if let Some(raw) = extras.and_then(|e| e.fill_byte_raw.as_deref()) {
+                if let Some(raw) = pi.and_then(|p| p.fill_byte_raw.as_deref()) {
                     Ok(Cow::Borrowed(raw))
                 } else if !framing.fill_byte_defined {
                     Err(sde())
@@ -167,14 +166,40 @@ impl SemanticSchema {
                     Ok(Cow::Owned(alloc::format!("%#r{:02X};", framing.fill_byte)))
                 }
             }
-            PropertyKey::Initiator => extras
-                .and_then(|e| e.initiator_raw.as_deref())
-                .map(Cow::Borrowed)
-                .ok_or_else(sde),
-            PropertyKey::Terminator => extras
-                .and_then(|e| e.terminator_raw.as_deref())
-                .map(Cow::Borrowed)
-                .ok_or_else(sde),
+            PropertyKey::Initiator => match framing.initiator {
+                DelimiterKind::Static(sd_id) => self
+                    .static_delim(sd_id)
+                    .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
+                    .ok_or_else(sde),
+                DelimiterKind::Dynamic => pi
+                    .and_then(|p| p.initiator_dyn_raw.as_deref())
+                    .map(Cow::Borrowed)
+                    .ok_or_else(sde),
+                DelimiterKind::None => {
+                    if framing.initiator_defined {
+                        Ok(Cow::Borrowed(""))
+                    } else {
+                        Err(sde())
+                    }
+                }
+            },
+            PropertyKey::Terminator => match framing.terminator {
+                DelimiterKind::Static(sd_id) => self
+                    .static_delim(sd_id)
+                    .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
+                    .ok_or_else(sde),
+                DelimiterKind::Dynamic => pi
+                    .and_then(|p| p.terminator_dyn_raw.as_deref())
+                    .map(Cow::Borrowed)
+                    .ok_or_else(sde),
+                DelimiterKind::None => {
+                    if framing.terminator_defined {
+                        Ok(Cow::Borrowed(""))
+                    } else {
+                        Err(sde())
+                    }
+                }
+            },
             PropertyKey::DocumentFinalTerminatorCanBeMissing => {
                 Ok(yes_no(framing.document_final_terminator_can_be_missing))
             }
@@ -184,7 +209,7 @@ impl SemanticSchema {
             PropertyKey::EmptyElementParsePolicy => {
                 Ok(Cow::Borrowed(framing.empty_element_parse_policy.as_str()))
             }
-            PropertyKey::OutputNewLine => extras
+            PropertyKey::OutputNewLine => ext
                 .and_then(|e| e.output_new_line.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
@@ -192,30 +217,29 @@ impl SemanticSchema {
             // §12.3 Length
             PropertyKey::LengthKind => Ok(Cow::Borrowed(framing.length_kind.as_str())),
             PropertyKey::Length => {
-                if let Some(raw) = extras.and_then(|e| e.length_raw.as_deref()) {
+                if let Some(raw) = pi.and_then(|p| p.length_raw.as_deref()) {
                     Ok(Cow::Borrowed(raw))
                 } else {
-                    extras
-                        .and_then(|e| e.length_prop_constant)
+                    ext.and_then(|e| e.length_prop_constant)
                         .or(framing.explicit_length)
                         .map(|n| Cow::Owned(alloc::format!("{}", n)))
                         .ok_or_else(sde)
                 }
             }
             PropertyKey::LengthUnits => Ok(Cow::Borrowed(framing.length_units.as_str())),
-            PropertyKey::LengthPattern => extras
+            PropertyKey::LengthPattern => ext
                 .and_then(|e| e.length_pattern.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            PropertyKey::PrefixLengthType => extras
+            PropertyKey::PrefixLengthType => ext
                 .and_then(|e| e.prefix_length_type.as_deref())
-                .map(|d| Cow::Borrowed(d.name.as_str()))
+                .map(|d| Cow::Borrowed(d.name.as_ref()))
                 .ok_or_else(sde),
             PropertyKey::PrefixIncludesPrefixLength => {
-                Ok(yes_no(extras.is_some_and(|e| e.prefix_includes_prefix_length)))
+                Ok(yes_no(ext.is_some_and(|e| e.prefix_includes_prefix_length)))
             }
-            PropertyKey::HiddenGroupRef => extras
-                .and_then(|e| e.hidden_group_ref.as_deref())
+            PropertyKey::HiddenGroupRef => pi
+                .and_then(|p| p.hidden_group_ref.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
 
@@ -266,8 +290,8 @@ impl SemanticSchema {
             }
 
             // §13.2.1 EscapeScheme
-            PropertyKey::EscapeSchemeRef => extras
-                .and_then(|e| e.escape_scheme_ref.as_deref())
+            PropertyKey::EscapeSchemeRef => pi
+                .and_then(|p| p.escape_scheme_ref.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             PropertyKey::EscapeKind => Ok(Cow::Borrowed(
@@ -533,78 +557,113 @@ impl SemanticSchema {
                     })
                     .as_str(),
             )),
-            PropertyKey::UseNilForDefault => {
-                Ok(yes_no(extras.is_some_and(|e| e.use_nil_for_default)))
-            }
+            PropertyKey::UseNilForDefault => Ok(yes_no(
+                term.occurrence()
+                    .map_or_else(|| pi.is_some_and(|p| p.use_nil_for_default), |o| o.use_nil_for_default),
+            )),
 
             // §14–§17 Groups, Arrays, Calculations
-            PropertyKey::SequenceKind => Ok(Cow::Borrowed(
-                extras
-                    .map_or_else(SequenceKind::default, |e| e.sequence_kind)
-                    .as_str(),
-            )),
-            PropertyKey::Separator => extras
-                .and_then(|e| e.separator_raw.as_deref())
-                .map(Cow::Borrowed)
-                .ok_or_else(sde),
-            PropertyKey::SeparatorPosition => Ok(Cow::Borrowed(
-                extras
-                    .map_or_else(SeparatorPosition::default, |e| e.separator_position)
-                    .as_str(),
-            )),
-            PropertyKey::SeparatorSuppressionPolicy => Ok(Cow::Borrowed(
-                extras
-                    .map_or_else(SeparatorSuppressionPolicy::default, |e| {
-                        e.separator_suppression_policy
-                    })
-                    .as_str(),
-            )),
+            PropertyKey::SequenceKind => {
+                let sk = match &term.kind {
+                    SemanticTermKind::Sequence(seq) => seq.kind,
+                    _ => pi.map_or_else(SequenceKind::default, |p| p.sequence_kind),
+                };
+                Ok(Cow::Borrowed(sk.as_str()))
+            }
+            PropertyKey::Separator => match framing.separator {
+                DelimiterKind::Static(sd_id) => self
+                    .static_delim(sd_id)
+                    .map(|sd| Cow::Borrowed(sd.raw.as_ref()))
+                    .ok_or_else(sde),
+                DelimiterKind::Dynamic => pi
+                    .and_then(|p| p.separator_dyn_raw.as_deref())
+                    .map(Cow::Borrowed)
+                    .ok_or_else(sde),
+                DelimiterKind::None => {
+                    if framing.separator_defined {
+                        Ok(Cow::Borrowed(""))
+                    } else {
+                        Err(sde())
+                    }
+                }
+            },
+            PropertyKey::SeparatorPosition => {
+                let sp = match &term.kind {
+                    SemanticTermKind::Sequence(seq) => seq.separator_position,
+                    _ => pi.map_or_else(SeparatorPosition::default, |p| p.separator_position),
+                };
+                Ok(Cow::Borrowed(sp.as_str()))
+            }
+            PropertyKey::SeparatorSuppressionPolicy => {
+                let ssp = match &term.kind {
+                    SemanticTermKind::Sequence(seq) => seq.separator_policy,
+                    _ => pi.map_or_else(
+                        SeparatorSuppressionPolicy::default,
+                        |p| p.separator_suppression_policy,
+                    ),
+                };
+                Ok(Cow::Borrowed(ssp.as_str()))
+            }
             PropertyKey::InitiatedContent => {
-                Ok(yes_no(extras.is_some_and(|e| e.initiated_content)))
+                let ic = match &term.kind {
+                    SemanticTermKind::Sequence(seq) => seq.initiated_content,
+                    SemanticTermKind::Choice(ch) => ch.initiated_content,
+                    _ => pi.is_some_and(|p| p.initiated_content),
+                };
+                Ok(yes_no(ic))
             }
             PropertyKey::Floating => Ok(Cow::Borrowed("no")),
-            PropertyKey::ChoiceLengthKind => Ok(Cow::Borrowed(
-                extras
-                    .map_or(crate::schema::ir::LengthKind::Implicit, |e| e.choice_length_kind)
-                    .as_str(),
-            )),
-            PropertyKey::ChoiceLength => extras
-                .and_then(|e| e.choice_length)
-                .map(|n| Cow::Owned(alloc::format!("{}", n)))
-                .ok_or_else(sde),
-            PropertyKey::ChoiceDispatchKey => extras
-                .and_then(|e| e.choice_dispatch_key.as_deref())
+            PropertyKey::ChoiceLengthKind => {
+                let clk = match &term.kind {
+                    SemanticTermKind::Choice(ch) => ch.choice_length_kind,
+                    _ => pi.map_or(LengthKind::Implicit, |p| p.choice_length_kind),
+                };
+                Ok(Cow::Borrowed(clk.as_str()))
+            }
+            PropertyKey::ChoiceLength => {
+                let cl = match &term.kind {
+                    SemanticTermKind::Choice(ch) => ch.choice_length,
+                    _ => pi.and_then(|p| p.choice_length),
+                };
+                cl.map(|n| Cow::Owned(alloc::format!("{}", n)))
+                    .ok_or_else(sde)
+            }
+            PropertyKey::ChoiceDispatchKey => pi
+                .and_then(|p| p.choice_dispatch_key.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            PropertyKey::ChoiceBranchKey => extras
-                .and_then(|e| e.choice_branch_key.as_deref())
+            PropertyKey::ChoiceBranchKey => pi
+                .and_then(|p| p.choice_branch_key.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            PropertyKey::OccursCountKind => Ok(Cow::Borrowed(
-                extras
-                    .map_or_else(OccursCountKind::default, |e| e.occurs_count_kind)
-                    .as_str(),
-            )),
+            PropertyKey::OccursCountKind => {
+                let ock = term.occurrence().map_or_else(
+                    || pi.map_or_else(OccursCountKind::default, |p| p.occurs_count_kind),
+                    |o| o.occurs_count_kind,
+                );
+                Ok(Cow::Borrowed(ock.as_str()))
+            }
             PropertyKey::OccursCount => {
-                if let Some(raw) = extras.and_then(|e| e.occurs_count_raw.as_deref()) {
+                if let Some(raw) = pi.and_then(|p| p.occurs_count_raw.as_deref()) {
                     Ok(Cow::Borrowed(raw))
                 } else {
-                    extras
-                        .and_then(|e| e.occurs_count_constant)
+                    term.occurrence()
+                        .and_then(|o| o.occurs_count_constant)
+                        .or_else(|| pi.and_then(|p| p.occurs_count_constant))
                         .map(|n| Cow::Owned(alloc::format!("{}", n)))
                         .ok_or_else(sde)
                 }
             }
-            PropertyKey::OccursStopValue => extras
+            PropertyKey::OccursStopValue => ext
                 .and_then(|e| e.occurs_stop_value.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            PropertyKey::InputValueCalc => extras
-                .and_then(|e| e.input_value_calc_raw.as_deref())
+            PropertyKey::InputValueCalc => pi
+                .and_then(|p| p.input_value_calc_raw.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
-            PropertyKey::OutputValueCalc => extras
-                .and_then(|e| e.output_value_calc_raw.as_deref())
+            PropertyKey::OutputValueCalc => pi
+                .and_then(|p| p.output_value_calc_raw.as_deref())
                 .map(Cow::Borrowed)
                 .ok_or_else(sde),
             PropertyKey::ParseUnparsePolicy => {

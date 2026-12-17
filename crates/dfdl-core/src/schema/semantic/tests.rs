@@ -449,7 +449,7 @@ fn test_gate2_framing_plan_skip_alignment_boundaries_and_representation() {
     assert_eq!(fp.trailing_skip_bits, 8);
     assert_eq!(fp.alignment_bits, 32);
     assert_eq!(fp.alignment_pad_bits(8), 24);
-    assert_eq!(fp.initiator, DelimiterKind::Static { byte_len: 4 });
+    assert_eq!(fp.initiator, DelimiterKind::Static(super::framing::StaticDelimId(0)));
     assert_eq!(fp.terminator, DelimiterKind::Dynamic);
     assert_eq!(fp.separator, DelimiterKind::None);
     assert_eq!(fp.content_boundary, ContentBoundary::FixedBits(48));
@@ -4518,10 +4518,7 @@ fn test_sir_escape_scheme_nil_plan_pools_and_framing_padding() {
 
     let seq_term = sem.semantic_term(NodeId(3)).unwrap();
     assert_eq!(
-        seq_term
-            .static_delims
-            .as_deref()
-            .and_then(|d| d.separator.as_deref()),
+        sem.static_delim_raw(seq_term.framing.separator),
         Some(",")
     );
 }
@@ -4605,7 +4602,7 @@ fn test_sir_format_binary_calendar_extras_pools_dedup_and_invariants() {
     let f_root = sem.framing_plan(NodeId(0)).unwrap();
     assert_eq!(f_root.text_format_id, None);
     assert_eq!(f_root.binary_format_id, None);
-    assert_eq!(f_root.framing_extras_id, None);
+    assert_eq!(f_root.extended_framing_id, None);
     assert_eq!(f_root.calendar_plan_id, None);
 
     // Identical non-default configs deduplicate to shared pool IDs.
@@ -4614,11 +4611,11 @@ fn test_sir_format_binary_calendar_extras_pools_dedup_and_invariants() {
     let fc = sem.framing_plan(NodeId(3)).unwrap();
     assert_eq!(fa.text_format_id, fb.text_format_id);
     assert_eq!(fa.binary_format_id, fb.binary_format_id);
-    assert_eq!(fa.framing_extras_id, fb.framing_extras_id);
+    assert_eq!(fa.extended_framing_id, fb.extended_framing_id);
     assert_eq!(fa.calendar_plan_id, fb.calendar_plan_id);
     assert!(fa.text_format_id.is_some());
     assert!(fa.binary_format_id.is_some());
-    assert!(fa.framing_extras_id.is_some());
+    assert!(fa.extended_framing_id.is_some());
     assert!(fa.calendar_plan_id.is_some());
     // elem_c has no simple Date type so its bcd_layout is None, distinct from Date elements,
     // while still preserving its calendar properties in the pool.
@@ -4635,13 +4632,14 @@ fn test_sir_format_binary_calendar_extras_pools_dedup_and_invariants() {
     assert_eq!(bf.binary_decimal_virtual_point, 2);
     assert_eq!(bf.binary_packed_sign_codes.as_deref(), Some("C D F C"));
 
-    let ex = sem.term_framing_extras(NodeId(1)).unwrap();
-    assert_eq!(ex.alignment, 4);
+    let ex = sem.term_extended_framing(NodeId(1)).unwrap();
     assert!(ex.prefix_includes_prefix_length);
     assert_eq!(
-        ex.prefix_length_type.as_ref().map(|d| d.name.as_str()),
+        ex.prefix_length_type.as_ref().map(|d| d.name.as_ref()),
         Some("xs:unsignedShort")
     );
+    let pi = sem.term_property_introspection(NodeId(1)).unwrap();
+    assert_eq!(pi.alignment, 4);
 }
 
 #[test]
@@ -4968,6 +4966,174 @@ fn test_sir_lookup_dfdl_property_parity_with_hir() {
 }
 
 #[test]
+fn test_sir_lookup_dfdl_property_inherited_and_static_parity() {
+    use crate::schema::ir::{
+        CompiledChoice, CompiledSequence, CompiledTerm, LengthKind, OccursCountKind,
+        SeparatorPosition, SeparatorSuppressionPolicy, SequenceKind, TermKind,
+    };
+
+    fn parse_prop_expr(raw: &str) -> DfdlProp<alloc::string::String> {
+        let inner = raw.trim().strip_prefix('{').unwrap().strip_suffix('}').unwrap();
+        let ast = crate::expr::parse_expr(inner).unwrap();
+        DfdlProp::Expression(alloc::boxed::Box::new(crate::schema::ir::DfdlPropExpr {
+            raw: alloc::string::String::from(raw),
+            ast,
+        }))
+    }
+
+    // Element inheriting non-element sequence/choice properties and declaring static delimiters/calcs.
+    let mut elem_props = ResolvedProperties {
+        byte_order: ByteOrder::LittleEndian,
+        byte_order_prop: DfdlProp::Constant(ByteOrder::LittleEndian),
+        encoding: EncodingKind::Iso8859_1,
+        encoding_prop: DfdlProp::Constant(EncodingKind::Iso8859_1),
+        fill_byte: b'*',
+        fill_byte_defined: true,
+        alignment: 4,
+        alignment_units: AlignmentUnits::Bytes,
+        leading_skip: 2,
+        trailing_skip: 1,
+        initiator_prop: Some(DfdlProp::Constant(alloc::string::String::from("<"))),
+        terminator_prop: Some(DfdlProp::Constant(alloc::string::String::from(">"))),
+        separator_prop: Some(DfdlProp::Constant(alloc::string::String::from("|"))),
+        length_kind: LengthKind::Explicit,
+        length: Some(8),
+        length_prop: Some(DfdlProp::Constant(8)),
+        occurs_count_kind: OccursCountKind::Fixed,
+        occurs_count_prop: Some(DfdlProp::Constant(5)),
+        input_value_calc_prop: Some(DfdlProp::Constant(alloc::string::String::from("hello"))),
+        output_value_calc_prop: Some(DfdlProp::Constant(alloc::string::String::from("world"))),
+        sequence_kind: SequenceKind::Unordered,
+        separator_position: SeparatorPosition::Postfix,
+        separator_suppression_policy: SeparatorSuppressionPolicy::TrailingEmptyStrict,
+        initiated_content: true,
+        choice_length_kind: LengthKind::Explicit,
+        choice_length: Some(32),
+        choice_dispatch_key: Some(alloc::string::String::from("k0")),
+        choice_branch_key: Some(alloc::string::String::from("b1 b2")),
+        ..Default::default()
+    };
+    {
+        let ext = elem_props.ext_mut();
+        ext.use_nil_for_default = true;
+        ext.hidden_group_ref = Some(alloc::string::String::from("tns:hiddenGrp"));
+        ext.escape_scheme_ref = Some(alloc::string::String::from("tns:escScheme"));
+        ext.fill_byte_raw = Some(alloc::string::String::from("*"));
+        ext.output_new_line_prop = Some(DfdlProp::Constant(alloc::string::String::from("%CR;%LF;")));
+    }
+
+    // Element with explicit empty delimiter strings vs absent delimiter strings.
+    let empty_delim_elem_props = ResolvedProperties {
+        initiator_prop: Some(DfdlProp::Constant(alloc::string::String::new())),
+        terminator_prop: Some(DfdlProp::Constant(alloc::string::String::new())),
+        separator_prop: Some(DfdlProp::Constant(alloc::string::String::new())),
+        input_value_calc_prop: Some(parse_prop_expr("{ 42 }")),
+        output_value_calc_prop: Some(parse_prop_expr("{ 99 }")),
+        ..Default::default()
+    };
+
+    // Sequence term owning sequence properties.
+    let seq_props = ResolvedProperties {
+        sequence_kind: SequenceKind::Unordered,
+        separator_prop: Some(DfdlProp::Constant(alloc::string::String::from(","))),
+        separator_position: SeparatorPosition::Prefix,
+        separator_suppression_policy: SeparatorSuppressionPolicy::Never,
+        initiated_content: true,
+        ..Default::default()
+    };
+
+    // Choice term owning choice properties.
+    let choice_props = ResolvedProperties {
+        choice_length_kind: LengthKind::Explicit,
+        choice_length: Some(24),
+        initiated_content: true,
+        choice_dispatch_key: Some(alloc::string::String::from("{ ./kind }")),
+        choice_dispatch_key_ast: Some(alloc::boxed::Box::new(
+            crate::expr::parse_expr("./kind").unwrap(),
+        )),
+        ..Default::default()
+    };
+
+    let t_elem = simple_elem_term(0, "elem_inherited", DfdlSimpleType::String, 1, Some(5), false, elem_props);
+    let t_empty = simple_elem_term(1, "elem_empty_delim", DfdlSimpleType::Int, 1, Some(1), false, empty_delim_elem_props);
+    let t_seq = CompiledTerm {
+        id: NodeId(2),
+        name: QName::local("seq_owner"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(0), NodeId(1)],
+        }),
+        properties: alloc::sync::Arc::new(seq_props),
+    };
+    let t_choice = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("choice_owner"),
+        kind: TermKind::Choice(CompiledChoice {
+            branches: vec![NodeId(0)],
+        }),
+        properties: alloc::sync::Arc::new(choice_props),
+    };
+
+    let terms = vec![t_elem, t_empty, t_seq, t_choice];
+    let sem = SemanticSchema::lower(&terms);
+
+    let keys = [
+        "byteOrder",
+        "encoding",
+        "fillByte",
+        "alignment",
+        "alignmentUnits",
+        "leadingSkip",
+        "trailingSkip",
+        "initiator",
+        "terminator",
+        "separator",
+        "outputNewLine",
+        "length",
+        "occursCountKind",
+        "occursCount",
+        "inputValueCalc",
+        "outputValueCalc",
+        "hiddenGroupRef",
+        "escapeSchemeRef",
+        "sequenceKind",
+        "separatorPosition",
+        "separatorSuppressionPolicy",
+        "initiatedContent",
+        "choiceLengthKind",
+        "choiceLength",
+        "choiceDispatchKey",
+        "choiceBranchKey",
+        "useNilForDefault",
+    ];
+
+    for term in &terms {
+        for key in keys {
+            let hir_val = term
+                .properties
+                .lookup_dfdl_property(key)
+                .map(alloc::borrow::Cow::into_owned)
+                .map_err(|e| alloc::format!("{:?}: {}", e.kind, e.message));
+            let sir_val = sem
+                .lookup_dfdl_property(term.id, key)
+                .map(alloc::borrow::Cow::into_owned)
+                .map_err(|e| alloc::format!("{:?}: {}", e.kind, e.message));
+            assert_eq!(
+                sir_val, hir_val,
+                "inherited/static lookup_dfdl_property mismatch for term={} key={}",
+                term.id.0, key
+            );
+            assert_eq!(
+                sem.lookup_dfdl_property_ast(term.id, key),
+                term.properties.lookup_dfdl_property_ast(key),
+                "inherited/static lookup_dfdl_property_ast mismatch for term={} key={}",
+                term.id.0,
+                key
+            );
+        }
+    }
+}
+
+#[test]
 fn sir_unique_format_pool_entries_and_has_term_slot() {
     let base_props = ResolvedProperties::default();
     let t0 = simple_elem_term(
@@ -5028,9 +5194,11 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
     use super::calendar::CalendarPlan;
     use super::choice::ChoicePlan;
     use super::expr_plan::{SuspensionPlan, TermExprPlan};
-    use super::format::{BinaryFormatPlan, FramingExtrasPlan, TextFormatPlan};
-    use super::framing::NilPlan;
-    use super::lowering::{SemanticTerm, SemanticTermKind, StaticDelimiterLiterals};
+    use super::format::{
+        BinaryFormatPlan, ExtendedFramingPlan, PropertyIntrospectionPlan, TextFormatPlan,
+    };
+    use super::framing::{CompiledStaticDelimiter, NilPlan};
+    use super::lowering::{SchemaCapabilities, SemanticTerm, SemanticTermKind};
     use super::sequence::{FixedBinarySequencePlan, SequencePlan};
     use super::validation::{
         CompiledValidationPlan, LoweredValidationConstraints, StatementPlan,
@@ -5045,12 +5213,21 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
         ("SimpleTypeFacets", size_of::<SimpleTypeFacets>()),
     ];
 
-    let sir_sizes: [(&str, usize); 21] = [
+    let sir_sizes: [(&str, usize); 23] = [
         ("SemanticSchema", size_of::<SemanticSchema>()),
         ("SemanticTerm", size_of::<SemanticTerm>()),
         ("SemanticTermKind", size_of::<SemanticTermKind>()),
         ("FramingPlan", size_of::<FramingPlan>()),
-        ("FramingExtrasPlan", size_of::<FramingExtrasPlan>()),
+        ("ExtendedFramingPlan", size_of::<ExtendedFramingPlan>()),
+        (
+            "PropertyIntrospectionPlan",
+            size_of::<PropertyIntrospectionPlan>(),
+        ),
+        (
+            "CompiledStaticDelimiter",
+            size_of::<CompiledStaticDelimiter>(),
+        ),
+        ("SchemaCapabilities", size_of::<SchemaCapabilities>()),
         ("PhysicalCodecPlan", size_of::<PhysicalCodecPlan>()),
         ("TermExprPlan", size_of::<TermExprPlan>()),
         ("SuspensionPlan", size_of::<SuspensionPlan>()),
@@ -5072,13 +5249,9 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
         ("BinaryFormatPlan", size_of::<BinaryFormatPlan>()),
         ("CalendarPlan", size_of::<CalendarPlan>()),
         ("NilPlan", size_of::<NilPlan>()),
-        (
-            "StaticDelimiterLiterals",
-            size_of::<StaticDelimiterLiterals>(),
-        ),
     ];
 
-    std::eprintln!("=== PR 1 HIR/SIR size_of baseline (bytes) ===");
+    std::eprintln!("=== PR 1/PR 3 HIR/SIR size_of baseline (bytes) ===");
     for (name, sz) in hir_sizes {
         assert!(sz > 0, "HIR type {} must have non-zero size", name);
         std::eprintln!("  HIR {:<30} {:>5} B", name, sz);
@@ -5105,6 +5278,131 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
         size_of::<CompiledSchema>(),
         size_of::<SemanticSchema>()
     );
+    assert!(
+        size_of::<FramingPlan>() <= 144,
+        "FramingPlan ({} B) must stay <= 144 B after PR 3",
+        size_of::<FramingPlan>()
+    );
+    assert!(
+        size_of::<SemanticTerm>() <= 976,
+        "SemanticTerm ({} B) must stay <= 976 B (down from 992 B) after PR 3",
+        size_of::<SemanticTerm>()
+    );
+    assert!(
+        size_of::<ExtendedFramingPlan>() <= 160,
+        "ExtendedFramingPlan ({} B) must stay <= 160 B after PR 3",
+        size_of::<ExtendedFramingPlan>()
+    );
+}
+
+#[test]
+fn test_pr3_compiled_static_delimiter_flags() {
+    use super::framing::CompiledStaticDelimiter;
+
+    let es = CompiledStaticDelimiter::compile("%ES; %ES;");
+    assert!(es.is_empty);
+    assert!(es.can_match_empty);
+    assert!(!es.is_whitespace_only);
+    assert_eq!(es.unparse_decoded_text.as_deref(), Some(""));
+
+    let wsp = CompiledStaticDelimiter::compile("   ");
+    assert!(wsp.is_empty);
+    assert!(wsp.is_whitespace_only);
+    assert!(!wsp.can_match_empty);
+    assert_eq!(wsp.unparse_decoded_text.as_deref(), Some(""));
+
+    let mixed_wsp = CompiledStaticDelimiter::compile("a %WSP*;");
+    assert!(!mixed_wsp.is_empty);
+    assert!(mixed_wsp.can_match_empty);
+    assert_eq!(mixed_wsp.unparse_first_alt.as_ref(), "a");
+    assert_eq!(mixed_wsp.unparse_decoded_text.as_deref(), Some("a"));
+
+    let nl = CompiledStaticDelimiter::compile("%NL; ,");
+    assert!(nl.unparse_has_nl);
+    assert!(!nl.unparse_has_raw_byte);
+    assert!(nl.unparse_decoded_text.is_none());
+
+    let raw_byte = CompiledStaticDelimiter::compile("%#r0A;");
+    assert!(!raw_byte.unparse_has_nl);
+    assert!(raw_byte.unparse_has_raw_byte);
+    assert!(raw_byte.unparse_decoded_text.is_none());
+
+    let tab = CompiledStaticDelimiter::compile("%HT;");
+    assert!(!tab.unparse_has_nl);
+    assert!(!tab.unparse_has_raw_byte);
+    assert_eq!(tab.unparse_decoded_text.as_deref(), Some("\t"));
+}
+
+#[test]
+fn test_pr3_schema_capabilities_and_fill_byte_validation() {
+    // 1. Minimal static schema sets all 3 capability flags false.
+    let plain_elem = simple_elem_term(
+        0,
+        "plain",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties::default(),
+    );
+    let plain_sem = SemanticSchema::lower(&[plain_elem]);
+    assert!(!plain_sem.capabilities().has_hidden_groups());
+    assert!(!plain_sem.capabilities().has_length_fn_exprs());
+    assert!(!plain_sem.capabilities().has_dynamic_bo_enc_or_unsignaled_utf());
+
+    // 2. Hidden element sets HAS_HIDDEN_GROUPS.
+    let hidden_props = ResolvedProperties {
+        is_hidden: true,
+        ..Default::default()
+    };
+    let hidden_elem =
+        simple_elem_term(0, "hid", DfdlSimpleType::String, 1, Some(1), false, hidden_props);
+    assert!(SemanticSchema::lower(&[hidden_elem]).capabilities().has_hidden_groups());
+
+    // 3. valueLength expression sets HAS_LENGTH_FN_EXPRS.
+    let len_ast = crate::expr::parse_expr("dfdl:valueLength(../body, 'bytes')").unwrap();
+    let len_props = ResolvedProperties {
+        input_value_calc_prop: Some(DfdlProp::Expression(alloc::boxed::Box::new(
+            crate::schema::ir::DfdlPropExpr {
+                raw: alloc::string::String::from("{ dfdl:valueLength(../body, 'bytes') }"),
+                ast: len_ast,
+            },
+        ))),
+        ..Default::default()
+    };
+    let len_elem =
+        simple_elem_term(0, "len", DfdlSimpleType::Int, 1, Some(1), false, len_props);
+    assert!(SemanticSchema::lower(&[len_elem]).capabilities().has_length_fn_exprs());
+
+    // 4. Dynamic encoding sets HAS_DYNAMIC_BO_ENC_OR_UNSIGNALED_UTF.
+    let dyn_enc_ast = crate::expr::parse_expr("'UTF-8'").unwrap();
+    let dyn_props = ResolvedProperties {
+        encoding_prop: DfdlProp::Expression(alloc::boxed::Box::new(
+            crate::schema::ir::DfdlPropExpr {
+                raw: alloc::string::String::from("{ 'UTF-8' }"),
+                ast: dyn_enc_ast,
+            },
+        )),
+        ..Default::default()
+    };
+    let dyn_elem =
+        simple_elem_term(0, "dyn", DfdlSimpleType::String, 1, Some(1), false, dyn_props);
+    assert!(
+        SemanticSchema::lower(&[dyn_elem])
+            .capabilities()
+            .has_dynamic_bo_enc_or_unsignaled_utf()
+    );
+
+    // 5. Unmappable static fillByte precomputes fill_byte_unmappable without runtime allocation.
+    let mut bad_fb = ResolvedProperties {
+        encoding: EncodingKind::Ascii,
+        fill_byte: b'?',
+        fill_byte_defined: true,
+        ..Default::default()
+    };
+    bad_fb.ext_mut().fill_byte_raw = Some(alloc::string::String::from("é"));
+    let fp = FramingPlan::from_properties(&bad_fb, false);
+    assert_eq!(fp.fill_byte_unmappable, Some('é'));
 }
 
 #[test]

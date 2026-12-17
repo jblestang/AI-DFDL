@@ -11,7 +11,7 @@ use crate::infoset::tree::{InfosetDocument, InfosetElement};
 use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::sink::VecByteSink;
-use crate::schema::semantic::{ExprOrigin, SemanticSchema, SemanticTerm, SemanticTermKind};
+use crate::schema::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
 use crate::schema::types::{
     LengthKind, LengthUnits, NilKind, NodeId, Representation, Utf16Width,
 };
@@ -288,36 +288,6 @@ pub(crate) fn collect_enclosing_group_chain(
     found
 }
 
-/// Evaluates and pushes delimiter tokens for `prop_name` on `term` onto `unparser.active_delimiters`.
-fn push_measurement_delim_tokens(
-    unparser: &mut UnparserEngine<'_>,
-    prop_name: &'static str,
-    raw_opt: Option<&str>,
-    term: &SemanticTerm,
-    allow_defer: bool,
-) -> DFDLResult<()> {
-    let Some(raw) = raw_opt else {
-        return Ok(());
-    };
-    if raw.is_empty() {
-        return Ok(());
-    }
-    let is_dyn = unparser
-        .schema
-        .term_expr_ast(term.id, ExprOrigin::DynamicProperty(prop_name))
-        .is_some();
-    match unparser.extract_delimiter_tokens(prop_name, raw, term) {
-        Ok(tokens) => {
-            unparser
-                .active_delimiters
-                .extend(tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
-            Ok(())
-        }
-        Err(e) if allow_defer && is_dyn && e.is_suspension_retryable() => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 /// Seeds `unparser.active_delimiters` with enclosing and own terminators/separators for delimited measurement.
 fn seed_measurement_active_delimiters<'a>(
     unparser: &mut UnparserEngine<'a>,
@@ -373,12 +343,9 @@ fn seed_measurement_active_delimiters<'a>(
         ) {
             unparser.active_delimiters.clear();
         } else {
-            push_measurement_delim_tokens(
-                unparser,
+            unparser.push_term_active_delimiters(
                 "terminator",
-                anc_term
-                    .framing_extras(schema)
-                    .and_then(|fe| fe.terminator_raw.as_deref()),
+                anc_term.framing.terminator,
                 anc_term,
                 true,
             )?;
@@ -396,10 +363,10 @@ fn seed_measurement_active_delimiters<'a>(
                 ) {
                     for &g_id in chain.iter().rev() {
                         if let Some(g_term) = schema.semantic_term(g_id) {
-                            let g_fe = g_term.framing_extras(schema);
-                            if matches!(g_term.kind, SemanticTermKind::Choice(_))
-                                && g_fe.is_some_and(|fe| fe.choice_length_kind == LengthKind::Explicit)
-                            {
+                            if matches!(
+                                &g_term.kind,
+                                SemanticTermKind::Choice(ch) if ch.choice_length_kind == LengthKind::Explicit
+                            ) {
                                 unparser.active_delimiters.clear();
                                 continue;
                             }
@@ -408,17 +375,15 @@ fn seed_measurement_active_delimiters<'a>(
                             if !g_ns.is_empty() {
                                 unparser.current_namespaces = g_ns;
                             }
-                            push_measurement_delim_tokens(
-                                unparser,
+                            unparser.push_term_active_delimiters(
                                 "separator",
-                                g_fe.and_then(|fe| fe.separator_raw.as_deref()),
+                                g_term.framing.separator,
                                 g_term,
                                 true,
                             )?;
-                            push_measurement_delim_tokens(
-                                unparser,
+                            unparser.push_term_active_delimiters(
                                 "terminator",
-                                g_fe.and_then(|fe| fe.terminator_raw.as_deref()),
+                                g_term.framing.terminator,
                                 g_term,
                                 true,
                             )?;
@@ -438,11 +403,9 @@ fn seed_measurement_active_delimiters<'a>(
     unparser.current_path = path.clone();
     unparser.current_term_id = orig_term_id;
     unparser.current_namespaces = orig_namespaces;
-    push_measurement_delim_tokens(
-        unparser,
+    unparser.push_term_active_delimiters(
         "terminator",
-        term.framing_extras(schema)
-            .and_then(|fe| fe.terminator_raw.as_deref()),
+        term.framing.terminator,
         term,
         is_complex,
     )?;

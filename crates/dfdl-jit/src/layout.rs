@@ -742,8 +742,12 @@ impl JitRecordLayout {
                 }
                 let init_ok = match framing.initiator {
                     DelimiterKind::None => true,
-                    DelimiterKind::Static { byte_len } => {
-                        count == 1 && is_choice_branch_root && byte_len == 1
+                    DelimiterKind::Static(sd_id) => {
+                        count == 1
+                            && is_choice_branch_root
+                            && schema
+                                .static_delim(sd_id)
+                                .is_some_and(|sd| sd.raw.len() == 1)
                     }
                     DelimiterKind::Dynamic => false,
                 };
@@ -823,7 +827,8 @@ impl JitRecordLayout {
                     record_fill_byte,
                 )?;
 
-                if let DelimiterKind::Static { byte_len } = framing.initiator {
+                if let DelimiterKind::Static(sd_id) = framing.initiator {
+                    let byte_len = schema.static_delim(sd_id).map_or(0, |sd| sd.raw.len());
                     *wire_bit_cursor =
                         wire_bit_cursor.saturating_add(byte_len.saturating_mul(8));
                 }

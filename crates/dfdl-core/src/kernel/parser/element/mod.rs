@@ -37,7 +37,7 @@ use super::{ParserEngine, PouKind, PouToken, RollbackMode, ValidationMode};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlValue, InfosetBuilder};
 use crate::schema::semantic::{
-    DelimiterKind, OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind,
+    OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind,
 };
 use crate::schema::types::{
     AlignmentKind, EmptyElementParsePolicy, NodeId, OccursCountKind, ParseUnparsePolicy,
@@ -242,9 +242,7 @@ impl<'a> ParserEngine<'a> {
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
 
-        let has_ivc = term
-            .framing_extras(self.schema)
-            .is_some_and(|e| e.input_value_calc_raw.is_some());
+        let has_ivc = term.has_ivc();
         if occ.is_scalar
             && sep_ctx.sep_opt.is_none()
             && !has_ivc
@@ -467,9 +465,10 @@ impl<'a> ParserEngine<'a> {
                     .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::OccursCount)
                 {
                     eval_ast_fn(ast, self)
-                } else if let Some(v) = term
-                    .framing_extras(self.schema)
-                    .and_then(|fe| fe.occurs_count_constant)
+                } else if let Some(v) = self
+                    .require_occurrence_plan(term.id)
+                    .ok()
+                    .and_then(|occ| occ.occurs_count_constant)
                 {
                     Ok(v)
                 } else if max_occurs.is_none() || max_occurs > Some(1) || min_occurs == 0 {
@@ -712,12 +711,10 @@ impl<'a> ParserEngine<'a> {
 
     fn should_skip_slot_at_eof(&self, state: &mut SeparatedLoopState<'_, '_>) -> bool {
         let ic_has_non_empty_const_init = !state.sep_ctx.parent_initiated_content
-            || (matches!(state.term.framing.initiator, DelimiterKind::Static { .. })
-                && state
-                    .term
-                    .framing_extras(self.schema)
-                    .and_then(|fe| fe.initiator_raw.as_deref())
-                    .is_some_and(|s| !s.trim().is_empty()));
+            || self
+                .schema
+                .delimiter_static(state.term.framing.initiator)
+                .is_some_and(|sd| !sd.is_whitespace_only);
         let skip_at_eof = if !ic_has_non_empty_const_init {
             false
         } else if state.count > 0 {
@@ -739,7 +736,7 @@ impl<'a> ParserEngine<'a> {
             && stop_value_allows_es(
                 state
                     .term
-                    .framing_extras(self.schema)
+                    .extended_framing(self.schema)
                     .and_then(|fe| fe.occurs_stop_value.as_deref()),
             );
         let slot_requires_sep = self.slot_requires_sep(state);

@@ -574,9 +574,14 @@ fn check_common_term(
         }
         let init_ok = match framing.initiator {
             DelimiterKind::None => true,
-            DelimiterKind::Static { byte_len } => {
+            DelimiterKind::Static(sd_id) => {
                 if state.is_jit() {
-                    count == 1 && is_choice_branch_root && byte_len == 1
+                    count == 1
+                        && is_choice_branch_root
+                        && state
+                            .schema
+                            .static_delim(sd_id)
+                            .is_some_and(|sd| sd.raw.len() == 1)
                 } else {
                     false
                 }

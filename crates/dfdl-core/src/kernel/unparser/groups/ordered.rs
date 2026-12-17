@@ -186,12 +186,11 @@ impl<'a> UnparserEngine<'a> {
             return Ok((ctx.sep_opt.map(Cow::Borrowed), true));
         }
         match ctx.term.framing.separator {
-            DelimiterKind::Static { .. } => {
-                let sep = ctx
-                    .term
-                    .static_delims
-                    .as_deref()
-                    .and_then(|d| d.separator.as_deref())
+            DelimiterKind::Static(sd_id) => {
+                let sep = self
+                    .schema
+                    .static_delim(sd_id)
+                    .map(|sd| sd.raw.as_ref())
                     .filter(|s| !s.is_empty());
                 Ok((sep.map(Cow::Borrowed), true))
             }
@@ -1571,43 +1570,32 @@ impl<'a> UnparserEngine<'a> {
         self.precheck_sequence_bit_order_boundaries(term, seq)?;
         let saved_delims_len = self.active_delimiters.len();
         self.sequence_depth = self.sequence_depth.saturating_add(1);
-        let term_fe = term.framing_extras(self.schema);
         let seq_res = (|| -> DFDLResult<()> {
-            if let Some(sep) = term_fe.and_then(|fe| fe.separator_raw.as_deref()) {
-                if !sep.is_empty() {
-                    let is_dyn = matches!(
-                        term.framing.separator,
-                        crate::schema::semantic::DelimiterKind::Dynamic
-                    );
-                    match self.extract_delimiter_tokens("separator", sep, term) {
-                        Ok(sep_tokens) => {
-                            self.active_delimiters
-                                .extend(sep_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
-                        }
-                        Err(e) if is_dyn && e.is_suspension_retryable() => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            if let Some(term_str) = term_fe.and_then(|fe| fe.terminator_raw.as_deref()) {
-                if !term_str.is_empty() {
-                    let is_dyn = matches!(
-                        term.framing.terminator,
-                        crate::schema::semantic::DelimiterKind::Dynamic
-                    );
-                    match self.extract_delimiter_tokens("terminator", term_str, term) {
-                        Ok(term_tokens) => {
-                            self.active_delimiters
-                                .extend(term_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
-                        }
-                        Err(e) if is_dyn && e.is_suspension_retryable() => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
-            let sep_opt = term_fe
-                .and_then(|fe| fe.separator_raw.as_deref())
-                .filter(|s| !s.is_empty());
+            self.push_term_active_delimiters(
+                "separator",
+                term.framing.separator,
+                term,
+                true,
+            )?;
+            self.push_term_active_delimiters(
+                "terminator",
+                term.framing.terminator,
+                term,
+                true,
+            )?;
+            let sep_opt = match term.framing.separator {
+                DelimiterKind::Static(sd_id) => self
+                    .schema
+                    .static_delim(sd_id)
+                    .map(|sd| sd.raw.as_ref())
+                    .filter(|s| !s.is_empty()),
+                DelimiterKind::Dynamic => self
+                    .schema
+                    .term_property_introspection(term.id)
+                    .and_then(|pi| pi.separator_dyn_raw.as_deref())
+                    .filter(|s| !s.is_empty()),
+                DelimiterKind::None => None,
+            };
             let sep_pos = seq.separator_position;
             let mut total_element_count: usize = 0;
 

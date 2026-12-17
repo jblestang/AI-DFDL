@@ -1,9 +1,7 @@
-//! Deduplicated text-format, binary-format, and rare framing extras plans lowered
-//! into [`SemanticSchema`](super::lowering::SemanticSchema).
+//! Deduplicated text-format, binary-format, extended framing, and property introspection plans
+//! lowered into [`SemanticSchema`](super::lowering::SemanticSchema).
 //!
-//! Replaces cold HIR `ResolvedProperties` reads for text number/boolean/bidi formatting,
-//! binary number/boolean parameters, and rare framing/property metadata across `expr/`,
-//! `kernel/parser`, and `kernel/unparser`.
+//! Replaces cold HIR `ResolvedProperties` reads across `expr/`, `kernel/parser`, and `kernel/unparser`.
 
 extern crate alloc;
 use alloc::boxed::Box;
@@ -61,11 +59,11 @@ impl BinaryFormatPlanId {
     }
 }
 
-/// Compact index into [`SemanticSchema`]'s deduplicated [`FramingExtrasPlan`] pool.
+/// Compact index into [`SemanticSchema`]'s deduplicated [`ExtendedFramingPlan`] pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FramingExtrasId(pub u16);
+pub struct ExtendedFramingId(pub u16);
 
-impl FramingExtrasId {
+impl ExtendedFramingId {
     /// Zero-based pool slot index.
     #[inline]
     #[must_use]
@@ -77,6 +75,19 @@ impl FramingExtrasId {
     #[inline]
     #[must_use]
     pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Compact index into [`SemanticSchema`]'s cold [`PropertyIntrospectionPlan`] pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PropertyIntrospectionId(pub u16);
+
+impl PropertyIntrospectionId {
+    /// Zero-based pool slot index.
+    #[inline]
+    #[must_use]
+    pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
 }
@@ -358,9 +369,83 @@ impl BinaryFormatPlan {
     }
 }
 
-/// Lowered rare framing, delimiter raw strings, layer/prefix, and property-introspection metadata.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FramingExtrasPlan {
+/// Compact operational framing metadata for rare runtime features (`lengthKind="pattern"`,
+/// `lengthKind="prefixed"`, `dfdlx:layer`, `dfdl:outputNewLine`, `dfdl:occursStopValue`,
+/// distinct constant `length_prop`, and non-AST literal/unterminated IVC/OVC fallbacks).
+///
+/// Most terms remain `None` (no pool entry) unless one or more rare operational properties apply.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExtendedFramingPlan {
+    /// Raw regex string for `dfdl:lengthPattern`.
+    pub length_pattern: Option<Box<str>>,
+    /// Pre-compiled DFDL Section 19 regular expression for `dfdl:lengthPattern`.
+    pub length_pattern_regex: Option<Arc<DfdlRegex>>,
+    /// Compiled prefix-length descriptor for `dfdl:lengthKind="prefixed"`.
+    pub prefix_length_type: Option<Box<PrefixLengthDescriptor>>,
+    /// Whether the prefix header length includes itself (`dfdl:prefixIncludesPrefixLength`).
+    pub prefix_includes_prefix_length: bool,
+    /// Declared `dfdlx:layer` / `dfdlx:layerTransform` name.
+    pub layer: Option<Box<str>>,
+    /// Constant or raw `{ expr }` specification for `dfdl:outputNewLine`.
+    pub output_new_line: Option<Box<str>>,
+    /// Whitespace-separated stop values for `dfdl:occursStopValue`.
+    pub occurs_stop_value: Option<Box<str>>,
+    /// Constant `dfdl:length` stored on `length_prop` when it differs from `FramingPlan::explicit_length`.
+    pub length_prop_constant: Option<usize>,
+    /// Fallback raw `dfdl:inputValueCalc` when declared without a lowered `ExprOrigin::InputValueCalc` AST.
+    pub ivc_fallback_raw: Option<Box<str>>,
+    /// Fallback raw `dfdl:outputValueCalc` when declared without a lowered `ExprOrigin::OutputValueCalc` AST.
+    pub ovc_fallback_raw: Option<Box<str>>,
+}
+
+impl ExtendedFramingPlan {
+    /// Lowers rare runtime framing properties from `props`, returning `None` when every field is default.
+    #[must_use]
+    pub fn from_props(props: &ResolvedProperties) -> Option<Self> {
+        let length_prop_constant = match props.length_prop.as_ref() {
+            Some(crate::schema::ir::DfdlProp::Constant(n)) if props.length != Some(*n) => Some(*n),
+            _ => None,
+        };
+        let ivc_fallback_raw = props
+            .input_value_calc_prop
+            .as_ref()
+            .filter(|p| p.expr_ast().is_none())
+            .and_then(|_| props.input_value_calc_str())
+            .map(Box::from);
+        let ovc_fallback_raw = props
+            .output_value_calc_prop
+            .as_ref()
+            .filter(|p| p.expr_ast().is_none())
+            .and_then(|_| props.output_value_calc_str())
+            .map(Box::from);
+
+        let plan = Self {
+            length_pattern: props.length_pattern().map(Box::from),
+            length_pattern_regex: props.length_pattern_regex().cloned(),
+            prefix_length_type: props.prefix_length_type.clone(),
+            prefix_includes_prefix_length: props.prefix_includes_prefix_length,
+            layer: props.layer().map(Box::from),
+            output_new_line: props.output_new_line_str().map(Box::from),
+            occurs_stop_value: props.occurs_stop_value().map(Box::from),
+            length_prop_constant,
+            ivc_fallback_raw,
+            ovc_fallback_raw,
+        };
+        if plan == Self::default() {
+            None
+        } else {
+            Some(plan)
+        }
+    }
+}
+
+/// Cold, deduplicated declarative and inherited property metadata used by `dfdl:property()`
+/// introspection (§18.5.3) and dynamic-encoding `fillByte` re-encoding.
+///
+/// Stored off [`SemanticTerm`](super::lowering::SemanticTerm) in a separate [`SemanticSchema`](super::lowering::SemanticSchema)
+/// pool so cold reflection data adds zero bytes to [`SemanticTerm`] or [`FramingPlan`](super::framing::FramingPlan).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropertyIntrospectionPlan {
     /// Declared `dfdl:alignment` value in [`Self::alignment_units`].
     pub alignment: usize,
     /// Declared `dfdl:alignmentUnits` (`bytes` or `bits`).
@@ -374,82 +459,58 @@ pub struct FramingExtrasPlan {
     /// Whether `dfdl:encodingErrorPolicy` was explicitly defined (`dfdl:property` check).
     pub encoding_error_policy_defined: bool,
     /// Raw `{ expr }` expression for `dfdl:byteOrder`, if dynamic.
-    pub byte_order_raw: Option<String>,
+    pub byte_order_raw: Option<Box<str>>,
     /// Raw `{ expr }` expression for `dfdl:encoding`, if dynamic.
-    pub encoding_raw: Option<String>,
+    pub encoding_raw: Option<Box<str>>,
     /// Raw unparsed `dfdl:fillByte` string for dynamic-encoding validation and `dfdl:property`.
-    pub fill_byte_raw: Option<String>,
-    /// Constant or raw `{ expr }` specification for `dfdl:initiator`.
-    pub initiator_raw: Option<String>,
-    /// Constant or raw `{ expr }` specification for `dfdl:terminator`.
-    pub terminator_raw: Option<String>,
-    /// Constant or raw `{ expr }` specification for `dfdl:separator`.
-    pub separator_raw: Option<String>,
-    /// Constant or raw `{ expr }` specification for `dfdl:outputNewLine`.
-    pub output_new_line: Option<String>,
+    pub fill_byte_raw: Option<Box<str>>,
+    /// Raw `{ expr }` expression for dynamic `dfdl:initiator`.
+    pub initiator_dyn_raw: Option<Box<str>>,
+    /// Raw `{ expr }` expression for dynamic `dfdl:terminator`.
+    pub terminator_dyn_raw: Option<Box<str>>,
+    /// Raw `{ expr }` expression for dynamic `dfdl:separator`.
+    pub separator_dyn_raw: Option<Box<str>>,
     /// Raw `{ expr }` expression for `dfdl:length`, if dynamic.
-    pub length_raw: Option<String>,
-    /// Constant `dfdl:length` stored on `length_prop` when defined.
-    pub length_prop_constant: Option<usize>,
-    /// Raw regex string for `dfdl:lengthPattern`.
-    pub length_pattern: Option<String>,
-    /// Pre-compiled DFDL Section 19 regular expression for `dfdl:lengthPattern`.
-    pub length_pattern_regex: Option<Arc<DfdlRegex>>,
-    /// Compiled prefix-length descriptor for `dfdl:lengthKind="prefixed"`.
-    pub prefix_length_type: Option<Box<PrefixLengthDescriptor>>,
-    /// Whether the prefix header length includes itself (`dfdl:prefixIncludesPrefixLength`).
-    pub prefix_includes_prefix_length: bool,
+    pub length_raw: Option<Box<str>>,
     /// Declared `dfdl:hiddenGroupRef` target string.
-    pub hidden_group_ref: Option<String>,
+    pub hidden_group_ref: Option<Box<str>>,
     /// Declared `dfdl:escapeSchemeRef` QName string.
-    pub escape_scheme_ref: Option<String>,
-    /// Declared `dfdlx:layer` / `dfdlx:layerTransform` name.
-    pub layer: Option<String>,
-    /// Declared `dfdlx:repType` QName string.
-    pub rep_type: Option<String>,
-    /// Resolved `dfdlx:repType` primitive simple type.
-    pub rep_simple_type: Option<DfdlSimpleType>,
-    /// `true` when `dfdlx:objectKind="bytes"` (blob element).
-    pub is_blob: bool,
-    /// `true` when `dfdl:useNilForDefault="yes"`.
-    pub use_nil_for_default: bool,
-    /// Declared `dfdl:sequenceKind`.
-    pub sequence_kind: SequenceKind,
-    /// Declared `dfdl:separatorPosition`.
-    pub separator_position: SeparatorPosition,
-    /// Declared `dfdl:separatorSuppressionPolicy`.
-    pub separator_suppression_policy: SeparatorSuppressionPolicy,
-    /// Declared `dfdl:initiatedContent`.
-    pub initiated_content: bool,
-    /// Declared `dfdl:choiceLengthKind`.
-    pub choice_length_kind: LengthKind,
-    /// Declared constant `dfdl:choiceLength` in bytes.
-    pub choice_length: Option<usize>,
+    pub escape_scheme_ref: Option<Box<str>>,
     /// Declared `dfdl:choiceDispatchKey` specification string.
-    pub choice_dispatch_key: Option<String>,
+    pub choice_dispatch_key: Option<Box<str>>,
     /// Declared `dfdl:choiceBranchKey` whitespace-separated key list.
-    pub choice_branch_key: Option<String>,
-    /// Declared `dfdl:occursCountKind`.
-    pub occurs_count_kind: OccursCountKind,
-    /// Constant `dfdl:occursCount` when specified as a static integer.
-    pub occurs_count_constant: Option<usize>,
+    pub choice_branch_key: Option<Box<str>>,
     /// Raw `{ expr }` expression for `dfdl:occursCount`, if dynamic.
-    pub occurs_count_raw: Option<String>,
-    /// Whitespace-separated stop values for `dfdl:occursStopValue`.
-    pub occurs_stop_value: Option<String>,
+    pub occurs_count_raw: Option<Box<str>>,
     /// Raw string for `dfdl:inputValueCalc`.
-    pub input_value_calc_raw: Option<String>,
+    pub input_value_calc_raw: Option<Box<str>>,
     /// `true` when `input_value_calc_prop` is a `DfdlProp::Expression` AST.
     pub input_value_calc_is_expr: bool,
     /// Raw string for `dfdl:outputValueCalc`.
-    pub output_value_calc_raw: Option<String>,
+    pub output_value_calc_raw: Option<Box<str>>,
     /// `true` when `output_value_calc_prop` is a `DfdlProp::Expression` AST.
     pub output_value_calc_is_expr: bool,
-    /// Pre-compiled binding-specific source line numbers `(PropertyKeyName, 1-based line)`.
-    pub binding_source_lines: Box<[(crate::expr::PropertyKeyName, u32)]>,
+    /// Declared/inherited `dfdl:useNilForDefault`.
+    pub use_nil_for_default: bool,
+    /// Declared/inherited `dfdl:sequenceKind`.
+    pub sequence_kind: SequenceKind,
+    /// Declared/inherited `dfdl:separatorPosition`.
+    pub separator_position: SeparatorPosition,
+    /// Declared/inherited `dfdl:separatorSuppressionPolicy`.
+    pub separator_suppression_policy: SeparatorSuppressionPolicy,
+    /// Declared/inherited `dfdl:initiatedContent`.
+    pub initiated_content: bool,
+    /// Declared/inherited `dfdl:choiceLengthKind`.
+    pub choice_length_kind: LengthKind,
+    /// Declared/inherited constant `dfdl:choiceLength` in bytes.
+    pub choice_length: Option<usize>,
+    /// Declared/inherited `dfdl:occursCountKind`.
+    pub occurs_count_kind: OccursCountKind,
+    /// Constant `dfdl:occursCount` when specified on non-element terms.
+    pub occurs_count_constant: Option<usize>,
 }
 
-impl Default for FramingExtrasPlan {
+impl Default for PropertyIntrospectionPlan {
     fn default() -> Self {
         Self {
             alignment: 1,
@@ -461,22 +522,19 @@ impl Default for FramingExtrasPlan {
             byte_order_raw: None,
             encoding_raw: None,
             fill_byte_raw: None,
-            initiator_raw: None,
-            terminator_raw: None,
-            separator_raw: None,
-            output_new_line: None,
+            initiator_dyn_raw: None,
+            terminator_dyn_raw: None,
+            separator_dyn_raw: None,
             length_raw: None,
-            length_prop_constant: None,
-            length_pattern: None,
-            length_pattern_regex: None,
-            prefix_length_type: None,
-            prefix_includes_prefix_length: false,
             hidden_group_ref: None,
             escape_scheme_ref: None,
-            layer: None,
-            rep_type: None,
-            rep_simple_type: None,
-            is_blob: false,
+            choice_dispatch_key: None,
+            choice_branch_key: None,
+            occurs_count_raw: None,
+            input_value_calc_raw: None,
+            input_value_calc_is_expr: false,
+            output_value_calc_raw: None,
+            output_value_calc_is_expr: false,
             use_nil_for_default: false,
             sequence_kind: SequenceKind::default(),
             separator_position: SeparatorPosition::default(),
@@ -484,43 +542,41 @@ impl Default for FramingExtrasPlan {
             initiated_content: false,
             choice_length_kind: LengthKind::Implicit,
             choice_length: None,
-            choice_dispatch_key: None,
-            choice_branch_key: None,
             occurs_count_kind: OccursCountKind::default(),
             occurs_count_constant: None,
-            occurs_count_raw: None,
-            occurs_stop_value: None,
-            input_value_calc_raw: None,
-            input_value_calc_is_expr: false,
-            output_value_calc_raw: None,
-            output_value_calc_is_expr: false,
-            binding_source_lines: Box::new([]),
         }
     }
 }
 
-impl FramingExtrasPlan {
-    /// Lowers rare framing, delimiter, length, and property-lookup metadata from `props`,
-    /// returning `None` when every field matches its DFDL default.
+impl PropertyIntrospectionPlan {
+    /// Lowers cold `dfdl:property()` introspection fields from `term`, omitting fields already
+    /// stored on canonical owning plans (`SequencePlan`, `ChoicePlan`, `OccurrencePlan`, and
+    /// `StaticDelimId`) and returning `None` when every field matches its DFDL default.
     #[must_use]
-    pub fn from_props(props: &ResolvedProperties) -> Option<Self> {
+    pub fn from_term(term: &crate::schema::ir::CompiledTerm) -> Option<Self> {
+        let props = &term.properties;
+        let is_elem = matches!(term.kind, crate::schema::ir::TermKind::Element(_));
+        let is_seq = matches!(term.kind, crate::schema::ir::TermKind::Sequence(_));
+        let is_choice = matches!(term.kind, crate::schema::ir::TermKind::Choice(_));
+
         let ext = props.ext.as_deref();
-        let (length_prop_constant, length_raw) = match props.length_prop.as_ref() {
-            Some(crate::schema::ir::DfdlProp::Constant(n)) if props.length != Some(*n) => {
-                (Some(*n), None)
-            }
-            Some(crate::schema::ir::DfdlProp::Constant(_)) => (None, None),
-            Some(crate::schema::ir::DfdlProp::Expression(e)) => (None, Some(e.raw.clone())),
-            None => (None, None),
+        let length_raw = match props.length_prop.as_ref() {
+            Some(crate::schema::ir::DfdlProp::Expression(e)) => Some(e.raw.as_str().into()),
+            _ => None,
         };
         let (occurs_count_constant, occurs_count_raw) = match props.occurs_count_prop.as_ref() {
-            Some(crate::schema::ir::DfdlProp::Constant(n)) => (Some(*n), None),
-            Some(crate::schema::ir::DfdlProp::Expression(e)) => (None, Some(e.raw.clone())),
-            None => (None, None),
+            Some(crate::schema::ir::DfdlProp::Constant(n)) if !is_elem => (Some(*n), None),
+            Some(crate::schema::ir::DfdlProp::Expression(e)) => {
+                (None, Some(e.raw.as_str().into()))
+            }
+            _ => (None, None),
         };
-        let binding_source_lines = ext
-            .map(|e| e.binding_source_lines.clone().into_boxed_slice())
-            .unwrap_or_default();
+        let dyn_delim_raw = |prop: Option<&crate::schema::ir::DfdlProp<String>>| -> Option<Box<str>> {
+            match prop {
+                Some(crate::schema::ir::DfdlProp::Expression(e)) => Some(e.raw.as_str().into()),
+                _ => None,
+            }
+        };
 
         let plan = Self {
             alignment: props.alignment,
@@ -529,49 +585,57 @@ impl FramingExtrasPlan {
             leading_skip: props.leading_skip,
             trailing_skip: props.trailing_skip,
             encoding_error_policy_defined: props.encoding_error_policy_defined,
-            byte_order_raw: props.byte_order_expr_str().map(String::from),
-            encoding_raw: props.encoding_prop.raw_expr().map(String::from),
-            fill_byte_raw: props.fill_byte_raw().map(String::from),
-            initiator_raw: props.initiator_str().map(String::from),
-            terminator_raw: props.terminator_str().map(String::from),
-            separator_raw: props.separator_str().map(String::from),
-            output_new_line: props.output_new_line_str().map(String::from),
+            byte_order_raw: props.byte_order_expr_str().map(Box::from),
+            encoding_raw: props.encoding_prop.raw_expr().map(Box::from),
+            fill_byte_raw: props.fill_byte_raw().map(Box::from),
+            initiator_dyn_raw: dyn_delim_raw(props.initiator_prop.as_ref()),
+            terminator_dyn_raw: dyn_delim_raw(props.terminator_prop.as_ref()),
+            separator_dyn_raw: dyn_delim_raw(props.separator_prop.as_ref()),
             length_raw,
-            length_prop_constant,
-            length_pattern: props.length_pattern().map(String::from),
-            length_pattern_regex: props.length_pattern_regex().cloned(),
-            prefix_length_type: props.prefix_length_type.clone(),
-            prefix_includes_prefix_length: props.prefix_includes_prefix_length,
-            hidden_group_ref: props.hidden_group_ref().map(String::from),
-            escape_scheme_ref: ext.and_then(|e| e.escape_scheme_ref.clone()),
-            layer: props.layer().map(String::from),
-            rep_type: props.rep_type().map(String::from),
-            rep_simple_type: props.rep_simple_type(),
-            is_blob: props.is_blob(),
-            use_nil_for_default: props.use_nil_for_default(),
-            sequence_kind: props.sequence_kind,
-            separator_position: props.separator_position,
-            separator_suppression_policy: props.separator_suppression_policy,
-            initiated_content: props.initiated_content,
-            choice_length_kind: props.choice_length_kind,
-            choice_length: props.choice_length,
-            choice_dispatch_key: props.choice_dispatch_key.clone(),
-            choice_branch_key: props.choice_branch_key.clone(),
-            occurs_count_kind: props.occurs_count_kind,
-            occurs_count_constant,
+            hidden_group_ref: props.hidden_group_ref().map(Box::from),
+            escape_scheme_ref: ext.and_then(|e| e.escape_scheme_ref.as_deref()).map(Box::from),
+            choice_dispatch_key: props.choice_dispatch_key.as_deref().map(Box::from),
+            choice_branch_key: props.choice_branch_key.as_deref().map(Box::from),
             occurs_count_raw,
-            occurs_stop_value: props.occurs_stop_value().map(String::from),
-            input_value_calc_raw: props.input_value_calc_str().map(String::from),
+            input_value_calc_raw: props.input_value_calc_str().map(Box::from),
             input_value_calc_is_expr: props
                 .input_value_calc_prop
                 .as_ref()
                 .is_some_and(|p| p.expr_ast().is_some()),
-            output_value_calc_raw: props.output_value_calc_str().map(String::from),
+            output_value_calc_raw: props.output_value_calc_str().map(Box::from),
             output_value_calc_is_expr: props
                 .output_value_calc_prop
                 .as_ref()
                 .is_some_and(|p| p.expr_ast().is_some()),
-            binding_source_lines,
+            use_nil_for_default: if is_elem { false } else { props.use_nil_for_default() },
+            sequence_kind: if is_seq { SequenceKind::default() } else { props.sequence_kind },
+            separator_position: if is_seq {
+                SeparatorPosition::default()
+            } else {
+                props.separator_position
+            },
+            separator_suppression_policy: if is_seq {
+                SeparatorSuppressionPolicy::default()
+            } else {
+                props.separator_suppression_policy
+            },
+            initiated_content: if is_seq || is_choice {
+                false
+            } else {
+                props.initiated_content
+            },
+            choice_length_kind: if is_choice {
+                LengthKind::Implicit
+            } else {
+                props.choice_length_kind
+            },
+            choice_length: if is_choice { None } else { props.choice_length },
+            occurs_count_kind: if is_elem {
+                OccursCountKind::default()
+            } else {
+                props.occurs_count_kind
+            },
+            occurs_count_constant,
         };
         if plan == Self::default() {
             None

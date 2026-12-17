@@ -150,9 +150,7 @@ impl<'a> ParserEngine<'a> {
                 logical_nil_targets.push(nil_typed);
             }
         }
-        let extras = term.framing_extras(self.schema);
-        let has_rep_type = extras
-            .is_some_and(|e| e.rep_type.is_some() || e.rep_simple_type.is_some());
+        let has_rep_type = term.has_rep_type();
         if eff_nil_rep == Representation::Text
             && term.framing.length_kind != LengthKind::Prefixed
             && !has_rep_type
@@ -161,7 +159,7 @@ impl<'a> ParserEngine<'a> {
             self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
         }
         let nil_term = if expect_terminator && !term.framing.terminator.is_none() {
-            let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+            let static_term = self.schema.static_delim_raw(term.framing.terminator);
             if let Some(t) = self.evaluate_delim_sir_at(
                 term,
                 "terminator",
@@ -235,9 +233,7 @@ impl<'a> ParserEngine<'a> {
         expect_terminator: bool,
         nil_content_start_bit: &mut usize,
     ) -> DFDLResult<bool> {
-        let extras = term.framing_extras(self.schema);
-        let has_rep_type = extras
-            .is_some_and(|e| e.rep_type.is_some() || e.rep_simple_type.is_some());
+        let has_rep_type = term.has_rep_type();
         if term.framing.length_kind != LengthKind::Prefixed && !has_rep_type {
             let enc = self.eff_encoding_sir(term);
             self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
@@ -331,9 +327,7 @@ impl<'a> ParserEngine<'a> {
         if !expect_terminator || term.framing.terminator.is_none() {
             return Ok(None);
         }
-        let static_term = term
-            .framing_extras(self.schema)
-            .and_then(|fe| fe.terminator_raw.as_deref());
+        let static_term = self.schema.static_delim_raw(term.framing.terminator);
         let Some(t) = self.evaluate_delim_sir_at(
             term,
             "terminator",
@@ -1006,13 +1000,12 @@ impl<'a> ParserEngine<'a> {
         let is_delim_or_implicit_complex = term.framing.length_kind == LengthKind::Delimited
             || (term.framing.length_kind == LengthKind::Implicit
                 && term.complex_child_id().is_some());
-        let extras = term.framing_extras(self.schema);
         let eval_delim_term_opt = if bounded_bits_opt.is_none()
             && is_delim_or_implicit_complex
             && expect_terminator
             && !term.framing.terminator.is_none()
         {
-            let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+            let static_term = self.schema.static_delim_raw(term.framing.terminator);
             if let Some(t) = self.evaluate_delim_sir_at(
                 term,
                 "terminator",
@@ -1187,11 +1180,10 @@ impl<'a> ParserEngine<'a> {
         let mut nil_matched_initiator = false;
         let mut nil_content_start_bit = nil_reader_cp.bit_position.0;
         let mut nil_content_end_bit = nil_content_start_bit;
-        let extras = term.framing_extras(self.schema);
 
         let mut try_nil = || -> DFDLResult<bool> {
             if expect_initiator && !term.framing.initiator.is_none() {
-                let static_init = extras.and_then(|fe| fe.initiator_raw.as_deref());
+                let static_init = self.schema.static_delim_raw(term.framing.initiator);
                 if let Some(init) = self.evaluate_delim_sir_at(
                     term,
                     "initiator",
@@ -1274,7 +1266,7 @@ impl<'a> ParserEngine<'a> {
                 && !skip_nil_term
                 && !term.framing.terminator.is_none()
             {
-                let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+                let static_term = self.schema.static_delim_raw(term.framing.terminator);
                 if let Some(term_str) = self.evaluate_delim_sir_at(
                     term,
                     "terminator",

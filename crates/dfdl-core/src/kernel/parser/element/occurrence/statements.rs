@@ -121,7 +121,7 @@ impl<'a> ParserEngine<'a> {
         let check_stop_value = state.check_stop_value;
         if check_stop_value {
             if let Some(raw_stop) = term
-                .framing_extras(self.schema)
+                .extended_framing(self.schema)
                 .and_then(|fe| fe.occurs_stop_value.as_deref())
             {
                 if builder.last_child_element().is_some_and(|last| {

@@ -632,8 +632,13 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<(InfosetDocument, Vec<DFDLError>)> {
         let mut builder = InfosetBuilder::new();
         let val_errs = self.parse_document_into(&mut builder)?;
+        let doc = builder.take_document()?;
         // DFDL §14.5: hidden groups participate in parsing/expressions but must not appear in output infoset.
-        let doc = builder.take_document()?.into_stripped_hidden();
+        let doc = if self.schema.capabilities().has_hidden_groups() {
+            doc.into_stripped_hidden()
+        } else {
+            doc
+        };
         Ok((doc, val_errs))
     }
 
@@ -706,6 +711,13 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
         reads_byte_order: bool,
     ) -> DFDLResult<()> {
+        if !self
+            .schema
+            .capabilities()
+            .has_dynamic_bo_enc_or_unsignaled_utf()
+        {
+            return Ok(());
+        }
         let enc_origin = crate::schema::semantic::ExprOrigin::DynamicProperty("encoding");
         let dyn_encoding_opt = if let Some(ast) = self.schema.term_expr_ast(term.id, enc_origin) {
             let ns = self.schema.term_origin_namespaces(term.id, enc_origin);

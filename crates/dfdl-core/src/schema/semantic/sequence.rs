@@ -153,6 +153,8 @@ pub struct OccurrencePlan {
     pub max_occurs: Option<usize>,
     /// DFDL `occursCountKind` strategy.
     pub occurs_count_kind: OccursCountKind,
+    /// Constant `dfdl:occursCount` when specified as a static integer.
+    pub occurs_count_constant: Option<usize>,
     /// `true` when `minOccurs == 1 && maxOccurs == Some(1)`.
     pub is_scalar: bool,
     /// `true` when `maxOccurs != Some(1)` (multiple occurrences permitted or unbounded).
@@ -190,6 +192,10 @@ impl OccurrencePlan {
         let is_scalar = elem.min_occurs == 1 && elem.max_occurs == Some(1);
         let is_array = elem.max_occurs != Some(1);
         let occurs_count_kind = props.occurs_count_kind;
+        let occurs_count_constant = match props.occurs_count_prop.as_ref() {
+            Some(crate::schema::ir::DfdlProp::Constant(n)) => Some(*n),
+            _ => None,
+        };
         let is_parsed = occurs_count_kind == OccursCountKind::Parsed && !is_scalar;
         let is_stop_value = occurs_count_kind == OccursCountKind::StopValue && !is_scalar;
         let is_simple_repr = matches!(elem.type_ir, CompiledType::Simple(_))
@@ -218,6 +224,7 @@ impl OccurrencePlan {
             min_occurs: elem.min_occurs,
             max_occurs: elem.max_occurs,
             occurs_count_kind,
+            occurs_count_constant,
             is_scalar,
             is_array,
             is_parsed,

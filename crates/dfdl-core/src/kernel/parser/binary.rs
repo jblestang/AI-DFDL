@@ -210,12 +210,7 @@ impl<'a> ParserEngine<'a> {
             }
         } else {
             let scan_delimiters = term.framing.length_kind != LengthKind::EndOfParent;
-            let static_term_lit = term
-                .framing
-                .terminator
-                .static_byte_len()
-                .and_then(|_| term.framing_extras(self.schema))
-                .and_then(|fe| fe.terminator_raw.as_deref());
+            let static_term_lit = self.schema.static_delim_raw(term.framing.terminator);
             loop {
                 if scan_delimiters {
                     let mut matched_in_scope = false;
@@ -1503,12 +1498,7 @@ impl<'a> ParserEngine<'a> {
                 )?;
             }
         } else {
-            let static_term_lit = term
-                .framing
-                .terminator
-                .static_byte_len()
-                .and_then(|_| term.framing_extras(self.schema))
-                .and_then(|fe| fe.terminator_raw.as_deref());
+            let static_term_lit = self.schema.static_delim_raw(term.framing.terminator);
             loop {
                 let mut matched_in_scope = false;
                 if let Some(t) = static_term_lit {

@@ -40,19 +40,16 @@ impl<'a> ParserEngine<'a> {
             term.framing.length_units
         };
         if let Some(l) = complex_len {
-            let mut enc_path = builder.try_current_path()?;
-            enc_path.try_push(&term.name.local_name)?;
-            let enc_str = crate::expr::eval::navigation::strip_path_namespaces(&enc_path);
-            let eff_enc = self.eff_encoding_sir(term);
-            let _ = try_push(
-                &mut self.enclosing_complex_elements,
-                (
-                    enc_str,
-                    l,
-                    complex_len_units,
-                    eff_enc,
-                ),
-            );
+            if self.schema.capabilities().has_length_fn_exprs() {
+                let mut enc_path = builder.try_current_path()?;
+                enc_path.try_push(&term.name.local_name)?;
+                let enc_str = crate::expr::eval::navigation::strip_path_namespaces(&enc_path);
+                let eff_enc = self.eff_encoding_sir(term);
+                let _ = try_push(
+                    &mut self.enclosing_complex_elements,
+                    (enc_str, l, complex_len_units, eff_enc),
+                );
+            }
         }
         let run_complex = (|| -> DFDLResult<()> {
         let start_bit = self.reader.position().0;
@@ -218,8 +215,7 @@ impl<'a> ParserEngine<'a> {
             state.is_hidden,
         )?;
         state.complex_elem_open = true;
-        let extras = term.framing_extras(self.schema);
-        let static_term_raw = extras.and_then(|fe| fe.terminator_raw.as_deref());
+        let static_term_raw = self.schema.static_delim_raw(term.framing.terminator);
         let eval_term = if expected_bits.is_none() && !term.framing.terminator.is_none() {
             if let Some(evaluated) =
                 self.evaluate_delim_sir_at(term, "terminator", static_term_raw, builder, None)?

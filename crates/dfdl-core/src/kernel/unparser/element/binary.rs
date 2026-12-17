@@ -466,9 +466,7 @@ impl<'a> UnparserEngine<'a> {
 
                 // TDML parity (P0-13 preserved): outputValueCalc2.tdml::ovcIgnoreOVCElem and
                 // ovcAllowMissingOVCElem require signed OVC bit-fields to accept unsigned fit range.
-                let has_ovc = term
-                    .framing_extras(self.schema)
-                    .is_some_and(|fe| fe.output_value_calc_raw.is_some());
+                let has_ovc = self.has_ovc(term);
                 check_binary_int_fits_bits(
                     val,
                     bits,

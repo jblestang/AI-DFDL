@@ -202,9 +202,7 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<Option<String>> {
-        let extras = term.framing_extras(self.schema);
-        let has_rep_type = extras
-            .is_some_and(|e| e.rep_type.is_some() || e.rep_simple_type.is_some());
+        let has_rep_type = term.has_rep_type();
         let is_simple_eff_text = term.simple_type().is_some_and(|st| {
             st == DfdlSimpleType::String
                 || (st != DfdlSimpleType::HexBinary
@@ -217,7 +215,7 @@ impl<'a> ParserEngine<'a> {
         }
 
         let simple_term = if state.is_simple_elem && !term.framing.terminator.is_none() {
-            let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+            let static_term = self.schema.static_delim_raw(term.framing.terminator);
             if let Some(evaluated) = self.evaluate_delim_sir_at(
                 term,
                 "terminator",
@@ -234,20 +232,28 @@ impl<'a> ParserEngine<'a> {
             None
         };
         if !term.framing.initiator.is_none() {
-            let static_init = extras.and_then(|fe| fe.initiator_raw.as_deref());
-            let init = self
-                .evaluate_delim_sir_at(
-                    term,
-                    "initiator",
-                    static_init,
-                    builder,
-                    Some(&term.name.local_name),
-                )?
-                .unwrap_or_default();
-            let init_is_empty =
-                init.is_empty() || init.split_whitespace().all(|tok| tok == "%ES;");
-            let init_can_match_empty =
-                init.is_empty() || init.split_whitespace().any(Self::delim_token_matches_empty);
+            let (init, init_is_empty, init_can_match_empty) =
+                if let Some(sd) = self.schema.delimiter_static(term.framing.initiator) {
+                    (
+                        alloc::borrow::Cow::Borrowed(sd.raw.as_ref()),
+                        sd.is_empty,
+                        sd.can_match_empty,
+                    )
+                } else {
+                    let s = self
+                        .evaluate_delim_sir_at(
+                            term,
+                            "initiator",
+                            None,
+                            builder,
+                            Some(&term.name.local_name),
+                        )?
+                        .unwrap_or_default();
+                    let is_empty = s.is_empty() || s.split_whitespace().all(|tok| tok == "%ES;");
+                    let can_empty =
+                        s.is_empty() || s.split_whitespace().any(Self::delim_token_matches_empty);
+                    (alloc::borrow::Cow::Owned(s), is_empty, can_empty)
+                };
             if state.parent_initiated_content && init_can_match_empty {
                 let msg = alloc::format!(
                     "Runtime Schema Definition Error: Initiator for element '{}' evaluated to empty under dfdl:initiatedContent='yes'",
@@ -342,8 +348,7 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
         } else if state.parent_initiated_content {
-            let has_raw = extras.and_then(|fe| fe.initiator_raw.as_deref()).is_some();
-            let msg = if has_raw {
+            let msg = if term.framing.initiator_defined {
                 alloc::format!(
                     "Runtime Schema Definition Error: Empty initiator for element '{}' under dfdl:initiatedContent='yes'",
                     term.name.local_name
@@ -393,9 +398,7 @@ impl<'a> ParserEngine<'a> {
                                     EmptyValueDelimiterPolicy::None
                                         | EmptyValueDelimiterPolicy::Initiator
                                 ))));
-                let static_term = term
-                    .framing_extras(self.schema)
-                    .and_then(|fe| fe.terminator_raw.as_deref());
+                let static_term = self.schema.static_delim_raw(term.framing.terminator);
                 if !skip_term {
                     if let Some(term_str) = self.evaluate_delim_sir_at(
                         term,
@@ -450,9 +453,8 @@ impl<'a> ParserEngine<'a> {
         matched_stop_value: &mut bool,
         treat_as_absent_out: &mut bool,
     ) -> DFDLResult<()> {
-        let extras = term.framing_extras(self.schema);
         let is_hidden = self.in_hidden_group || term.framing.is_hidden;
-        let is_ivc = extras.is_some_and(|e| e.input_value_calc_raw.is_some());
+        let is_ivc = term.has_ivc();
 
         if !is_ivc {
             let reads_byte_order = term.framing.representation == Representation::Binary
@@ -500,23 +502,27 @@ impl<'a> ParserEngine<'a> {
         };
 
         if parent_initiated_content {
-            let init_raw = extras.and_then(|fe| fe.initiator_raw.as_deref());
-            match (term.framing.initiator, init_raw) {
-                (DelimiterKind::None, None) => {
+            match term.framing.initiator {
+                DelimiterKind::None if !term.framing.initiator_defined => {
                     let msg = alloc::format!(
                         "Schema Definition Error: Element '{}' under dfdl:initiatedContent='yes' must define dfdl:initiator",
                         term.name.local_name
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                (DelimiterKind::None, Some(_)) => {
+                DelimiterKind::None => {
                     let msg = alloc::format!(
                         "Runtime Schema Definition Error: Empty initiator for element '{}' under dfdl:initiatedContent='yes'",
                         term.name.local_name
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                (DelimiterKind::Static { .. }, Some(s)) if s.trim().is_empty() => {
+                DelimiterKind::Static(sd_id)
+                    if self
+                        .schema
+                        .static_delim(sd_id)
+                        .is_some_and(|sd| sd.is_whitespace_only) =>
+                {
                     let msg = alloc::format!(
                         "Runtime Schema Definition Error: Empty initiator for element '{}' under dfdl:initiatedContent='yes'",
                         term.name.local_name

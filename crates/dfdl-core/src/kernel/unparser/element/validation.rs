@@ -332,10 +332,8 @@ pub(crate) fn validate_unparse_value_sir(
         .map(|b| b.decimal_signed)
         .or_else(|| tf.map(|t| t.decimal_signed))
         .unwrap_or(true);
-    let is_blob = term.framing_extras(schema).is_some_and(|fe| fe.is_blob);
-    let has_ovc = term
-        .framing_extras(schema)
-        .is_some_and(|fe| fe.output_value_calc_raw.is_some());
+    let is_blob = term.framing.is_blob;
+    let has_ovc = term.has_ovc();
     validate_unparse_value_core(
         val,
         st,

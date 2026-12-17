@@ -552,7 +552,7 @@ out_segs,)?;
             return Ok(());
         };
         let Some(raw_stop) = m_term
-            .framing_extras(self.schema)
+            .extended_framing(self.schema)
             .and_then(|fe| fe.occurs_stop_value.as_deref())
         else {
             return Err(DFDLError::new_static(

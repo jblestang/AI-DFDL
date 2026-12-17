@@ -3,13 +3,13 @@
 //!
 //! Computes backend-agnostic static term analyses ([`TermAnalysis`]), shared physical codec
 //! plans ([`PhysicalCodecPlan`]), DFDL §12 framing plans ([`FramingPlan`]), interned text/binary/
-//! calendar/nil/escape/framing-extras format pools ([`TextFormatPlan`], [`BinaryFormatPlan`],
-//! [`CalendarPlan`], [`NilPlan`], [`FramingExtrasPlan`]), precompiled `xs:choice` dispatch plans
-//! ([`ChoicePlan`]), normalized `GroupRef` metadata ([`ResolvedGroupRef`]), unified expression
-//! plans & `ExprId` inventory ([`TermExprPlan`], [`CompiledExprEntry`], [`SuspensionPlan`]),
-//! validation/statement plans ([`CompiledValidationPlan`], [`StatementPlan`]), and §14.2/§16
-//! sequence & occurrence plans ([`SequencePlan`], [`OccurrencePlan`]) once during schema
-//! lowering (`SemanticSchema`).
+//! calendar/nil/escape/extended-framing format pools ([`TextFormatPlan`], [`BinaryFormatPlan`],
+//! [`CalendarPlan`], [`NilPlan`], [`ExtendedFramingPlan`], [`PropertyIntrospectionPlan`]),
+//! precompiled `xs:choice` dispatch plans ([`ChoicePlan`]), normalized `GroupRef` metadata
+//! ([`ResolvedGroupRef`]), unified expression plans & `ExprId` inventory ([`TermExprPlan`],
+//! [`CompiledExprEntry`], [`SuspensionPlan`]), validation/statement plans
+//! ([`CompiledValidationPlan`], [`StatementPlan`]), and §14.2/§16 sequence & occurrence plans
+//! ([`SequencePlan`], [`OccurrencePlan`]) once during schema lowering (`SemanticSchema`).
 //!
 //! # Authority Boundary: SIR vs. HIR (`ResolvedProperties`)
 //!
@@ -69,16 +69,17 @@ pub use expr_plan::{
     PathDependencyKind, ResolvedPathRef, StaticExprType, SuspensionPlan, TermExprPlan, VarSlot,
 };
 pub use framing::{
-    ContentBoundary, DelimiterKind, EncodingId, EscapeSchemeId, FramingPlan, NilPlan, NilPlanId,
+    CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodingId, EscapeSchemeId,
+    FramingPlan, NilPlan, NilPlanId, StaticDelimId,
 };
 pub use format::{
-    BinaryFormatPlan, BinaryFormatPlanId, FramingExtrasId, FramingExtrasPlan, TextFormatPlan,
-    TextFormatPlanId,
+    BinaryFormatPlan, BinaryFormatPlanId, ExtendedFramingId, ExtendedFramingPlan,
+    PropertyIntrospectionId, PropertyIntrospectionPlan, TextFormatPlan, TextFormatPlanId,
 };
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::{
-    NamespaceEnvId, RuntimeTunables, SemanticLowerer, SemanticSchema, SemanticTerm,
-    SemanticTermKind, StaticDelimiterLiterals,
+    NamespaceEnvId, RuntimeTunables, SchemaCapabilities, SemanticLowerer, SemanticSchema,
+    SemanticTerm, SemanticTermKind,
 };
 pub use sequence::{
     separator_obligation, DefaultSynthesisKind, FixedBinaryFieldStep,

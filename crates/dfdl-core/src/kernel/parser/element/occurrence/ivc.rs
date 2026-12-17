@@ -21,12 +21,14 @@ impl<'a> ParserEngine<'a> {
         builder: &mut InfosetBuilder,
         is_hidden: bool,
     ) -> DFDLResult<bool> {
-        let extras = term.framing_extras(self.schema);
         let ivc_ast_opt = if let Some(sir_ast) =
             self.schema.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
         {
             Some(alloc::borrow::Cow::Borrowed(sir_ast))
-        } else if let Some(raw_ivc) = extras.and_then(|e| e.input_value_calc_raw.as_deref()) {
+        } else if let Some(raw_ivc) = term
+            .extended_framing(self.schema)
+            .and_then(|e| e.ivc_fallback_raw.as_deref())
+        {
             let trimmed = raw_ivc.trim();
             let ast = crate::expr::parse_expr(trimmed).map_err(|e| {
                 if e.kind == DFDLErrorKind::SchemaDefinition {

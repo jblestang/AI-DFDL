@@ -34,6 +34,8 @@ pub enum ChoiceParseDispatch {
         key_ranges: Vec<ChoiceKeyRange>,
         /// `true` when `choiceDispatchKey` is a constant expression (triggers unparse warning).
         is_constant_dispatch_key: bool,
+        /// Raw `dfdl:choiceDispatchKey` literal/expression string when constant (for SDW reporting).
+        constant_dispatch_key_raw: Option<alloc::boxed::Box<str>>,
         /// `true` when `choiceDispatchKey` matches `{xs:string(dfdlx:lookAhead(0,8))}` for JIT.
         is_jit_single_byte_lookahead: bool,
     },
@@ -101,6 +103,12 @@ pub struct ChoicePlan {
     unparse_first_elements: Vec<UnparseBranchEntry>,
     /// First branch in schema order that can produce zero infoset events when unparsing.
     pub default_empty_branch: Option<NodeId>,
+    /// Declared `dfdl:choiceLengthKind` (`implicit` or `explicit`).
+    pub choice_length_kind: crate::schema::ir::LengthKind,
+    /// Declared constant `dfdl:choiceLength` in bytes, if explicit.
+    pub choice_length: Option<usize>,
+    /// `true` when `dfdl:initiatedContent="yes"` applies to this choice.
+    pub initiated_content: bool,
 }
 
 impl ChoicePlan {
@@ -258,10 +266,16 @@ impl ChoicePlan {
         }
 
         let parse_dispatch = if has_dispatch_key {
+            let constant_dispatch_key_raw = if is_constant_dispatch_key {
+                props.choice_dispatch_key.as_deref().map(alloc::boxed::Box::from)
+            } else {
+                None
+            };
             ChoiceParseDispatch::Direct {
                 exact_keys,
                 key_ranges,
                 is_constant_dispatch_key,
+                constant_dispatch_key_raw,
                 is_jit_single_byte_lookahead,
             }
         } else {
@@ -285,6 +299,9 @@ impl ChoicePlan {
             has_duplicate_single_byte_tags,
             unparse_first_elements,
             default_empty_branch,
+            choice_length_kind: props.choice_length_kind,
+            choice_length: props.choice_length,
+            initiated_content: props.initiated_content,
         }
     }
 
@@ -337,6 +354,19 @@ impl ChoicePlan {
                 ..
             }
         )
+    }
+
+    /// Returns the raw constant `choiceDispatchKey` string for warning emission, if any.
+    #[inline]
+    #[must_use]
+    pub fn constant_dispatch_key_raw(&self) -> Option<&str> {
+        match &self.parse_dispatch {
+            ChoiceParseDispatch::Direct {
+                constant_dispatch_key_raw,
+                ..
+            } => constant_dispatch_key_raw.as_deref(),
+            ChoiceParseDispatch::Sequential { .. } => None,
+        }
     }
 
     /// Returns `true` when the choice dispatch mode is compatible with JIT tag dispatch.

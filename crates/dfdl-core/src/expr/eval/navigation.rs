@@ -156,14 +156,8 @@ pub(crate) fn apply_escape_scheme_for_elem(
         };
         let evaluated = match kind {
             crate::schema::semantic::DelimiterKind::None => return,
-            crate::schema::semantic::DelimiterKind::Static { .. } => {
-                let lit = t.static_delims.as_deref().and_then(|d| {
-                    if is_terminator {
-                        d.terminator.as_deref()
-                    } else {
-                        d.separator.as_deref()
-                    }
-                });
+            crate::schema::semantic::DelimiterKind::Static(sd_id) => {
+                let lit = sch.static_delim(sd_id).map(|sd| sd.raw.as_ref());
                 match lit {
                     Some(v) if !v.is_empty() => v.to_string(),
                     _ => return,
@@ -831,20 +825,26 @@ pub(crate) fn calc_elem_value_length_bits(
                         total = total.saturating_add(sub_bits);
                         if let Some(sch) = schema {
                             if let Some(term) = sch.find_term_by_path(&sub_path) {
-                                let extras = sch.term_framing_extras(term.id);
+                                let ext_framing = sch.term_extended_framing(term.id);
                                 if term.framing.length_kind
                                     == crate::schema::types::LengthKind::Prefixed
                                 {
-                                    let prefix_bytes = extras
+                                    let prefix_bytes = ext_framing
                                         .and_then(|e| e.prefix_length_type.as_ref())
                                         .map(|d| d.prefix_bytes())
                                         .unwrap_or(2);
                                     total = total.saturating_add(prefix_bytes.saturating_mul(8));
                                 }
-                                if let Some(term_str) = extras.and_then(|e| e.terminator_raw.as_deref()) {
+                                if let Some(term_str) = sch.static_delim_raw(term.framing.terminator).or_else(|| {
+                                    sch.term_property_introspection(term.id)
+                                        .and_then(|p| p.terminator_dyn_raw.as_deref())
+                                }) {
                                     total = total.saturating_add(term_str.len().saturating_mul(8));
                                 }
-                                if let Some(init_str) = extras.and_then(|e| e.initiator_raw.as_deref()) {
+                                if let Some(init_str) = sch.static_delim_raw(term.framing.initiator).or_else(|| {
+                                    sch.term_property_introspection(term.id)
+                                        .and_then(|p| p.initiator_dyn_raw.as_deref())
+                                }) {
                                     total = total.saturating_add(init_str.len().saturating_mul(8));
                                 }
                             }
@@ -1101,8 +1101,8 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
     ) {
         Some(alloc::borrow::Cow::Borrowed(sir_ast))
     } else if let Some(raw_ovc) = schema
-        .term_framing_extras(term.id)
-        .and_then(|e| e.output_value_calc_raw.as_deref())
+        .term_extended_framing(term.id)
+        .and_then(|e| e.ovc_fallback_raw.as_deref())
     {
         match crate::expr::PropertySyntax::parse(raw_ovc) {
             crate::expr::PropertySyntax::Expression(body) => {

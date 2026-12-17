@@ -86,10 +86,9 @@ impl<'a> ParserEngine<'a> {
         let val_res = (|| {
             let dynamic_len =
                 self.evaluate_length_property_for_term_rep(term, elem_name, builder, rep)?;
-            let extras = term.framing_extras(self.schema);
             if term.framing.length_kind == LengthKind::Prefixed
                 && rep == Representation::Text
-                && extras.is_none_or(|e| e.rep_type.is_none() && e.rep_simple_type.is_none())
+                && !term.has_rep_type()
             {
                 let enc = self.eff_encoding_sir(term);
                 self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;

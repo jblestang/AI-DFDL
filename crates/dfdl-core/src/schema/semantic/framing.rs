@@ -6,7 +6,7 @@
 //! [`UnparserEngine`](crate::kernel::unparser::UnparserEngine), and `dfdl-jit`.
 
 use super::calendar::CalendarPlanId;
-use super::format::{BinaryFormatPlanId, FramingExtrasId, TextFormatPlanId};
+use super::format::{BinaryFormatPlanId, ExtendedFramingId, TextFormatPlanId};
 use crate::io::traits::{BitOrder, ByteOrder};
 use crate::schema::ir::{
     AlignmentKind, AlignmentUnits, CompiledTerm, CompiledType, DfdlProp, EmptyElementParsePolicy,
@@ -96,22 +96,135 @@ impl NilPlan {
     }
 }
 
-/// Pre-classified delimiter presence and static wire length for initiator, terminator, or separator.
+/// Compact index into [`SemanticSchema`]'s interned static delimiter table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct StaticDelimId(pub u16);
+
+impl StaticDelimId {
+    /// Zero-based pool slot index.
+    #[inline]
+    #[must_use]
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Precompiled static delimiter specification interned in [`SemanticSchema`].
+///
+/// Precomputes parser empty/epsilon predicates and unparser first-alternative decoding once at
+/// schema lowering time, eliminating per-element whitespace splitting and `%NL;` / entity scans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledStaticDelimiter {
+    /// Raw DFDL delimiter specification string (e.g. `", ;"`, `"%NL;"`, `":"`).
+    pub raw: alloc::boxed::Box<str>,
+    /// `true` when `raw.is_empty()` or every whitespace-separated token is `%ES;`.
+    pub is_empty: bool,
+    /// `true` when `raw.trim().is_empty()`.
+    pub is_whitespace_only: bool,
+    /// `true` when `raw.is_empty()` or any whitespace-separated token matches empty (`%ES;`/`%WSP*;`).
+    pub can_match_empty: bool,
+    /// First whitespace-separated alternative used for unparse emission.
+    pub unparse_first_alt: alloc::boxed::Box<str>,
+    /// `true` when [`Self::unparse_first_alt`] contains an unescaped `%NL;` entity.
+    pub unparse_has_nl: bool,
+    /// `true` when [`Self::unparse_first_alt`] contains any `%#rXX;` raw byte entity.
+    pub unparse_has_raw_byte: bool,
+    /// Pre-decoded unparse string when neither `%NL;` nor `%#rXX;` is present (`None` otherwise).
+    pub unparse_decoded_text: Option<alloc::boxed::Box<str>>,
+}
+
+impl CompiledStaticDelimiter {
+    /// Compiles and pre-analyzes a static DFDL delimiter specification string.
+    #[must_use]
+    pub fn compile(raw: &str) -> Self {
+        use crate::kernel::shared::delimiters::{
+            delim_token_matches_empty, first_delimiter_alternative,
+        };
+        use crate::kernel::unparser::framing::{
+            decode_unparse_delimiter_pieces, UnparseDelimPiece,
+        };
+
+        let is_empty = raw.is_empty() || raw.split_whitespace().all(|tok| tok == "%ES;");
+        let is_whitespace_only = raw.trim().is_empty();
+        let can_match_empty =
+            raw.is_empty() || raw.split_whitespace().any(delim_token_matches_empty);
+        let first_alt = if raw.is_empty() {
+            ""
+        } else {
+            first_delimiter_alternative(raw)
+        };
+        let unparse_has_nl = contains_unescaped_nl_entity(first_alt);
+        let unparse_has_raw_byte = if !first_alt.contains("%#r") {
+            false
+        } else {
+            decode_unparse_delimiter_pieces(first_alt, "\n")
+                .into_iter()
+                .any(|p| matches!(p, UnparseDelimPiece::RawByte(_)))
+        };
+        let unparse_decoded_text = if unparse_has_nl || unparse_has_raw_byte {
+            None
+        } else if first_alt.is_empty() {
+            Some(alloc::boxed::Box::from(""))
+        } else if !first_alt.contains('%') {
+            Some(alloc::boxed::Box::from(first_alt))
+        } else {
+            let mut decoded = alloc::string::String::with_capacity(first_alt.len());
+            for piece in decode_unparse_delimiter_pieces(first_alt, "\n") {
+                if let UnparseDelimPiece::Text(t) = piece {
+                    decoded.push_str(&t);
+                }
+            }
+            Some(decoded.into_boxed_str())
+        };
+
+        Self {
+            raw: alloc::boxed::Box::from(raw),
+            is_empty,
+            is_whitespace_only,
+            can_match_empty,
+            unparse_first_alt: alloc::boxed::Box::from(first_alt),
+            unparse_has_nl,
+            unparse_has_raw_byte,
+            unparse_decoded_text,
+        }
+    }
+}
+
+/// Returns `true` when `s` contains an unescaped `%NL;` entity (`%%` escapes literal `%`).
+fn contains_unescaped_nl_entity(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            if bytes.get(i.saturating_add(1)) == Some(&b'%') {
+                i = i.saturating_add(2);
+                continue;
+            }
+            if s.get(i..).is_some_and(|rest| rest.starts_with("%NL;")) {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
+/// Pre-classified delimiter presence for initiator, terminator, or separator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DelimiterKind {
     /// No delimiter specified, or specified as a constant empty string.
     None,
-    /// Constant non-empty delimiter specification (`dfdl` token string byte length).
-    Static {
-        /// UTF-8 byte length of the raw DFDL delimiter specification string.
-        byte_len: usize,
-    },
+    /// Constant non-empty delimiter interned at [`StaticDelimId`] in [`SemanticSchema`].
+    Static(StaticDelimId),
     /// Runtime-evaluated `{ expr }` delimiter expression.
     Dynamic,
 }
 
 impl DelimiterKind {
     /// Classifies an optional delimiter property and fallback raw string into a [`DelimiterKind`].
+    ///
+    /// Standalone lowering initializes [`Self::Static`] with placeholder `StaticDelimId(0)`;
+    /// [`SemanticSchema`](super::lowering::SemanticSchema) interns and rebinds each handle.
     #[must_use]
     pub fn from_prop_and_str(prop: Option<&DfdlProp<alloc::string::String>>, raw: Option<&str>) -> Self {
         if let Some(p) = prop {
@@ -120,7 +233,7 @@ impl DelimiterKind {
                     if s.is_empty() {
                         Self::None
                     } else {
-                        Self::Static { byte_len: s.len() }
+                        Self::Static(StaticDelimId(0))
                     }
                 }
                 DfdlProp::Expression(_) => Self::Dynamic,
@@ -129,7 +242,7 @@ impl DelimiterKind {
             if s.is_empty() {
                 Self::None
             } else {
-                Self::Static { byte_len: s.len() }
+                Self::Static(StaticDelimId(0))
             }
         } else {
             Self::None
@@ -143,12 +256,12 @@ impl DelimiterKind {
         matches!(self, Self::None)
     }
 
-    /// Returns the raw specification byte length when this delimiter is a non-empty static literal.
+    /// Returns the interned [`StaticDelimId`] when this delimiter is a non-empty static literal.
     #[inline]
     #[must_use]
-    pub const fn static_byte_len(&self) -> Option<usize> {
+    pub const fn static_id(&self) -> Option<StaticDelimId> {
         match *self {
-            Self::Static { byte_len } => Some(byte_len),
+            Self::Static(id) => Some(id),
             Self::None | Self::Dynamic => None,
         }
     }
@@ -223,8 +336,18 @@ pub struct FramingPlan {
     pub text_format_id: Option<TextFormatPlanId>,
     /// Interned binary formatting plan handle, when non-default.
     pub binary_format_id: Option<BinaryFormatPlanId>,
-    /// Interned rare framing extras handle, when non-default.
-    pub framing_extras_id: Option<FramingExtrasId>,
+    /// Interned rare extended framing plan handle (`lengthPattern`, `prefixLengthType`, `layer`, etc.).
+    pub extended_framing_id: Option<ExtendedFramingId>,
+    /// First unmappable `dfdl:fillByte` character under static encoding, pre-validated at lowering.
+    pub fill_byte_unmappable: Option<char>,
+    /// `true` when `dfdlx:objectKind="bytes"` (blob element).
+    pub is_blob: bool,
+    /// `true` when `dfdl:initiator` was explicitly declared (even if empty `""`).
+    pub initiator_defined: bool,
+    /// `true` when `dfdl:terminator` was explicitly declared (even if empty `""`).
+    pub terminator_defined: bool,
+    /// `true` when `dfdl:separator` was explicitly declared (even if empty `""`).
+    pub separator_defined: bool,
     /// Normalized content length/boundary mode (`dfdl:lengthKind` or `dfdl:choiceLengthKind`).
     pub content_boundary: ContentBoundary,
     /// Declared `dfdl:lengthKind` on this term.
@@ -326,6 +449,22 @@ impl FramingPlan {
             classify_term_content_boundary(props)
         };
 
+        let fill_byte_unmappable = if props.fill_byte_defined && props.encoding_prop.is_constant() {
+            props.fill_byte_raw().and_then(|raw| {
+                let is_raw =
+                    raw.starts_with("%#r") && raw.ends_with(';') && raw.matches(';').count() == 1;
+                if is_raw {
+                    None
+                } else {
+                    let decoded =
+                        crate::expr::properties::entities::decode_dfdl_character_entities(raw);
+                    crate::encoding::find_unmappable_char(&decoded, &props.encoding)
+                }
+            })
+        } else {
+            None
+        };
+
         Self {
             leading_skip_bits,
             trailing_skip_bits,
@@ -347,7 +486,12 @@ impl FramingPlan {
             calendar_plan_id: None,
             text_format_id: None,
             binary_format_id: None,
-            framing_extras_id: None,
+            extended_framing_id: None,
+            fill_byte_unmappable,
+            is_blob: props.is_blob(),
+            initiator_defined: props.initiator_prop.is_some() || props.initiator_str().is_some(),
+            terminator_defined: props.terminator_prop.is_some() || props.terminator_str().is_some(),
+            separator_defined: props.separator_prop.is_some() || props.separator_str().is_some(),
             content_boundary,
             length_kind: props.length_kind,
             representation: props.representation,

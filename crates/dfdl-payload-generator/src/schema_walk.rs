@@ -513,14 +513,12 @@ impl SchemaAnalysis {
                     .map_or_else(|| format!("expr#{}", e.id.0), |ast| format!("{ast:?}"))
             }),
             length_kind: term.framing.length_kind,
-            initiator: term
-                .static_delims
-                .as_deref()
-                .and_then(|d| d.initiator.clone()),
-            terminator: term
-                .static_delims
-                .as_deref()
-                .and_then(|d| d.terminator.clone()),
+            initiator: schema
+                .static_delim_raw(term.framing.initiator)
+                .map(String::from),
+            terminator: schema
+                .static_delim_raw(term.framing.terminator)
+                .map(String::from),
             estimated_offset,
             estimated_width,
         }

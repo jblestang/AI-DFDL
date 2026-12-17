@@ -86,7 +86,7 @@ impl<'a> ParserEngine<'a> {
         let sep_pos = seq.separator_position;
 
         let layer_opt = term
-            .framing_extras(self.schema)
+            .extended_framing(self.schema)
             .and_then(|fe| fe.layer.as_deref());
         let mut inner_seq_res = if let Some(layer_name) = layer_opt {
             self.parse_layered_sequence_body(term, seq, builder, layer_name, sep_opt)
@@ -129,20 +129,23 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        let extras = term.framing_extras(self.schema);
-        let static_init = extras.and_then(|fe| fe.initiator_raw.as_deref());
-        let eval_init = if let Some(raw_init) = static_init {
-            if parent_initiated_content && raw_init.is_empty() {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Runtime Schema Definition Error: Sequence initiator evaluated to empty under dfdl:initiatedContent='yes'",
-                ));
+        let (eval_init, init_is_empty) = match self.schema.delimiter_static(term.framing.initiator)
+        {
+            Some(sd) => {
+                if parent_initiated_content && sd.can_match_empty {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Runtime Schema Definition Error: Sequence initiator evaluated to empty under dfdl:initiatedContent='yes'",
+                    ));
+                }
+                if sd.raw.is_empty() {
+                    (None, true)
+                } else {
+                    (Some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref())), sd.is_empty)
+                }
             }
-            if term.framing.initiator.is_none() {
-                None
-            } else {
-                let evaluated =
-                    self.evaluate_delim_sir_cow(term, "initiator", Some(raw_init), builder)?;
+            None if !term.framing.initiator.is_none() => {
+                let evaluated = self.evaluate_delim_sir_cow(term, "initiator", None, builder)?;
                 let is_empty_init = evaluated.is_empty()
                     || evaluated
                         .split_whitespace()
@@ -154,38 +157,23 @@ impl<'a> ParserEngine<'a> {
                     ));
                 }
                 if evaluated.is_empty() {
-                    None
+                    (None, true)
                 } else {
-                    Some(evaluated)
+                    let only_empty = Self::is_empty_only_delimiter(&evaluated);
+                    (Some(evaluated), only_empty)
                 }
             }
-        } else if !term.framing.initiator.is_none() {
-            let evaluated = self.evaluate_delim_sir_cow(term, "initiator", None, builder)?;
-            let is_empty_init = evaluated.is_empty()
-                || evaluated
-                    .split_whitespace()
-                    .any(Self::delim_token_matches_empty);
-            if parent_initiated_content && is_empty_init {
-                return Err(DFDLError::new_static(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Runtime Schema Definition Error: Sequence initiator evaluated to empty under dfdl:initiatedContent='yes'",
-                ));
+            None if parent_initiated_content => {
+                let msg = if term.framing.initiator_defined {
+                    "Runtime Schema Definition Error: Sequence initiator evaluated to empty under dfdl:initiatedContent='yes'"
+                } else {
+                    "Schema Definition Error: Sequence under dfdl:initiatedContent='yes' must define dfdl:initiator"
+                };
+                return Err(DFDLError::new_static(DFDLErrorKind::SchemaDefinition, msg));
             }
-            if evaluated.is_empty() {
-                None
-            } else {
-                Some(evaluated)
-            }
-        } else if parent_initiated_content {
-            return Err(DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Schema Definition Error: Sequence under dfdl:initiatedContent='yes' must define dfdl:initiator",
-            ));
-        } else {
-            None
+            None => (None, true),
         };
         if let Some(ref init) = eval_init {
-            let init_is_empty = Self::is_empty_only_delimiter(init);
             let pre_mta_cp = self.reader.checkpoint();
             if !init_is_empty {
                 let enc = self.eff_encoding_sir(term);
@@ -206,30 +194,39 @@ impl<'a> ParserEngine<'a> {
         term: &'a SemanticTerm,
         builder: &InfosetBuilder,
     ) -> DFDLResult<SequenceDelimiterPair<'a>> {
-        let extras = term.framing_extras(self.schema);
-        let static_sep = extras.and_then(|fe| fe.separator_raw.as_deref());
-        let eval_sep = if matches!(term.framing.separator, DelimiterKind::None) {
-            None
-        } else {
-            let evaluated = self.evaluate_delim_sir_cow(term, "separator", static_sep, builder)?;
-            if evaluated.trim().is_empty() {
-                return Err(DFDLError::new(
-                    DFDLErrorKind::SchemaDefinition,
-                    "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
-                ));
+        let eval_sep = match self.schema.delimiter_static(term.framing.separator) {
+            Some(sd) => {
+                if sd.is_whitespace_only {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
+                    ));
+                }
+                Some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref()))
             }
-            Some(evaluated)
-        };
-        let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
-        let eval_term = if term.framing.terminator.is_none() {
-            None
-        } else {
-            let evaluated =
-                self.evaluate_delim_sir_cow(term, "terminator", static_term, builder)?;
-            if evaluated.is_empty() {
-                None
-            } else {
+            None if matches!(term.framing.separator, DelimiterKind::None) => None,
+            None => {
+                let evaluated = self.evaluate_delim_sir_cow(term, "separator", None, builder)?;
+                if evaluated.trim().is_empty() {
+                    return Err(DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
+                    ));
+                }
                 Some(evaluated)
+            }
+        };
+        let eval_term = match self.schema.delimiter_static(term.framing.terminator) {
+            Some(sd) => (!sd.raw.is_empty()).then_some(alloc::borrow::Cow::Borrowed(sd.raw.as_ref())),
+            None if term.framing.terminator.is_none() => None,
+            None => {
+                let evaluated =
+                    self.evaluate_delim_sir_cow(term, "terminator", None, builder)?;
+                if evaluated.is_empty() {
+                    None
+                } else {
+                    Some(evaluated)
+                }
             }
         };
         if let Some(ref sep) = eval_sep {
@@ -368,9 +365,7 @@ impl<'a> ParserEngine<'a> {
             return Ok(Some(0));
         }
         builder.reserve_current_children(seq.members.len().min(64));
-        let seq_initiated_content = term
-            .framing_extras(self.schema)
-            .is_some_and(|fe| fe.initiated_content);
+        let seq_initiated_content = seq.initiated_content;
         let mut total_element_count: usize = 0;
         let mut represented_members_seen: usize = 0;
         let mut trailing_empty_slots: Option<usize> = Some(0);

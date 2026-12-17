@@ -61,7 +61,7 @@ impl<'a> UnparserEngine<'a> {
         let mut pos = self.writer.position().0;
         let desc_opt = self
             .schema
-            .term_framing_extras(term.id)
+            .term_extended_framing(term.id)
             .and_then(|e| e.prefix_length_type.as_deref());
         pos = match desc_opt {
             Some(desc) => self.estimate_prefix_end_bit(pos, desc, term),
@@ -176,7 +176,7 @@ impl<'a> UnparserEngine<'a> {
     {
         let has_nested_prefix = self
             .schema
-            .term_framing_extras(term.id)
+            .term_extended_framing(term.id)
             .and_then(|e| e.prefix_length_type.as_deref())
             .is_some_and(|d| d.nested.is_some());
         if let Some(payload_bits) = exact_payload_bits {
