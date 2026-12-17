@@ -43,10 +43,7 @@ impl<'a> ParserEngine<'a> {
                 if term.framing.has_dynamic_length {
                     self.evaluate_length_property_slow(term, elem_name, builder, rep)
                 } else {
-                    Ok(term.framing.explicit_length.or_else(|| {
-                        term.extended_framing(self.schema)
-                            .and_then(|fe| fe.length_prop_constant)
-                    }))
+                    Ok(term.framing.explicit_length)
                 }
             }
             LengthKind::Implicit => {
@@ -116,9 +113,7 @@ impl<'a> ParserEngine<'a> {
         if term.framing.has_dynamic_length {
             let len_origin = ExprOrigin::Length;
             let Some(ast) = self.schema.term_expr_ast(term.id, len_origin) else {
-                return Ok(term.framing.explicit_length.or_else(|| {
-                    ext_framing.and_then(|fe| fe.length_prop_constant)
-                }));
+                return Ok(term.framing.explicit_length);
             };
             // Fast path for direct variable references (e.g. {$word-padding-bits})
             if let crate::expr::ast::ExprAst::Variable(ref qname) = ast {

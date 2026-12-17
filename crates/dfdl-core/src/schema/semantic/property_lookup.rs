@@ -220,8 +220,8 @@ impl SemanticSchema {
                 if let Some(raw) = pi.and_then(|p| p.length_raw.as_deref()) {
                     Ok(Cow::Borrowed(raw))
                 } else {
-                    ext.and_then(|e| e.length_prop_constant)
-                        .or(framing.explicit_length)
+                    framing
+                        .explicit_length
                         .map(|n| Cow::Owned(alloc::format!("{}", n)))
                         .ok_or_else(sde)
                 }

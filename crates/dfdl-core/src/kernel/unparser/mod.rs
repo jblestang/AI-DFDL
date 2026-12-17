@@ -444,13 +444,9 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn eff_explicit_length_const(&self, term: &SemanticTerm) -> Option<usize> {
         match self.measure_strip {
             MeasureStrip::Text { keep_len: false } | MeasureStrip::HexBinary => None,
-            MeasureStrip::None | MeasureStrip::Text { keep_len: true } => term
-                .framing
-                .explicit_length
-                .or_else(|| {
-                    term.extended_framing(self.schema)
-                        .and_then(|fe| fe.length_prop_constant)
-                }),
+            MeasureStrip::None | MeasureStrip::Text { keep_len: true } => {
+                term.framing.explicit_length
+            }
         }
     }
 

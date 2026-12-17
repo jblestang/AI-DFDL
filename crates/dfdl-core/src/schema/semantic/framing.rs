@@ -504,7 +504,9 @@ impl FramingPlan {
             ignore_case: props.ignore_case,
             utf16_width: props.utf16_width(),
             length_units: props.length_units,
-            explicit_length: props.length,
+            explicit_length: props
+                .length
+                .or_else(|| props.length_prop.as_ref().and_then(|p| p.as_constant().copied())),
             empty_value_delimiter_policy: props.empty_value_delimiter_policy,
             empty_element_parse_policy: props.empty_element_parse_policy,
             document_final_terminator_can_be_missing: props.document_final_terminator_can_be_missing,

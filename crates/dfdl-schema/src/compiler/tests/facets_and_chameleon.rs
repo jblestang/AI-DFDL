@@ -880,3 +880,75 @@ fn test_schema_doc_variables_and_directions() {
     assert!(SchemaCompiler::new().compile_str(schema_bad_dir).is_err());
 }
 
+#[test]
+fn test_aud_17_01_reptype_inherited_length_single_authority() {
+    use dfdl_core::infoset::{DfdlValue, ElementState, InfosetNode};
+    use dfdl_core::io::{BitReader, BitWriter, SliceByteSource, VecByteSink};
+    use dfdl_core::io::traits::{BitOrder, ByteOrder};
+    use dfdl_core::kernel::parser::ParserEngine;
+    use dfdl_core::kernel::unparser::UnparserEngine;
+    use dfdl_core::schema::semantic::SemanticLowerer;
+
+    // Outer default format declares length="8" bytes, while repType uint4 uses explicit 4 bits.
+    let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+                            xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+      <xs:annotation>
+        <xs:appinfo source="http://www.ogf.org/dfdl/">
+          <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                       alignment="1" alignmentUnits="bits"
+                       lengthKind="explicit" lengthUnits="bytes" length="8"/>
+        </xs:appinfo>
+      </xs:annotation>
+      <xs:simpleType name="uint4" dfdl:representation="binary" dfdl:lengthKind="explicit"
+                     dfdl:lengthUnits="bits" dfdl:length="4">
+        <xs:restriction base="xs:unsignedByte"/>
+      </xs:simpleType>
+      <xs:element name="root" dfdl:lengthKind="implicit">
+        <xs:complexType>
+          <xs:sequence dfdl:lengthKind="implicit">
+            <xs:element name="flag" dfdlx:repType="uint4">
+              <xs:simpleType>
+                <xs:restriction base="xs:string">
+                  <xs:enumeration value="ON" dfdlx:repValues="5"/>
+                </xs:restriction>
+              </xs:simpleType>
+            </xs:element>
+            <xs:element name="tail" type="xs:unsignedByte" dfdl:length="4" dfdl:lengthUnits="bits"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:schema>"#;
+
+    let hir = SchemaCompiler::new().compile_hir_str(xsd).unwrap();
+    let sem = SemanticLowerer::lower(hir).unwrap();
+    let flag_id = sem.find_term_by_name("flag").unwrap();
+    let flag_term = sem.semantic_term(flag_id).unwrap();
+
+    // FramingPlan::explicit_length and dfdl:property("length") must agree on repType's 4 bits (not inherited 8).
+    assert_eq!(flag_term.framing.explicit_length, Some(4));
+    assert_eq!(sem.lookup_dfdl_property(flag_id, "length").unwrap(), "4");
+    assert_eq!(sem.lookup_dfdl_property(flag_id, "lengthUnits").unwrap(), "bits");
+
+    // 0x5A => high nibble 5 ("ON"), low nibble 0xA (10)
+    let mut reader = BitReader::new(
+        SliceByteSource::new(&[0x5A]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut parser = ParserEngine::new(&sem, &mut reader);
+    let doc = parser.parse_document().unwrap();
+    let root = doc.root.as_ref().unwrap();
+    assert_eq!(root.children.len(), 2);
+    let InfosetNode::Element(ref flag_elem) = root.children.first().unwrap();
+    assert_eq!(flag_elem.state, ElementState::Value(DfdlValue::String("ON".into())));
+
+    let mut sink = VecByteSink::new();
+    {
+        let mut writer = BitWriter::new(&mut sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut unparser = UnparserEngine::new(&sem, &mut writer);
+        unparser.unparse_document(&doc).unwrap();
+    }
+    assert_eq!(sink.into_vec(), alloc::vec![0x5A]);
+}
+

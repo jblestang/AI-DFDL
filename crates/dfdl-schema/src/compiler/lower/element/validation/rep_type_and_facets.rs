@@ -252,9 +252,11 @@ impl SchemaCompiler<'_> {
                     )?;
                 if resolved_rep_props.length_kind != dfdl_core::schema::ir::LengthKind::Implicit
                     || resolved_rep_props.length.is_some()
+                    || resolved_rep_props.length_prop.is_some()
                 {
                     resolved_props.length_kind = resolved_rep_props.length_kind;
                     resolved_props.length = resolved_rep_props.length;
+                    resolved_props.length_prop = resolved_rep_props.length_prop.clone();
                 }
                 if resolved_rep_props.representation != dfdl_core::schema::ir::Representation::Text {
                     resolved_props.representation = resolved_rep_props.representation;

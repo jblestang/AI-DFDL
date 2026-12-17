@@ -4812,7 +4812,7 @@ fn test_sir_lookup_dfdl_property_parity_with_hir() {
         alignment: 8,
         encoding_error_policy_defined: true,
         encoding_error_policy_error: false,
-        length: Some(10),
+        length: Some(9),
         length_prop: Some(DfdlProp::Constant(9)),
         occurs_count_prop: Some(DfdlProp::Constant(3)),
         input_value_calc_prop: Some(DfdlProp::Constant(alloc::string::String::from("{{lit"))),
@@ -5709,4 +5709,73 @@ fn test_pr2_hir_and_sir_independent_lifecycle() {
         root.state,
         crate::infoset::ElementState::Value(DfdlValue::UnsignedByte(42))
     );
+}
+
+#[test]
+fn test_aud_17_01_constant_length_single_authority() {
+    use crate::error::DFDLErrorKind;
+    use crate::schema::builder::SchemaBuilder;
+
+    // 1. Standalone HIR term setting only `length_prop: Constant(7)` lowers cleanly to `explicit_length: Some(7)`.
+    let props_only_prop = ResolvedProperties {
+        length_kind: LengthKind::Explicit,
+        length: None,
+        length_prop: Some(DfdlProp::Constant(7)),
+        ..Default::default()
+    };
+    let term_only_prop = simple_elem_term(
+        0,
+        "len_prop_only",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        props_only_prop,
+    );
+    let sem = SemanticSchema::lower(&[term_only_prop]);
+    let sterm = sem.semantic_term(NodeId(0)).unwrap();
+    assert_eq!(sterm.framing.explicit_length, Some(7));
+    assert_eq!(sem.lookup_dfdl_property(NodeId(0), "length").unwrap(), "7");
+
+    // 2. Contradictory constant `length` and `length_prop` is rejected by SchemaBuilder and SemanticSchema.
+    let bad_props = ResolvedProperties {
+        length_kind: LengthKind::Explicit,
+        length: Some(10),
+        length_prop: Some(DfdlProp::Constant(9)),
+        ..Default::default()
+    };
+    let mut builder = SchemaBuilder::new();
+    let add_err = builder
+        .add_term_with_props(
+            QName::local("bad"),
+            TermKind::Element(CompiledElement {
+                name: QName::local("bad"),
+                type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                min_occurs: 1,
+                max_occurs: Some(1),
+                is_nillable: false,
+                default_value: None,
+            }),
+            bad_props.clone(),
+        )
+        .unwrap_err();
+    assert_eq!(add_err.kind, DFDLErrorKind::InternalInvariant);
+
+    let bad_term = simple_elem_term(
+        0,
+        "bad",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        bad_props,
+    );
+    let err = SemanticSchema::try_lower_with_context(
+        NodeId(0),
+        &[bad_term],
+        &crate::expr::variables::VariableMap::default(),
+        crate::types::UnqualifiedPathStepPolicy::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, DFDLErrorKind::InternalInvariant);
 }

@@ -631,6 +631,18 @@ impl SemanticSchema {
         }
 
         let mut codecs: Vec<Option<PhysicalCodecPlan>> = vec![None; slot_len];
+        for term in terms {
+            if let (Some(len), Some(DfdlProp::Constant(prop_len))) =
+                (term.properties.length, term.properties.length_prop.as_ref())
+            {
+                if len != *prop_len {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::InternalInvariant,
+                        "Internal HIR invariant error: conflicting constant length and length_prop",
+                    ));
+                }
+            }
+        }
         let mut framings: Vec<Option<FramingPlan>> = vec![None; slot_len];
         let mut validations: Vec<Option<CompiledValidationPlan>> = vec![None; slot_len];
         let mut statements: Vec<Option<StatementPlan>> = vec![None; slot_len];
@@ -1382,6 +1394,24 @@ impl SemanticSchema {
             {
                 return missing(
                     "Internal SIR invariant error: FramingPlan binary format pool mismatch",
+                );
+            }
+            if let (Some(len), Some(DfdlProp::Constant(prop_len))) =
+                (term.properties.length, term.properties.length_prop.as_ref())
+            {
+                if len != *prop_len {
+                    return missing(
+                        "Internal HIR invariant error: conflicting constant length and length_prop",
+                    );
+                }
+            }
+            let expected_const_len = term
+                .properties
+                .length
+                .or_else(|| term.properties.length_prop.as_ref().and_then(|p| p.as_constant().copied()));
+            if sem_term.framing.explicit_length != expected_const_len {
+                return missing(
+                    "Internal SIR invariant error: FramingPlan explicit_length mismatch with HIR constant length",
                 );
             }
             if self.term_extended_framing(term.id)

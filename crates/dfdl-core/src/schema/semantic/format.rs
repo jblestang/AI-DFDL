@@ -404,8 +404,6 @@ pub struct ExtendedFramingPlan {
     pub output_new_line: Option<Box<str>>,
     /// Whitespace-separated stop values for `dfdl:occursStopValue`.
     pub occurs_stop_value: Option<Box<str>>,
-    /// Constant `dfdl:length` stored on `length_prop` when it differs from `FramingPlan::explicit_length`.
-    pub length_prop_constant: Option<usize>,
     /// Fallback raw `dfdl:inputValueCalc` when declared without a lowered `ExprOrigin::InputValueCalc` AST.
     pub ivc_fallback_raw: Option<Box<str>>,
     /// Fallback raw `dfdl:outputValueCalc` when declared without a lowered `ExprOrigin::OutputValueCalc` AST.
@@ -416,10 +414,6 @@ impl ExtendedFramingPlan {
     /// Lowers rare runtime framing properties from `props`, returning `None` when every field is default.
     #[must_use]
     pub fn from_props(props: &ResolvedProperties) -> Option<Self> {
-        let length_prop_constant = match props.length_prop.as_ref() {
-            Some(crate::schema::ir::DfdlProp::Constant(n)) if props.length != Some(*n) => Some(*n),
-            _ => None,
-        };
         let ivc_fallback_raw = props
             .input_value_calc_prop
             .as_ref()
@@ -441,7 +435,6 @@ impl ExtendedFramingPlan {
             layer: props.layer().map(Box::from),
             output_new_line: props.output_new_line_str().map(Box::from),
             occurs_stop_value: props.occurs_stop_value().map(Box::from),
-            length_prop_constant,
             ivc_fallback_raw,
             ovc_fallback_raw,
         };

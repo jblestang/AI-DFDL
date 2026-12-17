@@ -190,10 +190,22 @@ impl SchemaBuilder {
         properties.encoding_char_bits = properties.encoding.char_bits();
         properties.encoding_unit_bits = properties.encoding.unit_bits();
 
-        if properties.length_prop.is_none() {
-            if let Some(len) = properties.length {
+        match (properties.length, properties.length_prop.as_ref()) {
+            (Some(len), Some(crate::schema::ir::DfdlProp::Constant(prop_len)))
+                if len != *prop_len =>
+            {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::InternalInvariant,
+                    "Internal HIR invariant error: conflicting constant length and length_prop",
+                ));
+            }
+            (None, Some(crate::schema::ir::DfdlProp::Constant(prop_len))) => {
+                properties.length = Some(*prop_len);
+            }
+            (Some(len), None) => {
                 properties.length_prop = Some(crate::schema::ir::DfdlProp::constant(len));
             }
+            _ => {}
         }
         for calc_slot in [
             &mut properties.input_value_calc_prop,
