@@ -207,21 +207,20 @@ use alloc::vec;
     #[test]
     fn test_resolve_delimiter_string_cow_zero_allocation() {
         use alloc::borrow::Cow;
-        let schema = CompiledSchema::new_for_test(
-            crate::schema::ir::NodeId(0),
-            alloc::vec::Vec::new(),
-            crate::expr::variables::VariableMap::new(),
+        let (schema, root_id) = crate::kernel::unparser::tests::build_test_term_schema(
+            ResolvedProperties {
+                separator_prop: Some(",".into()),
+                ..Default::default()
+            },
+            crate::infoset::DfdlSimpleType::String,
+            false,
         );
         let sink = VecByteSink::new();
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut engine = UnparserEngine::new(&schema, &mut writer);
 
-        let props = ResolvedProperties {
-            separator_prop: Some(",".into()),
-            ..Default::default()
-        };
-
-        let res = engine.resolve_delimiter_string(",", &props).unwrap();
+        let term = schema.semantic().semantic_term(root_id).unwrap();
+        let res = engine.resolve_delimiter_string(",", term).unwrap();
         assert!(matches!(res, Cow::Borrowed(_)));
         assert_eq!(res.as_ref(), ",");
     }
@@ -890,7 +889,7 @@ use alloc::vec;
 
         let mut builder = SchemaBuilder::new();
         let root_id = builder
-            .add_term(
+            .add_term_with_props(
                 crate::types::QName::local("dt"),
                 TermKind::Element(crate::schema::ir::CompiledElement {
                     name: crate::types::QName::local("dt"),
@@ -900,6 +899,7 @@ use alloc::vec;
                     is_nillable: false,
                     default_value: None,
                 }),
+                cal_props,
             )
             .unwrap();
         builder.set_root(root_id);
@@ -908,7 +908,11 @@ use alloc::vec;
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         unparser
-            .unparse_simple_value(&DfdlValue::DateTime("1970-01-01T00:01:05+00:00".into()), &cal_props)
+            .unparse_simple_value_for_term(
+                schema.semantic().semantic_term(root_id).unwrap(),
+                &DfdlValue::DateTime("1970-01-01T00:01:05+00:00".into()),
+                None,
+            )
             .unwrap();
         writer.flush().unwrap();
         assert_eq!(writer.into_sink().into_vec(), 65i32.to_be_bytes());

@@ -21,88 +21,26 @@ impl<'a> ParserEngine<'a> {
         self.evaluate_property_str_at_with_namespaces(delim_str, builder, None, None)
     }
 
-    pub(crate) fn evaluate_delimiter_prop(
+    /// Evaluates a DFDL delimiter property (`initiator` / `terminator` / `separator`) from SIR
+    /// without allocating when static, validating runtime entity syntax when specified as an
+    /// expression (§6.3.2, §18).
+    pub(crate) fn evaluate_delim_sir_cow<'p>(
         &mut self,
+        term: &crate::schema::semantic::SemanticTerm,
         prop_name: &'static str,
-        prop: &crate::schema::ir::DfdlProp<String>,
-        builder: &InfosetBuilder,
-    ) -> DFDLResult<String> {
-        match prop {
-            crate::schema::ir::DfdlProp::Constant(s) => Ok(s.clone()),
-            crate::schema::ir::DfdlProp::Expression(expr) => {
-                let ns = self.current_term_id.map(|tid| {
-                    self.schema.term_origin_namespaces(
-                        tid,
-                        crate::schema::semantic::ExprOrigin::DynamicProperty(prop_name),
-                    )
-                });
-                let val = self.evaluate_ast_at(&expr.ast, builder, None, ns)?;
-                crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-                    prop_name, &val,
-                )?;
-                Ok(val)
-            }
-        }
-    }
-
-    pub(crate) fn evaluate_delimiter_prop_cow<'p>(
-        &mut self,
-        prop_name: &'static str,
-        prop: &'p crate::schema::ir::DfdlProp<String>,
+        static_raw: Option<&'p str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
-        match prop {
-            crate::schema::ir::DfdlProp::Constant(s) => {
-                Ok(alloc::borrow::Cow::Borrowed(s.as_str()))
-            }
-            crate::schema::ir::DfdlProp::Expression(expr) => {
-                let ns = self.current_term_id.map(|tid| {
-                    self.schema.term_origin_namespaces(
-                        tid,
-                        crate::schema::semantic::ExprOrigin::DynamicProperty(prop_name),
-                    )
-                });
-                let val = self.evaluate_ast_at(&expr.ast, builder, None, ns)?;
-                crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-                    prop_name, &val,
-                )?;
-                Ok(alloc::borrow::Cow::Owned(val))
-            }
+        let origin = crate::schema::semantic::ExprOrigin::DynamicProperty(prop_name);
+        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+            let ns = self.schema.term_origin_namespaces(term.id, origin);
+            let val = self.evaluate_ast_at(ast, builder, None, Some(ns))?;
+            crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+                prop_name, &val,
+            )?;
+            return Ok(alloc::borrow::Cow::Owned(val));
         }
-    }
-
-    /// Evaluates a pre-compiled [`DfdlProp<String>`](crate::schema::ir::DfdlProp) without runtime regex or string scanning.
-    pub(crate) fn evaluate_prop_at(
-        &mut self,
-        prop: &crate::schema::ir::DfdlProp<String>,
-        builder: &InfosetBuilder,
-        elem_name: Option<&str>,
-        namespaces: Option<&[(alloc::string::String, alloc::string::String)]>,
-    ) -> DFDLResult<String> {
-        match prop {
-            crate::schema::ir::DfdlProp::Constant(s) => Ok(s.clone()),
-            crate::schema::ir::DfdlProp::Expression(expr) => {
-                self.evaluate_ast_at(&expr.ast, builder, elem_name, namespaces)
-            }
-        }
-    }
-
-    /// Evaluates a pre-compiled [`DfdlProp<String>`](crate::schema::ir::DfdlProp) returning a zero-copy [`alloc::borrow::Cow<str>`].
-    ///
-    /// If the property is a constant string, it borrows directly from schema metadata without allocation.
-    pub(crate) fn evaluate_prop_cow<'p>(
-        &mut self,
-        prop: &'p crate::schema::ir::DfdlProp<String>,
-        builder: &InfosetBuilder,
-        elem_name: Option<&str>,
-        namespaces: Option<&[(alloc::string::String, alloc::string::String)]>,
-    ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
-        match prop {
-            crate::schema::ir::DfdlProp::Constant(s) => Ok(alloc::borrow::Cow::Borrowed(s.as_str())),
-            crate::schema::ir::DfdlProp::Expression(expr) => {
-                self.evaluate_ast_at(&expr.ast, builder, elem_name, namespaces).map(alloc::borrow::Cow::Owned)
-            }
-        }
+        Ok(alloc::borrow::Cow::Borrowed(static_raw.unwrap_or("")))
     }
 
     /// Directly evaluates a pre-compiled [`crate::expr::ast::ExprAst`] in the current parser execution context.
@@ -145,9 +83,9 @@ impl<'a> ParserEngine<'a> {
             crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
                 Err(crate::expr::PropertySyntax::unterminated_error(unterminated))
             }
-            crate::expr::PropertySyntax::Expression(_) => {
-                let prop = crate::schema::ir::DfdlProp::parse_str(delim_str)?;
-                self.evaluate_prop_at(&prop, builder, elem_name, namespaces)
+            crate::expr::PropertySyntax::Expression(inner) => {
+                let ast = crate::expr::parse_expr(inner)?;
+                self.evaluate_ast_at(&ast, builder, elem_name, namespaces)
             }
         }
     }

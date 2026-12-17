@@ -7,7 +7,6 @@ use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlSimpleType, DfdlValue};
-use crate::schema::ir::ResolvedProperties;
 
 pub(crate) fn dfdl_value_type_name(val: &DfdlValue) -> &'static str {
     match val {
@@ -140,10 +139,10 @@ fn parse_hex_binary_str(raw_for_err: &dyn core::fmt::Display, clean: &str) -> DF
 
 fn check_positive_integer_facet(
     raw_for_err: &dyn core::fmt::Display,
-    props: &ResolvedProperties,
+    is_positive_int: bool,
     is_non_pos: bool,
 ) -> DFDLResult<()> {
-    if props.facets.min_exclusive.as_deref() == Some("0") && is_non_pos {
+    if is_positive_int && is_non_pos {
         return Err(DFDLError::new(
             DFDLErrorKind::Parse,
             &alloc::format!("Parse Error: Cannot convert '{}' to PositiveInteger", raw_for_err),
@@ -179,7 +178,7 @@ fn coerce_ivc_from_primitive_int(
     raw_val: &DfdlValue,
     val_num: i128,
     st: &DfdlSimpleType,
-    props: &ResolvedProperties,
+    is_positive_int: bool,
 ) -> DFDLResult<DfdlValue> {
     let is_neg = raw_val.is_negative();
     match st {
@@ -225,7 +224,7 @@ fn coerce_ivc_from_primitive_int(
         DfdlSimpleType::Double => Ok(DfdlValue::Double(val_num as f64)),
         DfdlSimpleType::Decimal => Ok(DfdlValue::Decimal(alloc::format!("{}", val_num))),
         DfdlSimpleType::Integer => {
-            check_positive_integer_facet(&val_num, props, val_num <= 0 || is_neg)?;
+            check_positive_integer_facet(&val_num, is_positive_int, val_num <= 0 || is_neg)?;
             Ok(DfdlValue::Decimal(alloc::format!("{}", val_num)))
         }
         DfdlSimpleType::NonNegativeInteger => {
@@ -235,7 +234,7 @@ fn coerce_ivc_from_primitive_int(
                     &alloc::format!("Parse Error: Cannot convert '{}' to NonNegativeInteger", val_num),
                 ));
             }
-            check_positive_integer_facet(&val_num, props, val_num <= 0)?;
+            check_positive_integer_facet(&val_num, is_positive_int, val_num <= 0)?;
             Ok(DfdlValue::Decimal(alloc::format!("{}", val_num)))
         }
         DfdlSimpleType::String => Ok(DfdlValue::String(alloc::format!("{}", raw_val))),
@@ -251,7 +250,7 @@ fn coerce_ivc_from_decimal_str(
     raw_val: &DfdlValue,
     s: &str,
     st: &DfdlSimpleType,
-    props: &ResolvedProperties,
+    is_positive_int: bool,
 ) -> DFDLResult<DfdlValue> {
     let clean = s.trim();
     match st {
@@ -290,7 +289,11 @@ fn coerce_ivc_from_decimal_str(
     match st {
         DfdlSimpleType::Decimal => Ok(DfdlValue::Decimal(canon_dec)),
         DfdlSimpleType::Integer => {
-            check_positive_integer_facet(&clean, props, is_non_positive_integer_lexical(&normalized_trunc))?;
+            check_positive_integer_facet(
+                &clean,
+                is_positive_int,
+                is_non_positive_integer_lexical(&normalized_trunc),
+            )?;
             Ok(DfdlValue::Decimal(normalized_trunc))
         }
         DfdlSimpleType::NonNegativeInteger => {
@@ -300,7 +303,11 @@ fn coerce_ivc_from_decimal_str(
                     &alloc::format!("Parse Error: Cannot convert '{}' to NonNegativeInteger", clean),
                 ));
             }
-            check_positive_integer_facet(&clean, props, is_non_positive_integer_lexical(&normalized_trunc))?;
+            check_positive_integer_facet(
+                &clean,
+                is_positive_int,
+                is_non_positive_integer_lexical(&normalized_trunc),
+            )?;
             Ok(DfdlValue::Decimal(normalized_trunc))
         }
         DfdlSimpleType::Int => normalized_trunc
@@ -351,7 +358,7 @@ fn coerce_ivc_from_string(
     raw_val: &DfdlValue,
     s: &str,
     st: &DfdlSimpleType,
-    props: &ResolvedProperties,
+    is_positive_int: bool,
 ) -> DFDLResult<DfdlValue> {
     let clean = s.trim();
     let clean_int = clean.strip_prefix('+').unwrap_or(clean);
@@ -463,7 +470,11 @@ fn coerce_ivc_from_string(
                 ));
             }
             let canon = canonicalize_integer_lexical(clean);
-            check_positive_integer_facet(&clean, props, is_non_positive_integer_lexical(&canon))?;
+            check_positive_integer_facet(
+                &clean,
+                is_positive_int,
+                is_non_positive_integer_lexical(&canon),
+            )?;
             Ok(DfdlValue::Decimal(canon))
         }
         DfdlSimpleType::NonNegativeInteger => {
@@ -480,7 +491,11 @@ fn coerce_ivc_from_string(
                     &alloc::format!("Parse Error: Cannot convert '{}' to NonNegativeInteger", clean),
                 ));
             }
-            check_positive_integer_facet(&clean, props, is_non_positive_integer_lexical(&canon))?;
+            check_positive_integer_facet(
+                &clean,
+                is_positive_int,
+                is_non_positive_integer_lexical(&canon),
+            )?;
             Ok(DfdlValue::Decimal(canon))
         }
         DfdlSimpleType::String => Ok(DfdlValue::String(alloc::string::String::from(s))),
@@ -496,10 +511,10 @@ fn coerce_ivc_from_string(
     }
 }
 
-pub(crate) fn coerce_and_validate_ivc_value(
+pub(crate) fn coerce_and_validate_ivc_value_with_positive(
     raw_val: &DfdlValue,
     st: &DfdlSimpleType,
-    props: &ResolvedProperties,
+    is_positive_int: bool,
 ) -> DFDLResult<DfdlValue> {
     let is_primitive_int = matches!(
         raw_val,
@@ -514,7 +529,7 @@ pub(crate) fn coerce_and_validate_ivc_value(
     );
     if is_primitive_int {
         if let Some(val_num) = raw_val.as_i128() {
-            return coerce_ivc_from_primitive_int(raw_val, val_num, st, props);
+            return coerce_ivc_from_primitive_int(raw_val, val_num, st, is_positive_int);
         }
     }
 
@@ -574,11 +589,11 @@ pub(crate) fn coerce_and_validate_ivc_value(
         (
             st @ (DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger),
             DfdlValue::Double(v),
-        ) => coerce_float_to_integer_decimal(*v, *st, props),
+        ) => coerce_float_to_integer_decimal(*v, *st, is_positive_int),
         (
             st @ (DfdlSimpleType::Integer | DfdlSimpleType::NonNegativeInteger),
             DfdlValue::Float(f),
-        ) => coerce_float_to_integer_decimal(f64::from(*f), *st, props),
+        ) => coerce_float_to_integer_decimal(f64::from(*f), *st, is_positive_int),
         (DfdlSimpleType::Decimal | DfdlSimpleType::Integer, DfdlValue::Long(v)) => {
             Ok(DfdlValue::Decimal(alloc::format!("{}", v)))
         }
@@ -603,8 +618,8 @@ pub(crate) fn coerce_and_validate_ivc_value(
             }
             Ok(DfdlValue::Decimal(alloc::format!("{}", v)))
         }
-        (st, DfdlValue::Decimal(s)) => coerce_ivc_from_decimal_str(raw_val, s, st, props),
-        (st, DfdlValue::String(s)) => coerce_ivc_from_string(raw_val, s, st, props),
+        (st, DfdlValue::Decimal(s)) => coerce_ivc_from_decimal_str(raw_val, s, st, is_positive_int),
+        (st, DfdlValue::String(s)) => coerce_ivc_from_string(raw_val, s, st, is_positive_int),
         (DfdlSimpleType::Boolean, DfdlValue::Boolean(_))
         | (DfdlSimpleType::HexBinary, DfdlValue::HexBinary(_))
         | (DfdlSimpleType::Date, DfdlValue::Date(_))
@@ -730,7 +745,7 @@ fn canonicalize_decimal_lexical(raw: &str) -> alloc::string::String {
 fn coerce_float_to_integer_decimal(
     v: f64,
     st: DfdlSimpleType,
-    props: &ResolvedProperties,
+    is_positive_int: bool,
 ) -> DFDLResult<DfdlValue> {
     if !v.is_finite() {
         return Err(out_of_range_parse(&alloc::format!(
@@ -746,7 +761,7 @@ fn coerce_float_to_integer_decimal(
             &alloc::format!("Parse Error: Cannot convert '{}' to NonNegativeInteger", v),
         ));
     }
-    if props.facets.min_exclusive.as_deref() == Some("0") && t <= 0.0 {
+    if is_positive_int && t <= 0.0 {
         return Err(DFDLError::new(
             DFDLErrorKind::Parse,
             &alloc::format!("Parse Error: Cannot convert '{}' to PositiveInteger", v),
@@ -806,10 +821,10 @@ fn canonicalize_decimal_str(raw: &str) -> Option<alloc::string::String> {
 
 /// Parses a single literal `occursStopValue` or `nilValue` token into a typed [`DfdlValue`]
 /// matching `st`, rejecting tokens that fail to parse cleanly for non-string types.
-pub(crate) fn parse_typed_literal_token(
+pub(crate) fn parse_typed_literal_token_with_positive(
     decoded_token: &str,
     st: DfdlSimpleType,
-    props: &ResolvedProperties,
+    is_positive_int: bool,
 ) -> Option<DfdlValue> {
     let clean = decoded_token.trim();
     match st {
@@ -871,10 +886,10 @@ pub(crate) fn parse_typed_literal_token(
             if !clean.len().is_multiple_of(2) || !clean.chars().all(|c| c.is_ascii_hexdigit()) {
                 return None;
             }
-            coerce_and_validate_ivc_value(
+            coerce_and_validate_ivc_value_with_positive(
                 &DfdlValue::String(alloc::string::String::from(clean)),
                 &st,
-                props,
+                is_positive_int,
             )
             .ok()
             .filter(|v| matches!(v, DfdlValue::HexBinary(_)))
@@ -888,10 +903,10 @@ pub(crate) fn parse_typed_literal_token(
         DfdlSimpleType::DateTime => {
             crate::infoset::value::is_valid_xsd_datetime(clean).then(|| DfdlValue::DateTime(alloc::string::String::from(clean)))
         }
-        _ => coerce_and_validate_ivc_value(
+        _ => coerce_and_validate_ivc_value_with_positive(
             &DfdlValue::String(alloc::string::String::from(clean)),
             &st,
-            props,
+            is_positive_int,
         )
         .ok()
         .filter(|v| !matches!(v, DfdlValue::String(_))),
@@ -901,14 +916,14 @@ pub(crate) fn parse_typed_literal_token(
 /// Effective DFDL representation for nil parsing/unparsing (§13.1, §13.14, §13.15):
 /// `xs:string` always uses text representation and `xs:hexBinary` always uses binary.
 #[inline]
-pub(crate) fn effective_nil_representation_simple(
+pub(crate) fn effective_nil_representation_term(
     simple_type: Option<DfdlSimpleType>,
-    props: &ResolvedProperties,
+    rep: crate::schema::types::Representation,
 ) -> crate::schema::types::Representation {
     match simple_type {
         Some(DfdlSimpleType::String) => crate::schema::types::Representation::Text,
         Some(DfdlSimpleType::HexBinary) => crate::schema::types::Representation::Binary,
-        _ => props.representation,
+        _ => rep,
     }
 }
 
@@ -920,10 +935,10 @@ fn literal_nil_char_byte_width(
 ) -> usize {
     let first_alt = crate::kernel::shared::delimiters::first_delimiter_alternative(nil_val);
     if !first_alt.is_empty() {
-        if let Ok(tokens) = crate::schema::ir::parse_single_delim_tokens(first_alt) {
+        if let Ok(tokens) = crate::schema::semantic::parse_single_delim_tokens(first_alt) {
             if matches!(
                 tokens.as_slice(),
-                [crate::schema::ir::DelimToken::RawByte(_)]
+                [crate::schema::semantic::DelimToken::RawByte(_)]
             ) {
                 return 1;
             }
@@ -942,25 +957,57 @@ fn literal_nil_char_byte_width(
         .max(1)
 }
 
-/// Computes the number of `nilKind="literalCharacter"` characters expected or emitted per DFDL §13.15.
-pub(crate) fn literal_character_repeat_count_simple(
+/// Computes the number of `nilKind="literalCharacter"` characters expected or emitted per DFDL §13.15
+/// using lowered SIR metadata.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn literal_character_repeat_count_term(
     explicit_len: Option<usize>,
     simple_type: Option<DfdlSimpleType>,
-    props: &ResolvedProperties,
+    term: &crate::schema::semantic::SemanticTerm,
+    schema: &crate::schema::semantic::SemanticSchema,
+    eff_encoding: &crate::encoding::EncodingKind,
+    nil_val: &str,
+    eff_len_kind: crate::schema::types::LengthKind,
+) -> usize {
+    let eff_rep = effective_nil_representation_term(simple_type, term.framing.representation);
+    let imp_str_len = if eff_len_kind == crate::schema::types::LengthKind::Implicit {
+        term.facets().and_then(|f| f.max_length.or(f.length))
+    } else {
+        None
+    };
+    literal_character_repeat_count_core(
+        explicit_len,
+        eff_rep,
+        eff_len_kind,
+        term.framing.length_units,
+        imp_str_len,
+        simple_type.and_then(|st| implicit_binary_nil_bytes_term(st, term, schema)),
+        eff_encoding,
+        nil_val,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn literal_character_repeat_count_core(
+    explicit_len: Option<usize>,
+    eff_rep: crate::schema::types::Representation,
+    length_kind: crate::schema::types::LengthKind,
+    length_units: crate::schema::types::LengthUnits,
+    implicit_str_len: Option<usize>,
+    implicit_bin_bytes: Option<usize>,
     eff_encoding: &crate::encoding::EncodingKind,
     nil_val: &str,
 ) -> usize {
-    let eff_rep = effective_nil_representation_simple(simple_type, props);
     let char_byte_width = literal_nil_char_byte_width(eff_encoding, nil_val);
     let cb_opt = crate::encoding::encoding_char_bits(eff_encoding);
     let effective_len = explicit_len.or_else(|| {
         (eff_rep == crate::schema::types::Representation::Text
-            && props.length_kind == crate::schema::types::LengthKind::Implicit)
-            .then(|| props.implicit_string_length())
+            && length_kind == crate::schema::types::LengthKind::Implicit)
+            .then_some(implicit_str_len)
             .flatten()
     });
     match effective_len {
-        Some(l) => match props.length_units {
+        Some(l) => match length_units {
             crate::schema::types::LengthUnits::Characters => l,
             crate::schema::types::LengthUnits::Bytes => {
                 if let Some(cb) = cb_opt {
@@ -972,14 +1019,6 @@ pub(crate) fn literal_character_repeat_count_simple(
             crate::schema::types::LengthUnits::Bits => {
                 if l == 0 {
                     0
-                } else if eff_rep == crate::schema::types::Representation::Text {
-                    if let Some(cb) = cb_opt {
-                        l.checked_div(cb).unwrap_or(0)
-                    } else {
-                        l.checked_div(8)
-                            .and_then(|b| b.checked_div(char_byte_width))
-                            .unwrap_or(0)
-                    }
                 } else if let Some(cb) = cb_opt {
                     l.checked_div(cb).unwrap_or(0)
                 } else {
@@ -991,9 +1030,7 @@ pub(crate) fn literal_character_repeat_count_simple(
         },
         None => {
             if eff_rep == crate::schema::types::Representation::Binary {
-                let bytes = simple_type
-                    .and_then(|st| implicit_binary_nil_bytes_simple(st, props))
-                    .unwrap_or(1);
+                let bytes = implicit_bin_bytes.unwrap_or(1);
                 bytes.checked_div(char_byte_width).unwrap_or(1).max(1)
             } else {
                 1
@@ -1071,26 +1108,43 @@ pub(crate) fn dfdl_values_logically_equal(
 
 /// Returns the implicit binary byte length used when `dfdl:nilKind="literalCharacter"` or
 /// `"literalValue"` is evaluated or serialized on a binary simple element without an explicit length (DFDL §13.15).
-pub(crate) fn implicit_binary_nil_bytes_simple(
+pub(crate) fn implicit_binary_nil_bytes_term(
     st: DfdlSimpleType,
-    props: &ResolvedProperties,
+    term: &crate::schema::semantic::SemanticTerm,
+    schema: &crate::schema::semantic::SemanticSchema,
+) -> Option<usize> {
+    let bin_num_rep = schema
+        .term_binary_format(term.id)
+        .map_or_else(Default::default, |b| b.binary_number_rep);
+    let max_or_len = term.facets().and_then(|f| f.max_length.or(f.length));
+    let bin_cal_rep = schema
+        .term_calendar(term.id)
+        .map_or_else(Default::default, |c| c.binary_rep);
+    implicit_binary_nil_bytes_core(st, bin_num_rep, max_or_len, bin_cal_rep)
+}
+
+pub(crate) fn implicit_binary_nil_bytes_core(
+    st: DfdlSimpleType,
+    bin_num_rep: crate::schema::types::BinaryNumberRep,
+    hex_max_or_len: Option<usize>,
+    bin_cal_rep: crate::schema::types::BinaryCalendarRep,
 ) -> Option<usize> {
     match st {
         DfdlSimpleType::Byte | DfdlSimpleType::UnsignedByte => Some(1),
         DfdlSimpleType::Short | DfdlSimpleType::UnsignedShort => {
-            (props.binary_number_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(2)
+            (bin_num_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(2)
         }
         DfdlSimpleType::Int | DfdlSimpleType::UnsignedInt => {
-            (props.binary_number_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(4)
+            (bin_num_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(4)
         }
         DfdlSimpleType::Float | DfdlSimpleType::Boolean => Some(4),
         DfdlSimpleType::Long | DfdlSimpleType::UnsignedLong => {
-            (props.binary_number_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(8)
+            (bin_num_rep == crate::schema::types::BinaryNumberRep::Binary).then_some(8)
         }
         DfdlSimpleType::Double => Some(8),
-        DfdlSimpleType::HexBinary => props.facets.max_length.or(props.facets.length),
+        DfdlSimpleType::HexBinary => hex_max_or_len,
         DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime => {
-            match props.binary_calendar_rep() {
+            match bin_cal_rep {
                 crate::schema::types::BinaryCalendarRep::BinarySeconds => Some(4),
                 crate::schema::types::BinaryCalendarRep::BinaryMilliseconds => Some(8),
                 _ => None,

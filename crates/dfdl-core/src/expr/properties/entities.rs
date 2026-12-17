@@ -727,6 +727,18 @@ pub(crate) fn decode_and_validate_runtime_number_prop(
 
 /// Returns `true` when fixed-length `textBooleanTrueRep`/`textBooleanFalseRep` tokens must have
 /// equal lengths (explicit/implicit length without both padding and trimming enabled, §13.9).
+/// Returns `true` if a text boolean requires equal length for true and false representations.
+pub(crate) fn text_boolean_requires_equal_length_from_framing(
+    framing: &crate::schema::semantic::FramingPlan,
+) -> bool {
+    matches!(
+        framing.length_kind,
+        crate::schema::ir::LengthKind::Explicit | crate::schema::ir::LengthKind::Implicit
+    ) && (framing.text_pad_kind == crate::schema::ir::TextPadKind::None
+        || framing.text_trim_kind == crate::schema::ir::TextTrimKind::None)
+}
+
+#[cfg(test)]
 pub(crate) fn text_boolean_requires_equal_length(
     props: &crate::schema::ir::ResolvedProperties,
 ) -> bool {

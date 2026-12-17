@@ -10,6 +10,7 @@ use crate::io::bitstream::BitWriter;
 use crate::io::traits::ByteSink;
 use crate::io::VecByteSink;
 
+use crate::schema::semantic::SemanticTerm;
 use super::{is_nested_prefix_alignment_probe_err, suspensions, write_fill_padding, UnparserEngine};
 
 impl<'a> UnparserEngine<'a> {
@@ -17,18 +18,18 @@ impl<'a> UnparserEngine<'a> {
     fn estimate_prefix_end_bit(
         &self,
         mut pos: usize,
-        desc: &crate::schema::ir::PrefixLengthDescriptor,
-        props: &crate::schema::ir::ResolvedProperties,
+        desc: &crate::schema::semantic::PrefixLengthDescriptor,
+        term: &SemanticTerm,
     ) -> usize {
         if let Some(ref nested) = desc.nested {
-            pos = self.estimate_prefix_end_bit(pos, nested, props);
+            pos = self.estimate_prefix_end_bit(pos, nested, term);
         }
         let eff_enc = desc
             .encoding
             .as_ref()
-            .unwrap_or_else(|| self.eff_encoding_ref(props));
+            .unwrap_or_else(|| self.eff_encoding_ref(term));
         if desc.is_text()
-            && props.alignment_kind == crate::schema::types::AlignmentKind::Automatic
+            && term.framing.alignment_kind == crate::schema::types::AlignmentKind::Automatic
         {
             let pfx_mta = crate::encoding::encoding_mandatory_alignment_bits(eff_enc);
             if pfx_mta > 1 {
@@ -54,19 +55,23 @@ impl<'a> UnparserEngine<'a> {
     /// Mandatory Text Alignment) for sub-writer initialization.
     pub(crate) fn prefixed_content_start_bit(
         &self,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
         align_for_simple_text: bool,
     ) -> usize {
         let mut pos = self.writer.position().0;
-        pos = match props.prefix_length_type.as_deref() {
-            Some(desc) => self.estimate_prefix_end_bit(pos, desc, props),
+        let desc_opt = self
+            .schema
+            .term_framing_extras(term.id)
+            .and_then(|e| e.prefix_length_type.as_deref());
+        pos = match desc_opt {
+            Some(desc) => self.estimate_prefix_end_bit(pos, desc, term),
             None => pos.saturating_add(16),
         };
         if align_for_simple_text
-            && props.alignment_kind == crate::schema::ir::AlignmentKind::Automatic
+            && term.framing.alignment_kind == crate::schema::types::AlignmentKind::Automatic
         {
             let mta_bits =
-                crate::encoding::encoding_mandatory_alignment_bits(self.eff_encoding_ref(props));
+                crate::encoding::encoding_mandatory_alignment_bits(self.eff_encoding_ref(term));
             if mta_bits > 1 {
                 let rem = pos.checked_rem(mta_bits).unwrap_or(0);
                 if rem > 0 {
@@ -81,13 +86,13 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn pad_sub_byte_prefixed_tail(
         &mut self,
         payload_bits: usize,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<()> {
-        if props.length_units == crate::schema::types::LengthUnits::Bytes
+        if term.framing.length_units == crate::schema::types::LengthUnits::Bytes
             && !payload_bits.is_multiple_of(8)
         {
             let pad_bits = 8usize.saturating_sub(payload_bits % 8);
-            let fill = self.eff_fill_byte_value(props)?;
+            let fill = self.eff_fill_byte_value(term)?;
             write_fill_padding(self.writer, fill, pad_bits)?;
         }
         Ok(())
@@ -127,6 +132,7 @@ impl<'a> UnparserEngine<'a> {
             validation_errors: Vec::new(),
             validation_errors_dropped: 0,
             dynamic_overrides: self.dynamic_overrides.clone(),
+            measure_strip: self.measure_strip,
             measuring_length: self.measuring_length,
             sequence_depth: self.sequence_depth,
             debug_trace: self.debug_trace,
@@ -145,14 +151,14 @@ impl<'a> UnparserEngine<'a> {
     /// cleanly before emitting the prefix length header and replaying the payload bits.
     pub(crate) fn unparse_with_prefix_length<F>(
         &mut self,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
         is_eff_text: bool,
         unparse_body: F,
     ) -> DFDLResult<()>
     where
         F: FnMut(&mut UnparserEngine<'_>) -> DFDLResult<()>,
     {
-        self.unparse_with_prefix_length_exact(props, is_eff_text, None, unparse_body)
+        self.unparse_with_prefix_length_exact(term, is_eff_text, None, unparse_body)
     }
 
     /// Prefix-length unparse driver that bypasses scratch-buffer convergence when semantic
@@ -160,7 +166,7 @@ impl<'a> UnparserEngine<'a> {
     /// payload bit width (`exact_payload_bits`).
     pub(crate) fn unparse_with_prefix_length_exact<F>(
         &mut self,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
         is_eff_text: bool,
         exact_payload_bits: Option<usize>,
         mut unparse_body: F,
@@ -168,28 +174,29 @@ impl<'a> UnparserEngine<'a> {
     where
         F: FnMut(&mut UnparserEngine<'_>) -> DFDLResult<()>,
     {
-        let has_nested_prefix = props
-            .prefix_length_type
-            .as_deref()
+        let has_nested_prefix = self
+            .schema
+            .term_framing_extras(term.id)
+            .and_then(|e| e.prefix_length_type.as_deref())
             .is_some_and(|d| d.nested.is_some());
         if let Some(payload_bits) = exact_payload_bits {
             let can_direct_emit = !is_eff_text
                 && self.raw_stop_bytes_override.is_none()
                 && !has_nested_prefix
-                && match props.length_units {
+                && match term.framing.length_units {
                     crate::schema::types::LengthUnits::Bits => true,
                     crate::schema::types::LengthUnits::Bytes => payload_bits.is_multiple_of(8),
                     crate::schema::types::LengthUnits::Characters => false,
                 };
             if can_direct_emit {
-                let val_len = match props.length_units {
+                let val_len = match term.framing.length_units {
                     crate::schema::types::LengthUnits::Bits => payload_bits,
                     crate::schema::types::LengthUnits::Bytes => {
                         payload_bits.checked_div(8).unwrap_or(0)
                     }
                     crate::schema::types::LengthUnits::Characters => 0,
                 };
-                self.write_prefix_length(val_len, props)?;
+                self.write_prefix_length(val_len, term)?;
                 if self.schema.needs_unparsed_start_bits() {
                     let pfx_key = self.try_current_infoset_path_key()?;
                     if !pfx_key.is_empty() && pfx_key != "/" {
@@ -207,10 +214,10 @@ impl<'a> UnparserEngine<'a> {
         }
 
         let prefix_start_bit = self.writer.position().0;
-        let mut est_start_bit = self.prefixed_content_start_bit(props, is_eff_text);
+        let mut est_start_bit = self.prefixed_content_start_bit(term, is_eff_text);
         let init_bo = self.writer.bit_order();
         let mut est_init_bo = init_bo;
-        let eff_bo = self.eff_byte_order(props);
+        let eff_bo = self.eff_byte_order(term);
         let vmap_cp = self
             .active_variable_map
             .as_ref()
@@ -278,7 +285,7 @@ impl<'a> UnparserEngine<'a> {
                 est_start_bit % 8,
                 est_init_bo,
                 src_bit_order,
-                props,
+                term,
             );
 
             // Measure the actual prefix end bit and post-prefix bitOrder on a scratch BitWriter
@@ -291,9 +298,9 @@ impl<'a> UnparserEngine<'a> {
             );
             let mut pfx_unparser = self.fork_scratch(&mut pfx_writer);
             pfx_unparser.active_variable_map = sub_vmap.take();
-            let pfx_res = pfx_unparser.write_prefix_length(val_len, props).and_then(|()| {
+            let pfx_res = pfx_unparser.write_prefix_length(val_len, term).and_then(|()| {
                 if is_eff_text {
-                    pfx_unparser.align_for_delimiter(props)
+                    pfx_unparser.align_for_delimiter(term)
                 } else {
                     Ok(())
                 }
@@ -327,9 +334,9 @@ impl<'a> UnparserEngine<'a> {
                 self.warnings.append(&mut sub_warnings);
                 *self.content_length_cache.borrow_mut() = sub_cache;
 
-                self.write_prefix_length(val_len, props)?;
+                self.write_prefix_length(val_len, term)?;
                 if is_eff_text {
-                    self.align_for_delimiter(props)?;
+                    self.align_for_delimiter(term)?;
                 }
                 if self.schema.needs_unparsed_start_bits() {
                     let pfx_key = self.try_current_infoset_path_key()?;
@@ -345,7 +352,7 @@ impl<'a> UnparserEngine<'a> {
                     est_init_bo,
                     src_bit_order,
                 )?;
-                return self.pad_sub_byte_prefixed_tail(payload_bits, props);
+                return self.pad_sub_byte_prefixed_tail(payload_bits, term);
             }
 
             if let (Some(ref mut vm), Some(cp)) = (&mut sub_vmap, vmap_cp) {
@@ -502,8 +509,9 @@ mod tests {
         {
             let mut u_ref = UnparserEngine::new(&schema, &mut w_ref);
             u_ref.doc = Some(&doc);
+            let root_term = schema.semantic_term(root).unwrap();
             u_ref
-                .unparse_with_prefix_length(&pfx_props, false, |sub| {
+                .unparse_with_prefix_length(root_term, false, |sub| {
                     sub.unparse_term(seq, &root_el)
                 })
                 .unwrap();

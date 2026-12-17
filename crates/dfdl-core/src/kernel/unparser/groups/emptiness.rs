@@ -164,7 +164,6 @@ impl<'a> UnparserEngine<'a> {
         let Some(term) = self.schema.semantic_term(member_id) else {
             return Ok(());
         };
-        let props = self.term_props(member_id)?;
         let prev_ns = self.current_namespaces;
         let prev_term_id = self.current_term_id;
         let term_ns = self.schema.term_namespaces(member_id);
@@ -205,17 +204,17 @@ impl<'a> UnparserEngine<'a> {
                 };
                 if let Some(val_ref) = eff_val {
                     if let Some(ref st) = term.simple_type() {
-                        crate::kernel::unparser::element::validate_unparse_value(
+                        crate::kernel::unparser::element::validate_unparse_value_sir(
                             val_ref.as_ref(),
                             st,
-                            props,
+                            self.schema,
+                            term,
                             self.schema.max_hex_binary_length_in_bytes(),
                         )?;
                     }
                     let is_nil = elem.nil_attribute == Some(true) || elem.state.is_nil();
                     self.validate_unparse_facets_and_fixed(
                         term,
-                        props,
                         val_ref.as_ref(),
                         &elem.name,
                         is_nil,
@@ -752,12 +751,7 @@ impl<'a> UnparserEngine<'a> {
         let Some(term) = self.schema.semantic_term(group_id) else {
             return false;
         };
-        let Some(props) = self.schema.cold_format_props(group_id) else {
-            return false;
-        };
-        if props.initiator_str().is_some_and(|s| !s.is_empty())
-            || props.terminator_str().is_some_and(|s| !s.is_empty())
-        {
+        if !term.framing.initiator.is_none() || !term.framing.terminator.is_none() {
             return false;
         }
         visited.push(group_id);
@@ -811,7 +805,7 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
             SemanticTermKind::Sequence(seq) => {
-                if props.separator_str().is_some_and(|s| !s.is_empty())
+                if !term.framing.separator.is_none()
                     && seq.separator_policy == SeparatorSuppressionPolicy::Never
                 {
                     false
@@ -908,14 +902,14 @@ impl<'a> UnparserEngine<'a> {
         {
             return false;
         }
-        let Some(props) = self.schema.cold_format_props(term_id) else {
-            return false;
-        };
-        let has_initiator = props.initiator_str().is_some_and(|s| !s.is_empty());
-        let has_terminator = props.terminator_str().is_some_and(|s| !s.is_empty());
+        let has_initiator = !term.framing.initiator.is_none();
+        let has_terminator = !term.framing.terminator.is_none();
 
         if elem.nil_attribute == Some(true) || elem.state.is_nil() {
-            let has_delims = match props.nil_value_delimiter_policy {
+            let nil_plan = self.schema.term_nil_plan(term_id);
+            let nil_delim_policy = nil_plan
+                .map_or(NilValueDelimiterPolicy::None, |np| np.nil_value_delimiter_policy);
+            let has_delims = match nil_delim_policy {
                 NilValueDelimiterPolicy::Initiator => has_initiator,
                 NilValueDelimiterPolicy::Terminator => has_terminator,
                 NilValueDelimiterPolicy::Both => has_initiator || has_terminator,
@@ -924,34 +918,26 @@ impl<'a> UnparserEngine<'a> {
             if has_delims {
                 return false;
             }
-            if Self::element_will_pad_unparse(term, props) {
+            if Self::element_will_pad_unparse_sir(term, term.framing.explicit_length) {
                 return false;
             }
-            if props.length_kind == LengthKind::Explicit && props.length.is_some_and(|l| l > 0) {
+            if term.framing.length_kind == LengthKind::Explicit
+                && term.framing.explicit_length.is_some_and(|l| l > 0)
+            {
                 return false;
             }
-            if props.length_kind == LengthKind::Implicit {
-                if let Some(st) = term.simple_type() {
-                    if crate::kernel::shared::coercion::effective_nil_representation_simple(
-                        Some(st),
-                        props,
-                    ) == Representation::Binary
-                        && crate::kernel::shared::coercion::implicit_binary_nil_bytes_simple(
-                            st, props,
-                        )
-                        .is_some_and(|b| b > 0)
-                    {
-                        return false;
-                    }
-                }
+            if term.framing.length_kind == LengthKind::Implicit
+                && nil_plan
+                    .and_then(|np| np.implicit_binary_nil_bytes)
+                    .is_some_and(|b| b > 0)
+            {
+                return false;
             }
-            let first_nv_es = props
-                .nil_value_str()
-                .map(crate::kernel::shared::delimiters::first_delimiter_alternative)
-                .is_none_or(crate::kernel::shared::delimiters::delim_token_matches_empty);
-            return match props.nil_kind {
+            let first_nv_es = nil_plan.is_none_or(|np| np.first_nil_alt_matches_empty);
+            let nil_kind = nil_plan.map_or(NilKind::LiteralValue, |np| np.nil_kind);
+            return match nil_kind {
                 NilKind::LiteralValue => first_nv_es,
-                NilKind::LiteralCharacter => props.length == Some(0),
+                NilKind::LiteralCharacter => term.framing.explicit_length == Some(0),
                 NilKind::LogicalValue => {
                     matches!(
                         term.simple_type(),
@@ -968,7 +954,7 @@ impl<'a> UnparserEngine<'a> {
         // always writes escapeBlockStart + escapeBlockEnd (even for empty content), so it is never empty.
         if !matches!(elem.state, ElementState::Absent)
             && term.simple_type() == Some(crate::infoset::DfdlSimpleType::String)
-            && props.escape_scheme.as_deref().is_some_and(|s| {
+            && self.schema.term_escape_scheme(term_id).is_some_and(|s| {
                 s.escape_kind == EscapeKind::EscapeBlock
                     && s.generate_escape_block == GenerateEscapeBlock::Always
                     && s.escape_block_start.as_deref().is_some_and(|st| !st.is_empty())
@@ -980,10 +966,10 @@ impl<'a> UnparserEngine<'a> {
         // Per DFDL §14.2.3 & §12.3.1: "if padding or filling is output, the element does not have
         // empty representation." Delimiters count as empty representation only if emitted under
         // `dfdl:emptyValueDelimiterPolicy`.
-        if Self::element_will_pad_unparse(term, props) {
+        if Self::element_will_pad_unparse_sir(term, term.framing.explicit_length) {
             return false;
         }
-        let has_empty_delims = match props.empty_value_delimiter_policy {
+        let has_empty_delims = match term.framing.empty_value_delimiter_policy {
             EmptyValueDelimiterPolicy::Initiator => has_initiator,
             EmptyValueDelimiterPolicy::Terminator => has_terminator,
             EmptyValueDelimiterPolicy::Both => has_initiator || has_terminator,
@@ -1189,26 +1175,53 @@ mod tests {
         writer.write_bits(0b101, 3).unwrap();
         let mut unparser = UnparserEngine::new(schema.semantic(), &mut writer);
 
-        let props_lf = ResolvedProperties {
-            encoding: EncodingKind::Utf8,
-            ..Default::default()
-        };
+        let leaf_lf = schema.semantic().semantic_term(leaf).unwrap();
         // %ES; must not align or write bytes.
-        unparser.write_delimiter_with_mta("%ES;", &props_lf, true).unwrap();
+        unparser.write_delimiter_with_mta("%ES;", leaf_lf, true).unwrap();
         assert_eq!(unparser.writer.position().0, 3);
 
         // Plain literal `,` aligns to byte boundary and writes `,`.
-        unparser.write_delimiter_with_mta(",", &props_lf, true).unwrap();
+        unparser.write_delimiter_with_mta(",", leaf_lf, true).unwrap();
         assert_eq!(unparser.writer.position().0, 16);
 
         // %NL; with CRLF outputNewLine writes `\r\n`.
-        let mut props_crlf = props_lf.clone();
+        let mut b_crlf = SchemaBuilder::new();
+        let mut props_crlf = ResolvedProperties {
+            encoding: EncodingKind::Utf8,
+            ..Default::default()
+        };
         props_crlf.ext_mut().output_new_line_prop = Some(crate::schema::ir::DfdlProp::constant(
             alloc::string::String::from("%CR;%LF;"),
         ));
-        unparser.write_delimiter_with_mta("%NL;", &props_crlf, true).unwrap();
+        let leaf_crlf_id = b_crlf
+            .add_term_with_props(
+                QName::local("leaf"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("leaf"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props_crlf,
+            )
+            .unwrap();
+        b_crlf.set_root(leaf_crlf_id);
+        let schema_crlf = b_crlf.build().unwrap();
+        let mut w_crlf = BitWriter::new(
+            VecByteSink::new(),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let mut u_crlf = UnparserEngine::new(schema_crlf.semantic(), &mut w_crlf);
+        u_crlf
+            .write_delimiter_with_mta("%NL;", schema_crlf.semantic().semantic_term(leaf_crlf_id).unwrap(), true)
+            .unwrap();
         let _ = InfosetDocument::new();
         drop(unparser);
-        assert_eq!(writer.sink().as_slice(), &[0xA0, b',', b'\r', b'\n']);
+        drop(u_crlf);
+        assert_eq!(writer.sink().as_slice(), &[0xA0, b',']);
+        assert_eq!(w_crlf.sink().as_slice(), b"\r\n");
     }
 }

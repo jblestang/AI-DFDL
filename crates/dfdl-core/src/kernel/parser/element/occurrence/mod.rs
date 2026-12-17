@@ -14,11 +14,9 @@ use alloc::string::String;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlSimpleType, InfosetBuilder};
 use crate::kernel::parser::ParserEngine;
-use crate::schema::ir::ResolvedProperties;
-use crate::schema::semantic::{SemanticTerm, SemanticTermKind};
+use crate::schema::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind};
 use crate::schema::types::{
-    AlignmentKind, DfdlProp, EmptyValueDelimiterPolicy, LengthKind, NilValueDelimiterPolicy,
-    Representation,
+    AlignmentKind, EmptyValueDelimiterPolicy, LengthKind, NilValueDelimiterPolicy, Representation,
 };
 
 /// Mutable cross-phase state for a single element occurrence parse attempt (§9, §12, §13).
@@ -40,24 +38,28 @@ pub(super) struct OccurrenceFrameState {
 }
 
 impl<'a> ParserEngine<'a> {
-    /// Evaluates a DFDL delimiter property (`initiator` / `terminator`) and validates runtime entity syntax
-    /// when the property was specified as a DFDL expression (§6.3.2, §18).
-    pub(super) fn evaluate_delim_prop_at(
+    /// Evaluates a DFDL delimiter property (`initiator` / `terminator` / `separator`) from SIR
+    /// and validates runtime entity syntax when specified as a DFDL expression (§6.3.2, §18).
+    /// Returns `Ok(None)` when absent or empty.
+    pub(super) fn evaluate_delim_sir_at(
         &mut self,
-        prop: &DfdlProp<String>,
-        prop_name: &str,
+        term: &SemanticTerm,
+        prop_name: &'static str,
+        static_raw: Option<&str>,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
-        namespaces: Option<&[(String, String)]>,
-    ) -> DFDLResult<String> {
-        let evaluated = self.evaluate_prop_at(prop, builder, elem_name, namespaces)?;
-        if prop.is_expression() {
+    ) -> DFDLResult<Option<String>> {
+        let origin = crate::schema::semantic::ExprOrigin::DynamicProperty(prop_name);
+        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+            let ns = self.schema.term_origin_namespaces(term.id, origin);
+            let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
             crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
                 prop_name,
                 &evaluated,
             )?;
+            return Ok((!evaluated.is_empty()).then_some(evaluated));
         }
-        Ok(evaluated)
+        Ok(static_raw.filter(|s| !s.is_empty()).map(String::from))
     }
 
     /// Rejects empty-matching terminators (`%ES;`, `%WSP*;`) when `lengthKind="delimited"` (§12.2, §12.3.2).
@@ -86,7 +88,6 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_single_element_occurrence_with_stop(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         builder: &mut InfosetBuilder,
         is_occurrence_pou: bool,
         parent_initiated_content: bool,
@@ -152,7 +153,6 @@ impl<'a> ParserEngine<'a> {
                     if let Err(ref orig_err) = left_framing_res {
                         self.run_on_error_expr_discriminator(
                             term,
-                            props,
                             Some(&term.name.local_name),
                             orig_err,
                             builder,
@@ -162,7 +162,6 @@ impl<'a> ParserEngine<'a> {
                 }
                 self.parse_single_element_occurrence_inner(
                     term,
-                    props,
                     builder,
                     is_occurrence_pou,
                     parent_initiated_content,
@@ -200,154 +199,125 @@ impl<'a> ParserEngine<'a> {
     fn parse_occurrence_initiator(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<Option<String>> {
+        let extras = term.framing_extras(self.schema);
+        let has_rep_type = extras
+            .is_some_and(|e| e.rep_type.is_some() || e.rep_simple_type.is_some());
         let is_simple_eff_text = term.simple_type().is_some_and(|st| {
             st == DfdlSimpleType::String
-                || (st != DfdlSimpleType::HexBinary && props.representation == Representation::Text)
+                || (st != DfdlSimpleType::HexBinary
+                    && term.framing.representation == Representation::Text)
         });
-        if is_simple_eff_text
-            && props.length_kind != LengthKind::Prefixed
-            && props.rep_type().is_none()
-            && props.rep_simple_type().is_none()
+        if is_simple_eff_text && term.framing.length_kind != LengthKind::Prefixed && !has_rep_type
         {
-            let enc = self.eff_encoding(props);
-            self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
+            let enc = self.eff_encoding_sir(term);
+            self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
         }
 
-        let simple_term = if state.is_simple_elem {
-            if let Some(ref term_prop) = props.terminator_prop {
-                if term_prop.as_constant().is_some_and(String::is_empty) {
-                    None
-                } else {
-                    let term_ns = if term_prop.is_expression() {
-                        Some(self.schema.term_origin_namespaces(
-                            term.id,
-                            crate::schema::semantic::ExprOrigin::DynamicProperty("terminator"),
-                        ))
-                    } else {
-                        None
-                    };
-                    let evaluated = self.evaluate_prop_at(
-                        term_prop,
-                        builder,
-                        Some(&term.name.local_name),
-                        term_ns,
-                    )?;
-                    if term_prop.is_expression() {
-                        crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-                            "terminator",
-                            &evaluated,
-                        )?;
-                    }
-                    Self::validate_delimited_terminator(props.length_kind, &evaluated)?;
-                    if evaluated.is_empty() {
-                        None
-                    } else {
-                        Some(evaluated)
-                    }
-                }
+        let simple_term = if state.is_simple_elem && !term.framing.terminator.is_none() {
+            let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+            if let Some(evaluated) = self.evaluate_delim_sir_at(
+                term,
+                "terminator",
+                static_term,
+                builder,
+                Some(&term.name.local_name),
+            )? {
+                Self::validate_delimited_terminator(term.framing.length_kind, &evaluated)?;
+                Some(evaluated)
             } else {
                 None
             }
         } else {
             None
         };
-        if let Some(ref init_prop) = props.initiator_prop {
-            if !init_prop.as_constant().is_some_and(String::is_empty) {
-                let init_ns = if init_prop.is_expression() {
-                    Some(self.schema.term_origin_namespaces(
-                        term.id,
-                        crate::schema::semantic::ExprOrigin::DynamicProperty("initiator"),
-                    ))
-                } else {
-                    None
-                };
-                let init = self.evaluate_prop_at(
-                    init_prop,
+        if !term.framing.initiator.is_none() {
+            let static_init = extras.and_then(|fe| fe.initiator_raw.as_deref());
+            let init = self
+                .evaluate_delim_sir_at(
+                    term,
+                    "initiator",
+                    static_init,
                     builder,
                     Some(&term.name.local_name),
-                    init_ns,
-                )?;
-                if init_prop.is_expression() {
-                    crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-                        "initiator",
-                        &init,
-                    )?;
+                )?
+                .unwrap_or_default();
+            let init_is_empty =
+                init.is_empty() || init.split_whitespace().all(|tok| tok == "%ES;");
+            let init_can_match_empty =
+                init.is_empty() || init.split_whitespace().any(Self::delim_token_matches_empty);
+            if state.parent_initiated_content && init_can_match_empty {
+                let msg = alloc::format!(
+                    "Runtime Schema Definition Error: Initiator for element '{}' evaluated to empty under dfdl:initiatedContent='yes'",
+                    term.name.local_name
+                );
+                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+            }
+            if !init.is_empty() {
+                // DFDL §12.1.4: Align to mandatory text boundary before peeking delimiter.
+                let pre_mta_cp = self.reader.checkpoint();
+                if !init_is_empty {
+                    let enc = self.eff_encoding_sir(term);
+                    self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
                 }
-                let init_is_empty = init.is_empty()
-                    || init.split_whitespace().all(|tok| tok == "%ES;");
-                let init_can_match_empty = init.is_empty()
-                    || init
-                        .split_whitespace()
-                        .any(Self::delim_token_matches_empty);
-                if state.parent_initiated_content && init_can_match_empty {
-                    let msg = alloc::format!(
-                        "Runtime Schema Definition Error: Initiator for element '{}' evaluated to empty under dfdl:initiatedContent='yes'",
-                        term.name.local_name
-                    );
-                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                }
-                if !init.is_empty() {
-                    // DFDL §12.1.4: Align to mandatory text boundary before peeking delimiter.
-                    let pre_mta_cp = self.reader.checkpoint();
-                    if !init_is_empty {
-                        let enc = self.eff_encoding(props);
-                        self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
-                    }
-                    let post_mta_pos = self.reader.position().0;
-                    let init_matched = self.peek_literal_delimiter(&init);
-                    if init_matched {
-                        self.match_literal_delimiter(&init)?;
-                        let post_init_pos = self.reader.position().0;
-                        if !init_is_empty && post_init_pos == post_mta_pos {
-                            let _ = self.reader.rollback(pre_mta_cp);
-                        }
-                        state.matched_physical_initiator = !init_is_empty && post_init_pos > post_mta_pos;
-                        self.on_initiator_matched(state.is_occurrence_pou, state.parent_initiated_content);
-                    } else {
+                let post_mta_pos = self.reader.position().0;
+                let init_matched = self.peek_literal_delimiter(&init);
+                if init_matched {
+                    self.match_literal_delimiter(&init)?;
+                    let post_init_pos = self.reader.position().0;
+                    if !init_is_empty && post_init_pos == post_mta_pos {
                         let _ = self.reader.rollback(pre_mta_cp);
-                        let is_zero_fixed_len = |this: &mut Self| -> DFDLResult<bool> {
-                            if !state.is_simple_elem || props.length_kind != LengthKind::Explicit {
-                                return Ok(false);
-                            }
-                            let check_cp = this.reader.checkpoint();
-                            let res = this.evaluate_length_property_for_term(
-                                term.id,
-                                props,
-                                Some(&term.name.local_name),
-                                builder,
-                            );
-                            let _ = this.reader.rollback(check_cp);
-                            Ok(res? == Some(0))
-                        };
-                        if state.is_simple_elem
-                            && !state.parent_initiated_content
-                            && state.evdp == EmptyValueDelimiterPolicy::None
-                            && (self.reader.is_eof()
-                                || self.peek_any_in_scope_delimiter()
-                                || is_zero_fixed_len(self)?)
+                    }
+                    state.matched_physical_initiator =
+                        !init_is_empty && post_init_pos > post_mta_pos;
+                    self.on_initiator_matched(
+                        state.is_occurrence_pou,
+                        state.parent_initiated_content,
+                    );
+                } else {
+                    let _ = self.reader.rollback(pre_mta_cp);
+                    let is_zero_fixed_len = |this: &mut Self| -> DFDLResult<bool> {
+                        if !state.is_simple_elem
+                            || term.framing.length_kind != LengthKind::Explicit
                         {
-                            state.skipped_all_delims_for_empty = true;
-                        } else if state.is_simple_elem
-                            && !state.parent_initiated_content
-                            && state.evdp == EmptyValueDelimiterPolicy::Terminator
-                            && match simple_term.as_deref() {
-                                Some(t) => {
-                                    self.peek_literal_delimiter(t)
-                                        || (!state.is_occurrence_pou
-                                            && self.can_omit_document_final_terminator(props))
-                                }
-                                None => {
-                                    self.reader.is_eof()
-                                        || self.peek_any_in_scope_delimiter()
-                                        || is_zero_fixed_len(self)?
-                                }
+                            return Ok(false);
+                        }
+                        let check_cp = this.reader.checkpoint();
+                        let res = this.evaluate_length_property_for_term(
+                            term,
+                            Some(&term.name.local_name),
+                            builder,
+                        );
+                        let _ = this.reader.rollback(check_cp);
+                        Ok(res? == Some(0))
+                    };
+                    if state.is_simple_elem
+                        && !state.parent_initiated_content
+                        && state.evdp == EmptyValueDelimiterPolicy::None
+                        && (self.reader.is_eof()
+                            || self.peek_any_in_scope_delimiter()
+                            || is_zero_fixed_len(self)?)
+                    {
+                        state.skipped_all_delims_for_empty = true;
+                    } else if state.is_simple_elem
+                        && !state.parent_initiated_content
+                        && state.evdp == EmptyValueDelimiterPolicy::Terminator
+                        && match simple_term.as_deref() {
+                            Some(t) => {
+                                self.peek_literal_delimiter(t)
+                                    || (!state.is_occurrence_pou
+                                        && self.can_omit_document_final_terminator_sir(term))
                             }
-                        {
-                            // Under emptyValueDelimiterPolicy='terminator', only the initiator is
+                            None => {
+                                self.reader.is_eof()
+                                    || self.peek_any_in_scope_delimiter()
+                                    || is_zero_fixed_len(self)?
+                            }
+                        }
+                    {
+                        // Under emptyValueDelimiterPolicy='terminator', only the initiator is
                             // omitted on empty content when the element's own terminator follows.
                             state.skipped_init_for_evdp_term = true;
                         } else {
@@ -371,18 +341,19 @@ impl<'a> ParserEngine<'a> {
                         }
                     }
                 }
-            } else if state.parent_initiated_content {
-                let msg = alloc::format!(
+        } else if state.parent_initiated_content {
+            let has_raw = extras.and_then(|fe| fe.initiator_raw.as_deref()).is_some();
+            let msg = if has_raw {
+                alloc::format!(
                     "Runtime Schema Definition Error: Empty initiator for element '{}' under dfdl:initiatedContent='yes'",
                     term.name.local_name
-                );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
-        } else if state.parent_initiated_content {
-            let msg = alloc::format!(
-                "Schema Definition Error: Element '{}' under dfdl:initiatedContent='yes' must define dfdl:initiator",
-                term.name.local_name
-            );
+                )
+            } else {
+                alloc::format!(
+                    "Schema Definition Error: Element '{}' under dfdl:initiatedContent='yes' must define dfdl:initiator",
+                    term.name.local_name
+                )
+            };
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
 
@@ -393,7 +364,6 @@ impl<'a> ParserEngine<'a> {
     fn parse_occurrence_terminator(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
         state: &OccurrenceFrameState,
         inner_res: DFDLResult<()>,
@@ -412,9 +382,9 @@ impl<'a> ParserEngine<'a> {
                     "Parse Error: Initiator found on empty simple element where forbidden by emptyValueDelimiterPolicy",
                 ));
             }
-            if let Some(ref term_prop) = props.terminator_prop {
+            if !term.framing.terminator.is_none() {
                 // DFDL §12.3.1: emptyValueDelimiterPolicy applies strictly to simple elements.
-                let skip_term = self.can_omit_document_final_terminator(props)
+                let skip_term = self.can_omit_document_final_terminator_sir(term)
                     || (state.is_simple_elem
                         && (state.skipped_all_delims_for_empty
                             || (state.used_empty_rep
@@ -423,33 +393,36 @@ impl<'a> ParserEngine<'a> {
                                     EmptyValueDelimiterPolicy::None
                                         | EmptyValueDelimiterPolicy::Initiator
                                 ))));
-                if !skip_term && !term_prop.as_constant().is_some_and(String::is_empty) {
-                    let term_str = self.evaluate_delim_prop_at(
-                        term_prop,
+                let static_term = term
+                    .framing_extras(self.schema)
+                    .and_then(|fe| fe.terminator_raw.as_deref());
+                if !skip_term {
+                    if let Some(term_str) = self.evaluate_delim_sir_at(
+                        term,
                         "terminator",
+                        static_term,
                         builder,
                         Some(&term.name.local_name),
-                        Some(&props.in_scope_namespaces),
-                    )?;
-                    if !term_str.is_empty() {
+                    )? {
                         let term_is_empty = Self::is_empty_only_delimiter(&term_str);
                         let pre_mta_cp = self.reader.checkpoint();
                         if !term_is_empty {
-                            if props.alignment_kind == AlignmentKind::Automatic {
-                                let enc = self.eff_encoding(props);
+                            if term.framing.alignment_kind == AlignmentKind::Automatic {
+                                let enc = self.eff_encoding_sir(term);
                                 self.align_mandatory_text(&enc)?;
                             }
-                            self.ensure_bit_order(props.bit_order)?;
-                            if props.alignment_kind == AlignmentKind::Manual {
-                                let enc = self.eff_encoding(props);
+                            self.ensure_bit_order(term.framing.bit_order)?;
+                            if term.framing.alignment_kind == AlignmentKind::Manual {
+                                let enc = self.eff_encoding_sir(term);
                                 self.check_mandatory_alignment(&enc)?;
                             }
                         }
                         let post_mta_pos = self.reader.position().0;
+                        let term_raw = static_term.unwrap_or(&term_str);
                         self.match_own_terminator(&term_str).map_err(|e| {
                             DFDLError::new(
                                 DFDLErrorKind::Parse,
-                                &alloc::format!("Terminator '{}' not found: {}", term_prop.as_str(), e.message),
+                                &alloc::format!("Terminator '{}' not found: {}", term_raw, e.message),
                             )
                         })?;
                         if !term_is_empty && self.reader.position().0 == post_mta_pos {
@@ -463,14 +436,12 @@ impl<'a> ParserEngine<'a> {
             self.apply_term_trailing_skip(term)?;
         }
         inner_res
-
     }
 
     #[allow(clippy::too_many_arguments)]
     fn parse_single_element_occurrence_inner(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &mut InfosetBuilder,
         is_occurrence_pou: bool,
         parent_initiated_content: bool,
@@ -479,23 +450,23 @@ impl<'a> ParserEngine<'a> {
         matched_stop_value: &mut bool,
         treat_as_absent_out: &mut bool,
     ) -> DFDLResult<()> {
-        let is_hidden = self.in_hidden_group || props.is_hidden;
-        let is_ivc = props.input_value_calc_prop.is_some();
+        let extras = term.framing_extras(self.schema);
+        let is_hidden = self.in_hidden_group || term.framing.is_hidden;
+        let is_ivc = extras.is_some_and(|e| e.input_value_calc_raw.is_some());
 
         if !is_ivc {
-            let reads_byte_order = props.representation == Representation::Binary
+            let reads_byte_order = term.framing.representation == Representation::Binary
                 && term.simple_type().is_some_and(|st| {
                     !matches!(st, DfdlSimpleType::HexBinary | DfdlSimpleType::String)
                 });
-            if let Err(orig_err) = self.evaluate_dynamic_bo_enc(
-                props,
+            if let Err(orig_err) = self.evaluate_dynamic_bo_enc_sir(
+                term,
                 builder,
                 Some(&term.name.local_name),
                 reads_byte_order,
             ) {
                 self.run_on_error_expr_discriminator(
                     term,
-                    props,
                     Some(&term.name.local_name),
                     &orig_err,
                     builder,
@@ -507,7 +478,7 @@ impl<'a> ParserEngine<'a> {
             }
         }
 
-        if self.try_parse_ivc(term, props, builder, is_hidden)? {
+        if self.try_parse_ivc(term, builder, is_hidden)? {
             return Ok(());
         }
 
@@ -518,7 +489,7 @@ impl<'a> ParserEngine<'a> {
             parent_initiated_content,
             apply_framing,
             check_stop_value,
-            evdp: props.empty_value_delimiter_policy,
+            evdp: term.framing.empty_value_delimiter_policy,
             skipped_all_delims_for_empty: false,
             matched_physical_initiator: false,
             skipped_init_for_evdp_term: false,
@@ -529,15 +500,23 @@ impl<'a> ParserEngine<'a> {
         };
 
         if parent_initiated_content {
-            match props.initiator_prop.as_ref() {
-                None => {
+            let init_raw = extras.and_then(|fe| fe.initiator_raw.as_deref());
+            match (term.framing.initiator, init_raw) {
+                (DelimiterKind::None, None) => {
                     let msg = alloc::format!(
                         "Schema Definition Error: Element '{}' under dfdl:initiatedContent='yes' must define dfdl:initiator",
                         term.name.local_name
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
-                Some(DfdlProp::Constant(s)) if s.trim().is_empty() => {
+                (DelimiterKind::None, Some(_)) => {
+                    let msg = alloc::format!(
+                        "Runtime Schema Definition Error: Empty initiator for element '{}' under dfdl:initiatedContent='yes'",
+                        term.name.local_name
+                    );
+                    return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
+                }
+                (DelimiterKind::Static { .. }, Some(s)) if s.trim().is_empty() => {
                     let msg = alloc::format!(
                         "Runtime Schema Definition Error: Empty initiator for element '{}' under dfdl:initiatedContent='yes'",
                         term.name.local_name
@@ -548,8 +527,8 @@ impl<'a> ParserEngine<'a> {
             }
             if term.is_nillable()
                 && matches!(
-                    props.nil_value_delimiter_policy,
-                    NilValueDelimiterPolicy::None | NilValueDelimiterPolicy::Terminator
+                    term.nil_plan(self.schema).map(|n| n.nil_value_delimiter_policy),
+                    Some(NilValueDelimiterPolicy::None | NilValueDelimiterPolicy::Terminator)
                 )
             {
                 let msg = alloc::format!(
@@ -560,38 +539,36 @@ impl<'a> ParserEngine<'a> {
             }
         }
 
-        if self.try_parse_nil(term, props, builder, &mut state)? {
+        if self.try_parse_nil(term, builder, &mut state)? {
             *matched_stop_value = state.matched_stop_value;
             *treat_as_absent_out = state.treat_as_absent_skipped;
             return Ok(());
         }
 
         let res: DFDLResult<()> = (|| -> DFDLResult<()> {
-            let simple_term = self.parse_occurrence_initiator(term, props, builder, &mut state)?;
+            let simple_term = self.parse_occurrence_initiator(term, builder, &mut state)?;
             let inner_res = match &term.kind {
                 SemanticTermKind::SimpleElement { simple_type, .. } => self
                     .parse_simple_occurrence(
                         term,
-                        props,
                         *simple_type,
                         builder,
                         simple_term.as_ref(),
                         &mut state,
                     ),
                 SemanticTermKind::ComplexElement { child_id, .. } => self
-                    .parse_complex_occurrence(term, props, *child_id, builder, &mut state),
+                    .parse_complex_occurrence(term, *child_id, builder, &mut state),
                 _ => Ok(()),
             };
-            self.parse_occurrence_terminator(term, props, builder, &state, inner_res)
+            self.parse_occurrence_terminator(term, builder, &state, inner_res)
         })();
 
         if res.is_ok() && !state.treat_as_absent_skipped {
-            self.run_post_occurrence_statements(term, props, builder, &mut state)?;
+            self.run_post_occurrence_statements(term, builder, &mut state)?;
             *matched_stop_value = state.matched_stop_value;
         } else if let Err(ref orig_err) = res {
             self.run_on_error_expr_discriminator(
                 term,
-                props,
                 if state.complex_elem_open {
                     None
                 } else {

@@ -888,8 +888,7 @@ mod tests {
         for w in &wl {
             let fp = workloads::summarize_schema_footprint(w.label, &w.schema);
             assert!(fp.term_count > 0);
-            assert!(fp.unique_props_arcs > 0);
-            assert!(fp.unique_props_arcs <= fp.term_count);
+            assert!(fp.sir_pool_entries > 0);
         }
     }
 

@@ -7,7 +7,6 @@ extern crate alloc;
 use super::super::{ParserEngine, ValidationMode};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::ir::ResolvedProperties;
 use crate::schema::semantic::{EffectFlags, SemanticSchema, SemanticTerm, SemanticTermKind, SequencePlan};
 use crate::schema::types::{
     AlignmentKind, EmptyElementParsePolicy, NodeId, OccursCountKind, SeparatorPosition,
@@ -19,7 +18,6 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_single_unordered_element_occurrence(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         builder: &mut InfosetBuilder,
         sep_opt: Option<&str>,
         sep_pos: SeparatorPosition,
@@ -49,7 +47,7 @@ impl<'a> ParserEngine<'a> {
                         encoding: &d_enc,
                     },
                     builder,
-                    Some((term, props)),
+                    Some(term),
                 )?;
             }
         }
@@ -61,12 +59,11 @@ impl<'a> ParserEngine<'a> {
             self.in_array_context = true;
         }
         let occ_res = self
-            .evaluate_element_pattern_statements(term, props, builder)
+            .evaluate_element_pattern_statements(term, builder)
             .and_then(|()| {
                 let mut unused_stop = false;
                 self.parse_single_element_occurrence_with_stop(
                     term,
-                    props,
                     builder,
                     true,
                     parent_initiated_content,
@@ -92,7 +89,7 @@ impl<'a> ParserEngine<'a> {
                         encoding: &d_enc,
                     },
                     builder,
-                    Some((term, props)),
+                    Some(term),
                 )?;
             }
         }
@@ -106,7 +103,7 @@ impl<'a> ParserEngine<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_unordered_sequence(
         &mut self,
-        seq_props: &ResolvedProperties,
+        seq_term: &SemanticTerm,
         seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         sep_opt: Option<&str>,
@@ -114,7 +111,9 @@ impl<'a> ParserEngine<'a> {
         sep_policy: SeparatorSuppressionPolicy,
         outer_delims_len: usize,
     ) -> DFDLResult<()> {
-        let initiated_content = seq_props.initiated_content;
+        let initiated_content = seq_term
+            .framing_extras(self.schema)
+            .is_some_and(|fe| fe.initiated_content);
         let initial_child_count = builder.current_child_count();
         let mut counts = alloc::vec![0usize; seq.members.len()];
         let mut total_element_count: usize = 0;
@@ -179,7 +178,6 @@ impl<'a> ParserEngine<'a> {
                         if !self.schema.term_has_representation(member_id) {
                             continue;
                         }
-                        let member_props = self.term_props(member_id)?;
                         let min_occurs = occurrence.min_occurs;
                         let max_occ_opt = occurrence.max_occurs;
                         let is_scalar = min_occurs == 1 && max_occ_opt == Some(1);
@@ -203,12 +201,11 @@ impl<'a> ParserEngine<'a> {
                         let mut treat_as_absent = false;
                         let parse_res = self.parse_single_unordered_element_occurrence(
                             member_term,
-                            member_props,
                             builder,
                             sep_opt,
                             sep_pos,
-                            seq_props.alignment_kind,
-                            seq_props.bit_order,
+                            seq_term.framing.alignment_kind,
+                            seq_term.framing.bit_order,
                             total_element_count,
                             cur_count,
                             initiated_content,
@@ -231,7 +228,7 @@ impl<'a> ParserEngine<'a> {
                                 let empty_treat_as_absent = treat_as_absent
                                     || (is_simple_repr
                                         && !last_is_nilled
-                                        && member_props.empty_element_parse_policy
+                                        && member_term.framing.empty_element_parse_policy
                                             == EmptyElementParsePolicy::TreatAsAbsent
                                         && (new_reader_cp.bit_position == cp.reader_cp.bit_position
                                             || (pushed_elem
@@ -304,13 +301,13 @@ impl<'a> ParserEngine<'a> {
                                         || (sep_pos == SeparatorPosition::Infix
                                             && total_element_count > 0))
                                 {
-                                    let seq_enc = self.eff_encoding(seq_props);
+                                    let seq_enc = self.eff_encoding_sir(seq_term);
                                     self.match_sequence_separator(
                                         super::SeparatorMatchSpec {
                                             sep,
                                             pos: sep_pos,
-                                            alignment_kind: seq_props.alignment_kind,
-                                            bit_order: seq_props.bit_order,
+                                            alignment_kind: seq_term.framing.alignment_kind,
+                                            bit_order: seq_term.framing.bit_order,
                                             encoding: &seq_enc,
                                         },
                                         builder,
@@ -327,13 +324,13 @@ impl<'a> ParserEngine<'a> {
                                 if !Self::is_empty_only_delimiter(sep)
                                     && sep_pos == SeparatorPosition::Postfix
                                 {
-                                    let seq_enc = self.eff_encoding(seq_props);
+                                    let seq_enc = self.eff_encoding_sir(seq_term);
                                     self.match_sequence_separator(
                                         super::SeparatorMatchSpec {
                                             sep,
                                             pos: sep_pos,
-                                            alignment_kind: seq_props.alignment_kind,
-                                            bit_order: seq_props.bit_order,
+                                            alignment_kind: seq_term.framing.alignment_kind,
+                                            bit_order: seq_term.framing.bit_order,
                                             encoding: &seq_enc,
                                         },
                                         builder,
@@ -397,17 +394,15 @@ impl<'a> ParserEngine<'a> {
                 None => continue,
             };
             if member_term.is_element() && !self.schema.term_has_representation(member_id) {
-                let member_props = self.term_props(member_id)?;
                 let (occurrences_parsed, _) = self.parse_element_with_separators(
                     member_term,
-                    member_props,
                     builder,
                     super::SeparatorParseContext {
                         sep_opt: None,
                         sep_pos,
                         sep_policy,
-                        seq_alignment_kind: seq_props.alignment_kind,
-                        seq_bit_order: seq_props.bit_order,
+                        seq_alignment_kind: seq_term.framing.alignment_kind,
+                        seq_bit_order: seq_term.framing.bit_order,
                         total_element_count,
                         member_idx: idx,
                         is_last_member: idx == seq.members.len().saturating_sub(1),
@@ -452,7 +447,6 @@ impl<'a> ParserEngine<'a> {
                         && cur_count >= 1
                         && self.schema.term_has_representation(member_id)
                     {
-                        let member_props = self.term_props(member_id)?;
                         let cp = self.checkpoint_state(builder);
                         let saved_pou_stack = core::mem::replace(
                             &mut self.pou_stack,
@@ -466,12 +460,11 @@ impl<'a> ParserEngine<'a> {
                         let mut unused_taa = false;
                         let probe_res = self.parse_single_unordered_element_occurrence(
                             member_term,
-                            member_props,
                             builder,
                             sep_opt,
                             sep_pos,
-                            seq_props.alignment_kind,
-                            seq_props.bit_order,
+                            seq_term.framing.alignment_kind,
+                            seq_term.framing.bit_order,
                             total_element_count,
                             cur_count,
                             initiated_content,

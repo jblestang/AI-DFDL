@@ -1046,35 +1046,27 @@ use alloc::boxed::Box;
             let doc_nr = ParserEngine::new(&sch_nr, &mut r_nr).parse_document().unwrap();
             assert_eq!(doc_nr.root.as_ref().unwrap().state, ElementState::Nil);
 
-            let mut utf16_props = ResolvedProperties {
-                representation: Representation::Binary,
-                encoding: EncodingKind::Utf16Be,
-                length_kind: LengthKind::Implicit,
-                ..Default::default()
-            };
-            utf16_props.binary_number_rep = crate::schema::ir::BinaryNumberRep::Binary;
     assert_eq!(
-        crate::kernel::shared::coercion::literal_character_repeat_count_simple(
+        crate::kernel::shared::coercion::literal_character_repeat_count_core(
             None,
-            Some(DfdlSimpleType::Int),
-            &utf16_props,
+            Representation::Binary,
+            LengthKind::Implicit,
+            LengthUnits::Bytes,
+            None,
+            Some(4),
             &EncodingKind::Utf16Be,
             "X"
         ),
         2
     );
-            let utf8_multibyte_props = ResolvedProperties {
-                representation: Representation::Text,
-                encoding: EncodingKind::Utf8,
-                length_kind: LengthKind::Explicit,
-                length_units: LengthUnits::Bytes,
-                ..Default::default()
-            };
             assert_eq!(
-                crate::kernel::shared::coercion::literal_character_repeat_count_simple(
+                crate::kernel::shared::coercion::literal_character_repeat_count_core(
                     Some(4),
-                    Some(DfdlSimpleType::String),
-                    &utf8_multibyte_props,
+                    Representation::Text,
+                    LengthKind::Explicit,
+                    LengthUnits::Bytes,
+                    None,
+                    None,
                     &EncodingKind::Utf8,
                     "é"
                 ),

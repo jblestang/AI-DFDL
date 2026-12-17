@@ -12,36 +12,45 @@ use super::parse::{
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::DfdlSimpleType;
 use crate::io::traits::ByteOrder;
-use crate::schema::ir::{CompiledCalendarPattern, ResolvedProperties};
+use crate::schema::semantic::{CalendarPlan, CompiledCalendarPattern, SemanticTerm};
 
 impl<'a> ParserEngine<'a> {
-    pub(crate) fn parse_calendar_from_digits(
+    pub(crate) fn parse_calendar_from_digits_sir(
         &self,
         digits: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         simple_type: DfdlSimpleType,
     ) -> DFDLResult<String> {
+        self.parse_calendar_from_digits_plan(digits, term.calendar_plan(self.schema), simple_type)
+    }
+
+    pub(crate) fn parse_calendar_from_digits_plan(
+        &self,
+        digits: &str,
+        cal: Option<&CalendarPlan>,
+        simple_type: DfdlSimpleType,
+    ) -> DFDLResult<String> {
+        let pat_explicit = cal.is_some_and(|c| c.pattern_kind_explicit);
+        let pat_raw = cal.and_then(|c| c.pattern_raw.as_deref());
         let type_name = match simple_type {
             DfdlSimpleType::DateTime => "xs:dateTime",
             DfdlSimpleType::Date => "xs:date",
             DfdlSimpleType::Time => "xs:time",
             _ => "calendar",
         };
-        if props.calendar_pattern_kind_explicit()
-            && props.calendar_pattern_str().is_none_or(str::is_empty)
-        {
+        if pat_explicit && pat_raw.is_none_or(str::is_empty) {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
             ));
         }
-        let cal_rep = props.binary_calendar_rep();
+        let cal_rep = cal.map_or_else(Default::default, |c| c.binary_rep);
         let eff_tz = self
             .dynamic_overrides
             .calendar_time_zone
             .as_deref()
-            .or_else(|| props.calendar_time_zone_str());
-        let default_tz = if cal_rep == crate::schema::ir::BinaryCalendarRep::Packed {
+            .or_else(|| cal.and_then(|c| c.time_zone.as_deref()));
+        let default_tz = if cal_rep == crate::schema::types::BinaryCalendarRep::Packed {
             eff_tz
         } else {
             None
@@ -50,7 +59,7 @@ impl<'a> ParserEngine<'a> {
             .dynamic_overrides
             .calendar_language
             .as_deref()
-            .or_else(|| props.calendar_language_str());
+            .or_else(|| cal.and_then(|c| c.language.as_deref()));
         if let Some(lang) = calendar_language {
             if lang != "en" {
                 super::validate_calendar_language_syntax(lang)?;
@@ -61,12 +70,8 @@ impl<'a> ParserEngine<'a> {
             && default_tz.is_none()
             && eff_tz.is_none_or(|tz| tz.is_empty() || tz == "UTC")
             && digits.len() == 6
-            && matches!(
-                props.calendar_pattern_str(),
-                None | Some("") | Some("HHmmss") | Some("hhmmss")
-            )
-            && !(props.calendar_pattern_kind_explicit()
-                && props.calendar_pattern_str().is_none_or(str::is_empty))
+            && matches!(pat_raw, None | Some("") | Some("HHmmss") | Some("hhmmss"))
+            && !(pat_explicit && pat_raw.is_none_or(str::is_empty))
         {
             if let [h1, h2, m1, m2, s1, s2] = *digits.as_bytes() {
                 if h1.is_ascii_digit()
@@ -88,7 +93,7 @@ impl<'a> ParserEngine<'a> {
                         .saturating_sub(b'0')
                         .saturating_mul(10)
                         .saturating_add(s2.saturating_sub(b'0'));
-                    let is_12h = props.calendar_pattern_str() == Some("hhmmss");
+                    let is_12h = pat_raw == Some("hhmmss");
                     let valid_hms = mm <= 59
                         && ss <= 59
                         && if is_12h {
@@ -113,9 +118,10 @@ impl<'a> ParserEngine<'a> {
         }
 
         let compiled_owned: alloc::borrow::Cow<'_, CompiledCalendarPattern>;
+        let compiled_cal_pat = cal.and_then(|c| c.compiled_pattern.as_ref());
         let (pattern, compiled_pat): (&str, &CompiledCalendarPattern) =
-            if let Some(explicit_pat) = props.calendar_pattern_str().filter(|p| !p.is_empty()) {
-                compiled_owned = match props.compiled_calendar_pattern() {
+            if let Some(explicit_pat) = pat_raw.filter(|p| !p.is_empty()) {
+                compiled_owned = match compiled_cal_pat {
                     Some(c) if c.raw == explicit_pat => alloc::borrow::Cow::Borrowed(c),
                     _ => alloc::borrow::Cow::Owned(
                         CompiledCalendarPattern::parse_lenient(explicit_pat),
@@ -123,18 +129,18 @@ impl<'a> ParserEngine<'a> {
                 };
                 if matches!(
                     cal_rep,
-                    crate::schema::ir::BinaryCalendarRep::Packed
-                        | crate::schema::ir::BinaryCalendarRep::Bcd
-                        | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                    crate::schema::types::BinaryCalendarRep::Packed
+                        | crate::schema::types::BinaryCalendarRep::Bcd
+                        | crate::schema::types::BinaryCalendarRep::Ibm4690Packed
                 ) {
                     let rep_name = match cal_rep {
-                        crate::schema::ir::BinaryCalendarRep::Packed => "packed",
-                        crate::schema::ir::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+                        crate::schema::types::BinaryCalendarRep::Packed => "packed",
+                        crate::schema::types::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
                         _ => "bcd",
                     };
                     compiled_owned.validate_binary_tokens(simple_type, rep_name)?;
                 }
-                if let Some(c) = props.compiled_calendar_pattern().filter(|c| c.raw == explicit_pat)
+                if let Some(c) = compiled_cal_pat.filter(|c| c.raw == explicit_pat)
                 {
                     c.validate_for_type(simple_type)?;
                 } else {
@@ -175,13 +181,14 @@ impl<'a> ParserEngine<'a> {
         };
         // Apache Daffodil TDML ground truth (SimpleTypes.tdml / TestFakeTDL.tdml):
         // default calendarTimeZone is applied only for packed binary calendars, not bcd/ibm4690Packed.
+        let check_policy = cal.map_or_else(Default::default, |c| c.check_policy);
         let opts = CalendarParseOpts {
             default_tz,
-            days_in_first_week: props.calendar_days_in_first_week(),
-            century_start: props.calendar_century_start(),
+            days_in_first_week: cal.map_or(1, |c| c.days_in_first_week),
+            century_start: cal.map_or(53, |c| c.century_start),
             calendar_language,
-            calendar_observe_dst: props.calendar_observe_dst(),
-            trim_kind: crate::schema::ir::TextTrimKind::None,
+            calendar_observe_dst: cal.is_none_or(|c| c.observe_dst),
+            trim_kind: crate::schema::types::TextTrimKind::None,
         };
         if let Some(tz) = eff_tz {
             super::validate_calendar_time_zone(tz)?;
@@ -192,7 +199,7 @@ impl<'a> ParserEngine<'a> {
                     1,
                     1,
                     opts.calendar_observe_dst,
-                    props.calendar_check_policy(),
+                    check_policy,
                 )
                 .is_none()
             {
@@ -206,8 +213,8 @@ impl<'a> ParserEngine<'a> {
             normalized,
             compiled_pat,
             simple_type,
-            props.calendar_check_policy(),
-            props.calendar_first_day_of_week(),
+            check_policy,
+            cal.map_or_else(Default::default, |c| c.first_day_of_week),
             opts,
         ) {
             Ok(parsed)
@@ -222,9 +229,9 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
-    pub(crate) fn parse_binary_seconds_or_millis(
+    pub(crate) fn parse_binary_seconds_or_millis_plan(
         bytes: &[u8],
-        props: &ResolvedProperties,
+        cal: Option<&CalendarPlan>,
         simple_type: DfdlSimpleType,
         eff_byte_order: ByteOrder,
     ) -> DFDLResult<String> {
@@ -294,8 +301,9 @@ impl<'a> ParserEngine<'a> {
             }
         };
 
-        let millis_offset: i128 = match props.binary_calendar_rep() {
-            crate::schema::ir::BinaryCalendarRep::BinarySeconds => i128::from(raw_val)
+        let cal_rep = cal.map_or_else(Default::default, |c| c.binary_rep);
+        let millis_offset: i128 = match cal_rep {
+            crate::schema::types::BinaryCalendarRep::BinarySeconds => i128::from(raw_val)
                 .checked_mul(1000)
                 .ok_or_else(|| {
                     let msg = if raw_val < 0 {
@@ -309,8 +317,7 @@ impl<'a> ParserEngine<'a> {
         };
 
         let (epoch_wall_ms, tz_str) = parse_xs_date_time_wall_ms(
-            props
-                .binary_calendar_epoch()
+            cal.and_then(|c| c.binary_epoch.as_deref())
                 .unwrap_or("1970-01-01T00:00:00+00:00"),
         )
         .map_err(|e| DFDLError::new(DFDLErrorKind::SchemaDefinition, e.message.as_str()))?;

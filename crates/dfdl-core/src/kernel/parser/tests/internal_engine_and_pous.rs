@@ -694,7 +694,6 @@ fn test_wave_pu19_domain2_parser() {
         let sch = b.build().unwrap();
         let sem = sch.semantic();
         let term = sem.semantic_term(child).unwrap();
-        let props = sem.cold_format_props(child).unwrap();
         assert!(term.is_element());
         let mut rd = BitReader::new(
             SliceByteSource::new(b""),
@@ -703,7 +702,7 @@ fn test_wave_pu19_domain2_parser() {
         );
         let mut builder = crate::infoset::InfosetBuilder::new();
         let err = ParserEngine::new(sem, &mut rd)
-            .parse_element(term, props, &mut builder, false)
+            .parse_element(term, &mut builder, false)
             .unwrap_err();
         assert_eq!(err.kind, DFDLErrorKind::Parse);
         assert!(builder.document().root.is_none());

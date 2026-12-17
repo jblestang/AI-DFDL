@@ -8,7 +8,6 @@ use alloc::vec::Vec;
 use super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::ir::ResolvedProperties;
 use crate::schema::semantic::{
     SemanticSchema, SemanticTerm, SemanticTermKind, SequenceMemberPlan, SequencePlan,
 };
@@ -80,7 +79,6 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn parse_layered_sequence_body(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         layer_name: &str,
@@ -186,7 +184,6 @@ impl<'a> ParserEngine<'a> {
                 data_bit_limit,
             } => self.run_transformed_layer_sequence(
                 term,
-                props,
                 seq,
                 builder,
                 layer.as_ref(),
@@ -222,14 +219,14 @@ impl<'a> ParserEngine<'a> {
                 let saved_following = self.has_following_enclosing_sibling;
                 self.has_following_enclosing_sibling = false;
                 if let Some(sep) = sep_opt {
-                    let seq_enc = self.eff_encoding(props);
+                    let seq_enc = self.eff_encoding_sir(term);
                     self.push_in_scope_delimiter(
                         alloc::string::String::from(sep),
-                        props.ignore_case,
+                        term.framing.ignore_case,
                         seq_enc,
                     );
                 }
-                let res = self.parse_sequence_members(term, props, seq, builder, sep_opt, sep_pos, 0);
+                let res = self.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0);
                 self.layer_bit_origin = saved_layer_origin;
                 self.in_scope_delimiters = saved_delims;
                 self.in_scope_terminators = saved_terms;
@@ -265,7 +262,6 @@ impl<'a> ParserEngine<'a> {
     fn run_transformed_layer_sequence(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         layer: &dyn crate::kernel::layer::Layer,
@@ -284,7 +280,7 @@ impl<'a> ParserEngine<'a> {
         let mut sub_reader = crate::io::BitReader::new(
             sub_source,
             self.reader.bit_order(),
-            self.eff_byte_order(props),
+            self.eff_byte_order_sir(term),
         );
         if let Some(bits) = data_bit_limit {
             sub_reader.set_bit_limit(Some(bits));
@@ -301,14 +297,14 @@ impl<'a> ParserEngine<'a> {
         }
         let res = self.run_sub_engine(&mut sub_reader, |sub| {
             if let Some(sep) = sep_opt {
-                let seq_enc = sub.eff_encoding(props);
+                let seq_enc = sub.eff_encoding_sir(term);
                 sub.push_in_scope_delimiter(
                     alloc::string::String::from(sep),
-                    props.ignore_case,
+                    term.framing.ignore_case,
                     seq_enc,
                 );
             }
-            sub.parse_sequence_members(term, props, seq, builder, sep_opt, sep_pos, 0)
+            sub.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, 0)
         });
         if res.is_ok() {
             if let Some(offsets) = orig_byte_offsets {

@@ -14,7 +14,7 @@ use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::traits::{BitOrder, ByteOrder, ByteSink};
 use crate::schema::semantic::SemanticTerm;
-use crate::schema::types::{DfdlProp, NodeId};
+use crate::schema::types::NodeId;
 use crate::types::InfosetPath;
 use super::UnparserEngine;
 
@@ -357,59 +357,67 @@ impl<'a> UnparserEngine<'a> {
     }
 
     fn execute_set_variables_inner(&mut self, term: &SemanticTerm, allow_idempotent_read: bool) -> DFDLResult<()> {
-        let props = self.term_props(term.id)?;
-        if !props.set_variables_compiled.is_empty() {
-            let set_var_slots = self
-                .schema
-                .expr_plan(term.id)
-                .map(|p| p.set_var_slots.as_slice());
-            for (idx, (var_name, ast_opt, raw_str)) in
-                props.set_variables_compiled.iter().enumerate()
-            {
-                let slot_opt = set_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
+        if !term.statements.has_set_variables {
+            return Ok(());
+        }
+        let Some(set_vars) = term.statements.set_vars.as_deref() else {
+            return Ok(());
+        };
+        if set_vars.is_empty() {
+            return Ok(());
+        }
+        let schema = self.schema;
+        for stmt in set_vars {
+            let slot_opt = stmt.slot;
+            let vmap = self.variable_map();
+            let var_opt = slot_opt
+                .and_then(|slot| vmap.get_var_by_slot(slot))
+                .or_else(|| {
+                    vmap.find_var_index_by_qname(&stmt.var_name)
+                        .and_then(|v_idx| vmap.variables.get(v_idx))
+                });
+            let is_parse_only = var_opt.is_some_and(|var| {
+                var.direction == crate::expr::variables::VariableDirection::ParseOnly
+            });
+            if is_parse_only {
+                continue;
+            }
+            let ast_opt = stmt
+                .expr_id
+                .and_then(|eid| schema.expr_entry(eid))
+                .and_then(|e| e.ast.as_ref());
+            let evaluated = if let Some(ast) = ast_opt {
+                let mut ctx = self.try_make_expr_context()?;
+                crate::expr::eval_expr(ast, &mut ctx)?
+            } else {
+                DfdlValue::String(stmt.literal_value.clone().unwrap_or_default())
+            };
+            if allow_idempotent_read {
                 let vmap = self.variable_map();
                 let var_opt = slot_opt
                     .and_then(|slot| vmap.get_var_by_slot(slot))
                     .or_else(|| {
-                        vmap.find_var_index_by_qname(var_name)
-                            .and_then(|v_idx| vmap.variables.get(v_idx))
+                        vmap.find_var_index_by_qname(&stmt.var_name)
+                            .and_then(|var_idx| vmap.variables.get(var_idx))
                     });
-                let is_parse_only = var_opt.is_some_and(|var| {
-                    var.direction == crate::expr::variables::VariableDirection::ParseOnly
-                });
-                if is_parse_only {
-                    continue;
-                }
-                let evaluated = if let Some(ref ast) = ast_opt {
-                    let mut ctx = self.try_make_expr_context()?;
-                    crate::expr::eval_expr(ast, &mut ctx)?
-                } else {
-                    DfdlValue::String(raw_str.clone())
-                };
-                if allow_idempotent_read {
-                    let vmap = self.variable_map();
-                    let var_opt = slot_opt
-                        .and_then(|slot| vmap.get_var_by_slot(slot))
-                        .or_else(|| {
-                            vmap.find_var_index_by_qname(var_name)
-                                .and_then(|var_idx| vmap.variables.get(var_idx))
-                        });
-                    if let Some(var) = var_opt {
-                        if var.state.get() == crate::expr::variables::VariableState::Read {
-                            let coerced = var.var_type.coerce_value(&evaluated).unwrap_or_else(|| evaluated.clone());
-                            if var.current_value.as_ref() == Some(&coerced) {
-                                continue;
-                            }
+                if let Some(var) = var_opt {
+                    if var.state.get() == crate::expr::variables::VariableState::Read {
+                        let coerced = var
+                            .var_type
+                            .coerce_value(&evaluated)
+                            .unwrap_or_else(|| evaluated.clone());
+                        if var.current_value.as_ref() == Some(&coerced) {
+                            continue;
                         }
                     }
                 }
-                if let Some(slot) = slot_opt {
-                    self.variable_map_mut()
-                        .set_variable_validated_slot(slot, evaluated, false)?;
-                } else {
-                    self.variable_map_mut()
-                        .set_variable_validated(var_name, evaluated, false)?;
-                }
+            }
+            if let Some(slot) = slot_opt {
+                self.variable_map_mut()
+                    .set_variable_validated_slot(slot, evaluated, false)?;
+            } else {
+                self.variable_map_mut()
+                    .set_variable_validated(&stmt.var_name, evaluated, false)?;
             }
         }
         Ok(())
@@ -418,23 +426,23 @@ impl<'a> UnparserEngine<'a> {
     /// Executes `dfdl:newVariableInstance` statements attached to `term` (§7.7),
     /// rolling back already-pushed instances if a later instance fails.
     pub(crate) fn execute_new_variable_instances(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
-        let props = self.term_props(term.id)?;
-        if props.new_variable_instances_compiled.is_empty() {
+        if !term.statements.has_new_variable_instances {
             return Ok(());
         }
-        let nvi_var_slots = self
-            .schema
-            .expr_plan(term.id)
-            .map(|p| p.nvi_var_slots.as_slice());
-        for (idx, (var_name, ast_opt, raw_str_opt)) in
-            props.new_variable_instances_compiled.iter().enumerate()
-        {
-            let slot_opt = nvi_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
+        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
+            return Ok(());
+        };
+        if nvi_vars.is_empty() {
+            return Ok(());
+        }
+        let schema = self.schema;
+        for (idx, stmt) in nvi_vars.iter().enumerate() {
+            let slot_opt = stmt.slot;
             let vmap = self.variable_map();
             let is_parse_only = slot_opt
                 .and_then(|slot| vmap.get_var_by_slot(slot))
                 .or_else(|| {
-                    vmap.find_var_index_by_qname(var_name)
+                    vmap.find_var_index_by_qname(&stmt.var_name)
                         .and_then(|v_idx| vmap.variables.get(v_idx))
                 })
                 .is_some_and(|var| {
@@ -443,13 +451,18 @@ impl<'a> UnparserEngine<'a> {
             if is_parse_only {
                 continue;
             }
-            let eval_res = if let Some(ref ast) = ast_opt {
+            let ast_opt = stmt
+                .expr_id
+                .and_then(|eid| schema.expr_entry(eid))
+                .and_then(|e| e.ast.as_ref());
+            let eval_res = if let Some(ast) = ast_opt {
                 let mut ctx = self.try_make_expr_context()?;
                 crate::expr::eval_expr(ast, &mut ctx).map(Some)
             } else {
                 // Without defaultValue, initialize in Undefined state (§7.8); downstream
                 // suspensions resolve any forward dfdl:setVariable cleanly.
-                Ok(raw_str_opt
+                Ok(stmt
+                    .literal_value
                     .as_ref()
                     .map(|raw_str| DfdlValue::String(raw_str.clone())))
             };
@@ -461,9 +474,11 @@ impl<'a> UnparserEngine<'a> {
                 }
             };
             let nvi_res = if let Some(slot) = slot_opt {
-                self.variable_map_mut().new_variable_instance_slot(slot, evaluated)
+                self.variable_map_mut()
+                    .new_variable_instance_slot(slot, evaluated)
             } else {
-                self.variable_map_mut().new_variable_instance(var_name, evaluated)
+                self.variable_map_mut()
+                    .new_variable_instance(&stmt.var_name, evaluated)
             };
             if let Err(e) = nvi_res {
                 self.pop_new_variable_instances_up_to(term, idx);
@@ -514,24 +529,6 @@ impl<'a> UnparserEngine<'a> {
             return;
         }
         self.pop_new_variable_instances_up_to(term, len);
-    }
-
-
-    /// Evaluates a dynamic `DfdlProp<String>` runtime property with in-scope namespaces, propagating expression errors (§9.7, §18.6).
-    pub(crate) fn eval_runtime_dfdl_prop<'p>(
-        &mut self,
-        prop: &'p DfdlProp<String>,
-        ns: &[(alloc::string::String, alloc::string::String)],
-    ) -> DFDLResult<alloc::borrow::Cow<'p, str>> {
-        match prop {
-            DfdlProp::Constant(c) => Ok(alloc::borrow::Cow::Borrowed(c.as_str())),
-            DfdlProp::Expression(expr) => {
-                let mut ctx = self.try_make_expr_context()?;
-                ctx.in_scope_namespaces = ns;
-                let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
-                Ok(alloc::borrow::Cow::Owned(alloc::format!("{}", val)))
-            }
-        }
     }
 
     /// Evaluates a raw property string that may contain a `{ ... }` expression, propagating errors (§9.7, §18.6).

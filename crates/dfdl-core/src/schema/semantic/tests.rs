@@ -4320,3 +4320,708 @@ fn test_sir_bcd_numeric_layout_lowering_and_roundtrip() {
     unparser_gen.unparse_document(&doc_gen).unwrap();
     assert_eq!(w_gen.into_sink().into_vec(), wire);
 }
+
+#[test]
+fn test_sir_statement_plan_var_init_specs_and_lines() {
+    use crate::expr::parse_expr;
+    use crate::expr::variables::VariableMap;
+
+    let mut vmap = VariableMap::new();
+    vmap.define_variable(QName::local("vExpr"), DfdlSimpleType::Int, None);
+    vmap.define_variable(QName::local("vLit"), DfdlSimpleType::String, None);
+    vmap.define_variable(QName::local("vNvi"), DfdlSimpleType::Int, None);
+
+    let mut props = ResolvedProperties {
+        asserts: vec![
+            crate::schema::ir::CompiledAssert {
+                test_kind: crate::schema::ir::TestKind::Pattern,
+                test_expr: alloc::string::String::from("[0-9]+"),
+                test_ast: None,
+                compiled_regex: Some(crate::pattern::DfdlRegex::new("[0-9]+").unwrap()),
+                message: Some(alloc::string::String::from("digits only")),
+                failure_type: crate::schema::ir::FailureType::RecoverableError,
+            },
+            crate::schema::ir::CompiledAssert {
+                test_kind: crate::schema::ir::TestKind::Expression,
+                test_expr: alloc::string::String::from("{ . gt 0 }"),
+                test_ast: Some(parse_expr(". gt 0").unwrap()),
+                compiled_regex: None,
+                message: None,
+                failure_type: crate::schema::ir::FailureType::ProcessingError,
+            },
+        ],
+        discriminator: Some(alloc::string::String::from("abc")),
+        discriminator_test_kind: crate::schema::ir::TestKind::Pattern,
+        discriminator_regex: Some(alloc::boxed::Box::new(
+            crate::pattern::DfdlRegex::new("abc").unwrap(),
+        )),
+        discriminator_message: Some(alloc::string::String::from("expected abc")),
+        set_variables_compiled: vec![
+            (
+                QName::local("vExpr"),
+                Some(parse_expr("1 + 2").unwrap()),
+                alloc::string::String::from("{ 1 + 2 }"),
+            ),
+            (
+                QName::local("vLit"),
+                None,
+                alloc::string::String::from("const_val"),
+            ),
+        ],
+        new_variable_instances_compiled: vec![
+            (
+                QName::local("vNvi"),
+                Some(parse_expr("10 * 2").unwrap()),
+                Some(alloc::string::String::from("{ 10 * 2 }")),
+            ),
+            (QName::local("vLit"), None, None),
+        ],
+        ..Default::default()
+    };
+    props.ext_mut().set_variable_lines = vec![Some(11), Some(12)];
+    props.ext_mut().new_variable_instance_lines = vec![Some(21), None];
+
+    let term = simple_elem_term(0, "root", DfdlSimpleType::Int, 1, Some(1), false, props);
+    let sem = SemanticSchema::lower_with_context(NodeId(0), core::slice::from_ref(&term), &vmap);
+    sem.verify_self_invariants().unwrap();
+    sem.verify_invariants(core::slice::from_ref(&term)).unwrap();
+
+    let sp = sem.statement_plan(NodeId(0)).unwrap();
+    assert!(sp.has_pattern_discriminator);
+    assert!(sp.has_pattern_asserts);
+    assert!(sp.has_expr_asserts);
+    assert!(sp.has_set_variables);
+    assert!(sp.has_new_variable_instances);
+
+    let disc = sp.discriminator.as_deref().unwrap();
+    assert_eq!(disc.test_kind, crate::schema::ir::TestKind::Pattern);
+    assert_eq!(disc.raw, "abc");
+    assert!(disc.regex.is_some());
+    assert_eq!(disc.message.as_deref(), Some("expected abc"));
+
+    let asserts = sp.asserts.as_deref().unwrap();
+    assert_eq!(asserts.len(), 2);
+    assert_eq!(asserts[0].test_kind, crate::schema::ir::TestKind::Pattern);
+    assert!(asserts[0].compiled_regex.is_some());
+    assert_eq!(
+        asserts[0].failure_type,
+        crate::schema::ir::FailureType::RecoverableError
+    );
+    assert_eq!(asserts[0].message.as_deref(), Some("digits only"));
+    assert_eq!(asserts[1].test_kind, crate::schema::ir::TestKind::Expression);
+    assert_eq!(asserts[1].test_expr, "{ . gt 0 }");
+
+    let set_vars = sp.set_vars.as_deref().unwrap();
+    assert_eq!(set_vars.len(), 2);
+    assert_eq!(set_vars[0].var_name, QName::local("vExpr"));
+    assert!(set_vars[0].slot.is_some());
+    assert!(set_vars[0].expr_id.is_some());
+    assert_eq!(set_vars[0].literal_value, None);
+    assert_eq!(set_vars[0].source_line, Some(11));
+
+    assert_eq!(set_vars[1].var_name, QName::local("vLit"));
+    assert!(set_vars[1].slot.is_some());
+    assert_eq!(set_vars[1].expr_id, None);
+    assert_eq!(set_vars[1].literal_value.as_deref(), Some("const_val"));
+    assert_eq!(set_vars[1].source_line, Some(12));
+
+    let nvi_vars = sp.nvi_vars.as_deref().unwrap();
+    assert_eq!(nvi_vars.len(), 2);
+    assert_eq!(nvi_vars[0].var_name, QName::local("vNvi"));
+    assert!(nvi_vars[0].slot.is_some());
+    assert!(nvi_vars[0].expr_id.is_some());
+    assert_eq!(nvi_vars[0].literal_value, None);
+    assert_eq!(nvi_vars[0].source_line, Some(21));
+
+    assert_eq!(nvi_vars[1].var_name, QName::local("vLit"));
+    assert!(nvi_vars[1].slot.is_some());
+    assert_eq!(nvi_vars[1].expr_id, None);
+    assert_eq!(nvi_vars[1].literal_value, None);
+    assert_eq!(nvi_vars[1].source_line, None);
+}
+
+#[test]
+fn test_sir_escape_scheme_nil_plan_pools_and_framing_padding() {
+    use crate::schema::ir::{
+        CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock, NilKind,
+        NilValueDelimiterPolicy, TextPadKind,
+    };
+
+    let scheme = CompiledEscapeScheme {
+        escape_kind: EscapeKind::EscapeCharacter,
+        escape_character_policy: EscapeCharacterPolicy::Delimiters,
+        escape_character: Some(alloc::string::String::from("\\")),
+        escape_character_ast: None,
+        escape_escape_character: Some(alloc::string::String::from("\\")),
+        escape_escape_character_ast: None,
+        escape_block_start: None,
+        escape_block_end: None,
+        extra_escaped_characters: vec![],
+        generate_escape_block: GenerateEscapeBlock::WhenNeeded,
+    };
+
+    let p_a = ResolvedProperties {
+        representation: Representation::Text,
+        length_kind: LengthKind::Delimited,
+        text_pad_kind: TextPadKind::PadChar,
+        text_output_min_length: 4,
+        escape_scheme: Some(alloc::boxed::Box::new(scheme.clone())),
+        nil_kind: NilKind::LiteralValue,
+        nil_value_delimiter_policy: NilValueDelimiterPolicy::Both,
+        nil_value_prop: Some(DfdlProp::Constant(alloc::string::String::from("%ES; NIL"))),
+        ..Default::default()
+    };
+
+    let p_b = p_a.clone();
+
+    let p_seq = ResolvedProperties {
+        separator_prop: Some(DfdlProp::Constant(alloc::string::String::from(","))),
+        ..Default::default()
+    };
+
+    let elem_a = simple_elem_term(1, "a", DfdlSimpleType::String, 1, Some(1), true, p_a);
+    let elem_b = simple_elem_term(2, "b", DfdlSimpleType::String, 1, Some(1), true, p_b);
+    let seq = CompiledTerm {
+        id: NodeId(3),
+        name: QName::local("seq"),
+        properties: alloc::sync::Arc::new(p_seq),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(1), NodeId(2)],
+        }),
+    };
+    let root = CompiledTerm {
+        id: NodeId(0),
+        name: QName::local("root"),
+        properties: alloc::sync::Arc::new(ResolvedProperties::default()),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(3)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+    };
+
+    let terms = vec![root, elem_a, elem_b, seq];
+    let sem = SemanticSchema::lower(&terms);
+    sem.verify_self_invariants().unwrap();
+    sem.verify_invariants(&terms).unwrap();
+
+    let fa = sem.framing_plan(NodeId(1)).unwrap();
+    let fb = sem.framing_plan(NodeId(2)).unwrap();
+    assert!(fa.has_escape_scheme);
+    assert_eq!(fa.escape_scheme_id, fb.escape_scheme_id);
+    assert!(fa.escape_scheme_id.is_some());
+    assert_eq!(fa.nil_plan_id, fb.nil_plan_id);
+    assert!(fa.nil_plan_id.is_some());
+    assert_eq!(fa.text_pad_kind, TextPadKind::PadChar);
+    assert_eq!(fa.text_output_min_length, 4);
+
+    assert_eq!(sem.term_escape_scheme(NodeId(1)), Some(&scheme));
+    let np = sem.term_nil_plan(NodeId(1)).unwrap();
+    assert_eq!(np.nil_kind, NilKind::LiteralValue);
+    assert_eq!(np.nil_value_delimiter_policy, NilValueDelimiterPolicy::Both);
+    assert!(np.first_nil_alt_matches_empty);
+    assert_eq!(np.nil_value.as_deref(), Some("%ES; NIL"));
+
+    let seq_term = sem.semantic_term(NodeId(3)).unwrap();
+    assert_eq!(
+        seq_term
+            .static_delims
+            .as_deref()
+            .and_then(|d| d.separator.as_deref()),
+        Some(",")
+    );
+}
+
+#[test]
+fn test_sir_format_binary_calendar_extras_pools_dedup_and_invariants() {
+    use crate::schema::ir::{
+        BinaryNumberCheckPolicy, CalendarProperties, PrefixLengthDescriptor, TextBidiProperties,
+        TextNumberExtras, TextNumberRoundingMode, TextZonedSignStyle,
+    };
+
+    let mut custom = ResolvedProperties {
+        alignment: 4,
+        alignment_units: AlignmentUnits::Bytes,
+        text_pad_char: alloc::string::String::from("0"),
+        binary_number_rep: BinaryNumberRep::Packed,
+        binary_decimal_virtual_point: 2,
+        text_number_extras: Some(alloc::boxed::Box::new(TextNumberExtras {
+            text_number_pattern: Some(alloc::string::String::from("000.00")),
+            text_number_rounding_explicit: true,
+            text_number_rounding_mode: TextNumberRoundingMode::RoundUp,
+            text_number_rounding_increment: Some(alloc::string::String::from("0.05")),
+            text_zoned_sign_style: TextZonedSignStyle::AsciiTranslatedEbcdic,
+            ..Default::default()
+        })),
+        calendar: Some(alloc::boxed::Box::new(CalendarProperties {
+            binary_calendar_rep: BinaryCalendarRep::Bcd,
+            calendar_pattern_kind_explicit: true,
+            calendar_pattern_prop: Some(DfdlProp::Constant(alloc::string::String::from("yyyyMMdd"))),
+            calendar_time_zone_prop: Some(DfdlProp::Constant(alloc::string::String::from("UTC"))),
+            ..Default::default()
+        })),
+        prefix_length_type: Some(alloc::boxed::Box::new(PrefixLengthDescriptor {
+            name: alloc::string::String::from("xs:unsignedShort"),
+            ..Default::default()
+        })),
+        prefix_includes_prefix_length: true,
+        ..Default::default()
+    };
+    let ext = custom.ext_mut();
+    ext.binary_number_check_policy = BinaryNumberCheckPolicy::Strict;
+    ext.binary_packed_sign_codes = Some(alloc::string::String::from("C D F C"));
+    ext.text_bidi = Some(alloc::boxed::Box::new(TextBidiProperties {
+        text_ordering: Some(alloc::string::String::from("visual")),
+        ..Default::default()
+    }));
+
+    let elem_a = simple_elem_term(1, "a", DfdlSimpleType::Date, 1, Some(1), false, custom.clone());
+    let elem_b = simple_elem_term(2, "b", DfdlSimpleType::Date, 1, Some(1), false, custom.clone());
+    // Non-calendar simple element that still declares calendar properties in scope.
+    let elem_c = simple_elem_term(3, "c", DfdlSimpleType::Int, 1, Some(1), false, custom);
+
+    let seq = CompiledTerm {
+        id: NodeId(4),
+        name: QName::local("seq"),
+        properties: alloc::sync::Arc::new(ResolvedProperties::default()),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: vec![NodeId(1), NodeId(2), NodeId(3)],
+        }),
+    };
+    let root = CompiledTerm {
+        id: NodeId(0),
+        name: QName::local("root"),
+        properties: alloc::sync::Arc::new(ResolvedProperties::default()),
+        kind: TermKind::Element(CompiledElement {
+            name: QName::local("root"),
+            type_ir: CompiledType::Complex(NodeId(4)),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        }),
+    };
+
+    let terms = vec![root, elem_a, elem_b, elem_c, seq];
+    let sem = SemanticSchema::lower(&terms);
+    sem.verify_self_invariants().unwrap();
+    sem.verify_invariants(&terms).unwrap();
+
+    // Pure-default terms omit optional pools.
+    let f_root = sem.framing_plan(NodeId(0)).unwrap();
+    assert_eq!(f_root.text_format_id, None);
+    assert_eq!(f_root.binary_format_id, None);
+    assert_eq!(f_root.framing_extras_id, None);
+    assert_eq!(f_root.calendar_plan_id, None);
+
+    // Identical non-default configs deduplicate to shared pool IDs.
+    let fa = sem.framing_plan(NodeId(1)).unwrap();
+    let fb = sem.framing_plan(NodeId(2)).unwrap();
+    let fc = sem.framing_plan(NodeId(3)).unwrap();
+    assert_eq!(fa.text_format_id, fb.text_format_id);
+    assert_eq!(fa.binary_format_id, fb.binary_format_id);
+    assert_eq!(fa.framing_extras_id, fb.framing_extras_id);
+    assert_eq!(fa.calendar_plan_id, fb.calendar_plan_id);
+    assert!(fa.text_format_id.is_some());
+    assert!(fa.binary_format_id.is_some());
+    assert!(fa.framing_extras_id.is_some());
+    assert!(fa.calendar_plan_id.is_some());
+    // elem_c has no simple Date type so its bcd_layout is None, distinct from Date elements,
+    // while still preserving its calendar properties in the pool.
+    assert!(fc.calendar_plan_id.is_some());
+
+    let tf = sem.term_text_format(NodeId(1)).unwrap();
+    assert_eq!(tf.text_pad_char, "0");
+    assert!(tf.text_number_rounding_explicit);
+    assert_eq!(tf.text_number_rounding_mode, TextNumberRoundingMode::RoundUp);
+    assert_eq!(tf.text_number_rounding_increment.as_deref(), Some("0.05"));
+
+    let bf = sem.term_binary_format(NodeId(1)).unwrap();
+    assert_eq!(bf.binary_number_rep, BinaryNumberRep::Packed);
+    assert_eq!(bf.binary_decimal_virtual_point, 2);
+    assert_eq!(bf.binary_packed_sign_codes.as_deref(), Some("C D F C"));
+
+    let ex = sem.term_framing_extras(NodeId(1)).unwrap();
+    assert_eq!(ex.alignment, 4);
+    assert!(ex.prefix_includes_prefix_length);
+    assert_eq!(
+        ex.prefix_length_type.as_ref().map(|d| d.name.as_str()),
+        Some("xs:unsignedShort")
+    );
+}
+
+#[test]
+fn test_sir_lookup_dfdl_property_parity_with_hir() {
+    use crate::schema::ir::{
+        BooleanProperties, CalendarCheckPolicy, CalendarFirstDayOfWeek, CalendarProperties,
+        CompiledEscapeScheme, EscapeCharacterPolicy, EscapeKind, GenerateEscapeBlock, NilKind,
+        NilValueDelimiterPolicy, PrefixLengthDescriptor, TextBidiProperties, TextJustification,
+        TextNumberCheckPolicy, TextNumberExtras, TextNumberRoundingMode, TextPadKind,
+        TextZonedSignStyle, Utf16Width,
+    };
+
+    fn parse_prop_ast<T>(raw: &str) -> DfdlProp<T> {
+        let inner = raw.trim().strip_prefix('{').unwrap().strip_suffix('}').unwrap();
+        let ast = crate::expr::parse_expr(inner).unwrap();
+        DfdlProp::Expression(alloc::boxed::Box::new(crate::schema::ir::DfdlPropExpr {
+            raw: alloc::string::String::from(raw),
+            ast,
+        }))
+    }
+
+    let mut rich = ResolvedProperties {
+        byte_order: ByteOrder::LittleEndian,
+        byte_order_prop: parse_prop_ast("{ 'littleEndian' }"),
+        encoding: EncodingKind::Utf16Le,
+        encoding_prop: parse_prop_ast("{ 'UTF-16LE' }"),
+        encoding_error_policy_error: true,
+        encoding_error_policy_defined: false,
+        ignore_case: true,
+        alignment: 2,
+        alignment_units: AlignmentUnits::Bits,
+        alignment_kind: AlignmentKind::Manual,
+        leading_skip: 1,
+        trailing_skip: 3,
+        fill_byte: 0x1F,
+        fill_byte_defined: false,
+        initiator_prop: Some(parse_prop_ast("{ '[' }")),
+        terminator_prop: Some(parse_prop_ast("{ ']' }")),
+        separator_prop: Some(parse_prop_ast("{ ',' }")),
+        document_final_terminator_can_be_missing: true,
+        length_kind: LengthKind::Explicit,
+        length: Some(12),
+        length_prop: Some(parse_prop_ast("{ 12 }")),
+        length_units: LengthUnits::Characters,
+        prefix_includes_prefix_length: true,
+        representation: Representation::Text,
+        text_pad_kind: TextPadKind::PadChar,
+        text_trim_kind: TextTrimKind::PadChar,
+        text_output_min_length: 7,
+        text_string_justification: TextJustification::Center,
+        text_pad_char: alloc::string::String::from("_"),
+        truncate_specified_length_string: true,
+        decimal_signed: false,
+        text_number_rep: TextNumberRep::Zoned,
+        text_number_check_policy: TextNumberCheckPolicy::Strict,
+        text_number_justification: TextJustification::Center,
+        text_standard_base: 16,
+        binary_number_rep: BinaryNumberRep::Bcd,
+        binary_decimal_virtual_point: -2,
+        nil_kind: NilKind::LiteralCharacter,
+        nil_value_prop: Some(parse_prop_ast("{ 'NIL' }")),
+        nil_value_delimiter_policy: NilValueDelimiterPolicy::Initiator,
+        sequence_kind: SequenceKind::Unordered,
+        separator_position: SeparatorPosition::Prefix,
+        separator_suppression_policy: SeparatorSuppressionPolicy::Never,
+        initiated_content: true,
+        choice_length_kind: LengthKind::Explicit,
+        choice_length: Some(16),
+        choice_dispatch_key: Some(alloc::string::String::from("{ ./tag }")),
+        choice_dispatch_key_ast: Some(alloc::boxed::Box::new(
+            crate::expr::parse_expr("./tag").unwrap(),
+        )),
+        choice_branch_key: Some(alloc::string::String::from("k1 k2")),
+        occurs_count_kind: OccursCountKind::Expression,
+        occurs_count_prop: Some(parse_prop_ast("{ ./cnt }")),
+        input_value_calc_prop: Some(parse_prop_ast("{ 1 + 2 }")),
+        output_value_calc_prop: Some(parse_prop_ast("{ ./x }")),
+        escape_scheme: Some(alloc::boxed::Box::new(CompiledEscapeScheme {
+            escape_kind: EscapeKind::EscapeBlock,
+            escape_character_policy: EscapeCharacterPolicy::All,
+            escape_character: Some(alloc::string::String::from("{ '\\' }")),
+            escape_character_ast: Some(alloc::boxed::Box::new(
+                crate::expr::parse_expr("'\\\\'").unwrap(),
+            )),
+            escape_escape_character: Some(alloc::string::String::from("{ '!' }")),
+            escape_escape_character_ast: Some(alloc::boxed::Box::new(
+                crate::expr::parse_expr("'!'").unwrap(),
+            )),
+            escape_block_start: Some(alloc::string::String::from("<<")),
+            escape_block_end: Some(alloc::string::String::from(">>")),
+            extra_escaped_characters: vec!['a', 'b'],
+            generate_escape_block: GenerateEscapeBlock::Always,
+        })),
+        text_number_extras: Some(alloc::boxed::Box::new(TextNumberExtras {
+            text_number_pattern: Some(alloc::string::String::from("#,##0.00")),
+            text_standard_decimal_separator_prop: parse_prop_ast("{ ',' }"),
+            text_standard_grouping_separator_prop: parse_prop_ast("{ '.' }"),
+            text_standard_exponent_rep_prop: Some(parse_prop_ast("{ 'E' }")),
+            text_number_pad_character: Some(alloc::string::String::from("0")),
+            text_standard_nan_rep: Some(alloc::string::String::from("NaN")),
+            text_standard_infinity_rep: Some(alloc::string::String::from("Inf")),
+            text_standard_zero_rep: Some(alloc::string::String::from("ZERO")),
+            text_number_rounding_mode: TextNumberRoundingMode::RoundFloor,
+            text_number_rounding_explicit: true,
+            text_number_rounding_increment: Some(alloc::string::String::from("0.1")),
+            text_zoned_sign_style: TextZonedSignStyle::AsciiTranslatedEbcdic,
+            ..Default::default()
+        })),
+        boolean: Some(alloc::boxed::Box::new(BooleanProperties {
+            text_boolean_true_rep_prop: Some(parse_prop_ast("{ 'Y' }")),
+            text_boolean_false_rep_prop: Some(parse_prop_ast("{ 'N' }")),
+            text_boolean_justification: TextJustification::Center,
+            text_boolean_pad_character: Some(alloc::string::String::from(".")),
+            binary_boolean_true_rep: BinaryBooleanRep::Value(1),
+            binary_boolean_false_rep: BinaryBooleanRep::Empty,
+        })),
+        calendar: Some(alloc::boxed::Box::new(CalendarProperties {
+            calendar_pattern_prop: Some(parse_prop_ast("{ 'yyyy-MM-dd' }")),
+            calendar_language_prop: Some(parse_prop_ast("{ 'en' }")),
+            calendar_time_zone_prop: Some(parse_prop_ast("{ 'UTC' }")),
+            calendar_check_policy: CalendarCheckPolicy::Strict,
+            calendar_first_day_of_week: CalendarFirstDayOfWeek::Monday,
+            text_calendar_justification: TextJustification::Right,
+            text_calendar_pad_character: Some(alloc::string::String::from("0")),
+            binary_calendar_rep: BinaryCalendarRep::BinarySeconds,
+            binary_calendar_epoch: Some(alloc::string::String::from("1970-01-01T00:00:00")),
+            calendar_days_in_first_week: 4,
+            calendar_century_start: 60,
+            calendar_observe_dst: false,
+            calendar_pattern_kind_explicit: true,
+            ..Default::default()
+        })),
+        prefix_length_type: Some(alloc::boxed::Box::new(PrefixLengthDescriptor {
+            name: alloc::string::String::from("xs:int"),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let ext = rich.ext_mut();
+    ext.alignment_is_implicit = true;
+    ext.binary_packed_sign_codes = Some(alloc::string::String::from("A B C D"));
+    ext.hidden_group_ref = Some(alloc::string::String::from("hg:grp"));
+    ext.escape_scheme_ref = Some(alloc::string::String::from("esc:scheme"));
+    ext.length_pattern = Some(alloc::string::String::from("[0-9]+"));
+    ext.output_new_line_prop = Some(parse_prop_ast("{ '%LF;' }"));
+    ext.occurs_stop_value = Some(alloc::string::String::from("STOP"));
+    ext.utf16_width = Utf16Width::Variable;
+    ext.binary_float_rep = BinaryFloatRep::Ibm390Hex;
+    ext.binary_float_rep_prop = Some(parse_prop_ast("{ 'ieee' }"));
+    ext.use_nil_for_default = true;
+    ext.text_bidi = Some(alloc::boxed::Box::new(TextBidiProperties {
+        text_ordering: Some(alloc::string::String::from("logical")),
+        orientation: Some(alloc::string::String::from("LTR")),
+        symmetric: Some(alloc::string::String::from("yes")),
+        text_shaped: Some(alloc::string::String::from("yes")),
+        numeral_shapes: Some(alloc::string::String::from("nominal")),
+    }));
+
+    let mut const_props = ResolvedProperties {
+        fill_byte: 0x09,
+        fill_byte_defined: true,
+        alignment: 8,
+        encoding_error_policy_defined: true,
+        encoding_error_policy_error: false,
+        length: Some(10),
+        length_prop: Some(DfdlProp::Constant(9)),
+        occurs_count_prop: Some(DfdlProp::Constant(3)),
+        input_value_calc_prop: Some(DfdlProp::Constant(alloc::string::String::from("{{lit"))),
+        calendar: Some(alloc::boxed::Box::new(CalendarProperties {
+            calendar_time_zone_prop: Some(DfdlProp::Constant(alloc::string::String::new())),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    const_props.ext_mut().fill_byte_raw = Some(alloc::string::String::from("%HT;"));
+
+    let t_def = simple_elem_term(0, "def", DfdlSimpleType::String, 1, Some(1), false, ResolvedProperties::default());
+    let t_rich = simple_elem_term(1, "rich", DfdlSimpleType::Date, 1, Some(1), true, rich);
+    let t_const = simple_elem_term(2, "con", DfdlSimpleType::Int, 0, Some(3), false, const_props);
+    let terms = vec![t_def, t_rich, t_const];
+
+    let sem = SemanticSchema::lower(&terms);
+    sem.verify_self_invariants().unwrap();
+    sem.verify_invariants(&terms).unwrap();
+
+    let keys = [
+        "byteOrder",
+        "bitOrder",
+        "encoding",
+        "encodingErrorPolicy",
+        "utf16Width",
+        "ignoreCase",
+        "alignment",
+        "alignmentUnits",
+        "alignmentKind",
+        "leadingSkip",
+        "trailingSkip",
+        "fillByte",
+        "initiator",
+        "terminator",
+        "documentFinalTerminatorCanBeMissing",
+        "emptyValueDelimiterPolicy",
+        "emptyElementParsePolicy",
+        "outputNewLine",
+        "lengthKind",
+        "length",
+        "lengthUnits",
+        "lengthPattern",
+        "prefixLengthType",
+        "prefixIncludesPrefixLength",
+        "hiddenGroupRef",
+        "representation",
+        "textBidi",
+        "textBidiTextOrdering",
+        "textBidiOrientation",
+        "textBidiSymmetric",
+        "textBidiTextShaped",
+        "textBidiNumeralShapes",
+        "textPadKind",
+        "textTrimKind",
+        "textOutputMinLength",
+        "textStringJustification",
+        "textStringPadCharacter",
+        "truncateSpecifiedLengthString",
+        "escapeSchemeRef",
+        "escapeKind",
+        "escapeCharacter",
+        "escapeEscapeCharacter",
+        "escapeBlockStart",
+        "escapeBlockEnd",
+        "extraEscapedCharacters",
+        "escapeCharacterPolicy",
+        "generateEscapeBlock",
+        "decimalSigned",
+        "textNumberRep",
+        "textNumberCheckPolicy",
+        "textNumberJustification",
+        "textStandardBase",
+        "textNumberPattern",
+        "textStandardDecimalSeparator",
+        "textStandardGroupingSeparator",
+        "textStandardExponentRep",
+        "textNumberPadCharacter",
+        "textStandardNaNRep",
+        "textStandardInfinityRep",
+        "textStandardZeroRep",
+        "textNumberRounding",
+        "textNumberRoundingMode",
+        "textNumberRoundingIncrement",
+        "textZonedSignStyle",
+        "binaryNumberRep",
+        "binaryDecimalVirtualPoint",
+        "binaryFloatRep",
+        "binaryNumberCheckPolicy",
+        "binaryPackedSignCodes",
+        "textBooleanTrueRep",
+        "textBooleanFalseRep",
+        "textBooleanJustification",
+        "textBooleanPadCharacter",
+        "binaryBooleanTrueRep",
+        "binaryBooleanFalseRep",
+        "calendarPattern",
+        "calendarPatternKind",
+        "calendarCheckPolicy",
+        "calendarTimeZone",
+        "calendarObserveDST",
+        "calendarFirstDayOfWeek",
+        "calendarDaysInFirstWeek",
+        "calendarCenturyStart",
+        "calendarLanguage",
+        "binaryCalendarRep",
+        "binaryCalendarEpoch",
+        "textCalendarJustification",
+        "textCalendarPadCharacter",
+        "nilKind",
+        "nilValue",
+        "nilValueDelimiterPolicy",
+        "useNilForDefault",
+        "sequenceKind",
+        "separator",
+        "separatorPosition",
+        "separatorSuppressionPolicy",
+        "initiatedContent",
+        "floating",
+        "choiceLengthKind",
+        "choiceLength",
+        "choiceDispatchKey",
+        "choiceBranchKey",
+        "occursCountKind",
+        "occursCount",
+        "occursStopValue",
+        "inputValueCalc",
+        "outputValueCalc",
+        "parseUnparsePolicy",
+        "unknownProperty",
+        "dfdl:encoding",
+    ];
+
+    for term in &terms {
+        for key in keys {
+            let hir_val = term
+                .properties
+                .lookup_dfdl_property(key)
+                .map(alloc::borrow::Cow::into_owned)
+                .map_err(|e| alloc::format!("{:?}: {}", e.kind, e.message));
+            let sir_val = sem
+                .lookup_dfdl_property(term.id, key)
+                .map(alloc::borrow::Cow::into_owned)
+                .map_err(|e| alloc::format!("{:?}: {}", e.kind, e.message));
+            assert_eq!(
+                sir_val, hir_val,
+                "lookup_dfdl_property mismatch for term={} key={}",
+                term.id.0, key
+            );
+            assert_eq!(
+                sem.lookup_dfdl_property_ast(term.id, key),
+                term.properties.lookup_dfdl_property_ast(key),
+                "lookup_dfdl_property_ast mismatch for term={} key={}",
+                term.id.0,
+                key
+            );
+        }
+    }
+}
+
+#[test]
+fn sir_unique_format_pool_entries_and_has_term_slot() {
+    let base_props = ResolvedProperties::default();
+    let t0 = simple_elem_term(
+        0,
+        "a",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        base_props.clone(),
+    );
+    let t1 = simple_elem_term(
+        1,
+        "b",
+        DfdlSimpleType::String,
+        1,
+        Some(1),
+        false,
+        base_props,
+    );
+    let mut sem_shared = SemanticSchema::lower(&[t0.clone(), t1]);
+    let shared_count = sem_shared.unique_format_pool_entries();
+    assert_eq!(shared_count, 1, "identical default terms should share encoding pool entry only");
+    assert!(sem_shared.has_term_slot(NodeId(0)));
+    assert!(sem_shared.has_term_slot(NodeId(1)));
+    assert!(!sem_shared.has_term_slot(NodeId(2)));
+
+    sem_shared.clear_term_for_test(NodeId(1));
+    assert!(
+        sem_shared.has_term_slot(NodeId(1)),
+        "has_term_slot checks slot bounds even after term eviction"
+    );
+
+    let distinct_props = ResolvedProperties {
+        nil_kind: crate::schema::types::NilKind::LiteralValue,
+        nil_value_prop: Some(DfdlProp::Constant(alloc::string::String::from("NIL"))),
+        text_pad_char: alloc::string::String::from("_"),
+        binary_decimal_virtual_point: 2,
+        initiator_prop: Some(DfdlProp::Constant(alloc::string::String::from("["))),
+        ..Default::default()
+    };
+    let t2 = simple_elem_term(1, "c", DfdlSimpleType::Date, 1, Some(1), true, distinct_props);
+    let sem_distinct = SemanticSchema::lower(&[t0, t2]);
+    assert!(
+        sem_distinct.unique_format_pool_entries() > shared_count,
+        "distinct text, binary, calendar, nil, and framing extras plans must populate SIR pools"
+    );
+}

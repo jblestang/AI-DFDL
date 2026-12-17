@@ -11,8 +11,7 @@ use super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
 use crate::kernel::parser::element;
-use crate::schema::ir::ResolvedProperties;
-use crate::schema::semantic::{SemanticTerm, SemanticTermKind, SequencePlan};
+use crate::schema::semantic::{DelimiterKind, SemanticTerm, SemanticTermKind, SequencePlan};
 use crate::schema::types::{
     AlignmentKind, LengthUnits, NodeId, OccursCountKind, SeparatorPosition,
     SeparatorSuppressionPolicy, SequenceKind,
@@ -39,29 +38,27 @@ impl<'a> ParserEngine<'a> {
     pub(in crate::kernel::parser) fn parse_sequence_term(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        let seq_res =
-            self.parse_sequence_body(term, props, seq, builder, parent_initiated_content);
+        let seq_res = self.parse_sequence_body(term, seq, builder, parent_initiated_content);
         let stmt_plan = self.schema.statement_plan(term.id);
         let has_expr_disc = stmt_plan.is_some_and(|sp| sp.has_expr_discriminator);
         let has_asserts = stmt_plan.is_some_and(|sp| sp.has_pattern_asserts || sp.has_expr_asserts);
         if seq_res.is_ok() {
             // DFDL §9.5.1: Evaluate expression discriminator before expression asserts.
             if has_expr_disc {
-                self.evaluate_discriminator(term, props, None, builder)?;
+                self.evaluate_discriminator(term, None, builder)?;
             }
             if has_asserts {
-                self.evaluate_asserts(term, props, None, builder)?;
+                self.evaluate_asserts(term, None, builder)?;
             }
         } else if let Err(ref orig_err) = seq_res {
             if !orig_err.is_fatal() && has_expr_disc {
                 // DFDL §9.5.2: A sequence expression discriminator still evaluates on a failed
                 // sequence body against the partial infoset to discriminate enclosing PoUs.
-                if let Err(disc_err) = self.evaluate_discriminator(term, props, None, builder) {
+                if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
                     if disc_err.is_fatal() {
                         return Err(disc_err);
                     }
@@ -74,13 +71,12 @@ impl<'a> ParserEngine<'a> {
     fn parse_sequence_body(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<Option<usize>> {
-        self.parse_sequence_initiator(props, builder, parent_initiated_content)?;
-        let (eval_sep, eval_term) = self.evaluate_and_push_sequence_delimiters(props, builder)?;
+        self.parse_sequence_initiator(term, builder, parent_initiated_content)?;
+        let (eval_sep, eval_term) = self.evaluate_and_push_sequence_delimiters(term, builder)?;
         let sep_opt = eval_sep.as_deref();
         let outer_delims_len = self
             .in_scope_delimiters
@@ -89,10 +85,13 @@ impl<'a> ParserEngine<'a> {
             .saturating_sub(usize::from(eval_term.is_some()));
         let sep_pos = seq.separator_position;
 
-        let mut inner_seq_res = if let Some(layer_name) = props.layer() {
-            self.parse_layered_sequence_body(term, props, seq, builder, layer_name, sep_opt)
+        let layer_opt = term
+            .framing_extras(self.schema)
+            .and_then(|fe| fe.layer.as_deref());
+        let mut inner_seq_res = if let Some(layer_name) = layer_opt {
+            self.parse_layered_sequence_body(term, seq, builder, layer_name, sep_opt)
         } else {
-            self.parse_sequence_members(term, props, seq, builder, sep_opt, sep_pos, outer_delims_len)
+            self.parse_sequence_members(term, seq, builder, sep_opt, sep_pos, outer_delims_len)
         };
 
         if let Some(ref sep) = eval_sep {
@@ -113,8 +112,8 @@ impl<'a> ParserEngine<'a> {
             let _ = self.in_scope_delimiters.pop();
         }
         if let Some(ref t) = eval_term {
-            if inner_seq_res.is_ok() && !self.can_omit_document_final_terminator(props) {
-                if let Err(e) = self.parse_sequence_terminator(props, t) {
+            if inner_seq_res.is_ok() && !self.can_omit_document_final_terminator_sir(term) {
+                if let Err(e) = self.parse_sequence_terminator(term, t) {
                     inner_seq_res = Err(e);
                 }
             }
@@ -126,12 +125,42 @@ impl<'a> ParserEngine<'a> {
 
     fn parse_sequence_initiator(
         &mut self,
-        props: &'a ResolvedProperties,
+        term: &'a SemanticTerm,
         builder: &InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
-        let eval_init = if let Some(ref init_prop) = props.initiator_prop {
-            let evaluated = self.evaluate_delimiter_prop_cow("initiator", init_prop, builder)?;
+        let extras = term.framing_extras(self.schema);
+        let static_init = extras.and_then(|fe| fe.initiator_raw.as_deref());
+        let eval_init = if let Some(raw_init) = static_init {
+            if parent_initiated_content && raw_init.is_empty() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Runtime Schema Definition Error: Sequence initiator evaluated to empty under dfdl:initiatedContent='yes'",
+                ));
+            }
+            if term.framing.initiator.is_none() {
+                None
+            } else {
+                let evaluated =
+                    self.evaluate_delim_sir_cow(term, "initiator", Some(raw_init), builder)?;
+                let is_empty_init = evaluated.is_empty()
+                    || evaluated
+                        .split_whitespace()
+                        .any(Self::delim_token_matches_empty);
+                if parent_initiated_content && is_empty_init {
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Runtime Schema Definition Error: Sequence initiator evaluated to empty under dfdl:initiatedContent='yes'",
+                    ));
+                }
+                if evaluated.is_empty() {
+                    None
+                } else {
+                    Some(evaluated)
+                }
+            }
+        } else if !term.framing.initiator.is_none() {
+            let evaluated = self.evaluate_delim_sir_cow(term, "initiator", None, builder)?;
             let is_empty_init = evaluated.is_empty()
                 || evaluated
                     .split_whitespace()
@@ -159,8 +188,8 @@ impl<'a> ParserEngine<'a> {
             let init_is_empty = Self::is_empty_only_delimiter(init);
             let pre_mta_cp = self.reader.checkpoint();
             if !init_is_empty {
-                let enc = self.eff_encoding(props);
-                self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
+                let enc = self.eff_encoding_sir(term);
+                self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
             }
             let post_mta_pos = self.reader.position().0;
             self.match_literal_delimiter(init)?;
@@ -174,44 +203,48 @@ impl<'a> ParserEngine<'a> {
 
     fn evaluate_and_push_sequence_delimiters(
         &mut self,
-        props: &'a ResolvedProperties,
+        term: &'a SemanticTerm,
         builder: &InfosetBuilder,
     ) -> DFDLResult<SequenceDelimiterPair<'a>> {
-        let eval_sep = if let Some(ref sep_prop) = props.separator_prop {
-            if sep_prop.as_constant().is_some_and(|s| s.is_empty()) {
-                None
-            } else {
-                let evaluated = self.evaluate_delimiter_prop_cow("separator", sep_prop, builder)?;
-                if evaluated.trim().is_empty() {
-                    return Err(DFDLError::new(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
-                    ));
-                }
-                Some(evaluated)
-            }
-        } else {
+        let extras = term.framing_extras(self.schema);
+        let static_sep = extras.and_then(|fe| fe.separator_raw.as_deref());
+        let eval_sep = if matches!(term.framing.separator, DelimiterKind::None) {
             None
+        } else {
+            let evaluated = self.evaluate_delim_sir_cow(term, "separator", static_sep, builder)?;
+            if evaluated.trim().is_empty() {
+                return Err(DFDLError::new(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: Property separator cannot be empty string (Non-empty string required)",
+                ));
+            }
+            Some(evaluated)
         };
-        let eval_term = if let Some(ref term_prop) = props.terminator_prop {
-            let evaluated = self.evaluate_delimiter_prop_cow("terminator", term_prop, builder)?;
+        let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+        let eval_term = if term.framing.terminator.is_none() {
+            None
+        } else {
+            let evaluated =
+                self.evaluate_delim_sir_cow(term, "terminator", static_term, builder)?;
             if evaluated.is_empty() {
                 None
             } else {
                 Some(evaluated)
             }
-        } else {
-            None
         };
         if let Some(ref sep) = eval_sep {
-            let seq_enc = self.eff_encoding(props);
-            self.push_in_scope_delimiter(sep.clone().into_owned(), props.ignore_case, seq_enc);
+            let seq_enc = self.eff_encoding_sir(term);
+            self.push_in_scope_delimiter(
+                sep.clone().into_owned(),
+                term.framing.ignore_case,
+                seq_enc,
+            );
         }
         if let Some(ref t) = eval_term {
-            let seq_enc = self.eff_encoding(props);
+            let seq_enc = self.eff_encoding_sir(term);
             self.push_in_scope_terminator_and_delimiter(
                 t.clone().into_owned(),
-                props.ignore_case,
+                term.framing.ignore_case,
                 seq_enc,
             );
         }
@@ -275,16 +308,16 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
-    fn parse_sequence_terminator(&mut self, props: &ResolvedProperties, terminator: &str) -> DFDLResult<()> {
+    fn parse_sequence_terminator(&mut self, term: &SemanticTerm, terminator: &str) -> DFDLResult<()> {
         let term_is_empty = Self::is_empty_only_delimiter(terminator);
         let pre_mta_cp = self.reader.checkpoint();
         if !term_is_empty {
-            let enc = self.eff_encoding(props);
-            if props.alignment_kind == AlignmentKind::Automatic {
+            let enc = self.eff_encoding_sir(term);
+            if term.framing.alignment_kind == AlignmentKind::Automatic {
                 self.align_mandatory_text(&enc)?;
             }
-            self.ensure_bit_order(props.bit_order)?;
-            if props.alignment_kind == AlignmentKind::Manual {
+            self.ensure_bit_order(term.framing.bit_order)?;
+            if term.framing.alignment_kind == AlignmentKind::Manual {
                 self.check_mandatory_alignment(&enc)?;
             }
         }
@@ -299,7 +332,6 @@ impl<'a> ParserEngine<'a> {
     /// # Arguments
     ///
     /// * `term` - Semantic sequence term.
-    /// * `props` - Resolved formatting properties for `term`.
     /// * `seq` - Lowered sequence plan containing ordered child members.
     /// * `builder` - Target infoset builder receiving parsed events.
     /// * `sep_opt` - Evaluated separator string, if defined on the sequence.
@@ -314,7 +346,6 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_sequence_members(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         seq: &SequencePlan,
         builder: &mut InfosetBuilder,
         sep_opt: Option<&str>,
@@ -323,7 +354,7 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<Option<usize>> {
         if seq.kind == SequenceKind::Unordered {
             self.parse_unordered_sequence(
-                props,
+                term,
                 seq,
                 builder,
                 sep_opt,
@@ -337,6 +368,9 @@ impl<'a> ParserEngine<'a> {
             return Ok(Some(0));
         }
         builder.reserve_current_children(seq.members.len().min(64));
+        let seq_initiated_content = term
+            .framing_extras(self.schema)
+            .is_some_and(|fe| fe.initiated_content);
         let mut total_element_count: usize = 0;
         let mut represented_members_seen: usize = 0;
         let mut trailing_empty_slots: Option<usize> = Some(0);
@@ -350,7 +384,6 @@ impl<'a> ParserEngine<'a> {
                     "Sequence member NodeId missing from compiled schema graph",
                 )
             })?;
-            let member_props = self.term_props(member_id)?;
             let has_rep = mp.has_representation;
             let is_empty_non_hidden_seq = mp.is_empty_non_hidden_seq;
             let group_has_sep_slot = mp.group_has_sep_slot;
@@ -385,18 +418,17 @@ impl<'a> ParserEngine<'a> {
                 | SemanticTermKind::ComplexElement { occurrence, .. } => {
                     self.parse_element_with_separators(
                         member_term,
-                        member_props,
                         builder,
                         element::SeparatorParseContext {
                             sep_opt,
                             sep_pos,
                             sep_policy,
-                            seq_alignment_kind: props.alignment_kind,
-                            seq_bit_order: props.bit_order,
+                            seq_alignment_kind: term.framing.alignment_kind,
+                            seq_bit_order: term.framing.bit_order,
                             total_element_count,
                             member_idx: represented_members_seen,
                             is_last_member,
-                            parent_initiated_content: props.initiated_content,
+                            parent_initiated_content: seq_initiated_content,
                         },
                     )
                     .map(|(occurrences_parsed, slots_processed)| {
@@ -420,7 +452,8 @@ impl<'a> ParserEngine<'a> {
                         total_element_count,
                     };
                     let r = self.parse_non_element_sequence_member(
-                        props,
+                        term,
+                        seq_initiated_content,
                         member_id,
                         builder,
                         &SeqNonElemSepCtx {
@@ -504,9 +537,11 @@ impl<'a> ParserEngine<'a> {
         Ok(max_trailing_seps)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn parse_non_element_sequence_member(
         &mut self,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
+        seq_initiated_content: bool,
         member_id: NodeId,
         builder: &mut InfosetBuilder,
         sep_ctx: &SeqNonElemSepCtx<'_>,
@@ -526,8 +561,8 @@ impl<'a> ParserEngine<'a> {
                     let sep_is_empty = Self::is_empty_only_delimiter(sep);
                     let mut mta_blocked = false;
                     if !sep_is_empty {
-                        let seq_enc = self.eff_encoding(props);
-                        if props.alignment_kind == AlignmentKind::Automatic {
+                        let seq_enc = self.eff_encoding_sir(term);
+                        if term.framing.alignment_kind == AlignmentKind::Automatic {
                             self.align_mandatory_text(&seq_enc)?;
                         } else if let Err(e) = self.check_mandatory_alignment(&seq_enc) {
                             if sep.split_whitespace().any(Self::delim_token_matches_empty)
@@ -554,7 +589,7 @@ impl<'a> ParserEngine<'a> {
                         && self.peek_literal_delimiter(sep)
                     {
                         if !sep_is_empty {
-                            self.ensure_bit_order(props.bit_order)?;
+                            self.ensure_bit_order(term.framing.bit_order)?;
                         }
                         let post_mta_pos = self.reader.position().0;
                         self.match_literal_delimiter(sep).map_err(|e| {
@@ -599,7 +634,7 @@ impl<'a> ParserEngine<'a> {
         let res = self.parse_term_with_initiated_parent(
             member_id,
             builder,
-            props.initiated_content && sep_ctx.has_rep,
+            seq_initiated_content && sep_ctx.has_rep,
         );
         if let Err(e) = res {
             // P1-7: Preserve partial infoset/variables for enclosing §9.5.2 on-error
@@ -663,13 +698,14 @@ impl<'a> ParserEngine<'a> {
                             && self.peek_one_or_more_separators_to_group_end(sep))
                             && {
                                 let pre_post_mta_cp = self.reader.checkpoint();
-                                let seq_enc = self.eff_encoding(props);
-                                let mta_ok = if props.alignment_kind == AlignmentKind::Automatic {
-                                    self.align_mandatory_text(&seq_enc)?;
-                                    true
-                                } else {
-                                    self.check_mandatory_alignment(&seq_enc).is_ok()
-                                };
+                                let seq_enc = self.eff_encoding_sir(term);
+                                let mta_ok =
+                                    if term.framing.alignment_kind == AlignmentKind::Automatic {
+                                        self.align_mandatory_text(&seq_enc)?;
+                                        true
+                                    } else {
+                                        self.check_mandatory_alignment(&seq_enc).is_ok()
+                                    };
                                 let sep_not_blocked = !self
                                     .peek_delimiter_match_length(sep)
                                     .is_some_and(|l| self.is_in_scope_terminator_longer(l));
@@ -683,12 +719,12 @@ impl<'a> ParserEngine<'a> {
                 {
                     let pre_mta_cp = self.reader.checkpoint();
                     let mut skip_match_empty = false;
-                    let seq_enc = self.eff_encoding(props);
-                    if props.alignment_kind == AlignmentKind::Automatic {
+                    let seq_enc = self.eff_encoding_sir(term);
+                    if term.framing.alignment_kind == AlignmentKind::Automatic {
                         self.align_mandatory_text(&seq_enc)?;
                     }
-                    self.ensure_bit_order(props.bit_order)?;
-                    if props.alignment_kind == AlignmentKind::Manual {
+                    self.ensure_bit_order(term.framing.bit_order)?;
+                    if term.framing.alignment_kind == AlignmentKind::Manual {
                         if let Err(e) = self.check_mandatory_alignment(&seq_enc) {
                             if sep.split_whitespace().any(Self::delim_token_matches_empty) {
                                 let _ = self.reader.rollback(pre_mta_cp);
@@ -1004,10 +1040,15 @@ impl<'a> ParserEngine<'a> {
                                 "Fixed BCD calendar field length exceeds addressable usize",
                             ));
                         };
-                        let step_props = self.term_props(step.term_id)?;
+                        let step_term = self.schema.semantic_term(step.term_id).ok_or_else(|| {
+                            DFDLError::new_static(
+                                DFDLErrorKind::InternalInvariant,
+                                "Internal Semantic IR invariant violation: missing SemanticTerm for BCD step",
+                            )
+                        })?;
                         self.parse_binary_calendar(
                             simple_type,
-                            step_props,
+                            step_term,
                             Some(len_usize),
                             LengthUnits::Bytes,
                             false,

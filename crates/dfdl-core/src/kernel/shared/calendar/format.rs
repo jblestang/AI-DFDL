@@ -13,17 +13,18 @@ use super::locale::{
 use crate::kernel::shared::iso_calendar::{days_to_ymd, ymd_to_days};
 use super::tz::effective_tz_offset_minutes_at_hms;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use crate::schema::ir::{CalendarPatternToken, CompiledCalendarPattern};
+use crate::schema::semantic::{CalendarPatternToken, CompiledCalendarPattern};
+use crate::schema::types::CalendarFirstDayOfWeek;
 
-fn fdow_to_iso(first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek) -> i64 {
+fn fdow_to_iso(first_day_of_week: CalendarFirstDayOfWeek) -> i64 {
     match first_day_of_week {
-        crate::schema::ir::CalendarFirstDayOfWeek::Monday => 1,
-        crate::schema::ir::CalendarFirstDayOfWeek::Tuesday => 2,
-        crate::schema::ir::CalendarFirstDayOfWeek::Wednesday => 3,
-        crate::schema::ir::CalendarFirstDayOfWeek::Thursday => 4,
-        crate::schema::ir::CalendarFirstDayOfWeek::Friday => 5,
-        crate::schema::ir::CalendarFirstDayOfWeek::Saturday => 6,
-        crate::schema::ir::CalendarFirstDayOfWeek::Sunday => 7,
+        CalendarFirstDayOfWeek::Monday => 1,
+        CalendarFirstDayOfWeek::Tuesday => 2,
+        CalendarFirstDayOfWeek::Wednesday => 3,
+        CalendarFirstDayOfWeek::Thursday => 4,
+        CalendarFirstDayOfWeek::Friday => 5,
+        CalendarFirstDayOfWeek::Saturday => 6,
+        CalendarFirstDayOfWeek::Sunday => 7,
     }
 }
 
@@ -65,7 +66,7 @@ pub(crate) fn format_calendar_with_pattern_opts(
     pattern: &str,
     lang_opt: Option<&str>,
     tz_override_opt: Option<&str>,
-    first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek,
+    first_day_of_week: CalendarFirstDayOfWeek,
     days_in_first_week: u8,
     observe_dst: bool,
 ) -> DFDLResult<String> {
@@ -89,7 +90,7 @@ pub(crate) fn format_calendar_with_compiled_opts(
     compiled_pattern_opt: Option<&CompiledCalendarPattern>,
     lang_opt: Option<&str>,
     tz_override_opt: Option<&str>,
-    first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek,
+    first_day_of_week: CalendarFirstDayOfWeek,
     days_in_first_week: u8,
     observe_dst: bool,
 ) -> DFDLResult<String> {

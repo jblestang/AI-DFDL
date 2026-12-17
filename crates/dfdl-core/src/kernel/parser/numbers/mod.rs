@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
-use crate::schema::ir::TextTrimKind;
+use crate::schema::types::TextTrimKind;
 
 #[cfg(test)]
 pub(crate) fn sanitize_numeric_string(s: &str) -> String {
@@ -383,7 +383,7 @@ pub(crate) use crate::kernel::shared::numbers::*;
 fn parse_strict_int_abs(
     s: &str,
     pattern: Option<&str>,
-    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
+    compiled_pattern: Option<&crate::schema::semantic::CompiledNumberPattern>,
     decimal_sep: &str,
     grouping_sep: &str,
     pad_char: Option<&str>,
@@ -487,8 +487,8 @@ fn parse_strict_int_abs(
         (mant_str, None)
     };
 
-    let pat_has_decimal = compiled_ref.is_some_and(crate::schema::ir::CompiledNumberPattern::has_decimal);
-    let pat_ends_dot = compiled_ref.is_some_and(crate::schema::ir::CompiledNumberPattern::ends_with_dot);
+    let pat_has_decimal = compiled_ref.is_some_and(crate::schema::semantic::CompiledNumberPattern::has_decimal);
+    let pat_ends_dot = compiled_ref.is_some_and(crate::schema::semantic::CompiledNumberPattern::ends_with_dot);
     if let Some(dec) = dec_part {
         if !pat_has_decimal {
             return None;
@@ -590,7 +590,7 @@ pub(crate) fn parse_strict_int_i64(
 pub(crate) fn parse_strict_int_i64_with_compiled(
     s: &str,
     pattern: Option<&str>,
-    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
+    compiled_pattern: Option<&crate::schema::semantic::CompiledNumberPattern>,
     decimal_sep: &str,
     grouping_sep: &str,
     pad_char: Option<&str>,
@@ -674,7 +674,7 @@ pub(crate) fn parse_strict_uint_u64(
 pub(crate) fn parse_strict_uint_u64_with_compiled(
     s: &str,
     pattern: Option<&str>,
-    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
+    compiled_pattern: Option<&crate::schema::semantic::CompiledNumberPattern>,
     decimal_sep: &str,
     grouping_sep: &str,
     pad_char: Option<&str>,
@@ -788,7 +788,7 @@ pub(crate) fn match_special_inf_nan(
 pub(crate) fn parse_strict_float_with_compiled(
     s: &str,
     pattern: Option<&str>,
-    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
+    compiled_pattern: Option<&crate::schema::semantic::CompiledNumberPattern>,
     decimal_sep: &str,
     grouping_sep: &str,
     opts: StrictFloatOptions<'_>,
@@ -947,8 +947,8 @@ pub(crate) fn parse_strict_float_with_compiled(
         clean_int
     };
     // When pattern is None, default pattern "#,##0.###" allows a decimal separator with >= 1 fraction digit.
-    let pat_has_decimal = compiled_ref.is_none_or(crate::schema::ir::CompiledNumberPattern::has_decimal);
-    let pat_ends_dot = compiled_ref.is_some_and(crate::schema::ir::CompiledNumberPattern::ends_with_dot);
+    let pat_has_decimal = compiled_ref.is_none_or(crate::schema::semantic::CompiledNumberPattern::has_decimal);
+    let pat_ends_dot = compiled_ref.is_some_and(crate::schema::semantic::CompiledNumberPattern::ends_with_dot);
     if let Some(frac) = dec_part {
         if !pat_has_decimal
             || (frac.is_empty() && !pat_ends_dot)

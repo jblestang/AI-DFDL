@@ -13,8 +13,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::expr_plan::{ExprId, VarSlot};
-use crate::infoset::DfdlValue;
-use crate::schema::ir::{CompiledTerm, CompiledType, NodeId, SimpleTypeFacets, TermKind, TestKind};
+use crate::error::{DFDLError, DFDLErrorKind};
+use crate::infoset::{DfdlSimpleType, DfdlValue};
+use crate::pattern::DfdlRegex;
+use crate::schema::ir::{
+    CompiledTerm, CompiledType, FailureType, NodeId, SimpleTypeFacets, TermKind, TestKind,
+};
 use crate::types::QName;
 
 /// Diagnostic severity policy for validation constraint failures.
@@ -198,17 +202,122 @@ impl CompiledValidationPlan {
     }
 }
 
-/// Lowered `dfdl:newVariableInstance` descriptor carrying variable [`QName`] and pre-resolved [`VarSlot`].
+/// Lowered `dfdl:setVariable` / `dfdl:newVariableInstance` descriptor carrying variable [`QName`],
+/// pre-resolved [`VarSlot`], initialization expression handle or literal, and XML source line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredVarStmt {
     /// Variable qualified name declared on the statement.
     pub var_name: QName,
     /// Pre-resolved variable table slot when statically known.
     pub slot: Option<VarSlot>,
+    /// Unified expression inventory handle when initialized by a precompiled expression AST.
+    pub expr_id: Option<ExprId>,
+    /// Static literal value string when initialized by a constant literal (not an expression).
+    pub literal_value: Option<String>,
+    /// Optional 1-based XML source line number for diagnostics.
+    pub source_line: Option<usize>,
+}
+
+/// Lowered `dfdl:assert` descriptor stored on [`StatementPlan`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredAssert {
+    /// Kind of test (`Expression` or `Pattern`).
+    pub test_kind: TestKind,
+    /// Test expression or pattern string.
+    pub test_expr: String,
+    /// Pre-compiled DFDL regular expression when `test_kind` is `Pattern`.
+    pub compiled_regex: Option<DfdlRegex>,
+    /// Failure severity (`ProcessingError` or `RecoverableError`).
+    pub failure_type: FailureType,
+    /// Optional raw failure diagnostic message string.
+    pub message: Option<String>,
+}
+
+/// Lowered `dfdl:discriminator` descriptor stored on [`StatementPlan`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoweredDiscriminator {
+    /// Test kind (`Expression` or `Pattern`).
+    pub test_kind: TestKind,
+    /// Raw discriminator expression or pattern string.
+    pub raw: String,
+    /// Pre-compiled DFDL regular expression when `test_kind` is `Pattern`.
+    pub regex: Option<DfdlRegex>,
+    /// Optional raw failure diagnostic message string.
+    pub message: Option<String>,
+}
+
+/// Shared facet/stringAsXml validation diagnostic formatter used by both SIR and HIR.
+pub(crate) fn push_facet_validation_errors_with(
+    qname: &str,
+    string_as_xml: bool,
+    facets: Option<&SimpleTypeFacets>,
+    val: &DfdlValue,
+    byte_pos: Option<usize>,
+    out: &mut Vec<DFDLError>,
+) -> usize {
+    let mut dropped = 0usize;
+    if string_as_xml {
+        let msg = alloc::format!(
+            "Validation Error: Element '{}' is a simple type and cannot contain XML element children (stringAsXml)",
+            qname
+        );
+        if crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_err() {
+            dropped = dropped.saturating_add(1);
+        }
+        return dropped;
+    }
+    let Some(facets) = facets else {
+        return 0;
+    };
+    let val_disp = alloc::format!("{}", val);
+    for detail in facets.validate_value_all(val) {
+        let msg = match byte_pos {
+            Some(bp) => alloc::format!(
+                "Validation Error: element '{}' {} (Value '{}' of element '{}' is not valid) (at byte {})",
+                qname, detail, val_disp, qname, bp
+            ),
+            None => alloc::format!(
+                "Validation Error: element '{}' {} (Value '{}' of element '{}' is not valid)",
+                qname, detail, val_disp, qname
+            ),
+        };
+        if crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_err() {
+            dropped = dropped.saturating_add(1);
+        }
+    }
+    dropped
+}
+
+/// Shared `xs:element/@fixed` validation diagnostic formatter used by both SIR and HIR.
+pub(crate) fn push_fixed_value_validation_error_with(
+    qname: &str,
+    fixed_opt: Option<&DfdlValue>,
+    val: &DfdlValue,
+    st: DfdlSimpleType,
+    byte_pos: Option<usize>,
+    out: &mut Vec<DFDLError>,
+) -> bool {
+    let Some(fixed) = fixed_opt else {
+        return true;
+    };
+    if crate::kernel::shared::coercion::dfdl_values_logically_equal(val, fixed, st, false) {
+        return true;
+    }
+    let msg = match byte_pos {
+        Some(bp) => alloc::format!(
+            "Validation Error: element '{}' value '{}' does not match fixed value '{}' (at byte {})",
+            qname, val, fixed, bp
+        ),
+        None => alloc::format!(
+            "Validation Error: element '{}' value '{}' does not match fixed value '{}'",
+            qname, val, fixed
+        ),
+    };
+    crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_ok()
 }
 
 /// Precomputed statement presence and point-of-uncertainty classification for a schema term.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StatementPlan {
     /// Term declares a `dfdl:discriminator` with `testKind="pattern"`.
     pub has_pattern_discriminator: bool,
@@ -226,8 +335,14 @@ pub struct StatementPlan {
     pub discriminator_expr: Option<ExprId>,
     /// Unified expression inventory IDs for `dfdl:assert` statements with `testKind="expression"`.
     pub assert_exprs: Vec<ExprId>,
-    /// Precomputed `dfdl:newVariableInstance` descriptors with resolved variable slots (`None` when empty).
+    /// Precomputed `dfdl:setVariable` descriptors with resolved slots and init specs (`None` when empty).
+    pub set_vars: Option<Box<[LoweredVarStmt]>>,
+    /// Precomputed `dfdl:newVariableInstance` descriptors with resolved slots and init specs (`None` when empty).
     pub nvi_vars: Option<Box<[LoweredVarStmt]>>,
+    /// Lowered `dfdl:assert` statement payloads (`None` when empty).
+    pub asserts: Option<Box<[LoweredAssert]>>,
+    /// Lowered `dfdl:discriminator` payload (`None` when absent).
+    pub discriminator: Option<Box<LoweredDiscriminator>>,
 }
 
 impl StatementPlan {
@@ -236,6 +351,35 @@ impl StatementPlan {
     pub fn from_term(term: &CompiledTerm) -> Self {
         let props = &term.properties;
         let has_disc = props.discriminator.is_some();
+        let set_var_lines = props
+            .ext
+            .as_deref()
+            .map(|e| e.set_variable_lines.as_slice())
+            .unwrap_or(&[]);
+        let set_vars = if props.set_variables_compiled.is_empty() {
+            None
+        } else {
+            Some(
+                props
+                    .set_variables_compiled
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, (qn, ast_opt, raw))| LoweredVarStmt {
+                        var_name: qn.clone(),
+                        slot: None,
+                        expr_id: None,
+                        literal_value: ast_opt.is_none().then(|| raw.clone()),
+                        source_line: set_var_lines.get(idx).copied().flatten(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
+        let nvi_lines = props
+            .ext
+            .as_deref()
+            .map(|e| e.new_variable_instance_lines.as_slice())
+            .unwrap_or(&[]);
         let nvi_vars = if props.new_variable_instances_compiled.is_empty() {
             None
         } else {
@@ -243,14 +387,48 @@ impl StatementPlan {
                 props
                     .new_variable_instances_compiled
                     .iter()
-                    .map(|(qn, _, _)| LoweredVarStmt {
+                    .enumerate()
+                    .map(|(idx, (qn, ast_opt, raw_opt))| LoweredVarStmt {
                         var_name: qn.clone(),
                         slot: None,
+                        expr_id: None,
+                        literal_value: if ast_opt.is_none() {
+                            raw_opt.clone()
+                        } else {
+                            None
+                        },
+                        source_line: nvi_lines.get(idx).copied().flatten(),
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
             )
         };
+        let asserts = if props.asserts.is_empty() {
+            None
+        } else {
+            Some(
+                props
+                    .asserts
+                    .iter()
+                    .map(|a| LoweredAssert {
+                        test_kind: a.test_kind,
+                        test_expr: a.test_expr.clone(),
+                        compiled_regex: a.compiled_regex.clone(),
+                        failure_type: a.failure_type,
+                        message: a.message.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
+        let discriminator = props.discriminator.as_ref().map(|raw| {
+            Box::new(LoweredDiscriminator {
+                test_kind: props.discriminator_test_kind,
+                raw: raw.clone(),
+                regex: props.discriminator_regex.as_deref().cloned(),
+                message: props.discriminator_message.clone(),
+            })
+        });
         Self {
             has_pattern_discriminator: has_disc
                 && props.discriminator_test_kind == TestKind::Pattern,
@@ -268,7 +446,10 @@ impl StatementPlan {
             has_new_variable_instances: !props.new_variable_instances_compiled.is_empty(),
             discriminator_expr: None,
             assert_exprs: Vec::new(),
+            set_vars,
             nvi_vars,
+            asserts,
+            discriminator,
         }
     }
 

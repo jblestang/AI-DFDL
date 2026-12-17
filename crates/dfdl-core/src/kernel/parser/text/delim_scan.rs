@@ -157,8 +157,8 @@ impl<'a> ParserEngine<'a> {
 
     pub(super) fn is_at_any_compiled_delimiter(
         &mut self,
-        compiled_sep: Option<&crate::schema::ir::CompiledDelimiter>,
-        compiled_term: Option<&crate::schema::ir::CompiledDelimiter>,
+        compiled_sep: Option<&crate::schema::semantic::CompiledDelimiter>,
+        compiled_term: Option<&crate::schema::semantic::CompiledDelimiter>,
     ) -> bool {
         if let Some(sep) = compiled_sep {
             if Self::peek_compiled_delimiter_bits_on(
@@ -256,12 +256,12 @@ impl<'a> ParserEngine<'a> {
 
     fn mark_compiled_delimiter_stop_bytes(
         table: &mut [bool; 256],
-        compiled: &crate::schema::ir::CompiledDelimiter,
+        compiled: &crate::schema::semantic::CompiledDelimiter,
         enc: &crate::encoding::EncodingKind,
         ignore_case: bool,
         is_utf8_payload: bool,
     ) -> bool {
-        use crate::schema::ir::{CompiledDelimToken, DelimToken};
+        use crate::schema::semantic::{CompiledDelimToken, DelimToken};
         if !matches!(
             enc,
             crate::encoding::EncodingKind::Utf8 | crate::encoding::EncodingKind::Ascii
@@ -330,8 +330,8 @@ impl<'a> ParserEngine<'a> {
     /// (including `%NL;`, control entities, and multi-alternative literals).
     pub(super) fn build_compiled_stop_table(
         &self,
-        compiled_sep: Option<&crate::schema::ir::CompiledDelimiter>,
-        compiled_term: Option<&crate::schema::ir::CompiledDelimiter>,
+        compiled_sep: Option<&crate::schema::semantic::CompiledDelimiter>,
+        compiled_term: Option<&crate::schema::semantic::CompiledDelimiter>,
         is_utf8_payload: bool,
     ) -> Option<[bool; 256]> {
         if !self.reader.is_byte_aligned()

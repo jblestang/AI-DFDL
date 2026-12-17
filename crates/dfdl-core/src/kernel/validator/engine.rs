@@ -11,7 +11,7 @@ use crate::io::traits::{BitOrder, ByteOrder};
 use crate::kernel::state::{
     read_dispatch_int_key, CompactScalar, IndexedValueStore, SlotError,
 };
-use crate::schema::ir::{BinaryBooleanRep, NodeId};
+use crate::schema::types::{BinaryBooleanRep, NodeId};
 use crate::schema::semantic::{ValidationCheckKind, ValidationIssue, ValidationSeverity};
 
 use super::plan::{

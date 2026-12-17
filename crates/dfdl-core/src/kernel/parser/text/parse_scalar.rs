@@ -9,7 +9,9 @@ use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
-use crate::schema::ir::{ResolvedProperties, TextNumberCheckPolicy, TextTrimKind};
+use crate::schema::semantic::CompiledNumberPattern;
+use crate::schema::semantic::{SemanticSchema, SemanticTerm, TextFormatPlan};
+use crate::schema::types::{LengthUnits, TextNumberCheckPolicy, TextNumberRep, TextPadKind, TextTrimKind};
 
 use super::super::calendar::{parse_calendar_from_text_with_compiled_opts, CalendarParseOpts};
 use super::super::numbers::{
@@ -30,11 +32,13 @@ pub(super) struct TextScalarPayload {
 }
 
 struct TextNumberEvalCtx<'a> {
-    props: &'a ResolvedProperties,
+    schema: &'a SemanticSchema,
+    term: &'a SemanticTerm,
+    text_fmt: Option<&'a TextFormatPlan>,
     check_policy: TextNumberCheckPolicy,
     trim_kind: TextTrimKind,
     pattern_opt: Option<&'a str>,
-    compiled_pat_opt: Option<&'a crate::schema::ir::CompiledNumberPattern>,
+    compiled_pat_opt: Option<&'a CompiledNumberPattern>,
     base: u32,
     dec_sep: Cow<'a, str>,
     grp_sep: Cow<'a, str>,
@@ -51,11 +55,12 @@ struct TextNumberEvalCtx<'a> {
 fn trim_scalar_text<'a>(
     raw_val_str: &'a str,
     simple_type: DfdlSimpleType,
-    props: &ResolvedProperties,
+    schema: &SemanticSchema,
+    term: &SemanticTerm,
     already_trimmed: bool,
     trim_kind: TextTrimKind,
 ) -> &'a str {
-    let pad_char_str = super::pad_char_for_type(simple_type, props);
+    let pad_char_str = super::pad_char_for_type(simple_type, schema, term);
     let pad_raw_byte = crate::expr::properties::parse_raw_byte_entity(pad_char_str);
     if already_trimmed || pad_raw_byte.is_some() {
         return raw_val_str;
@@ -469,7 +474,7 @@ impl<'a> TextNumberEvalCtx<'a> {
             if let Some(nan_s) = self.nan_rep {
                 if !nan_s.is_empty()
                     && (clean == nan_s
-                        || (self.props.ignore_case && clean.eq_ignore_ascii_case(nan_s)))
+                        || (self.ignore_case && clean.eq_ignore_ascii_case(nan_s)))
                 {
                     return DFDLError::new(
                         DFDLErrorKind::Parse,
@@ -487,7 +492,7 @@ impl<'a> TextNumberEvalCtx<'a> {
                         .or_else(|| clean.strip_prefix('+'))
                         .unwrap_or(clean);
                     if stripped_inf == inf_s
-                        || (self.props.ignore_case && stripped_inf.eq_ignore_ascii_case(inf_s))
+                        || (self.ignore_case && stripped_inf.eq_ignore_ascii_case(inf_s))
                     {
                         return DFDLError::new(
                             DFDLErrorKind::Parse,
@@ -545,11 +550,11 @@ impl<'a> TextNumberEvalCtx<'a> {
     }
 
     fn try_match_zero_rep(&self, val_str: &str, simple_type: DfdlSimpleType) -> Option<DfdlValue> {
-        if self.base != 10 || self.props.text_number_rep == crate::schema::ir::TextNumberRep::Zoned
-        {
+        let tf = self.text_fmt?;
+        if self.base != 10 || tf.text_number_rep == TextNumberRep::Zoned {
             return None;
         }
-        let zero_reps = self.props.text_standard_zero_rep()?;
+        let zero_reps = tf.text_standard_zero_rep.as_deref()?;
         let zero_candidate_raw = match self.trim_kind {
             TextTrimKind::Head => {
                 val_str.trim_start_matches(|c: char| self.num_pad_char_str.is_some_and(|p| p.contains(c)))
@@ -697,11 +702,12 @@ impl<'a> TextNumberEvalCtx<'a> {
         let dec_type_label = match simple_type {
             DfdlSimpleType::NonNegativeInteger => "xs:nonNegativeInteger",
             DfdlSimpleType::Integer => {
-                if self.props.facets.min_exclusive.as_deref() == Some("0") {
+                let facets = self.term.facets();
+                if facets.is_some_and(|f| f.min_exclusive.as_deref() == Some("0")) {
                     "xs:positiveInteger"
-                } else if self.props.facets.max_inclusive.as_deref() == Some("0") {
+                } else if facets.is_some_and(|f| f.max_inclusive.as_deref() == Some("0")) {
                     "xs:nonPositiveInteger"
-                } else if self.props.facets.max_exclusive.as_deref() == Some("0") {
+                } else if facets.is_some_and(|f| f.max_exclusive.as_deref() == Some("0")) {
                     "xs:negativeInteger"
                 } else {
                     "xs:integer"
@@ -709,6 +715,7 @@ impl<'a> TextNumberEvalCtx<'a> {
             }
             _ => "xs:decimal",
         };
+        let _ = self.schema;
         let has_vp = self.compiled_pat_opt.is_some_and(|c| c.has_vp);
         let mut had_dot_before_exp = false;
         let (norm, is_neg) = if self.base == 10 {
@@ -828,10 +835,10 @@ impl<'a> TextNumberEvalCtx<'a> {
                 if self.check_policy == TextNumberCheckPolicy::Strict {
                     let pat_has_dot = self
                         .compiled_pat_opt
-                        .is_some_and(crate::schema::ir::CompiledNumberPattern::has_decimal);
+                        .is_some_and(crate::schema::semantic::CompiledNumberPattern::has_decimal);
                     let pat_ends_dot = self
                         .compiled_pat_opt
-                        .is_some_and(crate::schema::ir::CompiledNumberPattern::ends_with_dot);
+                        .is_some_and(crate::schema::semantic::CompiledNumberPattern::ends_with_dot);
                     if !pat_has_dot || (frac_part == Some("") && !pat_ends_dot) {
                         return Err(DFDLError::new(
                             DFDLErrorKind::Parse,
@@ -891,7 +898,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         plan: &crate::schema::semantic::PhysicalCodecPlan,
         simple_type: DfdlSimpleType,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         payload: TextScalarPayload,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
@@ -919,7 +926,8 @@ impl<'a> ParserEngine<'a> {
         let val_str = trim_scalar_text(
             raw_val_str,
             simple_type,
-            props,
+            self.schema,
+            term,
             payload.already_trimmed,
             trim_kind,
         );
@@ -933,33 +941,35 @@ impl<'a> ParserEngine<'a> {
                 }
             }
             PhysicalCodecPlan::TextHexBinary { .. } => {
-                Ok(self.decode_text_hex_binary(props, payload.bytes))
+                Ok(self.decode_text_hex_binary(term, payload.bytes))
             }
             PhysicalCodecPlan::TextBoolean { .. } => {
-                self.decode_text_boolean(props, val_str, builder, elem_name)
+                self.decode_text_boolean(term, val_str, builder, elem_name)
             }
             PhysicalCodecPlan::TextCalendar {
                 simple_type: cal_st,
                 ..
-            } => self.decode_text_calendar(*cal_st, props, val_str, trim_kind, builder, elem_name),
+            } => self.decode_text_calendar(*cal_st, term, val_str, trim_kind, builder, elem_name),
             PhysicalCodecPlan::TextNumber {
                 simple_type: num_st,
                 rep,
                 ..
             } => {
-                if *rep == crate::schema::ir::TextNumberRep::Zoned {
-                    let eff_enc = self.eff_encoding(props);
+                if *rep == TextNumberRep::Zoned {
+                    let eff_enc = self.eff_encoding_sir(term);
+                    let tf = term.text_format(self.schema);
+                    let pattern_opt = tf.and_then(|t| t.text_number_pattern.as_deref());
                     return parse_zoned_text_scalar(
                         *num_st,
                         val_str,
-                        props.text_number_pattern(),
-                        props,
+                        pattern_opt,
+                        tf,
                         &eff_enc,
                     );
                 }
                 self.decode_text_numeric(
                     *num_st,
-                    props,
+                    term,
                     (val_str, raw_val_str),
                     trim_kind,
                     builder,
@@ -968,7 +978,7 @@ impl<'a> ParserEngine<'a> {
             }
             _ => self.decode_text_numeric(
                 simple_type,
-                props,
+                term,
                 (val_str, raw_val_str),
                 trim_kind,
                 builder,
@@ -977,8 +987,8 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
-    fn decode_text_hex_binary(&self, props: &ResolvedProperties, bytes: Vec<u8>) -> DfdlValue {
-        if let Ok(s) = crate::encoding::decode_text_bytes(&bytes, self.eff_encoding_ref(props)) {
+    fn decode_text_hex_binary(&self, term: &SemanticTerm, bytes: Vec<u8>) -> DfdlValue {
+        if let Ok(s) = crate::encoding::decode_text_bytes(&bytes, self.eff_encoding_ref_sir(term)) {
             let trimmed = s.trim();
             if !trimmed.is_empty()
                 && trimmed.len().checked_rem(2) == Some(0)
@@ -1004,56 +1014,58 @@ impl<'a> ParserEngine<'a> {
 
     fn decode_text_boolean(
         &mut self,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         val_str: &str,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
+        let tf = term.text_format(self.schema);
+        let static_true = tf.and_then(|t| t.text_boolean_true_rep.as_deref());
+        let static_false = tf.and_then(|t| t.text_boolean_false_rep.as_deref());
         let fallback_true = if self.dynamic_overrides.text_boolean_true_rep.is_none() {
-            match props.text_boolean_true_rep_prop() {
-                Some(p) if p.is_expression() => Some(self.evaluate_prop_cow(
-                    p,
-                    builder,
-                    elem_name,
-                    Some(&props.in_scope_namespaces),
-                )?),
-                _ => None,
-            }
+            self.eval_sir_string_prop_opt(
+                term,
+                "textBooleanTrueRep",
+                static_true,
+                builder,
+                elem_name,
+            )?
         } else {
             None
         };
         let fallback_false = if self.dynamic_overrides.text_boolean_false_rep.is_none() {
-            match props.text_boolean_false_rep_prop() {
-                Some(p) if p.is_expression() => Some(self.evaluate_prop_cow(
-                    p,
-                    builder,
-                    elem_name,
-                    Some(&props.in_scope_namespaces),
-                )?),
-                _ => None,
-            }
+            self.eval_sir_string_prop_opt(
+                term,
+                "textBooleanFalseRep",
+                static_false,
+                builder,
+                elem_name,
+            )?
         } else {
             None
         };
         let true_rep_opt = fallback_true
             .as_deref()
-            .or_else(|| self.eff_bool_true_rep(props));
+            .or_else(|| self.eff_bool_true_rep_sir(term));
         let false_rep_opt = fallback_false
             .as_deref()
-            .or_else(|| self.eff_bool_false_rep(props));
-        let enc = self.eff_encoding(props);
+            .or_else(|| self.eff_bool_false_rep_sir(term));
+        let enc = self.eff_encoding_sir(term);
+        let ignore_case = term.framing.ignore_case;
         let (true_tokens, false_tokens) =
             crate::expr::properties::entities::validate_and_decode_text_boolean_reps(
                 true_rep_opt,
                 false_rep_opt,
-                props.ignore_case,
-                crate::expr::properties::entities::text_boolean_requires_equal_length(props),
-                props.length_units == crate::schema::ir::LengthUnits::Characters,
+                ignore_case,
+                crate::expr::properties::entities::text_boolean_requires_equal_length_from_framing(
+                    &term.framing,
+                ),
+                term.framing.length_units == LengthUnits::Characters,
                 &enc,
             )?;
         let matches_decoded = |candidate: &str, tokens: &[String]| -> bool {
             tokens.iter().any(|tok| {
-                if props.ignore_case {
+                if ignore_case {
                     crate::expr::properties::entities::eq_ignore_case(candidate, tok)
                 } else {
                     candidate == tok
@@ -1078,70 +1090,70 @@ impl<'a> ParserEngine<'a> {
     fn decode_text_calendar(
         &mut self,
         simple_type: DfdlSimpleType,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         val_str: &str,
         trim_kind: TextTrimKind,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
-        let eval_lang = if let Some(lang_prop) = props.calendar_language_prop() {
-            let s = self.evaluate_prop_at(
-                lang_prop,
-                builder,
-                elem_name,
-                Some(&props.in_scope_namespaces),
-            )?;
-            crate::kernel::parser::calendar::validate_calendar_language_syntax(&s)?;
-            Some(s)
-        } else {
-            None
-        };
-        let cal_pad_str = props
-            .text_calendar_pad_character()
-            .unwrap_or(&props.text_pad_char);
-        let eval_cal_pat = if let Some(pat_prop) = props.calendar_pattern_prop() {
-            Some(self.evaluate_prop_at(
-                pat_prop,
-                builder,
-                elem_name,
-                Some(&props.in_scope_namespaces),
-            )?)
-        } else {
-            None
-        };
-        if props.calendar_pattern_kind_explicit() && eval_cal_pat.as_deref().is_none_or(str::is_empty) {
+        let cal = term.calendar_plan(self.schema);
+        let eval_lang = self.eval_sir_string_prop_opt(
+            term,
+            "calendarLanguage",
+            cal.and_then(|c| c.language.as_deref()),
+            builder,
+            elem_name,
+        )?;
+        if let Some(ref lang) = eval_lang {
+            crate::kernel::parser::calendar::validate_calendar_language_syntax(lang)?;
+        }
+        let cal_pad_str = cal
+            .and_then(|c| c.text_calendar_pad_character.as_deref())
+            .or_else(|| {
+                term.text_format(self.schema)
+                    .map(|tf| tf.text_pad_char.as_str())
+            })
+            .unwrap_or(" ");
+        let eval_cal_pat = self.eval_sir_string_prop_opt(
+            term,
+            "calendarPattern",
+            cal.and_then(|c| c.pattern_raw.as_deref()),
+            builder,
+            elem_name,
+        )?;
+        let pat_kind_explicit = cal.is_some_and(|c| c.pattern_kind_explicit);
+        if pat_kind_explicit && eval_cal_pat.as_deref().is_none_or(str::is_empty) {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
             ));
         }
-        let eval_cal_tz = if let Some(tz_prop) = props.calendar_time_zone_prop() {
-            Some(self.evaluate_prop_at(
-                tz_prop,
-                builder,
-                elem_name,
-                Some(&props.in_scope_namespaces),
-            )?)
-        } else {
-            None
-        };
+        let eval_cal_tz = self.eval_sir_string_prop_opt(
+            term,
+            "calendarTimeZone",
+            cal.and_then(|c| c.time_zone_raw.as_deref()),
+            builder,
+            elem_name,
+        )?;
         let opts = CalendarParseOpts {
-            default_tz: eval_cal_tz.as_deref().or_else(|| props.calendar_time_zone_str()),
-            days_in_first_week: props.calendar_days_in_first_week(),
-            century_start: props.calendar_century_start(),
+            default_tz: eval_cal_tz
+                .as_deref()
+                .or_else(|| cal.and_then(|c| c.time_zone.as_deref())),
+            days_in_first_week: cal.map_or(1, |c| c.days_in_first_week),
+            century_start: cal.map_or(53, |c| c.century_start),
             calendar_language: eval_lang.as_deref(),
-            calendar_observe_dst: props.calendar_observe_dst(),
+            calendar_observe_dst: cal.is_none_or(|c| c.observe_dst),
             trim_kind,
         };
         let parsed = parse_calendar_from_text_with_compiled_opts(
             val_str,
             eval_cal_pat.as_deref(),
-            props.compiled_calendar_pattern(),
+            cal.and_then(|c| c.compiled_pattern.as_ref()),
             Some(cal_pad_str),
             trim_kind,
             simple_type,
-            props.calendar_check_policy(),
-            props.calendar_first_day_of_week(),
+            cal.map_or_else(Default::default, |c| c.check_policy),
+            cal.map_or_else(Default::default, |c| c.first_day_of_week),
             opts,
         )?;
         match simple_type {
@@ -1154,14 +1166,15 @@ impl<'a> ParserEngine<'a> {
     fn decode_text_numeric(
         &mut self,
         simple_type: DfdlSimpleType,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         raw_pair: (&str, &str),
         trim_kind: TextTrimKind,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         let (val_str, raw_val_str) = raw_pair;
-        let base = props.text_standard_base;
+        let tf = term.text_format(self.schema);
+        let base = tf.map_or(10, |t| t.text_standard_base);
         if base != 10
             && matches!(
                 simple_type,
@@ -1177,25 +1190,23 @@ impl<'a> ParserEngine<'a> {
                 ),
             ));
         }
-        let check_policy = props.text_number_check_policy;
-        let pattern_opt = props.text_number_pattern();
-        let compiled_pat_cow =
-            resolve_compiled_pattern(pattern_opt, props.compiled_number_pattern());
+        let check_policy = tf.map_or_else(Default::default, |t| t.text_number_check_policy);
+        let pattern_opt = tf.and_then(|t| t.text_number_pattern.as_deref());
+        let compiled_pat_cow = resolve_compiled_pattern(
+            pattern_opt,
+            tf.and_then(|t| t.compiled_number_pattern.as_ref()),
+        );
         let compiled_pat_opt = compiled_pat_cow.as_deref();
-        let uses_standard_base10_number =
-            props.text_number_rep == crate::schema::ir::TextNumberRep::Standard && base == 10;
+        let text_num_rep = tf.map_or_else(Default::default, |t| t.text_number_rep);
+        let uses_standard_base10_number = text_num_rep == TextNumberRep::Standard && base == 10;
 
+        let dec_sep_static = tf.map_or(".", |t| t.text_standard_decimal_separator.as_str());
+        let dec_sep_origin =
+            crate::schema::semantic::ExprOrigin::DynamicProperty("textStandardDecimalSeparator");
         let dec_sep: Cow<'_, str> = if uses_standard_base10_number {
-            if let Some(prop) = props
-                .text_standard_decimal_separator_prop()
-                .filter(|p| p.is_expression())
-            {
-                let s = self.evaluate_prop_at(
-                    prop,
-                    builder,
-                    elem_name,
-                    Some(&props.in_scope_namespaces),
-                )?;
+            if let Some(ast) = self.schema.term_expr_ast(term.id, dec_sep_origin) {
+                let ns = self.schema.term_origin_namespaces(term.id, dec_sep_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Cow::Owned(
                     crate::expr::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardDecimalSeparator",
@@ -1204,26 +1215,21 @@ impl<'a> ParserEngine<'a> {
                     )?,
                 )
             } else {
-                Cow::Borrowed(props.text_standard_decimal_separator_str())
+                Cow::Borrowed(dec_sep_static)
             }
         } else {
-            Cow::Borrowed(props.text_standard_decimal_separator_str())
+            Cow::Borrowed(dec_sep_static)
         };
 
-        let grp_sep_static = props.text_standard_grouping_separator_str();
+        let grp_sep_static = tf.map_or("", |t| t.text_standard_grouping_separator.as_str());
         let mut eval_grp_sep_used = false;
+        let grp_sep_origin =
+            crate::schema::semantic::ExprOrigin::DynamicProperty("textStandardGroupingSeparator");
         let grp_sep: Cow<'_, str> = if uses_standard_base10_number {
-            if let Some(prop) = props
-                .text_standard_grouping_separator_prop()
-                .filter(|p| p.is_expression())
-            {
+            if let Some(ast) = self.schema.term_expr_ast(term.id, grp_sep_origin) {
                 eval_grp_sep_used = true;
-                let s = self.evaluate_prop_at(
-                    prop,
-                    builder,
-                    elem_name,
-                    Some(&props.in_scope_namespaces),
-                )?;
+                let ns = self.schema.term_origin_namespaces(term.id, grp_sep_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Cow::Owned(
                     crate::expr::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardGroupingSeparator",
@@ -1242,19 +1248,14 @@ impl<'a> ParserEngine<'a> {
             Cow::Borrowed(grp_sep_static)
         };
 
+        let exp_rep_origin =
+            crate::schema::semantic::ExprOrigin::DynamicProperty("textStandardExponentRep");
         let eval_exp_rep = if uses_standard_base10_number
             && self.dynamic_overrides.text_standard_exponent_rep.is_none()
         {
-            if let Some(exp_prop) = props
-                .text_standard_exponent_rep_prop()
-                .filter(|p| p.is_expression())
-            {
-                let s = self.evaluate_prop_at(
-                    exp_prop,
-                    builder,
-                    elem_name,
-                    Some(&props.in_scope_namespaces),
-                )?;
+            if let Some(ast) = self.schema.term_expr_ast(term.id, exp_rep_origin) {
+                let ns = self.schema.term_origin_namespaces(term.id, exp_rep_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 Some(
                     crate::expr::properties::entities::decode_and_validate_runtime_number_prop(
                         "textStandardExponentRep",
@@ -1270,22 +1271,24 @@ impl<'a> ParserEngine<'a> {
         };
         let exp_rep: Option<Cow<'_, str>> = eval_exp_rep
             .map(Cow::Owned)
-            .or_else(|| self.eff_exponent_rep(props).map(Cow::Borrowed));
+            .or_else(|| self.eff_exponent_rep_sir(term).map(Cow::Borrowed));
 
-        let ignore_case = props.ignore_case;
+        let ignore_case = term.framing.ignore_case;
         if uses_standard_base10_number {
-            crate::expr::properties::resolution::number_text::validate_runtime_text_standard_distinctness(
-                props,
-                (!dec_sep.is_empty())
-                    .then_some((&dec_sep, props.text_standard_decimal_separator_explicit())),
+            let dec_sep_explicit = tf.is_some_and(|t| t.text_standard_decimal_separator_explicit);
+            let grp_sep_explicit = tf.is_some_and(|t| t.text_standard_grouping_separator_explicit);
+            crate::expr::properties::resolution::number_text::validate_runtime_text_standard_distinctness_for_term(
+                self.schema,
+                term,
+                (!dec_sep.is_empty()).then_some((&dec_sep, dec_sep_explicit)),
                 (!grp_sep_static.is_empty() || eval_grp_sep_used)
-                    .then_some((&grp_sep, props.text_standard_grouping_separator_explicit())),
+                    .then_some((&grp_sep, grp_sep_explicit)),
                 exp_rep.as_deref(),
             )?;
 
             if pattern_opt.is_none()
                 && !val_str.is_empty()
-                && props.text_standard_zero_rep().is_none_or(str::is_empty)
+                && tf.and_then(|t| t.text_standard_zero_rep.as_deref()).is_none_or(str::is_empty)
             {
                 let val_bytes = val_str.as_bytes();
                 let is_ascii_uint = val_bytes.iter().all(u8::is_ascii_digit);
@@ -1342,11 +1345,10 @@ impl<'a> ParserEngine<'a> {
         }
 
         let num_pad_char_str = if trim_kind != TextTrimKind::None
-            || props.text_pad_kind == crate::schema::ir::TextPadKind::PadChar
+            || term.framing.text_pad_kind == TextPadKind::PadChar
         {
-            props
-                .text_number_pad_character()
-                .or(Some(&props.text_pad_char))
+            tf.and_then(|t| t.text_number_pad_character.as_deref())
+                .or_else(|| tf.map(|t| t.text_pad_char.as_str()))
         } else {
             None
         };
@@ -1385,7 +1387,9 @@ impl<'a> ParserEngine<'a> {
         };
 
         let ctx = TextNumberEvalCtx {
-            props,
+            schema: self.schema,
+            term,
+            text_fmt: tf,
             check_policy,
             trim_kind,
             pattern_opt,
@@ -1394,8 +1398,8 @@ impl<'a> ParserEngine<'a> {
             dec_sep,
             grp_sep,
             exp_rep,
-            nan_rep: props.text_standard_nan_rep(),
-            inf_rep: props.text_standard_infinity_rep(),
+            nan_rep: tf.and_then(|t| t.text_standard_nan_rep.as_deref()),
+            inf_rep: tf.and_then(|t| t.text_standard_infinity_rep.as_deref()),
             ignore_case,
             num_pad_char_str,
             allow_zero_frac: compiled_pat_opt.is_none_or(|c| c.allows_zero_fraction),

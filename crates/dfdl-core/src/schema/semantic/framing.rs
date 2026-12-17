@@ -5,16 +5,96 @@
 //! once at schema lowering time into a compact `Copy` plan shared by [`ParserEngine`](crate::kernel::parser::ParserEngine),
 //! [`UnparserEngine`](crate::kernel::unparser::UnparserEngine), and `dfdl-jit`.
 
+use super::calendar::CalendarPlanId;
+use super::format::{BinaryFormatPlanId, FramingExtrasId, TextFormatPlanId};
 use crate::io::traits::{BitOrder, ByteOrder};
 use crate::schema::ir::{
-    AlignmentKind, AlignmentUnits, CompiledTerm, DfdlProp, EmptyElementParsePolicy,
-    EmptyValueDelimiterPolicy, LengthKind, LengthUnits, ParseUnparsePolicy, Representation,
-    ResolvedProperties, TermKind, Utf16Width,
+    AlignmentKind, AlignmentUnits, CompiledTerm, CompiledType, DfdlProp, EmptyElementParsePolicy,
+    EmptyValueDelimiterPolicy, LengthKind, LengthUnits, NilKind, NilValueDelimiterPolicy,
+    ParseUnparsePolicy, Representation, ResolvedProperties, TermKind, TextPadKind, TextTrimKind,
+    Utf16Width,
 };
 
 /// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s interned encoding table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct EncodingId(pub u16);
+
+/// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s interned escape scheme pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct EscapeSchemeId(pub u16);
+
+/// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s interned nil plan pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct NilPlanId(pub u16);
+
+/// Lowered DFDL §13.15–§13.16 nil representation plan, pooled on [`SemanticSchema`](super::lowering::SemanticSchema).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NilPlan {
+    /// Nil representation strategy (`literalValue`, `literalCharacter`, `logicalValue`).
+    pub nil_kind: NilKind,
+    /// Delimiter emission policy for nil representation (`dfdl:nilValueDelimiterPolicy`).
+    pub nil_value_delimiter_policy: NilValueDelimiterPolicy,
+    /// Constant or raw `dfdl:nilValue` specification string when defined.
+    pub nil_value: Option<alloc::string::String>,
+    /// `true` when the first `nilValue` alternative matches empty (`%ES;`) or `nilValue` is absent.
+    pub first_nil_alt_matches_empty: bool,
+    /// Precomputed implicit binary nil byte width for `lengthKind="implicit"` binary simple elements.
+    pub implicit_binary_nil_bytes: Option<usize>,
+}
+
+impl NilPlan {
+    /// Lowers a [`NilPlan`] when `term` is nillable or declares `dfdl:nilValue`.
+    #[must_use]
+    pub fn from_term(term: &CompiledTerm) -> Option<Self> {
+        let props = &term.properties;
+        let is_nillable = matches!(term.kind, TermKind::Element(ref el) if el.is_nillable);
+        if !is_nillable
+            && props.nil_value_prop.is_none()
+            && props.nil_kind == NilKind::default()
+            && props.nil_value_delimiter_policy == NilValueDelimiterPolicy::default()
+        {
+            return None;
+        }
+        let simple_type = match &term.kind {
+            TermKind::Element(el) => match el.type_ir {
+                CompiledType::Simple(st) => Some(st),
+                CompiledType::Complex(_) => None,
+            },
+            _ => None,
+        };
+        let first_nil_alt_matches_empty = props
+            .nil_value_str()
+            .map(crate::kernel::shared::delimiters::first_delimiter_alternative)
+            .is_none_or(crate::kernel::shared::delimiters::delim_token_matches_empty);
+        let implicit_binary_nil_bytes = if props.length_kind == LengthKind::Implicit {
+            simple_type.and_then(|st| {
+                if crate::kernel::shared::coercion::effective_nil_representation_term(
+                    Some(st),
+                    props.representation,
+                ) == Representation::Binary
+                {
+                    crate::kernel::shared::coercion::implicit_binary_nil_bytes_core(
+                        st,
+                        props.binary_number_rep,
+                        props.facets.max_length.or(props.facets.length),
+                        props.binary_calendar_rep(),
+                    )
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        Some(Self {
+            nil_kind: props.nil_kind,
+            nil_value_delimiter_policy: props.nil_value_delimiter_policy,
+            nil_value: props.nil_value_str().map(alloc::string::String::from),
+            first_nil_alt_matches_empty,
+            implicit_binary_nil_bytes,
+        })
+    }
+}
 
 /// Pre-classified delimiter presence and static wire length for initiator, terminator, or separator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +207,24 @@ pub struct FramingPlan {
     pub separator: DelimiterKind,
     /// Whether an escape scheme (`dfdl:escapeSchemeRef`) is active on this term.
     pub has_escape_scheme: bool,
+    /// Interned escape scheme pool handle (`dfdl:escapeSchemeRef`), if active.
+    pub escape_scheme_id: Option<EscapeSchemeId>,
+    /// Interned nil representation plan handle (`nillable` or `dfdl:nilValue`), if active.
+    pub nil_plan_id: Option<NilPlanId>,
+    /// DFDL §13.2 `dfdl:textPadKind` (`none` vs `padChar`).
+    pub text_pad_kind: TextPadKind,
+    /// DFDL §13.2 `dfdl:textTrimKind` (`none` vs `padChar`).
+    pub text_trim_kind: TextTrimKind,
+    /// DFDL §13.7.1.3 `dfdl:textOutputMinLength`.
+    pub text_output_min_length: usize,
+    /// Interned calendar formatting plan handle, if applicable.
+    pub calendar_plan_id: Option<CalendarPlanId>,
+    /// Interned text formatting plan handle, when non-default.
+    pub text_format_id: Option<TextFormatPlanId>,
+    /// Interned binary formatting plan handle, when non-default.
+    pub binary_format_id: Option<BinaryFormatPlanId>,
+    /// Interned rare framing extras handle, when non-default.
+    pub framing_extras_id: Option<FramingExtrasId>,
     /// Normalized content length/boundary mode (`dfdl:lengthKind` or `dfdl:choiceLengthKind`).
     pub content_boundary: ContentBoundary,
     /// Declared `dfdl:lengthKind` on this term.
@@ -241,6 +339,15 @@ impl FramingPlan {
             terminator,
             separator,
             has_escape_scheme: props.escape_scheme.is_some(),
+            escape_scheme_id: None,
+            nil_plan_id: None,
+            text_pad_kind: props.text_pad_kind,
+            text_trim_kind: props.text_trim_kind,
+            text_output_min_length: props.text_output_min_length,
+            calendar_plan_id: None,
+            text_format_id: None,
+            binary_format_id: None,
+            framing_extras_id: None,
             content_boundary,
             length_kind: props.length_kind,
             representation: props.representation,

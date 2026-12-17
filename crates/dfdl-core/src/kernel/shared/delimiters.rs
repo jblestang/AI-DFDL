@@ -4,7 +4,7 @@
 
 extern crate alloc;
 
-pub(crate) use crate::schema::ir::{
+pub(crate) use crate::schema::semantic::{
     parse_single_delim_tokens, split_delimiter_alternatives, DelimToken,
 };
 

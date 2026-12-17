@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::io::traits::ByteSource;
-use crate::schema::ir::{
+use crate::schema::semantic::{
     parse_single_delim_tokens, split_delimiter_alternatives, CompiledDelimToken, CompiledDelimiter,
     DelimToken,
 };
@@ -20,7 +20,7 @@ impl<'a> ParserEngine<'a> {
     /// whitespace alternatives, DFDL `%` entities, or escape backslashes.
     #[inline]
     pub(crate) fn is_simple_ascii_delimiter(delimiter: &str) -> bool {
-        crate::schema::ir::is_simple_ascii_delimiter(delimiter)
+        crate::schema::semantic::is_simple_ascii_delimiter(delimiter)
     }
 
     fn match_sub_byte_on(
@@ -1142,7 +1142,7 @@ impl<'a> ParserEngine<'a> {
         match_len: usize,
     ) -> Option<String>
     where
-        I: Iterator<Item = &'b crate::schema::ir::InScopeDelimiter>,
+        I: Iterator<Item = &'b crate::schema::semantic::InScopeDelimiter>,
     {
         for delim in delims {
             let d_len = match delim.compiled {

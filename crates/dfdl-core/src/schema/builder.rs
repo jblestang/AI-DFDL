@@ -274,10 +274,10 @@ impl SchemaBuilder {
                         let mut ctx = crate::expr::ExprContext::new(None, &root_path, &[]);
                         match crate::expr::eval_expr(ast, &mut ctx) {
                             Ok(raw_val) => {
-                                if let Err(err) = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
+                                if let Err(err) = crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                                     &raw_val,
                                     &st,
-                                    &properties,
+                                    properties.facets.min_exclusive.as_deref() == Some("0"),
                                 ) {
                                     if err.code == Some(crate::error::DFDLErrorCode::ValueOutOfRange) {
                                         let msg = alloc::format!(
@@ -1211,10 +1211,10 @@ fn validate_occurs_stop_value(
                             ));
                         }
                         let decoded = crate::expr::properties::decode_dfdl_character_entities(tok);
-                        if crate::kernel::shared::coercion::parse_typed_literal_token(
+                        if crate::kernel::shared::coercion::parse_typed_literal_token_with_positive(
                             &decoded,
                             st,
-                            &term.properties,
+                            term.properties.facets.min_exclusive.as_deref() == Some("0"),
                         )
                         .is_none()
                         {

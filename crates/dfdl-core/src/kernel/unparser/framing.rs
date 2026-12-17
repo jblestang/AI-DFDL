@@ -10,36 +10,72 @@ use alloc::vec::Vec;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::io::bitstream::BitWriter;
 use crate::io::traits::{ByteOrder, ByteSink};
-use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{DelimiterKind, ExprOrigin, SemanticSchema, SemanticTerm};
 use super::{value_into_string, UnparserEngine};
 
-/// `dfdl:fillByte` is needed (padding is actually emitted) — validate presence and representability.
-pub(crate) fn fill_byte_value(props: &crate::schema::ir::ResolvedProperties) -> DFDLResult<u64> {
-    if props.fill_byte_defined {
-        if let Some(raw) = props.fill_byte_raw() {
+/// Core `dfdl:fillByte` resolution shared by SIR runtime and test helpers.
+pub(crate) fn fill_byte_value_core(
+    fill_byte_defined: bool,
+    fill_byte: u8,
+    fill_byte_raw: Option<&str>,
+    has_dynamic_encoding: bool,
+    encoding: &crate::encoding::EncodingKind,
+) -> DFDLResult<u64> {
+    if fill_byte_defined {
+        if let Some(raw) = fill_byte_raw {
             let is_raw =
                 raw.starts_with("%#r") && raw.ends_with(';') && raw.matches(';').count() == 1;
-            if !is_raw && !props.encoding_prop.is_expression() {
+            if !is_raw && !has_dynamic_encoding {
                 let decoded =
                     crate::expr::properties::entities::decode_dfdl_character_entities(raw);
-                if let Some(unmapped) = crate::encoding::find_unmappable_char(&decoded, &props.encoding)
-                {
+                if let Some(unmapped) = crate::encoding::find_unmappable_char(&decoded, encoding) {
                     let msg = alloc::format!(
                         "Schema Definition Error: fillByte character '{}' is not representable in encoding '{}'",
                         unmapped,
-                        props.encoding.as_str()
+                        encoding.as_str()
                     );
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
             }
         }
-        Ok(u64::from(props.fill_byte))
+        Ok(u64::from(fill_byte))
     } else {
         Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: Property fillByte is not defined.",
         ))
     }
+}
+
+/// `dfdl:fillByte` is needed (padding is actually emitted) — validate presence and representability.
+#[inline]
+pub(crate) fn fill_byte_value_sir(
+    schema: &SemanticSchema,
+    term: &SemanticTerm,
+) -> DFDLResult<u64> {
+    let f = &term.framing;
+    let raw = schema
+        .term_framing_extras(term.id)
+        .and_then(|e| e.fill_byte_raw.as_deref());
+    fill_byte_value_core(
+        f.fill_byte_defined,
+        f.fill_byte,
+        raw,
+        f.has_dynamic_encoding,
+        schema.encoding(f.encoding_id),
+    )
+}
+
+/// Test-only `dfdl:fillByte` resolver for hand-built `ResolvedProperties` unit tests.
+#[cfg(test)]
+pub(crate) fn fill_byte_value(props: &crate::schema::ir::ResolvedProperties) -> DFDLResult<u64> {
+    fill_byte_value_core(
+        props.fill_byte_defined,
+        props.fill_byte,
+        props.fill_byte_raw(),
+        props.encoding_prop.is_expression(),
+        &props.encoding,
+    )
 }
 
 /// Extracts the low `count` bits of `fill_byte` for sub-byte alignment/unused fill regions
@@ -169,42 +205,104 @@ pub fn decode_unparse_delimiter<'a>(val: &'a str, output_new_line: &str) -> Cow<
 }
 
 impl<'a> UnparserEngine<'a> {
-    /// Evaluates a delimiter expression (if not a literal-only property such as `nilValue`)
-    /// and extracts its first whitespace-separated alternative for unparsing (§12.3).
-    pub(crate) fn eval_first_delimiter_alt<'d>(
+    /// Shared delimiter evaluator resolving a term's separator/initiator/terminator AST or raw literal.
+    fn eval_delimiter_spec<'d>(
         &mut self,
+        prop_hint: &str,
         raw_delim: &'d str,
-        props: &'d ResolvedProperties,
-    ) -> DFDLResult<Cow<'d, str>> {
-        if raw_delim.is_empty() {
-            return Ok(Cow::Borrowed(""));
-        }
-        if props.nil_value_str() == Some(raw_delim) {
-            return Ok(Cow::Borrowed(
-                crate::kernel::shared::delimiters::first_delimiter_alternative(raw_delim),
-            ));
-        }
-        let (prop_name, matching_prop) = if props.separator_str() == Some(raw_delim) {
-            ("separator", props.separator_prop.as_ref())
-        } else if props.initiator_str() == Some(raw_delim) {
-            ("initiator", props.initiator_prop.as_ref())
-        } else if props.terminator_str() == Some(raw_delim) {
-            ("terminator", props.terminator_prop.as_ref())
-        } else {
-            ("delimiter", None)
+        term: &'d SemanticTerm,
+    ) -> DFDLResult<(Cow<'d, str>, &'d str)> {
+        let extras = self.schema.term_framing_extras(term.id);
+        let match_sep = extras.and_then(|e| e.separator_raw.as_deref()) == Some(raw_delim);
+        let match_init = extras.and_then(|e| e.initiator_raw.as_deref()) == Some(raw_delim);
+        let match_term = extras.and_then(|e| e.terminator_raw.as_deref()) == Some(raw_delim);
+
+        let (matched_known, prop_name, is_dyn, ast_id) = match prop_hint {
+            "separator" => (
+                true,
+                "separator",
+                term.framing.separator == DelimiterKind::Dynamic,
+                term.expr_plan.separator_expr,
+            ),
+            "initiator" => (
+                true,
+                "initiator",
+                term.framing.initiator == DelimiterKind::Dynamic,
+                term.expr_plan.initiator_expr,
+            ),
+            "terminator" => (
+                true,
+                "terminator",
+                term.framing.terminator == DelimiterKind::Dynamic,
+                term.expr_plan.terminator_expr,
+            ),
+            _ if match_sep => (
+                true,
+                "separator",
+                term.framing.separator == DelimiterKind::Dynamic,
+                term.expr_plan.separator_expr,
+            ),
+            _ if match_init => (
+                true,
+                "initiator",
+                term.framing.initiator == DelimiterKind::Dynamic,
+                term.expr_plan.initiator_expr,
+            ),
+            _ if match_term => (
+                true,
+                "terminator",
+                term.framing.terminator == DelimiterKind::Dynamic,
+                term.expr_plan.terminator_expr,
+            ),
+            _ => (false, "delimiter", false, None),
         };
 
-        let (eval_str, was_expr): (Cow<'d, str>, bool) = match matching_prop {
-            Some(crate::schema::ir::DfdlProp::Constant(c)) => (Cow::Borrowed(c.as_str()), false),
-            Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
+        let (eval_str, was_expr): (Cow<'d, str>, bool) = if is_dyn {
+            let ast = if let Some(a) = ast_id
+                .and_then(|eid| self.schema.expr_entry(eid))
+                .and_then(|e| e.ast.as_ref())
+            {
+                a
+            } else {
+                let inner = match crate::expr::PropertySyntax::parse(raw_delim) {
+                    crate::expr::PropertySyntax::Expression(body) => body,
+                    crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                        return Err(crate::expr::PropertySyntax::unterminated_error(u));
+                    }
+                    crate::expr::PropertySyntax::Literal(lit) => {
+                        return Ok((Cow::Borrowed(lit), prop_name));
+                    }
+                };
+                let parsed = crate::expr::parse_expr(inner)?;
                 let mut ctx = self.try_make_expr_context()?;
-                let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
-                (Cow::Owned(value_into_string(val)), true)
-            }
-            None => match crate::expr::PropertySyntax::parse(raw_delim) {
+                let val = crate::expr::eval_expr(&parsed, &mut ctx)?;
+                let s = value_into_string(val);
+                crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
+                    prop_name, &s,
+                )?;
+                return Ok((Cow::Owned(s), prop_name));
+            };
+            let mut ctx = self.try_make_expr_context()?;
+            let val = crate::expr::eval_expr(ast, &mut ctx)?;
+            (Cow::Owned(value_into_string(val)), true)
+        } else if matched_known {
+            (Cow::Borrowed(raw_delim), false)
+        } else {
+            match crate::expr::PropertySyntax::parse(raw_delim) {
                 crate::expr::PropertySyntax::Expression(body) => {
-                    // Inherited/stacked delimiters arrive as raw strings without owning NodeId.
-                    let ast = crate::expr::parse_expr(body)?;
+                    let ast = crate::expr::parse_expr(body).map_err(|e| {
+                        if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
+                            e
+                        } else {
+                            DFDLError::new(
+                                DFDLErrorKind::SchemaDefinition,
+                                &alloc::format!(
+                                    "Schema Definition Error: Invalid delimiter expression '{}': {}",
+                                    raw_delim, e
+                                ),
+                            )
+                        }
+                    })?;
                     let mut ctx = self.try_make_expr_context()?;
                     let val = crate::expr::eval_expr(&ast, &mut ctx)?;
                     (Cow::Owned(value_into_string(val)), true)
@@ -213,7 +311,7 @@ impl<'a> UnparserEngine<'a> {
                 crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
                     return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
                 }
-            },
+            }
         };
         if was_expr {
             crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
@@ -221,6 +319,30 @@ impl<'a> UnparserEngine<'a> {
                 eval_str.as_ref(),
             )?;
         }
+        Ok((eval_str, prop_name))
+    }
+
+    /// Evaluates a delimiter expression (if not a literal-only property such as `nilValue`)
+    /// and extracts its first whitespace-separated alternative for unparsing (§12.3).
+    pub(crate) fn eval_first_delimiter_alt<'d>(
+        &mut self,
+        raw_delim: &'d str,
+        term: &'d SemanticTerm,
+    ) -> DFDLResult<Cow<'d, str>> {
+        if raw_delim.is_empty() {
+            return Ok(Cow::Borrowed(""));
+        }
+        if self
+            .schema
+            .term_nil_plan(term.id)
+            .and_then(|n| n.nil_value.as_deref())
+            == Some(raw_delim)
+        {
+            return Ok(Cow::Borrowed(
+                crate::kernel::shared::delimiters::first_delimiter_alternative(raw_delim),
+            ));
+        }
+        let (eval_str, _) = self.eval_delimiter_spec("", raw_delim, term)?;
 
         // If delimiter contains alternatives, choose the first alternative for unparsing (DFDL §12.3)
         match eval_str {
@@ -255,13 +377,13 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     pub(crate) fn resolve_delimiter_string<'d>(
         &mut self,
         raw_delim: &'d str,
-        props: &'d ResolvedProperties,
+        term: &'d SemanticTerm,
     ) -> DFDLResult<Cow<'d, str>> {
-        let first_alt = self.eval_first_delimiter_alt(raw_delim, props)?;
+        let first_alt = self.eval_first_delimiter_alt(raw_delim, term)?;
         match first_alt {
             Cow::Borrowed(s) => {
                 if Self::contains_unescaped_nl_entity(s) {
-                    let nl_replacement = self.resolve_output_new_line(props)?;
+                    let nl_replacement = self.resolve_output_new_line(term)?;
                     Ok(Cow::Owned(decode_unparse_delimiter(s, &nl_replacement).into_owned()))
                 } else if s.contains('%') {
                     Ok(Cow::Owned(decode_unparse_delimiter(s, "\n").into_owned()))
@@ -271,7 +393,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             }
             Cow::Owned(ref s) => {
                 if Self::contains_unescaped_nl_entity(s) {
-                    let nl_replacement = self.resolve_output_new_line(props)?;
+                    let nl_replacement = self.resolve_output_new_line(term)?;
                     Ok(Cow::Owned(decode_unparse_delimiter(s.as_str(), &nl_replacement).into_owned()))
                 } else if s.contains('%') {
                     Ok(Cow::Owned(decode_unparse_delimiter(s.as_str(), "\n").into_owned()))
@@ -286,34 +408,46 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     /// heap allocation, falling back to [`Self::resolve_output_new_line`] for dynamic expressions.
     pub(crate) fn resolve_output_new_line_cow(
         &mut self,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<Cow<'static, str>> {
-        match props.output_new_line_prop() {
-            Some(crate::schema::ir::DfdlProp::Constant(c)) => match c.as_str() {
-                "%LF;" | "\n" => Ok(Cow::Borrowed("\n")),
-                "%CR;%LF;" | "\r\n" => Ok(Cow::Borrowed("\r\n")),
-                "%CR;" | "\r" => Ok(Cow::Borrowed("\r")),
-                "%NEL;" | "\u{0085}" => Ok(Cow::Borrowed("\u{0085}")),
-                "%LS;" | "\u{2028}" => Ok(Cow::Borrowed("\u{2028}")),
-                _ => self.resolve_output_new_line(props).map(Cow::Owned),
-            },
-            Some(crate::schema::ir::DfdlProp::Expression(_)) => {
-                self.resolve_output_new_line(props).map(Cow::Owned)
-            }
-            None => Ok(Cow::Borrowed("\n")),
+        if self
+            .schema
+            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("outputNewLine"))
+            .is_some()
+        {
+            return self.resolve_output_new_line(term).map(Cow::Owned);
+        }
+        match self
+            .schema
+            .term_framing_extras(term.id)
+            .and_then(|e| e.output_new_line.as_deref())
+        {
+            Some("%LF;" | "\n") | None => Ok(Cow::Borrowed("\n")),
+            Some("%CR;%LF;" | "\r\n") => Ok(Cow::Borrowed("\r\n")),
+            Some("%CR;" | "\r") => Ok(Cow::Borrowed("\r")),
+            Some("%NEL;" | "\u{0085}") => Ok(Cow::Borrowed("\u{0085}")),
+            Some("%LS;" | "\u{2028}") => Ok(Cow::Borrowed("\u{2028}")),
+            Some(_) => self.resolve_output_new_line(term).map(Cow::Owned),
         }
     }
 
     /// Resolves the target newline string from `dfdl:outputNewLine`, evaluating dynamic expressions if present.
-    pub(crate) fn resolve_output_new_line(&mut self, props: &ResolvedProperties) -> DFDLResult<String> {
-        let eval_str: Cow<'_, str> = match props.output_new_line_prop() {
-            Some(crate::schema::ir::DfdlProp::Constant(c)) => Cow::Borrowed(c.as_str()),
-            Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                let mut ctx = self.try_make_expr_context()?;
-                let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
-                Cow::Owned(value_into_string(val))
-            }
-            None => return Ok(String::from("\n")),
+    pub(crate) fn resolve_output_new_line(&mut self, term: &SemanticTerm) -> DFDLResult<String> {
+        let eval_str: Cow<'_, str> = if let Some(ast) = self
+            .schema
+            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("outputNewLine"))
+        {
+            let mut ctx = self.try_make_expr_context()?;
+            let val = crate::expr::eval_expr(ast, &mut ctx)?;
+            Cow::Owned(value_into_string(val))
+        } else if let Some(raw) = self
+            .schema
+            .term_framing_extras(term.id)
+            .and_then(|e| e.output_new_line.as_deref())
+        {
+            Cow::Borrowed(raw)
+        } else {
+            return Ok(String::from("\n"));
         };
 
         let decoded = crate::expr::properties::decode_dfdl_character_entities(eval_str.as_ref());
@@ -334,14 +468,14 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         }
     }
 
-    /// Encodes a single text segment using `props` effective encoding and `encodingErrorPolicy`.
+    /// Encodes a single text segment using `term` effective encoding and `encodingErrorPolicy`.
     fn encode_delimiter_text_bytes(
         &self,
         text: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<Vec<u8>> {
-        let eff_encoding = self.eff_encoding_ref(props);
-        if props.encoding_error_policy_error {
+        let eff_encoding = self.eff_encoding_ref(term);
+        if term.framing.encoding_error_policy_error {
             if let Some(ch) = crate::encoding::find_unmappable_char(text, eff_encoding) {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Unparse,
@@ -375,19 +509,19 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     fn write_delimiter_text_bytes(
         &mut self,
         text: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         eff_char_bits: Option<usize>,
     ) -> DFDLResult<()> {
         if let Some(cb) = eff_char_bits {
-            let eff_encoding = self.eff_encoding(props);
+            let eff_encoding = self.eff_encoding(term);
             return self.write_sub_byte_text(
                 text,
                 &eff_encoding,
                 cb,
-                props.encoding_error_policy_error,
+                term.framing.encoding_error_policy_error,
             );
         }
-        let eff_encoding = self.eff_encoding_ref(props);
+        let eff_encoding = self.eff_encoding_ref(term);
         if *eff_encoding == crate::encoding::EncodingKind::Utf8
             || (text.is_ascii()
                 && matches!(
@@ -400,7 +534,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         {
             return self.writer.write_bytes(text.as_bytes());
         }
-        let encoded = self.encode_delimiter_text_bytes(text, props)?;
+        let encoded = self.encode_delimiter_text_bytes(text, term)?;
         self.writer.write_bytes(&encoded)
     }
 
@@ -408,10 +542,10 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     pub(crate) fn encode_unparse_delimiter_bytes(
         &mut self,
         first_alt: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<Vec<u8>> {
         let nl = if Self::contains_unescaped_nl_entity(first_alt) {
-            self.resolve_output_new_line(props)?
+            self.resolve_output_new_line(term)?
         } else {
             String::from("\n")
         };
@@ -422,7 +556,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                     let _ = crate::util::try_push(&mut out, b);
                 }
                 UnparseDelimPiece::Text(t) if !t.is_empty() => {
-                    let enc_bytes = self.encode_delimiter_text_bytes(&t, props)?;
+                    let enc_bytes = self.encode_delimiter_text_bytes(&t, term)?;
                     let _ = crate::util::try_extend_from_slice(&mut out, &enc_bytes);
                 }
                 UnparseDelimPiece::Text(_) => {}
@@ -435,25 +569,25 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     pub(crate) fn write_evaluated_delimiter(
         &mut self,
         raw_delim: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<()> {
         if raw_delim.is_empty() {
             return Ok(());
         }
-        let first_alt = self.eval_first_delimiter_alt(raw_delim, props)?.into_owned();
+        let first_alt = self.eval_first_delimiter_alt(raw_delim, term)?.into_owned();
         if first_alt.is_empty() {
             return Ok(());
         }
-        self.write_delimiter_first_alt(&first_alt, props)
+        self.write_delimiter_first_alt(&first_alt, term)
     }
 
     /// Encodes and writes a single already-resolved delimiter alternative without MTA alignment.
     pub(super) fn write_delimiter_first_alt(
         &mut self,
         first_alt: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<()> {
-        self.write_delimiter_first_alt_with_mta(first_alt, props, false)
+        self.write_delimiter_first_alt_with_mta(first_alt, term, false)
     }
 
     /// Single-pass delimiter encoder with optional mandatory text alignment (§12.1.2).
@@ -463,37 +597,37 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     pub(super) fn write_delimiter_first_alt_with_mta(
         &mut self,
         first_alt: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         apply_mta: bool,
     ) -> DFDLResult<()> {
         if first_alt.is_empty() {
             return Ok(());
         }
-        let eff_char_bits = self.eff_encoding_char_bits(props);
+        let eff_char_bits = self.eff_encoding_char_bits(term);
 
         // Zero-allocation fast paths for plain literals (e.g. `,`) and `%NL;`.
         if !first_alt.contains('%') {
             if apply_mta {
-                self.align_for_delimiter(props)?;
-                self.ensure_bit_order(props.bit_order)?;
+                self.align_for_delimiter(term)?;
+                self.ensure_bit_order(term.framing.bit_order)?;
             }
-            return self.write_delimiter_text_bytes(first_alt, props, eff_char_bits);
+            return self.write_delimiter_text_bytes(first_alt, term, eff_char_bits);
         }
         if first_alt == "%NL;" {
-            let nl = self.resolve_output_new_line_cow(props)?;
+            let nl = self.resolve_output_new_line_cow(term)?;
             if nl.is_empty() {
                 return Ok(());
             }
             if apply_mta {
-                self.align_for_delimiter(props)?;
-                self.ensure_bit_order(props.bit_order)?;
+                self.align_for_delimiter(term)?;
+                self.ensure_bit_order(term.framing.bit_order)?;
             }
-            return self.write_delimiter_text_bytes(nl.as_ref(), props, eff_char_bits);
+            return self.write_delimiter_text_bytes(nl.as_ref(), term, eff_char_bits);
         }
 
         if delimiter_has_raw_byte_entity(first_alt) {
             let nl: Cow<'static, str> = if Self::contains_unescaped_nl_entity(first_alt) {
-                self.resolve_output_new_line_cow(props)?
+                self.resolve_output_new_line_cow(term)?
             } else {
                 Cow::Borrowed("\n")
             };
@@ -502,8 +636,8 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 return Ok(());
             }
             if apply_mta {
-                self.align_for_delimiter(props)?;
-                self.ensure_bit_order(props.bit_order)?;
+                self.align_for_delimiter(term)?;
+                self.ensure_bit_order(term.framing.bit_order)?;
             }
             for piece in pieces {
                 match piece {
@@ -512,7 +646,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                         self.writer.write_bits(u64::from(b), 8)?;
                     }
                     UnparseDelimPiece::Text(t) if !t.is_empty() => {
-                        self.write_delimiter_text_bytes(&t, props, eff_char_bits)?;
+                        self.write_delimiter_text_bytes(&t, term, eff_char_bits)?;
                     }
                     UnparseDelimPiece::Text(_) => {}
                 }
@@ -521,7 +655,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         }
 
         let nl: Cow<'static, str> = if Self::contains_unescaped_nl_entity(first_alt) {
-            self.resolve_output_new_line_cow(props)?
+            self.resolve_output_new_line_cow(term)?
         } else {
             Cow::Borrowed("\n")
         };
@@ -530,10 +664,10 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             return Ok(());
         }
         if apply_mta {
-            self.align_for_delimiter(props)?;
-            self.ensure_bit_order(props.bit_order)?;
+            self.align_for_delimiter(term)?;
+            self.ensure_bit_order(term.framing.bit_order)?;
         }
-        self.write_delimiter_text_bytes(decoded.as_ref(), props, eff_char_bits)
+        self.write_delimiter_text_bytes(decoded.as_ref(), term, eff_char_bits)
     }
 
     /// Evaluates a delimiter property and extracts non-empty delimiter alternatives with ignore-case flags.
@@ -541,72 +675,18 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         &mut self,
         prop_name: &str,
         raw_delim: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<Vec<(String, bool)>> {
         if raw_delim.is_empty() {
             return Ok(Vec::new());
         }
-        let matching_prop = match prop_name {
-            "separator" => props.separator_prop.as_ref(),
-            "initiator" => props.initiator_prop.as_ref(),
-            "terminator" => props.terminator_prop.as_ref(),
-            _ => {
-                if props.initiator_str() == Some(raw_delim) {
-                    props.initiator_prop.as_ref()
-                } else if props.terminator_str() == Some(raw_delim) {
-                    props.terminator_prop.as_ref()
-                } else if props.separator_str() == Some(raw_delim) {
-                    props.separator_prop.as_ref()
-                } else {
-                    None
-                }
-            }
-        };
+        let (eval_str, _) = self.eval_delimiter_spec(prop_name, raw_delim, term)?;
 
-        let (eval_str, was_expr) = match matching_prop {
-            Some(crate::schema::ir::DfdlProp::Constant(c)) => (c.clone(), false),
-            Some(crate::schema::ir::DfdlProp::Expression(expr)) => {
-                let mut ctx = self.try_make_expr_context()?;
-                let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
-                (value_into_string(val), true)
-            }
-            None => match crate::expr::PropertySyntax::parse(raw_delim) {
-                crate::expr::PropertySyntax::Expression(body) => {
-                    // Inherited/stacked delimiters arrive as raw strings without owning NodeId.
-                    let ast = crate::expr::parse_expr(body).map_err(|e| {
-                        if e.kind == DFDLErrorKind::SchemaDefinition || e.is_suspension_retryable() {
-                            e
-                        } else {
-                            DFDLError::new(
-                                DFDLErrorKind::SchemaDefinition,
-                                &alloc::format!(
-                                    "Schema Definition Error: Invalid delimiter expression '{}': {}",
-                                    raw_delim, e
-                                ),
-                            )
-                        }
-                    })?;
-                    let mut ctx = self.try_make_expr_context()?;
-                    let val = crate::expr::eval_expr(&ast, &mut ctx)?;
-                    (value_into_string(val), true)
-                }
-                crate::expr::PropertySyntax::Literal(lit) => (String::from(lit), false),
-                crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
-                    return Err(crate::expr::PropertySyntax::unterminated_error(unterminated));
-                }
-            },
-        };
-        if was_expr {
-            crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
-                prop_name, &eval_str,
-            )?;
-        }
-
-        let alts = crate::kernel::shared::delimiters::split_delimiter_alternatives(&eval_str);
+        let alts = crate::kernel::shared::delimiters::split_delimiter_alternatives(eval_str.as_ref());
         let mut tokens = Vec::with_capacity(alts.len());
         for alt in alts {
             if !alt.is_empty() && alt != "%ES;" {
-                tokens.push((alt, props.ignore_case));
+                tokens.push((alt, term.framing.ignore_case));
             }
         }
         Ok(tokens)
@@ -656,7 +736,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     pub(crate) fn apply_escape_scheme(
         &mut self,
         text: &str,
-        scheme: &crate::schema::ir::CompiledEscapeScheme,
+        scheme: &crate::schema::semantic::CompiledEscapeScheme,
     ) -> DFDLResult<String> {
         self.apply_escape_scheme_with_delims(text, scheme, true, None)
     }
@@ -664,7 +744,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     pub(crate) fn apply_escape_scheme_with_delims(
         &mut self,
         text: &str,
-        scheme: &crate::schema::ir::CompiledEscapeScheme,
+        scheme: &crate::schema::semantic::CompiledEscapeScheme,
         use_active_delims: bool,
         encoding: Option<&crate::encoding::EncodingKind>,
     ) -> DFDLResult<String> {
@@ -716,22 +796,25 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     pub(crate) fn write_prefix_length(
         &mut self,
         val_len: usize,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<()> {
+        let extras = self.schema.term_framing_extras(term.id);
         let owned_fallback;
-        let desc = if let Some(d) = props.prefix_length_type.as_deref() {
+        let desc = if let Some(d) = extras.and_then(|e| e.prefix_length_type.as_deref()) {
             d
         } else {
-            owned_fallback = crate::schema::ir::PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
+            owned_fallback =
+                crate::schema::semantic::PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
             &owned_fallback
         };
-        let parent_enc = self.eff_encoding_ref(props).clone();
+        let parent_enc = self.eff_encoding_ref(term).clone();
+        let include_prefix_len = extras.is_some_and(|e| e.prefix_includes_prefix_length);
         self.write_prefix_length_desc(
             val_len,
             desc,
-            props,
-            props.prefix_includes_prefix_length,
-            props.length_units,
+            term,
+            include_prefix_len,
+            term.framing.length_units,
             &parent_enc,
         )
     }
@@ -807,8 +890,9 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     /// Formats a prefix length integer into its unpadded text representation according to `desc`.
     fn format_prefix_text(
         raw_val: u64,
-        desc: &crate::schema::ir::PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        desc: &crate::schema::semantic::PrefixLengthDescriptor,
+        schema: &SemanticSchema,
+        term: &SemanticTerm,
     ) -> String {
         match desc.text_standard_base {
             Some(2) => alloc::format!("{:b}", raw_val),
@@ -822,7 +906,9 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                         ".",
                         ",",
                         None,
-                        crate::kernel::shared::rounding::NumberRounding::from_props(props),
+                        crate::kernel::shared::rounding::NumberRounding::from_text_format(
+                            schema.term_text_format(term.id),
+                        ),
                     )
                 } else {
                     alloc::format!("{}", raw_val)
@@ -834,16 +920,17 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     /// Measures actual encoded `(bits, chars)` emitted by formatting a non-nested text prefix value.
     fn measure_prefix_text_wire_len(
         raw_val: u64,
-        desc: &crate::schema::ir::PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        desc: &crate::schema::semantic::PrefixLengthDescriptor,
+        schema: &SemanticSchema,
+        term: &SemanticTerm,
         eff_enc: &crate::encoding::EncodingKind,
         prefix_bits: usize,
     ) -> (usize, usize) {
-        let s = Self::format_prefix_text(raw_val, desc, props);
-        let is_pad_none = desc.text_pad_kind == Some(crate::schema::ir::TextPadKind::None);
+        let s = Self::format_prefix_text(raw_val, desc, schema, term);
+        let is_pad_none = desc.text_pad_kind == Some(crate::schema::types::TextPadKind::None);
         let pad_c = desc.pad_char.unwrap_or(' ');
         let is_sub_byte = eff_enc.char_bits().is_some();
-        if desc.length_units == crate::schema::ir::LengthUnits::Characters || is_sub_byte {
+        if desc.length_units == crate::schema::types::LengthUnits::Characters || is_sub_byte {
             let cb = eff_enc
                 .char_bits()
                 .unwrap_or_else(|| crate::encoding::encoding_char_width_bits(eff_enc))
@@ -896,38 +983,38 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     fn write_prefix_length_desc(
         &mut self,
         val_len: usize,
-        desc: &crate::schema::ir::PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        desc: &crate::schema::semantic::PrefixLengthDescriptor,
+        term: &SemanticTerm,
         include_prefix_len: bool,
-        parent_units: crate::schema::ir::LengthUnits,
+        parent_units: crate::schema::types::LengthUnits,
         parent_enc: &crate::encoding::EncodingKind,
     ) -> DFDLResult<()> {
         let is_text = desc.is_text();
         let eff_enc = desc
             .encoding
             .as_ref()
-            .unwrap_or_else(|| self.eff_encoding_ref(props))
+            .unwrap_or_else(|| self.eff_encoding_ref(term))
             .clone();
-        let eff_bo = desc.byte_order.unwrap_or_else(|| self.eff_byte_order(props));
+        let eff_bo = desc.byte_order.unwrap_or_else(|| self.eff_byte_order(term));
         let prefix_bits = desc.prefix_bits_for_encoding(&eff_enc);
         let raw_val = self.resolve_prefix_raw_value_and_bounds(
             val_len,
             desc,
-            props,
+            term,
             include_prefix_len,
             parent_units,
             parent_enc,
             &eff_enc,
             prefix_bits,
         )?;
-        let nested_text = self.emit_nested_prefix_length(raw_val, desc, props, &eff_enc, prefix_bits)?;
+        let nested_text = self.emit_nested_prefix_length(raw_val, desc, term, &eff_enc, prefix_bits)?;
 
-        if is_text && props.alignment_kind == crate::schema::ir::AlignmentKind::Automatic {
+        if is_text && term.framing.alignment_kind == crate::schema::types::AlignmentKind::Automatic {
             let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(&eff_enc);
             if mta_bits > 1 {
                 let rem = self.writer.position().0.checked_rem(mta_bits).unwrap_or(0);
                 if rem > 0 {
-                    let fill = self.eff_fill_byte_value(props)?;
+                    let fill = self.eff_fill_byte_value(term)?;
                     write_fill_padding(self.writer, fill, mta_bits.saturating_sub(rem))?;
                 }
             }
@@ -943,7 +1030,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         } else {
             false
         };
-        if is_text && props.alignment_kind == crate::schema::ir::AlignmentKind::Manual {
+        if is_text && term.framing.alignment_kind == crate::schema::types::AlignmentKind::Manual {
             let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(&eff_enc);
             if mta_bits > 1 {
                 let pos = self.writer.position().0;
@@ -967,9 +1054,9 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 self.write_prefix_text_segment(
                     prefix_text,
                     &eff_enc,
-                    props.encoding_error_policy_error,
+                    term.framing.encoding_error_policy_error,
                 )?;
-                if desc.length_units == crate::schema::ir::LengthUnits::Bytes {
+                if desc.length_units == crate::schema::types::LengthUnits::Bytes {
                     if let Some(cb) = eff_enc.char_bits() {
                         let written_bits = prefix_text.chars().count().saturating_mul(cb.max(1));
                         let rem = written_bits
@@ -979,15 +1066,15 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                         if rem > 0 {
                             let fill = desc
                                 .fill_byte
-                                .map_or_else(|| self.eff_fill_byte_value(props), |b| Ok(u64::from(b)))?;
+                                .map_or_else(|| self.eff_fill_byte_value(term), |b| Ok(u64::from(b)))?;
                             write_fill_padding(self.writer, fill, rem)?;
                         }
                     }
                 }
             } else if is_text {
-                self.emit_prefix_text_payload(raw_val, desc, props, &eff_enc, prefix_bits)?;
+                self.emit_prefix_text_payload(raw_val, desc, term, &eff_enc, prefix_bits)?;
             } else {
-                self.emit_prefix_binary_payload(raw_val, desc, props, eff_bo, prefix_bits)?;
+                self.emit_prefix_binary_payload(raw_val, desc, term, eff_bo, prefix_bits)?;
             }
             Ok(())
         })();
@@ -1011,10 +1098,10 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     fn resolve_prefix_raw_value_and_bounds(
         &self,
         val_len: usize,
-        desc: &crate::schema::ir::PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        desc: &crate::schema::semantic::PrefixLengthDescriptor,
+        term: &SemanticTerm,
         include_prefix_len: bool,
-        parent_units: crate::schema::ir::LengthUnits,
+        parent_units: crate::schema::types::LengthUnits,
         parent_enc: &crate::encoding::EncodingKind,
         eff_enc: &crate::encoding::EncodingKind,
         prefix_bits: usize,
@@ -1025,11 +1112,11 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             || (matches!(
                 parent_enc,
                 crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
-            ) && props.utf16_width() == crate::schema::ir::Utf16Width::Variable);
+            ) && term.framing.utf16_width == crate::schema::types::Utf16Width::Variable);
         let units_from_bits = |bits: usize| -> DFDLResult<usize> {
             match parent_units {
-                crate::schema::ir::LengthUnits::Bits => Ok(bits),
-                crate::schema::ir::LengthUnits::Bytes => {
+                crate::schema::types::LengthUnits::Bits => Ok(bits),
+                crate::schema::types::LengthUnits::Bytes => {
                     if !bits.is_multiple_of(8) {
                         return Err(DFDLError::new(
                             DFDLErrorKind::SchemaDefinition,
@@ -1041,7 +1128,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                     }
                     Ok(bits / 8)
                 }
-                crate::schema::ir::LengthUnits::Characters => {
+                crate::schema::types::LengthUnits::Characters => {
                     if parent_cb == 0 || !bits.is_multiple_of(parent_cb) {
                         return Err(DFDLError::new(
                             DFDLErrorKind::SchemaDefinition,
@@ -1056,7 +1143,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             }
         };
         let units_from_wire = |bits: usize, chars: Option<usize>| -> DFDLResult<usize> {
-            if parent_units == crate::schema::ir::LengthUnits::Characters
+            if parent_units == crate::schema::types::LengthUnits::Characters
                 && parent_is_var_chars
                 && *eff_enc == *parent_enc
             {
@@ -1077,11 +1164,11 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 let mut total_val = val_len;
                 for _ in 0..4 {
                     let (outer_bits, total_chars) = if is_text {
-                        let outer_txt = Self::format_prefix_text(total_val as u64, desc, props);
+                        let outer_txt = Self::format_prefix_text(total_val as u64, desc, self.schema, term);
                         let (ob, oc) = if eff_enc.char_bits().is_some() {
                             let c = outer_txt.chars().count();
                             let raw_bits = c.saturating_mul(cb);
-                            let ob = if desc.length_units == crate::schema::ir::LengthUnits::Bytes {
+                            let ob = if desc.length_units == crate::schema::types::LengthUnits::Bytes {
                                 raw_bits.div_ceil(8).saturating_mul(8)
                             } else {
                                 raw_bits
@@ -1128,7 +1215,8 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                     let (actual_bits, actual_chars) = Self::measure_prefix_text_wire_len(
                         total_val as u64,
                         desc,
-                        props,
+                        self.schema,
+                        term,
                         eff_enc,
                         prefix_bits,
                     );
@@ -1187,8 +1275,8 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     fn emit_nested_prefix_length(
         &mut self,
         raw_val: u64,
-        desc: &crate::schema::ir::PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        desc: &crate::schema::semantic::PrefixLengthDescriptor,
+        term: &SemanticTerm,
         eff_enc: &crate::encoding::EncodingKind,
         prefix_bits: usize,
     ) -> DFDLResult<Option<String>> {
@@ -1196,9 +1284,9 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         let mut nested_text: Option<String> = None;
         if let Some(ref nested_desc) = desc.nested {
             if (!is_text && !nested_desc.is_text())
-                || desc.length_units == crate::schema::ir::LengthUnits::Bits
-                || nested_desc.length_units == crate::schema::ir::LengthUnits::Bits
-                || props.length_units == crate::schema::ir::LengthUnits::Bits
+                || desc.length_units == crate::schema::types::LengthUnits::Bits
+                || nested_desc.length_units == crate::schema::types::LengthUnits::Bits
+                || term.framing.length_units == crate::schema::types::LengthUnits::Bits
             {
                 let msg = alloc::format!(
                     "Unparse Error: Nested dfdl:lengthKind='prefixed' is not supported (prefixLengthType '{}')",
@@ -1207,8 +1295,8 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
             }
             if is_text {
-                let prefix_text = Self::format_prefix_text(raw_val, desc, props);
-                if props.encoding_error_policy_error {
+                let prefix_text = Self::format_prefix_text(raw_val, desc, self.schema, term);
+                if term.framing.encoding_error_policy_error {
                     if eff_enc.char_bits().is_some() {
                         if let Some(ch) = prefix_text
                             .chars()
@@ -1241,26 +1329,26 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 let inner_len = if let Some(cb) = eff_enc.char_bits() {
                     let cb = cb.max(1);
                     match desc.length_units {
-                        crate::schema::ir::LengthUnits::Characters => prefix_text.chars().count(),
-                        crate::schema::ir::LengthUnits::Bytes => {
+                        crate::schema::types::LengthUnits::Characters => prefix_text.chars().count(),
+                        crate::schema::types::LengthUnits::Bytes => {
                             prefix_text.chars().count().saturating_mul(cb).div_ceil(8)
                         }
-                        crate::schema::ir::LengthUnits::Bits => {
+                        crate::schema::types::LengthUnits::Bits => {
                             prefix_text.chars().count().saturating_mul(cb)
                         }
                     }
                 } else {
                     let encoded = crate::encoding::encode_text_string(&prefix_text, eff_enc);
                     match desc.length_units {
-                        crate::schema::ir::LengthUnits::Characters => prefix_text.chars().count(),
-                        crate::schema::ir::LengthUnits::Bytes => encoded.len(),
-                        crate::schema::ir::LengthUnits::Bits => encoded.len().saturating_mul(8),
+                        crate::schema::types::LengthUnits::Characters => prefix_text.chars().count(),
+                        crate::schema::types::LengthUnits::Bytes => encoded.len(),
+                        crate::schema::types::LengthUnits::Bits => encoded.len().saturating_mul(8),
                     }
                 };
                 self.write_prefix_length_desc(
                     inner_len,
                     nested_desc,
-                    props,
+                    term,
                     desc.prefix_includes_prefix_length,
                     desc.length_units,
                     eff_enc,
@@ -1268,8 +1356,8 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 nested_text = Some(prefix_text);
             } else {
                 let inner_len = match desc.length_units {
-                    crate::schema::ir::LengthUnits::Bits => prefix_bits,
-                    crate::schema::ir::LengthUnits::Bytes => {
+                    crate::schema::types::LengthUnits::Bits => prefix_bits,
+                    crate::schema::types::LengthUnits::Bytes => {
                         if !prefix_bits.is_multiple_of(8) {
                             return Err(DFDLError::new(
                                 DFDLErrorKind::SchemaDefinition,
@@ -1281,7 +1369,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                         }
                         prefix_bits / 8
                     }
-                    crate::schema::ir::LengthUnits::Characters => {
+                    crate::schema::types::LengthUnits::Characters => {
                         return Err(DFDLError::new(
                             DFDLErrorKind::SchemaDefinition,
                             &alloc::format!(
@@ -1294,7 +1382,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 self.write_prefix_length_desc(
                     inner_len,
                     nested_desc,
-                    props,
+                    term,
                     desc.prefix_includes_prefix_length,
                     desc.length_units,
                     eff_enc,
@@ -1307,19 +1395,19 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     fn emit_prefix_text_payload(
         &mut self,
         raw_val: u64,
-        desc: &crate::schema::ir::PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        desc: &crate::schema::semantic::PrefixLengthDescriptor,
+        term: &SemanticTerm,
         eff_enc: &crate::encoding::EncodingKind,
         prefix_bits: usize,
     ) -> DFDLResult<()> {
-        let s = Self::format_prefix_text(raw_val, desc, props);
-        let is_pad_none = desc.text_pad_kind == Some(crate::schema::ir::TextPadKind::None);
+        let s = Self::format_prefix_text(raw_val, desc, self.schema, term);
+        let is_pad_none = desc.text_pad_kind == Some(crate::schema::types::TextPadKind::None);
         let pad_c = desc.pad_char.unwrap_or(' ');
         let just = desc
             .text_number_justification
-            .unwrap_or(crate::schema::ir::TextJustification::Right);
+            .unwrap_or(crate::schema::types::TextJustification::Right);
         let is_sub_byte = eff_enc.char_bits().is_some();
-        if desc.length_units == crate::schema::ir::LengthUnits::Characters || is_sub_byte {
+        if desc.length_units == crate::schema::types::LengthUnits::Characters || is_sub_byte {
             let cb = eff_enc
                 .char_bits()
                 .unwrap_or_else(|| crate::encoding::encoding_char_width_bits(eff_enc))
@@ -1337,7 +1425,11 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 ));
             }
             if is_pad_none {
-                self.write_prefix_text_segment(&s, eff_enc, props.encoding_error_policy_error)?;
+                self.write_prefix_text_segment(
+                    &s,
+                    eff_enc,
+                    term.framing.encoding_error_policy_error,
+                )?;
                 let written_bits = if is_sub_byte {
                     s_chars.saturating_mul(cb)
                 } else {
@@ -1348,7 +1440,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 if prefix_bits > written_bits {
                     let fill = desc
                         .fill_byte
-                        .map_or_else(|| self.eff_fill_byte_value(props), |b| Ok(u64::from(b)))?;
+                        .map_or_else(|| self.eff_fill_byte_value(term), |b| Ok(u64::from(b)))?;
                     write_fill_padding(
                         self.writer,
                         fill,
@@ -1359,13 +1451,13 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 let out = if s_chars < target_chars {
                     let pad_len = target_chars.saturating_sub(s_chars);
                     let (left_pad, right_pad) = match just {
-                        crate::schema::ir::TextJustification::Left => (0, pad_len),
-                        crate::schema::ir::TextJustification::Center => {
+                        crate::schema::types::TextJustification::Left => (0, pad_len),
+                        crate::schema::types::TextJustification::Center => {
                             let l = pad_len.div_ceil(2);
                             (l, pad_len.saturating_sub(l))
                         }
-                        crate::schema::ir::TextJustification::Right
-                        | crate::schema::ir::TextJustification::None => (pad_len, 0),
+                        crate::schema::types::TextJustification::Right
+                        | crate::schema::types::TextJustification::None => (pad_len, 0),
                     };
                     let mut padded = String::with_capacity(s.len().saturating_add(pad_len));
                     for _ in 0..left_pad {
@@ -1380,13 +1472,17 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                     s
                 };
                 let out_chars = out.chars().count();
-                self.write_prefix_text_segment(&out, eff_enc, props.encoding_error_policy_error)?;
+                self.write_prefix_text_segment(
+                    &out,
+                    eff_enc,
+                    term.framing.encoding_error_policy_error,
+                )?;
                 if is_sub_byte {
                     let written_bits = out_chars.saturating_mul(cb);
                     if prefix_bits > written_bits {
                         let fill = desc
                             .fill_byte
-                            .map_or_else(|| self.eff_fill_byte_value(props), |b| Ok(u64::from(b)))?;
+                            .map_or_else(|| self.eff_fill_byte_value(term), |b| Ok(u64::from(b)))?;
                         write_fill_padding(
                             self.writer,
                             fill,
@@ -1399,7 +1495,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         }
 
         let target_bytes = prefix_bits / 8;
-        if props.encoding_error_policy_error {
+        if term.framing.encoding_error_policy_error {
             if let Some(ch) = crate::encoding::find_unmappable_char(&s, eff_enc) {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Unparse,
@@ -1428,7 +1524,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         if !is_pad_none && encoded_s.len() < target_bytes {
             let mut pad_str = String::new();
             pad_str.push(pad_c);
-            if props.encoding_error_policy_error {
+            if term.framing.encoding_error_policy_error {
                 if let Some(ch) = crate::encoding::find_unmappable_char(&pad_str, eff_enc) {
                     return Err(DFDLError::new(
                         DFDLErrorKind::Unparse,
@@ -1446,13 +1542,13 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 let rem = target_bytes.saturating_sub(encoded_s.len());
                 let pad_slots = rem.checked_div(pad_bytes.len()).unwrap_or(0);
                 let (left_slots, right_slots) = match just {
-                    crate::schema::ir::TextJustification::Left => (0, pad_slots),
-                    crate::schema::ir::TextJustification::Center => {
+                    crate::schema::types::TextJustification::Left => (0, pad_slots),
+                    crate::schema::types::TextJustification::Center => {
                         let l = pad_slots.div_ceil(2);
                         (l, pad_slots.saturating_sub(l))
                     }
-                    crate::schema::ir::TextJustification::Right
-                    | crate::schema::ir::TextJustification::None => (pad_slots, 0),
+                    crate::schema::types::TextJustification::Right
+                    | crate::schema::types::TextJustification::None => (pad_slots, 0),
                 };
                 let mut full = Vec::with_capacity(target_bytes);
                 for _ in 0..left_slots {
@@ -1470,7 +1566,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         if prefix_bits > written_bits {
             let fill = desc
                 .fill_byte
-                .map_or_else(|| self.eff_fill_byte_value(props), |b| Ok(u64::from(b)))?;
+                .map_or_else(|| self.eff_fill_byte_value(term), |b| Ok(u64::from(b)))?;
             write_fill_padding(
                 self.writer,
                 fill,
@@ -1483,20 +1579,22 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
     fn emit_prefix_binary_payload(
         &mut self,
         raw_val: u64,
-        desc: &crate::schema::ir::PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        desc: &crate::schema::semantic::PrefixLengthDescriptor,
+        term: &SemanticTerm,
         eff_bo: crate::io::traits::ByteOrder,
         prefix_bits: usize,
     ) -> DFDLResult<()> {
         match desc.binary_number_rep {
-            crate::schema::ir::BinaryNumberRep::Packed => {
+            crate::schema::types::BinaryNumberRep::Packed => {
                 let digits = alloc::format!("{}", raw_val);
                 let bytes = crate::util::encode_packed_decimal_with_signs(
                     &digits,
                     false,
-                    desc.binary_packed_sign_codes
-                        .as_deref()
-                        .or_else(|| props.binary_packed_sign_codes()),
+                    desc.binary_packed_sign_codes.as_deref().or_else(|| {
+                        self.schema
+                            .term_binary_format(term.id)
+                            .and_then(|b| b.binary_packed_sign_codes.as_deref())
+                    }),
                     desc.is_signed,
                 )?;
                 self.write_nibble_packed_bytes(
@@ -1509,7 +1607,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                     DFDLErrorKind::SchemaDefinition,
                 )
             }
-            crate::schema::ir::BinaryNumberRep::Bcd => {
+            crate::schema::types::BinaryNumberRep::Bcd => {
                 let bytes = crate::util::encode_bcd(raw_val, None)?;
                 self.write_nibble_packed_bytes(
                     &bytes,
@@ -1521,7 +1619,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                     DFDLErrorKind::SchemaDefinition,
                 )
             }
-            crate::schema::ir::BinaryNumberRep::Ibm4690Packed => {
+            crate::schema::types::BinaryNumberRep::Ibm4690Packed => {
                 let digits = alloc::format!("{}", raw_val);
                 let bytes = crate::util::encode_ibm4690_packed_digits(&digits, false);
                 self.write_nibble_packed_bytes(
@@ -1534,7 +1632,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                     DFDLErrorKind::SchemaDefinition,
                 )
             }
-            crate::schema::ir::BinaryNumberRep::Binary => {
+            crate::schema::types::BinaryNumberRep::Binary => {
                 let max_val = if desc.is_signed {
                     if prefix_bits == 0 {
                         0

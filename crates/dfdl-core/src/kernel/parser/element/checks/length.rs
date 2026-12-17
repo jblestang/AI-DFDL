@@ -9,74 +9,56 @@ use alloc::vec::Vec;
 use super::super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{ExprOrigin, PrefixLengthDescriptor, SemanticTerm};
+use crate::schema::types::{LengthKind, LengthUnits, Representation, Utf16Width};
 use crate::util::try_push;
 
 impl<'a> ParserEngine<'a> {
-    /// Evaluates the length expression / implicit length for an element under `props.representation`.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn evaluate_length_property(
-        &mut self,
-        props: &ResolvedProperties,
-        elem_name: Option<&str>,
-        builder: &InfosetBuilder,
-    ) -> DFDLResult<Option<usize>> {
-        self.evaluate_length_property_for_term_rep(
-            None,
-            props,
-            elem_name,
-            builder,
-            props.representation,
-        )
-    }
-
-    /// Evaluates the length expression / implicit length for compiled term `term_id` under `props.representation`.
+    /// Evaluates the length expression / implicit length for compiled term `term` under `term.framing.representation`.
     pub(crate) fn evaluate_length_property_for_term(
         &mut self,
-        term_id: crate::schema::ir::NodeId,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<Option<usize>> {
         self.evaluate_length_property_for_term_rep(
-            Some(term_id),
-            props,
+            term,
             elem_name,
             builder,
-            props.representation,
+            term.framing.representation,
         )
     }
 
-    /// Evaluates the length expression / implicit length with optional compiled `term_id` for O(1) [`VarSlot`] lookup.
+    /// Evaluates the length expression / implicit length using pre-lowered [`SemanticTerm`] metadata.
     #[inline]
     pub(crate) fn evaluate_length_property_for_term_rep(
         &mut self,
-        term_id: Option<crate::schema::ir::NodeId>,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
-        rep: crate::schema::ir::Representation,
+        rep: Representation,
     ) -> DFDLResult<Option<usize>> {
-        match props.length_kind {
-            crate::schema::ir::LengthKind::Explicit => match props.length_prop {
-                Some(crate::schema::ir::DfdlProp::Constant(l)) => Ok(Some(l)),
-                None => Ok(props.length),
-                Some(crate::schema::ir::DfdlProp::Expression(_)) => self
-                    .evaluate_length_property_slow(term_id, props, elem_name, builder, rep),
-            },
-            crate::schema::ir::LengthKind::Implicit => {
-                if rep == crate::schema::ir::Representation::Text {
-                    Ok(props.implicit_string_length())
+        match term.framing.length_kind {
+            LengthKind::Explicit => {
+                if term.framing.has_dynamic_length {
+                    self.evaluate_length_property_slow(term, elem_name, builder, rep)
+                } else {
+                    Ok(term.framing.explicit_length.or_else(|| {
+                        term.framing_extras(self.schema)
+                            .and_then(|fe| fe.length_prop_constant)
+                    }))
+                }
+            }
+            LengthKind::Implicit => {
+                if rep == Representation::Text {
+                    Ok(term.implicit_string_length())
                 } else {
                     Ok(None)
                 }
             }
-            crate::schema::ir::LengthKind::Delimited
-            | crate::schema::ir::LengthKind::Expression => Ok(None),
-            crate::schema::ir::LengthKind::Prefixed
-            | crate::schema::ir::LengthKind::Pattern
-            | crate::schema::ir::LengthKind::EndOfParent => {
-                self.evaluate_length_property_slow(term_id, props, elem_name, builder, rep)
+            LengthKind::Delimited | LengthKind::Expression => Ok(None),
+            LengthKind::Prefixed | LengthKind::Pattern | LengthKind::EndOfParent => {
+                self.evaluate_length_property_slow(term, elem_name, builder, rep)
             }
         }
     }
@@ -85,27 +67,27 @@ impl<'a> ParserEngine<'a> {
     #[cold]
     fn evaluate_length_property_slow(
         &mut self,
-        term_id: Option<crate::schema::ir::NodeId>,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
-        rep: crate::schema::ir::Representation,
+        rep: Representation,
     ) -> DFDLResult<Option<usize>> {
-        if props.length_kind == crate::schema::ir::LengthKind::Prefixed {
+        let extras = term.framing_extras(self.schema);
+        if term.framing.length_kind == LengthKind::Prefixed {
             let owned_fallback;
-            let desc = if let Some(d) = props.prefix_length_type.as_deref() {
+            let desc = if let Some(d) = extras.and_then(|e| e.prefix_length_type.as_deref()) {
                 d
             } else {
-                owned_fallback = crate::schema::ir::PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
+                owned_fallback = PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
                 &owned_fallback
             };
-            let parent_enc = self.eff_encoding_ref(props).clone();
+            let parent_enc = self.eff_encoding_ref_sir(term).clone();
             let req = super::prefix::PrefixLengthReadReq {
                 desc,
-                props,
+                term,
                 elem_name,
-                include_prefix_len: props.prefix_includes_prefix_length,
-                parent_units: props.length_units,
+                include_prefix_len: extras.is_some_and(|e| e.prefix_includes_prefix_length),
+                parent_units: term.framing.length_units,
                 parent_encoding: &parent_enc,
                 builder,
             };
@@ -113,126 +95,112 @@ impl<'a> ParserEngine<'a> {
             return Ok(Some(effective_len));
         }
 
-        if props.length_kind == crate::schema::ir::LengthKind::Pattern {
-            if let Some(lp_str) = props.length_pattern() {
-                return self.evaluate_pattern_length(props, lp_str).map(Some);
+        if term.framing.length_kind == LengthKind::Pattern {
+            if let Some(lp_str) = extras.and_then(|e| e.length_pattern.as_deref()) {
+                return self.evaluate_pattern_length(term, lp_str).map(Some);
             }
         }
 
-        if props.length_kind == crate::schema::ir::LengthKind::EndOfParent {
+        if term.framing.length_kind == LengthKind::EndOfParent {
             // DFDL §12.3.8: dfdl:lengthUnits does not apply to endOfParent; return exact bit span.
             return Ok(Some(self.reader.available_bits()));
         }
 
-        if props.length_kind != crate::schema::ir::LengthKind::Explicit {
-            if props.length_kind == crate::schema::ir::LengthKind::Implicit
-                && rep == crate::schema::ir::Representation::Text
-            {
-                return Ok(props.implicit_string_length());
+        if term.framing.length_kind != LengthKind::Explicit {
+            if term.framing.length_kind == LengthKind::Implicit && rep == Representation::Text {
+                return Ok(term.implicit_string_length());
             }
             return Ok(None);
         }
 
-        if let Some(ref prop) = props.length_prop {
-            match prop {
-                crate::schema::ir::DfdlProp::Constant(l) => Ok(Some(*l)),
-                crate::schema::ir::DfdlProp::Expression(expr) => {
-                    // Fast path for direct variable references (e.g. {$word-padding-bits})
-                    if let crate::expr::ast::ExprAst::Variable(ref qname) = expr.ast {
-                        let ptr = alloc::sync::Arc::as_ptr(qname.inner()) as usize;
-                        if let Some((cached_ptr, cached_len)) = self.cached_var_length {
-                            if cached_ptr == ptr {
-                                return Ok(Some(cached_len));
+        if term.framing.has_dynamic_length {
+            let len_origin = ExprOrigin::Length;
+            let Some(ast) = self.schema.term_expr_ast(term.id, len_origin) else {
+                return Ok(term.framing.explicit_length.or_else(|| {
+                    extras.and_then(|fe| fe.length_prop_constant)
+                }));
+            };
+            // Fast path for direct variable references (e.g. {$word-padding-bits})
+            if let crate::expr::ast::ExprAst::Variable(ref qname) = ast {
+                let ptr = alloc::sync::Arc::as_ptr(qname.inner()) as usize;
+                if let Some((cached_ptr, cached_len)) = self.cached_var_length {
+                    if cached_ptr == ptr {
+                        return Ok(Some(cached_len));
+                    }
+                }
+                let direct_slot = self
+                    .schema
+                    .expr_plan(term.id)
+                    .and_then(|p| p.direct_length_var);
+                let schema = self.schema;
+                let len_ns = schema.term_origin_namespaces(term.id, len_origin);
+                let variable_map = self.variable_map_mut();
+                let val = if let Some(slot) = direct_slot {
+                    variable_map.get_variable_validated_slot(slot, true)?
+                } else {
+                    let (resolved_qn, has_explicit) =
+                        crate::expr::eval::resolve_var_qname_in_scope(qname, len_ns)?;
+                    match variable_map.get_variable_validated_qname(&resolved_qn, true) {
+                        Ok(v) => v,
+                        Err(e)
+                            if e.code == Some(crate::error::DFDLErrorCode::UndefinedVariable)
+                                && !has_explicit
+                                && qname.prefix.is_none() =>
+                        {
+                            if let Some(tns) =
+                                crate::expr::eval::schema_target_namespace(len_ns, Some(schema))
+                            {
+                                let tns_qn = crate::types::QName::with_namespace(
+                                    tns,
+                                    qname.local_name.as_str(),
+                                    None,
+                                );
+                                variable_map.get_variable_validated_qname(&tns_qn, true)?
+                            } else {
+                                return Err(e);
                             }
                         }
-                        let direct_slot = term_id
-                            .and_then(|id| self.schema.expr_plan(id))
-                            .and_then(|p| p.direct_length_var);
-                        let schema = self.schema;
-                        let variable_map = self.variable_map_mut();
-                        let val = if let Some(slot) = direct_slot {
-                            variable_map.get_variable_validated_slot(slot, true)?
-                        } else {
-                            let len_ns = props.binding_namespaces(crate::expr::PropertyKey::Length);
-                            let (resolved_qn, has_explicit) =
-                                crate::expr::eval::resolve_var_qname_in_scope(
-                                    qname,
-                                    len_ns,
-                                )?;
-                            match variable_map.get_variable_validated_qname(&resolved_qn, true) {
-                                Ok(v) => v,
-                                Err(e)
-                                    if e.code == Some(crate::error::DFDLErrorCode::UndefinedVariable)
-                                        && !has_explicit
-                                        && qname.prefix.is_none() =>
-                                {
-                                    if let Some(tns) = crate::expr::eval::schema_target_namespace(
-                                        len_ns,
-                                        Some(schema),
-                                    ) {
-                                        let tns_qn = crate::types::QName::with_namespace(
-                                            tns,
-                                            qname.local_name.as_str(),
-                                            None,
-                                        );
-                                        variable_map.get_variable_validated_qname(&tns_qn, true)?
-                                    } else {
-                                        return Err(e);
-                                    }
-                                }
-                                Err(e) => return Err(e),
-                            }
-                        };
-                        let len = super::super::coerce_length_expr_value(&val)?;
-                        self.cached_var_length = Some((ptr, len));
-                        return Ok(Some(len));
+                        Err(e) => return Err(e),
                     }
-
-                    let current_path = if expr.ast.needs_full_current_path() {
-                        builder.try_current_path_for_element(elem_name)?
-                    } else {
-                        crate::types::InfosetPath::root()
-                    };
-                    let len_ns = props.binding_namespaces(crate::expr::PropertyKey::Length);
-                    let force_general =
-                        self.force_general_exec || self.is_general_expr_eval_forced();
-                    let len_entry = term_id.and_then(|id| {
-                        self.schema
-                            .term_expr_entry(id, crate::schema::semantic::ExprOrigin::Length)
-                    });
-                    let val = self.with_expr_context(
-                        builder,
-                        &current_path,
-                        term_id,
-                        Some(len_ns),
-                        |ctx| {
-                            ctx.evaluating_length_expr = true;
-                            match len_entry {
-                                Some(entry) => {
-                                    crate::expr::eval_compiled_expr(entry, ctx, force_general)
-                                }
-                                None => crate::expr::eval_expr(&expr.ast, ctx),
-                            }
-                        },
-                    )?;
-                    let len = super::super::coerce_length_expr_value(&val)?;
-                    Ok(Some(len))
-                }
+                };
+                let len = super::super::coerce_length_expr_value(&val)?;
+                self.cached_var_length = Some((ptr, len));
+                return Ok(Some(len));
             }
+
+            let current_path = if ast.needs_full_current_path() {
+                builder.try_current_path_for_element(elem_name)?
+            } else {
+                crate::types::InfosetPath::root()
+            };
+            let len_ns = self.schema.term_origin_namespaces(term.id, len_origin);
+            let force_general = self.force_general_exec || self.is_general_expr_eval_forced();
+            let len_entry = self.schema.term_expr_entry(term.id, len_origin);
+            let val = self.with_expr_context(
+                builder,
+                &current_path,
+                Some(term.id),
+                Some(len_ns),
+                |ctx| {
+                    ctx.evaluating_length_expr = true;
+                    match len_entry {
+                        Some(entry) => crate::expr::eval_compiled_expr(entry, ctx, force_general),
+                        None => crate::expr::eval_expr(ast, ctx),
+                    }
+                },
+            )?;
+            let len = super::super::coerce_length_expr_value(&val)?;
+            Ok(Some(len))
         } else {
-            Ok(props.length)
+            Ok(term.framing.explicit_length)
         }
     }
 
     /// Evaluates a `dfdl:lengthKind="pattern"` lookahead at the current stream position (DFDL §12.3.5).
-    fn evaluate_pattern_length(
-        &mut self,
-        props: &ResolvedProperties,
-        lp_str: &str,
-    ) -> DFDLResult<usize> {
-        let eff_encoding = self.dynamic_overrides.encoding_or(props).clone();
-        self.enforce_mandatory_text_alignment(&eff_encoding, props.alignment_kind)?;
-        let sub_byte_bits = self.eff_encoding_char_bits(props);
+    fn evaluate_pattern_length(&mut self, term: &SemanticTerm, lp_str: &str) -> DFDLResult<usize> {
+        let eff_encoding = self.eff_encoding_sir(term);
+        self.enforce_mandatory_text_alignment(&eff_encoding, term.framing.alignment_kind)?;
+        let sub_byte_bits = self.eff_encoding_char_bits_sir(term);
         let reader_cp = self.reader.checkpoint();
         let req_bo = if sub_byte_bits.is_some() {
             eff_encoding.required_bit_order()
@@ -303,7 +271,10 @@ impl<'a> ParserEngine<'a> {
             crate::encoding::decode_text_bytes_with_offsets(&bytes, &eff_encoding)
         };
         let fallback_re;
-        let compiled_re = if let Some(cached) = props.length_pattern_regex() {
+        let compiled_re = if let Some(cached) = term
+            .framing_extras(self.schema)
+            .and_then(|e| e.length_pattern_regex.as_ref())
+        {
             Some(cached.as_ref())
         } else if let Ok(re) = crate::pattern::DfdlRegex::new(lp_str) {
             fallback_re = re;
@@ -337,29 +308,29 @@ impl<'a> ParserEngine<'a> {
                     eff_encoding,
                     crate::encoding::EncodingKind::Utf16Be
                         | crate::encoding::EncodingKind::Utf16Le
-                ) && props.utf16_width() == crate::schema::ir::Utf16Width::Fixed;
+                ) && term.framing.utf16_width == Utf16Width::Fixed;
                 let result_len = match sub_byte_bits {
                     // DFDL §12.3.5: lengthUnits does not apply to lengthKind="pattern";
                     // return exact bit count so sub-byte lengths never round up to bytes.
                     Some(cb) => chars.saturating_mul(cb),
                     // Byte-aligned and multi-byte text (UTF-8, UTF-16, UTF-32, ISO-8859-*, ASCII, EBCDIC):
-                    None => match props.length_units {
-                        crate::schema::ir::LengthUnits::Characters => {
+                    None => match term.framing.length_units {
+                        LengthUnits::Characters => {
                             if is_utf16_fixed {
                                 matched_slice.encode_utf16().count()
                             } else {
                                 chars
                             }
                         }
-                        crate::schema::ir::LengthUnits::Bytes => {
+                        LengthUnits::Bytes => {
                             offsets.get(chars).copied().unwrap_or(chars)
                         }
-                        crate::schema::ir::LengthUnits::Bits => {
+                        LengthUnits::Bits => {
                             offsets.get(chars).copied().unwrap_or(chars).saturating_mul(8)
                         }
                     },
                 };
-                if props.encoding_error_policy_error {
+                if term.framing.encoding_error_policy_error {
                     let has_malformed = if sub_byte_bits.is_some() {
                         first_sub_byte_unmapped.is_some_and(|idx| idx < chars)
                     } else {
@@ -380,7 +351,7 @@ impl<'a> ParserEngine<'a> {
                 }
                 return Ok(result_len);
             }
-            if props.encoding_error_policy_error {
+            if term.framing.encoding_error_policy_error {
                 let first_char_malformed = if sub_byte_bits.is_some() {
                     first_sub_byte_unmapped == Some(0)
                 } else if !bytes.is_empty() {

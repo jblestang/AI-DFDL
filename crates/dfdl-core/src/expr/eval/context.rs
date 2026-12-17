@@ -309,7 +309,7 @@ impl<'a> ExprContext<'a> {
     #[must_use]
     pub fn with_enclosing_lengths(
         mut self,
-        enclosing_lengths: &'a [(String, usize, crate::schema::ir::LengthUnits, crate::encoding::EncodingKind)],
+        enclosing_lengths: &'a [(String, usize, crate::schema::types::LengthUnits, crate::encoding::EncodingKind)],
     ) -> Self {
         self.enclosing_lengths = enclosing_lengths;
         self

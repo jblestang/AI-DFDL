@@ -1174,20 +1174,50 @@ use alloc::vec;
         assert_eq!(pe_p11.reader_position(), 6);
         let doc_p11 = b_p11.build().unwrap();
         assert_eq!(doc_p11.root.as_ref().unwrap().state, ElementState::Nil);
-        if let Some(c_term) = sch_p11.semantic().semantic_term(c_nil) {
+        if sch_p11
+            .semantic()
+            .semantic_term(c_nil)
+            .is_some_and(|t| t.complex_child_id().is_some())
+        {
+            let make_lit_sch = |nil_v: &str| {
+                let mut sb = SchemaBuilder::new();
+                let rt = sb
+                    .add_term_with_props(
+                        crate::types::QName::local("n"),
+                        TermKind::Element(CompiledElement {
+                            name: crate::types::QName::local("n"),
+                            type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                            min_occurs: 1,
+                            max_occurs: Some(1),
+                            is_nillable: true,
+                            default_value: None,
+                        }),
+                        ResolvedProperties {
+                            representation: Representation::Text,
+                            encoding: EncodingKind::Packed6BitLsbf,
+                            bit_order: BitOrder::LeastSignificantBitFirst,
+                            length_kind: LengthKind::Explicit,
+                            length: Some(24),
+                            length_prop: Some(DfdlProp::Constant(24)),
+                            length_units: LengthUnits::Bits,
+                            nil_kind: NilKind::LiteralValue,
+                            nil_value_prop: Some(nil_v.into()),
+                            fill_byte: 0x00,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                sb.set_root(rt);
+                (sb.build().unwrap(), rt)
+            };
             let mut w_p11_lit = BitWriter::new(
                 VecByteSink::new(),
                 BitOrder::LeastSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            let mut lit_props = (*sch_p11.get_term(c_nil).unwrap().properties).clone();
-            lit_props.length_kind = LengthKind::Explicit;
-            lit_props.length = Some(24);
-            lit_props.length_prop = Some(DfdlProp::Constant(24));
-            lit_props.terminator_prop = None;
-            lit_props.nil_value_prop = Some("NIL".into());
-            UnparserEngine::new(&sch_p11, &mut w_p11_lit)
-                .unparse_nil_payload(Some(c_term), "NIL", &lit_props)
+            let (sch_lit, rt_lit) = make_lit_sch("NIL");
+            UnparserEngine::new(&sch_lit, &mut w_p11_lit)
+                .unparse_nil_payload_for_term(sch_lit.semantic().semantic_term(rt_lit).unwrap(), "NIL")
                 .unwrap();
             assert_eq!(w_p11_lit.position().0, 24);
             let bytes_lit = w_p11_lit.into_sink().into_vec();
@@ -1197,9 +1227,9 @@ use alloc::vec;
                 BitOrder::LeastSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            lit_props.nil_value_prop = Some("%ES;".into());
-            UnparserEngine::new(&sch_p11, &mut w_p11_es)
-                .unparse_nil_payload(Some(c_term), "%ES;", &lit_props)
+            let (sch_es, rt_es) = make_lit_sch("%ES;");
+            UnparserEngine::new(&sch_es, &mut w_p11_es)
+                .unparse_nil_payload_for_term(sch_es.semantic().semantic_term(rt_es).unwrap(), "%ES;")
                 .unwrap();
             assert_eq!(w_p11_es.position().0, 24);
         }

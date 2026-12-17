@@ -11,6 +11,7 @@ use crate::infoset::DfdlSimpleType;
 use crate::schema::ir::{CalendarPatternToken, CompiledCalendarPattern, ResolvedProperties};
 use crate::schema::types::{
     BinaryCalendarRep, CalendarCheckPolicy, CalendarFirstDayOfWeek, LengthKind, LengthUnits,
+    TextJustification,
 };
 
 /// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s deduplicated calendar plan pool.
@@ -182,7 +183,7 @@ impl BcdNumericLayout {
 }
 
 /// Lowered SIR calendar formatting plan pooled on [`SemanticSchema`](super::lowering::SemanticSchema).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CalendarPlan {
     /// Physical binary calendar representation (`bcd`, `packed`, `binarySeconds`, etc.).
     pub binary_rep: BinaryCalendarRep,
@@ -196,10 +197,22 @@ pub struct CalendarPlan {
     pub first_day_of_week: CalendarFirstDayOfWeek,
     /// Minimum days in first week (`dfdl:calendarDaysInFirstWeek`).
     pub days_in_first_week: u8,
-    /// Static `dfdl:calendarTimeZone`, if constant.
+    /// Non-empty static `dfdl:calendarTimeZone`, if constant.
     pub time_zone: Option<String>,
-    /// Static `dfdl:calendarLanguage`, if constant.
+    /// Raw `dfdl:calendarTimeZone` string when explicitly defined (including `""` or `{ expr }`).
+    pub time_zone_raw: Option<String>,
+    /// Static or raw `{ expr }` `dfdl:calendarLanguage`, if defined.
     pub language: Option<String>,
+    /// Raw `dfdl:calendarPattern` string when defined.
+    pub pattern_raw: Option<String>,
+    /// Pre-compiled `dfdl:calendarPattern` IR when present.
+    pub compiled_pattern: Option<CompiledCalendarPattern>,
+    /// DFDL `dfdl:calendarObserveDST` policy (`true` = `"yes"`).
+    pub observe_dst: bool,
+    /// DFDL `dfdl:textCalendarJustification`.
+    pub text_calendar_justification: TextJustification,
+    /// DFDL `dfdl:textCalendarPadCharacter`, if defined.
+    pub text_calendar_pad_character: Option<String>,
     /// Reference epoch for binary seconds/milliseconds (`dfdl:binaryCalendarEpoch`).
     pub binary_epoch: Option<String>,
     /// Generic packed BCD numeric layout when statically valid for fast-path execution.
@@ -219,13 +232,28 @@ impl CalendarPlan {
         ) {
             return None;
         }
+        Self::from_props_any(Some(simple_type), props)
+    }
+
+    /// Lowers a [`CalendarPlan`] for any term with calendar properties or a calendar simple type.
+    #[must_use]
+    pub fn from_props_any(
+        simple_type_opt: Option<DfdlSimpleType>,
+        props: &ResolvedProperties,
+    ) -> Option<Self> {
+        let is_cal_type = matches!(
+            simple_type_opt,
+            Some(DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime)
+        );
+        if !is_cal_type && props.calendar.is_none() {
+            return None;
+        }
         let binary_rep = props.binary_calendar_rep();
         let pattern_kind_explicit = props.calendar_pattern_kind_explicit();
-        let time_zone = props
-            .calendar_time_zone_str()
-            .filter(|tz| !tz.is_empty())
-            .map(String::from);
+        let time_zone_raw = props.calendar_time_zone_str().map(String::from);
+        let time_zone = time_zone_raw.clone().filter(|tz| !tz.is_empty());
         let language = props.calendar_language_str().map(String::from);
+        let pattern_raw = props.calendar_pattern_str().map(String::from);
         let century_start = props.calendar_century_start();
 
         let explicit_bcd_bytes = if props.length_kind == LengthKind::Explicit
@@ -250,22 +278,23 @@ impl CalendarPlan {
                 .calendar_language_prop()
                 .is_some_and(|p| p.is_expression());
 
-        let bcd_layout = if binary_rep == BinaryCalendarRep::Bcd
+        let bcd_layout = if is_cal_type
+            && binary_rep == BinaryCalendarRep::Bcd
             && pattern_kind_explicit
             && !dyn_cal_props
         {
-            explicit_bcd_bytes.and_then(|byte_len| {
+            simple_type_opt.zip(explicit_bcd_bytes).and_then(|(st, byte_len)| {
                 let pat = props.calendar_pattern_str().filter(|p| !p.is_empty())?;
                 let compiled_owned;
                 let compiled = match props.compiled_calendar_pattern() {
                     Some(c) if c.raw == pat => c,
                     _ => {
-                        compiled_owned = CompiledCalendarPattern::compile(pat, Some(simple_type)).ok()?;
+                        compiled_owned = CompiledCalendarPattern::compile(pat, Some(st)).ok()?;
                         &compiled_owned
                     }
                 };
                 BcdNumericLayout::try_compile(
-                    simple_type,
+                    st,
                     byte_len,
                     compiled,
                     time_zone.as_deref(),
@@ -285,7 +314,13 @@ impl CalendarPlan {
             first_day_of_week: props.calendar_first_day_of_week(),
             days_in_first_week: props.calendar_days_in_first_week(),
             time_zone,
+            time_zone_raw,
             language,
+            pattern_raw,
+            compiled_pattern: props.compiled_calendar_pattern().cloned(),
+            observe_dst: props.calendar_observe_dst(),
+            text_calendar_justification: props.text_calendar_justification(),
+            text_calendar_pad_character: props.text_calendar_pad_character().map(String::from),
             binary_epoch: props.binary_calendar_epoch().map(String::from),
             bcd_layout,
         })

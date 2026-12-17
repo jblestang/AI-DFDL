@@ -14,7 +14,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
-use crate::schema::ir::{ResolvedProperties, TextNumberRoundingMode as Mode};
+use crate::schema::types::TextNumberRoundingMode as Mode;
 
 /// Largest decimal exponent magnitude expanded to plain digits (memory guard).
 const MAX_EXPANDED_EXPONENT: i64 = 1000;
@@ -33,14 +33,15 @@ pub(crate) struct NumberRounding<'a> {
 }
 
 impl<'a> NumberRounding<'a> {
-    /// Derives the configuration from resolved properties: mode and increment apply only
-    /// when `textNumberRounding="explicit"`, otherwise ICU's half-even default is used.
-    pub(crate) fn from_props(p: &'a ResolvedProperties) -> Self {
-        if p.text_number_rounding_explicit() {
+    /// Derives the rounding configuration from a pooled SIR [`TextFormatPlan`].
+    pub(crate) fn from_text_format(
+        tf: Option<&'a crate::schema::semantic::TextFormatPlan>,
+    ) -> Self {
+        if let Some(plan) = tf.filter(|t| t.text_number_rounding_explicit) {
             Self {
                 explicit: true,
-                mode: p.text_number_rounding_mode(),
-                increment: p.text_number_rounding_increment(),
+                mode: plan.text_number_rounding_mode,
+                increment: plan.text_number_rounding_increment.as_deref(),
             }
         } else {
             Self::default()
@@ -519,15 +520,14 @@ mod tests {
 
     #[test]
     fn explicit_rounding_only_when_requested() {
-        let mut p = ResolvedProperties::default();
-        {
-            let ex = p.text_number_extras_mut();
-            ex.text_number_rounding_mode = Mode::RoundDown;
-            ex.text_number_rounding_increment = Some("0.5".to_string());
-        }
-        assert_eq!(NumberRounding::from_props(&p).mode, Mode::RoundHalfEven);
-        p.text_number_extras_mut().text_number_rounding_explicit = true;
-        let r = NumberRounding::from_props(&p);
+        let mut tf = crate::schema::semantic::TextFormatPlan {
+            text_number_rounding_mode: Mode::RoundDown,
+            text_number_rounding_increment: Some("0.5".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(NumberRounding::from_text_format(Some(&tf)).mode, Mode::RoundHalfEven);
+        tf.text_number_rounding_explicit = true;
+        let r = NumberRounding::from_text_format(Some(&tf));
         assert_eq!((r.mode, r.increment), (Mode::RoundDown, Some("0.5")));
     }
 }

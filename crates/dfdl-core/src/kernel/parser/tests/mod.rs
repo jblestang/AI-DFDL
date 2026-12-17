@@ -116,7 +116,6 @@ mod internal_scalars_and_framing;
         let schema = builder.build().unwrap();
         let sem = schema.semantic();
         let a_term = sem.semantic_term(a_id).unwrap();
-        let a_props = sem.cold_format_props(a_id).unwrap();
         let src = SliceByteSource::new(b"foo,,");
         let mut reader = crate::io::bitstream::BitReader::new(
             src,
@@ -136,7 +135,6 @@ mod internal_scalars_and_framing;
         let err = engine
             .parse_single_unordered_element_occurrence(
                 a_term,
-                a_props,
                 &mut ib,
                 Some(","),
                 SeparatorPosition::Postfix,
@@ -156,4 +154,184 @@ mod internal_scalars_and_framing;
             msg
         );
         let _ = root_id;
+    }
+
+    impl<'a> ParserEngine<'a> {
+        pub(in crate::kernel::parser) fn parse_binary_value(
+            &mut self,
+            simple_type: DfdlSimpleType,
+            props: &ResolvedProperties,
+            dynamic_len: Option<usize>,
+        ) -> crate::error::DFDLResult<DfdlValue> {
+            let mut bin_props = props.clone();
+            bin_props.representation = Representation::Binary;
+            let term_ir = crate::schema::ir::CompiledTerm {
+                id: crate::schema::types::NodeId(0),
+                name: QName::local("root"),
+                kind: TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(simple_type),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                properties: alloc::sync::Arc::new(bin_props),
+            };
+            let mut compiled = CompiledSchema::new_for_test(
+                crate::schema::types::NodeId(0),
+                alloc::vec![term_ir],
+                self.schema.variable_map().clone(),
+            );
+            compiled.semantic_mut().set_tunables_for_test(self.schema.tunables());
+            let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
+            let prev_schema = core::mem::replace(&mut self.schema, sch.semantic());
+            let sterm = self.schema.semantic_term(crate::schema::types::NodeId(0)).unwrap();
+            let plan = self.schema.codec_plan(crate::schema::types::NodeId(0)).unwrap();
+            let res = self.parse_binary_value_with_plan(plan, simple_type, sterm, dynamic_len);
+            self.schema = prev_schema;
+            res
+        }
+
+        pub(in crate::kernel::parser) fn parse_text_value(
+            &mut self,
+            simple_type: DfdlSimpleType,
+            props: &ResolvedProperties,
+            dynamic_len: Option<usize>,
+            builder: &crate::infoset::InfosetBuilder,
+            elem_name: Option<&str>,
+        ) -> crate::error::DFDLResult<DfdlValue> {
+            let term_ir = crate::schema::ir::CompiledTerm {
+                id: crate::schema::types::NodeId(0),
+                name: QName::local("root"),
+                kind: TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(simple_type),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                properties: alloc::sync::Arc::new(props.clone()),
+            };
+            let mut compiled = CompiledSchema::new_for_test(
+                crate::schema::types::NodeId(0),
+                alloc::vec![term_ir],
+                self.schema.variable_map().clone(),
+            );
+            compiled.semantic_mut().set_tunables_for_test(self.schema.tunables());
+            let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
+            let prev_schema = core::mem::replace(&mut self.schema, sch.semantic());
+            let sterm = self.schema.semantic_term(crate::schema::types::NodeId(0)).unwrap();
+            let plan = self.schema.codec_plan(crate::schema::types::NodeId(0)).unwrap();
+            let res = self.parse_text_value_with_plan(
+                plan,
+                simple_type,
+                sterm,
+                dynamic_len,
+                builder,
+                elem_name,
+            );
+            self.schema = prev_schema;
+            res
+        }
+
+        pub(in crate::kernel::parser) fn parse_calendar_from_digits(
+            &self,
+            digits: &str,
+            props: &ResolvedProperties,
+            simple_type: DfdlSimpleType,
+        ) -> crate::error::DFDLResult<alloc::string::String> {
+            let cal = crate::schema::semantic::CalendarPlan::from_term_props(simple_type, props);
+            self.parse_calendar_from_digits_plan(digits, cal.as_ref(), simple_type)
+        }
+
+        pub(in crate::kernel::parser) fn parse_binary_seconds_or_millis(
+            bytes: &[u8],
+            props: &ResolvedProperties,
+            simple_type: DfdlSimpleType,
+            eff_byte_order: ByteOrder,
+        ) -> crate::error::DFDLResult<alloc::string::String> {
+            let cal = crate::schema::semantic::CalendarPlan::from_term_props(simple_type, props);
+            Self::parse_binary_seconds_or_millis_plan(bytes, cal.as_ref(), simple_type, eff_byte_order)
+        }
+
+        pub(in crate::kernel::parser) fn evaluate_length_property(
+            &mut self,
+            props: &ResolvedProperties,
+            elem_name: Option<&str>,
+            builder: &crate::infoset::InfosetBuilder,
+        ) -> crate::error::DFDLResult<Option<usize>> {
+            let term_ir = crate::schema::ir::CompiledTerm {
+                id: crate::schema::types::NodeId(0),
+                name: QName::local("root"),
+                kind: TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                properties: alloc::sync::Arc::new(props.clone()),
+            };
+            let mut compiled = CompiledSchema::new_for_test(
+                crate::schema::types::NodeId(0),
+                alloc::vec![term_ir],
+                self.schema.variable_map().clone(),
+            );
+            compiled.semantic_mut().set_tunables_for_test(self.schema.tunables());
+            let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
+            let prev_schema = core::mem::replace(&mut self.schema, sch.semantic());
+            let sterm = self.schema.semantic_term(crate::schema::types::NodeId(0)).unwrap();
+            let res = self.evaluate_length_property_for_term_rep(
+                sterm,
+                elem_name,
+                builder,
+                props.representation,
+            );
+            self.schema = prev_schema;
+            res
+        }
+
+        pub(in crate::kernel::parser) fn parse_simple_value_with_content_start(
+            &mut self,
+            simple_type: DfdlSimpleType,
+            elem_name: Option<&str>,
+            props: &ResolvedProperties,
+            builder: &crate::infoset::InfosetBuilder,
+        ) -> crate::error::DFDLResult<(DfdlValue, usize)> {
+            let term_ir = crate::schema::ir::CompiledTerm {
+                id: crate::schema::types::NodeId(0),
+                name: QName::local("root"),
+                kind: TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(simple_type),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                properties: alloc::sync::Arc::new(props.clone()),
+            };
+            let mut compiled = CompiledSchema::new_for_test(
+                crate::schema::types::NodeId(0),
+                alloc::vec![term_ir],
+                self.schema.variable_map().clone(),
+            );
+            compiled.semantic_mut().set_tunables_for_test(self.schema.tunables());
+            let sch = alloc::boxed::Box::leak(alloc::boxed::Box::new(compiled));
+            let prev_schema = core::mem::replace(&mut self.schema, sch.semantic());
+            let sterm = self.schema.semantic_term(crate::schema::types::NodeId(0)).unwrap();
+            let plan = self.schema.codec_plan(crate::schema::types::NodeId(0)).unwrap();
+            let res = self.parse_simple_value_with_resolved_plan(
+                plan,
+                sterm,
+                simple_type,
+                elem_name,
+                builder,
+            );
+            self.schema = prev_schema;
+            res
+        }
     }

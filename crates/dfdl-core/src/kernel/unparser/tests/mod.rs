@@ -43,29 +43,56 @@ pub(super) use crate::schema::ir::{LengthKind, Representation, ResolvedPropertie
             is_nillable: false,
             default_value: None,
         };
+        let props = ResolvedProperties {
+            representation: Representation::Binary,
+            binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
+            byte_order: order,
+            length: bits,
+            length_units: crate::schema::ir::LengthUnits::Bits,
+            ..Default::default()
+        };
         let root_id = builder
             .add_term_with_props(
                 crate::types::QName::local("root"),
                 TermKind::Element(elem),
-                ResolvedProperties::default(),
+                props,
             )
             .unwrap();
         builder.set_root(root_id);
         let schema = builder.build().unwrap();
         {
             let mut unparser = UnparserEngine::new(&schema, &mut writer);
-            let props = ResolvedProperties {
-                representation: Representation::Binary,
-                binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
-                byte_order: order,
-                length: bits,
-                length_units: crate::schema::ir::LengthUnits::Bits,
-                ..Default::default()
-            };
-            unparser.unparse_binary_value(val, &props).unwrap();
+            let root_term = schema.semantic().semantic_term(root_id).unwrap();
+            unparser.unparse_simple_value_for_term(root_term, val, None).unwrap();
         }
         writer.flush().unwrap();
         writer.into_sink().into_vec()
+    }
+
+    pub(crate) fn build_test_term_schema(
+        props: ResolvedProperties,
+        simple_type: crate::infoset::DfdlSimpleType,
+        disallow_1bit_signed: bool,
+    ) -> (crate::schema::ir::CompiledSchema, crate::schema::types::NodeId) {
+        let mut b = SchemaBuilder::new();
+        b.set_disallow_signed_integer_length_1bit(disallow_1bit_signed);
+        let elem = crate::schema::ir::CompiledElement {
+            name: crate::types::QName::local("root"),
+            type_ir: crate::schema::ir::CompiledType::Simple(simple_type),
+            min_occurs: 1,
+            max_occurs: Some(1),
+            is_nillable: false,
+            default_value: None,
+        };
+        let root_id = b
+            .add_term_with_props(
+                crate::types::QName::local("root"),
+                TermKind::Element(elem),
+                props,
+            )
+            .unwrap();
+        b.set_root(root_id);
+        (b.build().unwrap(), root_id)
     }
 
 

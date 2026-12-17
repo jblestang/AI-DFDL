@@ -12,7 +12,7 @@ use crate::io::bitstream::BitWriter;
 use crate::io::VecByteSink;
 use crate::schema::semantic::SemanticSchema;
 use crate::schema::types::{
-    DfdlProp, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
+    OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
 };
 
 use super::{
@@ -291,16 +291,15 @@ impl<'a> UnparserEngine<'a> {
             sub.child_cursor = self.child_cursor;
             sub.validation_mode = self.validation_mode;
             sub.sequence_depth = self.sequence_depth;
-            let eval_term_props = self.term_props(eval_ctx.term.id)?;
             sub.current_term_id = Some(eval_ctx.term.id);
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
             *sub.content_length_cache.borrow_mut() =
                 core::mem::take(&mut *self.content_length_cache.borrow_mut());
-            let sep_is_dyn = eval_term_props
-                .separator_prop
-                .as_ref()
-                .is_some_and(DfdlProp::is_expression);
+            let sep_is_dyn = matches!(
+                eval_ctx.term.framing.separator,
+                crate::schema::semantic::DelimiterKind::Dynamic
+            );
             let mut skipped_leading_postfix = false;
             let r = (|| -> DFDLResult<()> {
                 if prep.write_leading_postfix {
@@ -561,17 +560,16 @@ impl<'a> UnparserEngine<'a> {
             sub.child_cursor = self.child_cursor;
             sub.validation_mode = self.validation_mode;
             sub.sequence_depth = self.sequence_depth;
-            let term_props = self.term_props(term.id)?;
             sub.current_term_id = Some(term.id);
             sub.function_registry = self.function_registry;
             sub.layer_registry = self.layer_registry;
             *sub.content_length_cache.borrow_mut() =
                 core::mem::take(&mut *self.content_length_cache.borrow_mut());
 
-            let sep_is_dyn = term_props
-                .separator_prop
-                .as_ref()
-                .is_some_and(DfdlProp::is_expression);
+            let sep_is_dyn = matches!(
+                term.framing.separator,
+                crate::schema::semantic::DelimiterKind::Dynamic
+            );
             let mut skipped_leading_postfix = false;
             let run_res = (|| -> DFDLResult<()> {
                 if write_leading_postfix {

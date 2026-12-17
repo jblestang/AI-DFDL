@@ -14,66 +14,54 @@ use alloc::vec::Vec;
 
 use crate::error::DFDLResult;
 use crate::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
-use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{SemanticSchema, SemanticTerm};
 
 use super::ParserEngine;
 
 /// Selects the effective text pad character property for `simple_type` (DFDL §13.2).
 #[inline]
-pub(super) fn pad_char_for_type(simple_type: DfdlSimpleType, props: &ResolvedProperties) -> &str {
+pub(super) fn pad_char_for_type<'s>(
+    simple_type: DfdlSimpleType,
+    schema: &'s SemanticSchema,
+    term: &SemanticTerm,
+) -> &'s str {
+    let tf = term.text_format(schema);
+    let fallback = tf.map_or(" ", |t| t.text_pad_char.as_str());
     if simple_type.is_numeric() {
-        props
-            .text_number_pad_character()
-            .unwrap_or(&props.text_pad_char)
+        tf.and_then(|t| t.text_number_pad_character.as_deref())
+            .unwrap_or(fallback)
     } else if matches!(
         simple_type,
         DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
     ) {
-        props
-            .text_calendar_pad_character()
-            .unwrap_or(&props.text_pad_char)
+        term.calendar_plan(schema)
+            .and_then(|c| c.text_calendar_pad_character.as_deref())
+            .unwrap_or(fallback)
     } else if simple_type == DfdlSimpleType::Boolean {
-        props
-            .text_boolean_pad_character()
-            .unwrap_or(&props.text_pad_char)
+        tf.and_then(|t| t.text_boolean_pad_character.as_deref())
+            .unwrap_or(fallback)
     } else {
-        &props.text_pad_char
+        fallback
     }
 }
 
 impl<'a> ParserEngine<'a> {
-    #[cfg(test)]
-    pub(crate) fn parse_text_value(
-        &mut self,
-        simple_type: DfdlSimpleType,
-        props: &ResolvedProperties,
-        dynamic_len: Option<usize>,
-        builder: &InfosetBuilder,
-        elem_name: Option<&str>,
-    ) -> DFDLResult<DfdlValue> {
-        let plan = crate::schema::semantic::PhysicalCodecPlan::from_text_simple_type(
-            simple_type,
-            props,
-        );
-        self.parse_text_value_with_plan(&plan, simple_type, props, dynamic_len, builder, elem_name)
-    }
-
     /// Parses a text scalar value using the precomputed [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan).
     pub(crate) fn parse_text_value_with_plan(
         &mut self,
         plan: &crate::schema::semantic::PhysicalCodecPlan,
         simple_type: DfdlSimpleType,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         dynamic_len: Option<usize>,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<DfdlValue> {
         let (raw_val_string, bytes, already_trimmed): (String, Vec<u8>, bool) =
-            self.read_text_payload(simple_type, props, dynamic_len, builder, elem_name)?;
+            self.read_text_payload(simple_type, term, dynamic_len, builder, elem_name)?;
         self.decode_text_scalar_value_with_plan(
             plan,
             simple_type,
-            props,
+            term,
             parse_scalar::TextScalarPayload {
                 raw_val_string,
                 bytes,

@@ -414,14 +414,38 @@ fn w07_implicit_alignment_arc_dedup_via_xsd() -> Result<(), String> {
     </xs:complexType>
   </xs:element>
 </xs:schema>"#;
+    let xsd_single = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="implicit"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+               encoding="US-ASCII" lengthUnits="bytes" binaryNumberRep="binary"
+               lengthKind="implicit"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:int"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let sch_single = compile_xsd(xsd_single)?;
     let sch = compile_xsd(xsd)?;
     assert_eq!(sch.term_count(), 4);
-    assert!(
-        sch.unique_cold_props_arcs() < sch.term_count(),
-        "identical implicit-alignment simple elements must share Arc<ResolvedProperties> (unique={}, terms={})",
-        sch.unique_cold_props_arcs(),
-        sch.term_count()
+    assert_eq!(
+        sch.unique_format_pool_entries(),
+        sch_single.unique_format_pool_entries(),
+        "identical implicit-alignment simple elements must share deduplicated SIR format pools without growing pool entries"
     );
+    let term_a = sch
+        .find_term_by_name("a")
+        .and_then(|id| sch.semantic_term(id))
+        .ok_or_else(|| String::from("missing term 'a'"))?;
+    let term_b = sch
+        .find_term_by_name("b")
+        .and_then(|id| sch.semantic_term(id))
+        .ok_or_else(|| String::from("missing term 'b'"))?;
+    assert_eq!(term_a.framing, term_b.framing);
     Ok(())
 }
 

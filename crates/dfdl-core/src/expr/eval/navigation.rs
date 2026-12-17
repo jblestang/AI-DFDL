@@ -14,21 +14,25 @@ use crate::infoset::tree::{InfosetDocument, InfosetElement, InfosetNode};
 use crate::infoset::value::DfdlValue;
 use crate::types::InfosetPath;
 use super::context::ExprContext;
-use super::{eval_dfdl_prop_str, eval_prop_str_with_ctx};
 use super::eval_expr;
+use super::eval_prop_str_with_ctx;
 
-/// Resolves effective encoding for `props` under `ctx` (honoring dynamic `encoding` & `byteOrder`).
-pub(crate) fn resolve_term_encoding(
-    props: &crate::schema::ir::ResolvedProperties,
+/// Resolves effective encoding for `term` via SIR under `ctx` (honoring dynamic `encoding` & `byteOrder`).
+pub(crate) fn resolve_semantic_term_encoding(
+    sch: &crate::schema::semantic::SemanticSchema,
+    term: &crate::schema::semantic::SemanticTerm,
     ctx: Option<&ExprContext>,
     current_path: &InfosetPath,
 ) -> crate::encoding::EncodingKind {
-    if props.encoding_prop.is_expression() || props.unsignaled_utf_bits() != 0 {
+    if term.framing.has_dynamic_encoding || term.framing.unsignaled_utf_bits != 0 {
         if let Some(c) = ctx {
             if c.depth < super::context::MAX_EVAL_DEPTH {
-                let mut bo = props.byte_order;
-                if props.byte_order_prop.is_expression() {
-                    if let Some(ast) = props.byte_order_prop.expr_ast() {
+                let mut bo = term.framing.byte_order;
+                if term.framing.has_dynamic_byte_order {
+                    if let Some(ast) = sch.term_expr_ast(
+                        term.id,
+                        crate::schema::semantic::ExprOrigin::DynamicProperty("byteOrder"),
+                    ) {
                         let mut sub_ctx = c.derive_for_path(current_path);
                         if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
                             let s = alloc::format!("{}", v);
@@ -38,14 +42,19 @@ pub(crate) fn resolve_term_encoding(
                         }
                     }
                 }
-                if let Some(ast) = props.encoding_prop.expr_ast() {
-                    let mut sub_ctx = c.derive_for_path(current_path);
-                    if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
-                        let s = alloc::format!("{}", v);
-                        return crate::encoding::EncodingKind::parse_name_with_byte_order(&s, bo);
+                if term.framing.has_dynamic_encoding {
+                    if let Some(ast) = sch.term_expr_ast(
+                        term.id,
+                        crate::schema::semantic::ExprOrigin::DynamicProperty("encoding"),
+                    ) {
+                        let mut sub_ctx = c.derive_for_path(current_path);
+                        if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
+                            let s = alloc::format!("{}", v);
+                            return crate::encoding::EncodingKind::parse_name_with_byte_order(&s, bo);
+                        }
                     }
-                } else if props.unsignaled_utf_bits() != 0 {
-                    return match (props.unsignaled_utf_bits(), bo) {
+                } else if term.framing.unsignaled_utf_bits != 0 {
+                    return match (term.framing.unsignaled_utf_bits, bo) {
                         (16, crate::io::traits::ByteOrder::LittleEndian) => {
                             crate::encoding::EncodingKind::Utf16Le
                         }
@@ -58,26 +67,13 @@ pub(crate) fn resolve_term_encoding(
                         (32, crate::io::traits::ByteOrder::BigEndian) => {
                             crate::encoding::EncodingKind::Utf32Be
                         }
-                        _ => props.encoding.clone(),
+                        _ => sch.term_encoding(term.id).clone(),
                     };
                 }
             }
         }
     }
-    props.encoding.clone()
-}
-
-/// Returns `true` if `enc` is variable-width under `props` (including UTF-16 when `utf16Width="variable"`).
-#[inline]
-pub(crate) fn is_variable_width_for_props(
-    enc: &crate::encoding::EncodingKind,
-    props: &crate::schema::ir::ResolvedProperties,
-) -> bool {
-    enc.is_variable_width()
-        || (matches!(
-            enc,
-            crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
-        ) && props.utf16_width() == crate::schema::types::Utf16Width::Variable)
+    sch.term_encoding(term.id).clone()
 }
 
 /// Computes the encoded byte length of `text` under DFDL encoding `enc`.
@@ -113,85 +109,107 @@ pub(crate) fn apply_escape_scheme_for_elem(
     let Some(sch) = sch else {
         return s.to_string();
     };
-    let Some(props) = sch.cold_format_props(term.id) else {
+    let Some(scheme) = sch.term_escape_scheme(term.id) else {
         return s.to_string();
     };
-    let Some(ref scheme) = props.escape_scheme else {
-        return s.to_string();
-    };
-    let eval_ec = scheme.escape_character.as_deref().map(|raw| {
-        if crate::expr::is_expression(raw) {
-            let v = eval_prop_str_with_ctx(raw, ctx, current_path).unwrap_or_else(|| raw.to_string());
-            crate::expr::properties::decode_dfdl_character_entities(&v)
-        } else {
-            raw.to_string()
-        }
-    });
-    let eval_eec = scheme.escape_escape_character.as_deref().map(|raw| {
-        if crate::expr::is_expression(raw) {
-            let v = eval_prop_str_with_ctx(raw, ctx, current_path).unwrap_or_else(|| raw.to_string());
-            crate::expr::properties::decode_dfdl_character_entities(&v)
-        } else {
-            raw.to_string()
-        }
-    });
+    let eval_escape_char =
+        |raw_opt: Option<&str>, ast_opt: Option<&ExprAst>| -> Option<String> {
+            let raw = raw_opt?;
+            if let Some(ast) = ast_opt {
+                if let Some(c) = ctx.filter(|c| c.depth < super::context::MAX_EVAL_DEPTH) {
+                    let mut sub_ctx = c.derive_for_path(current_path);
+                    if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
+                        let s_val = alloc::format!("{}", v);
+                        return Some(crate::expr::properties::decode_dfdl_character_entities(&s_val));
+                    }
+                }
+                return Some(crate::expr::properties::decode_dfdl_character_entities(raw));
+            }
+            if crate::expr::is_expression(raw) {
+                let v = eval_prop_str_with_ctx(raw, ctx, current_path)
+                    .unwrap_or_else(|| raw.to_string());
+                Some(crate::expr::properties::decode_dfdl_character_entities(&v))
+            } else {
+                Some(raw.to_string())
+            }
+        };
+    let eval_ec = eval_escape_char(
+        scheme.escape_character.as_deref(),
+        scheme.escape_character_ast.as_deref(),
+    );
+    let eval_eec = eval_escape_char(
+        scheme.escape_escape_character.as_deref(),
+        scheme.escape_escape_character_ast.as_deref(),
+    );
     let eval_bs = scheme.escape_block_start.as_deref();
     let eval_be = scheme.escape_block_end.as_deref();
     let mut delims: Vec<(String, bool)> = Vec::new();
-    let push_delim_alts = |prop: Option<&crate::schema::types::DfdlProp<String>>,
-                           ignore_case: bool,
-                           target_path: &InfosetPath,
-                           term_id: crate::schema::types::NodeId,
-                           ns: &[(String, String)],
-                           out: &mut Vec<(String, bool)>| {
-        let Some(prop) = prop else {
-            return;
+    let push_delim_alts_for_term = |t: &crate::schema::semantic::SemanticTerm,
+                                    is_terminator: bool,
+                                    target_path: &InfosetPath,
+                                    ns: &[(String, String)],
+                                    out: &mut Vec<(String, bool)>| {
+        let kind = if is_terminator {
+            t.framing.terminator
+        } else {
+            t.framing.separator
         };
-        let evaluated = match prop {
-            crate::schema::types::DfdlProp::Constant(c) => {
-                if c.is_empty() {
-                    return;
-                }
-                c.clone()
-            }
-            crate::schema::types::DfdlProp::Expression(expr) => {
-                let sub_ctx_storage = ctx.map(|c| {
-                    let mut sc = c.derive_for_path(target_path).with_current_term(term_id);
-                    if !ns.is_empty() {
-                        sc = sc.with_namespaces(ns);
+        let evaluated = match kind {
+            crate::schema::semantic::DelimiterKind::None => return,
+            crate::schema::semantic::DelimiterKind::Static { .. } => {
+                let lit = t.static_delims.as_deref().and_then(|d| {
+                    if is_terminator {
+                        d.terminator.as_deref()
+                    } else {
+                        d.separator.as_deref()
                     }
-                    sc
                 });
-                match eval_prop_str_with_ctx(expr.raw.as_str(), sub_ctx_storage.as_ref(), target_path) {
-                    Some(v) if !v.is_empty() => v,
+                match lit {
+                    Some(v) if !v.is_empty() => v.to_string(),
                     _ => return,
+                }
+            }
+            crate::schema::semantic::DelimiterKind::Dynamic => {
+                let prop_name = if is_terminator {
+                    "terminator"
+                } else {
+                    "separator"
+                };
+                let Some(ast) = sch.term_expr_ast(
+                    t.id,
+                    crate::schema::semantic::ExprOrigin::DynamicProperty(prop_name),
+                ) else {
+                    return;
+                };
+                let Some(c) = ctx.filter(|c| c.depth < super::context::MAX_EVAL_DEPTH) else {
+                    return;
+                };
+                let mut sub_ctx = c.derive_for_path(target_path).with_current_term(t.id);
+                if !ns.is_empty() {
+                    sub_ctx = sub_ctx.with_namespaces(ns);
+                }
+                match eval_expr(ast, &mut sub_ctx) {
+                    Ok(v) => {
+                        let s_val = alloc::format!("{}", v);
+                        if s_val.is_empty() {
+                            return;
+                        }
+                        s_val
+                    }
+                    Err(_) => return,
                 }
             }
         };
         for alt in crate::kernel::shared::delimiters::split_delimiter_alternatives(&evaluated) {
             if !alt.is_empty() {
-                out.push((alt, ignore_case));
+                out.push((alt, t.framing.ignore_case));
             }
         }
     };
     if term.framing.length_kind == crate::schema::types::LengthKind::Delimited {
         let term_ns = sch.term_namespaces(term.id);
-        push_delim_alts(
-            props.terminator_prop.as_ref(),
-            props.ignore_case,
-            current_path,
-            term.id,
-            term_ns,
-            &mut delims,
-        );
-        push_delim_alts(
-            props.separator_prop.as_ref(),
-            props.ignore_case,
-            current_path,
-            term.id,
-            term_ns,
-            &mut delims,
-        );
+        push_delim_alts_for_term(term, true, current_path, term_ns, &mut delims);
+        push_delim_alts_for_term(term, false, current_path, term_ns, &mut delims);
         let mut child_id = term.id;
         let mut child_path = current_path.clone();
         while let Some(anc_path) = child_path.parent_path() {
@@ -212,34 +230,19 @@ pub(crate) fn apply_escape_scheme_for_elem(
                     // `chain` is ordered innermost -> outermost; stop at bounded explicit choice.
                     for &g_id in &chain {
                         if let Some(g_term) = sch.semantic_term(g_id) {
-                            if let Some(g_props) = sch.cold_format_props(g_id) {
-                                if matches!(
-                                    g_term.kind,
-                                    crate::schema::semantic::SemanticTermKind::Choice(_)
-                                ) && g_props.choice_length_kind
-                                    == crate::schema::types::LengthKind::Explicit
-                                {
-                                    stopped_at_bounded = true;
-                                    break;
-                                }
-                                let g_ns = sch.term_namespaces(g_id);
-                                push_delim_alts(
-                                    g_props.separator_prop.as_ref(),
-                                    g_props.ignore_case,
-                                    &anc_path,
-                                    g_id,
-                                    g_ns,
-                                    &mut delims,
-                                );
-                                push_delim_alts(
-                                    g_props.terminator_prop.as_ref(),
-                                    g_props.ignore_case,
-                                    &anc_path,
-                                    g_id,
-                                    g_ns,
-                                    &mut delims,
-                                );
+                            if matches!(
+                                g_term.kind,
+                                crate::schema::semantic::SemanticTermKind::Choice(_)
+                            ) && !matches!(
+                                g_term.framing.content_boundary,
+                                crate::schema::semantic::ContentBoundary::Implicit
+                            ) {
+                                stopped_at_bounded = true;
+                                break;
                             }
+                            let g_ns = sch.term_namespaces(g_id);
+                            push_delim_alts_for_term(g_term, false, &anc_path, g_ns, &mut delims);
+                            push_delim_alts_for_term(g_term, true, &anc_path, g_ns, &mut delims);
                         }
                     }
                 }
@@ -253,16 +256,13 @@ pub(crate) fn apply_escape_scheme_for_elem(
                     | crate::schema::types::LengthKind::Implicit
                     | crate::schema::types::LengthKind::EndOfParent
             ) {
-                if let Some(anc_props) = sch.cold_format_props(anc_term.id) {
-                    push_delim_alts(
-                        anc_props.terminator_prop.as_ref(),
-                        anc_props.ignore_case,
-                        &anc_path,
-                        anc_term.id,
-                        sch.term_namespaces(anc_term.id),
-                        &mut delims,
-                    );
-                }
+                push_delim_alts_for_term(
+                    anc_term,
+                    true,
+                    &anc_path,
+                    sch.term_namespaces(anc_term.id),
+                    &mut delims,
+                );
                 child_id = anc_term.id;
                 child_path = anc_path;
             } else {
@@ -272,7 +272,7 @@ pub(crate) fn apply_escape_scheme_for_elem(
         }
     }
     let delim_pairs: Vec<(&str, bool)> = delims.iter().map(|(d, ic)| (d.as_str(), *ic)).collect();
-    let eff_enc = resolve_term_encoding(props, ctx, current_path);
+    let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path);
     scheme
         .escape_text_with_encoding(
             s,
@@ -286,38 +286,72 @@ pub(crate) fn apply_escape_scheme_for_elem(
         .unwrap_or_else(|_| s.to_string())
 }
 
-/// Evaluates `DfdlProp<usize>` against `ctx` if dynamic, or returns its constant/legacy `length`.
-fn resolve_prop_usize(
-    prop: Option<&crate::schema::types::DfdlProp<usize>>,
-    legacy: Option<usize>,
+/// Resolves `dfdl:length` in `length_units` via SIR under `ctx`, evaluating dynamic `{ expr }` when needed.
+fn resolve_term_length_usize(
+    sch: &crate::schema::semantic::SemanticSchema,
+    term: &crate::schema::semantic::SemanticTerm,
     ctx: Option<&ExprContext>,
     current_path: &InfosetPath,
 ) -> Option<usize> {
-    match prop {
-        Some(crate::schema::types::DfdlProp::Constant(n)) => Some(*n),
-        Some(crate::schema::types::DfdlProp::Expression(expr)) => {
-            let c = ctx?;
-            if c.depth >= super::context::MAX_EVAL_DEPTH {
-                return None;
+    if term.framing.has_dynamic_length {
+        let ast = sch.term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::Length)?;
+        let c = ctx?;
+        if c.depth >= super::context::MAX_EVAL_DEPTH {
+            return None;
+        }
+        let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term.id);
+        let term_ns = sch.term_namespaces(term.id);
+        if !term_ns.is_empty() {
+            sub_ctx = sub_ctx.with_namespaces(term_ns);
+        }
+        let val = eval_expr(ast, &mut sub_ctx).ok()?;
+        match val {
+            DfdlValue::Int(v) if v >= 0 => usize::try_from(v).ok(),
+            DfdlValue::Long(v) if v >= 0 => usize::try_from(v).ok(),
+            DfdlValue::UnsignedInt(v) => usize::try_from(v).ok(),
+            DfdlValue::UnsignedLong(v) => usize::try_from(v).ok(),
+            DfdlValue::UnsignedShort(v) => Some(usize::from(v)),
+            DfdlValue::UnsignedByte(v) => Some(usize::from(v)),
+            DfdlValue::Short(v) if v >= 0 => usize::try_from(v).ok(),
+            DfdlValue::Byte(v) if v >= 0 => usize::try_from(v).ok(),
+            DfdlValue::Decimal(ref s) => crate::util::parse_non_neg_integral_decimal(s),
+            DfdlValue::String(ref s) => s.trim().parse::<usize>().ok(),
+            _ => None,
+        }
+    } else {
+        term.framing.explicit_length
+    }
+}
+
+/// Evaluates a dynamic string property AST via SIR when present, otherwise returning `fallback`.
+fn eval_sir_dynamic_str(
+    sch: &crate::schema::semantic::SemanticSchema,
+    term_id: crate::schema::types::NodeId,
+    origin: crate::schema::semantic::ExprOrigin,
+    fallback: Option<&str>,
+    ctx: Option<&ExprContext>,
+    current_path: &InfosetPath,
+) -> Option<String> {
+    if let Some(ast) = sch.term_expr_ast(term_id, origin) {
+        if let Some(c) = ctx.filter(|c| c.depth < super::context::MAX_EVAL_DEPTH) {
+            let mut sub_ctx = c.derive_for_path(current_path).with_current_term(term_id);
+            let term_ns = sch.term_namespaces(term_id);
+            if !term_ns.is_empty() {
+                sub_ctx = sub_ctx.with_namespaces(term_ns);
             }
-            let mut sub_ctx = c.derive_for_path(current_path);
-            let val = eval_expr(&expr.ast, &mut sub_ctx).ok()?;
-            match val {
-                DfdlValue::Int(v) if v >= 0 => usize::try_from(v).ok(),
-                DfdlValue::Long(v) if v >= 0 => usize::try_from(v).ok(),
-                DfdlValue::UnsignedInt(v) => usize::try_from(v).ok(),
-                DfdlValue::UnsignedLong(v) => usize::try_from(v).ok(),
-                DfdlValue::UnsignedShort(v) => Some(usize::from(v)),
-                DfdlValue::UnsignedByte(v) => Some(usize::from(v)),
-                DfdlValue::Short(v) if v >= 0 => usize::try_from(v).ok(),
-                DfdlValue::Byte(v) if v >= 0 => usize::try_from(v).ok(),
-                DfdlValue::Decimal(ref s) => crate::util::parse_non_neg_integral_decimal(s),
-                DfdlValue::String(ref s) => s.trim().parse::<usize>().ok(),
-                _ => None,
+            if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
+                return Some(alloc::format!("{}", v));
             }
         }
-        None => legacy,
     }
+    fallback.map(String::from)
+}
+
+#[inline]
+fn is_term_positive_int(term: &crate::schema::semantic::SemanticTerm) -> bool {
+    term.validation()
+        .and_then(|v| v.constraints.as_deref())
+        .is_some_and(|c| c.min_exclusive.as_deref() == Some("0"))
 }
 
 pub(crate) fn calc_elem_value_length_bits(
@@ -326,47 +360,48 @@ pub(crate) fn calc_elem_value_length_bits(
     current_path: &InfosetPath,
     ctx: Option<&ExprContext>,
 ) -> usize {
+    fn find_elem_term<'a>(
+        sch: &'a crate::schema::semantic::SemanticSchema,
+        elem: &InfosetElement,
+        current_path: &InfosetPath,
+    ) -> Option<&'a crate::schema::semantic::SemanticTerm> {
+        sch.find_term_by_path(current_path).or_else(|| {
+            sch.find_term_by_name(&elem.name.local_name)
+                .and_then(|id| sch.semantic_term(id))
+        })
+    }
     match &elem.state {
         ElementState::Empty if elem.children.is_empty() => {
             if let Some(sch) = schema {
-                if let Some((term, props)) = sch
-                    .find_term_by_path(current_path)
-                    .or_else(|| {
-                        sch.find_term_by_name(&elem.name.local_name)
-                            .and_then(|id| sch.semantic_term(id))
-                    })
-                    .and_then(|t| sch.cold_format_props(t.id).map(|p| (t, p)))
-                {
-                    if let Some(ref scheme) = props.escape_scheme {
+                if let Some(term) = find_elem_term(sch, elem, current_path) {
+                    if let Some(scheme) = sch.term_escape_scheme(term.id) {
                         if scheme.escape_kind == crate::schema::types::EscapeKind::EscapeBlock
                             && scheme.generate_escape_block
                                 == crate::schema::types::GenerateEscapeBlock::Always
                         {
-                            let eff_enc = resolve_term_encoding(props, ctx, current_path);
+                            let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path);
                             let bs = scheme.escape_block_start.as_deref().unwrap_or("");
                             let be = scheme.escape_block_end.as_deref().unwrap_or("");
                             return encoded_text_bit_len(bs, &eff_enc)
                                 .saturating_add(encoded_text_bit_len(be, &eff_enc));
                         }
                     }
-                    let _ = term;
                 }
             }
             0
         }
         ElementState::Nil => {
             if let Some(sch) = schema {
-                if let Some((term, props)) = sch
-                    .find_term_by_path(current_path)
-                    .or_else(|| {
-                        sch.find_term_by_name(&elem.name.local_name)
-                            .and_then(|id| sch.semantic_term(id))
-                    })
-                    .and_then(|t| sch.cold_format_props(t.id).map(|p| (t, p)))
-                {
-                    let eff_enc = resolve_term_encoding(props, ctx, current_path);
-                    if props.nil_kind == crate::schema::types::NilKind::LiteralValue {
-                        if let Some(nil_raw) = props.nil_value_str() {
+                if let Some(term) = find_elem_term(sch, elem, current_path) {
+                    let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path);
+                    let nil_kind = sch
+                        .term_nil_plan(term.id)
+                        .map_or_else(crate::schema::types::NilKind::default, |n| n.nil_kind);
+                    let nil_value_raw = sch
+                        .term_nil_plan(term.id)
+                        .and_then(|n| n.nil_value.as_deref());
+                    if nil_kind == crate::schema::types::NilKind::LiteralValue {
+                        if let Some(nil_raw) = nil_value_raw {
                             let eval_raw = eval_prop_str_with_ctx(nil_raw, ctx, current_path);
                             let src = eval_raw.as_deref().unwrap_or(nil_raw);
                             if let Some(first_nil) = src.split_whitespace().next() {
@@ -377,14 +412,9 @@ pub(crate) fn calc_elem_value_length_bits(
                                 return encoded_text_bit_len(&decoded, &eff_enc);
                             }
                         }
-                    } else if props.nil_kind == crate::schema::types::NilKind::LiteralCharacter {
-                        if let Some(len) = resolve_prop_usize(
-                            props.length_prop.as_ref(),
-                            props.length,
-                            ctx,
-                            current_path,
-                        ) {
-                            return match props.length_units {
+                    } else if nil_kind == crate::schema::types::NilKind::LiteralCharacter {
+                        if let Some(len) = resolve_term_length_usize(sch, term, ctx, current_path) {
+                            return match term.framing.length_units {
                                 crate::schema::types::LengthUnits::Bits => len,
                                 crate::schema::types::LengthUnits::Bytes => len.saturating_mul(8),
                                 crate::schema::types::LengthUnits::Characters => len.saturating_mul(
@@ -392,10 +422,8 @@ pub(crate) fn calc_elem_value_length_bits(
                                 ),
                             };
                         }
-                    } else if props.nil_kind == crate::schema::types::NilKind::LogicalValue {
-                        if let (Some(st), Some(nil_raw)) =
-                            (term.simple_type(), props.nil_value_str())
-                        {
+                    } else if nil_kind == crate::schema::types::NilKind::LogicalValue {
+                        if let (Some(st), Some(nil_raw)) = (term.simple_type(), nil_value_raw) {
                             let eval_raw = eval_prop_str_with_ctx(nil_raw, ctx, current_path);
                             let src = eval_raw.as_deref().unwrap_or(nil_raw);
                             if let Some(first_nil) = src.split_whitespace().next() {
@@ -404,10 +432,10 @@ pub(crate) fn calc_elem_value_length_bits(
                                         first_nil,
                                     );
                                 let coerced =
-                                    crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
+                                    crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                                         &DfdlValue::String(decoded),
                                         &st,
-                                        props,
+                                        is_term_positive_int(term),
                                     )
                                     .unwrap_or(DfdlValue::String(String::new()));
                                 let synth = InfosetElement::simple(
@@ -429,23 +457,16 @@ pub(crate) fn calc_elem_value_length_bits(
         }
         ElementState::Value(v) => {
             if let Some(sch) = schema {
-                if let Some((term, props)) = sch
-                    .find_term_by_path(current_path)
-                    .or_else(|| {
-                        sch.find_term_by_name(&elem.name.local_name)
-                            .and_then(|id| sch.semantic_term(id))
-                    })
-                    .and_then(|t| sch.cold_format_props(t.id).map(|p| (t, p)))
-                {
-                    let eff_enc = resolve_term_encoding(props, ctx, current_path);
+                if let Some(term) = find_elem_term(sch, elem, current_path) {
+                    let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path);
                     let elem_simple_type = term.simple_type();
                     let coerced_val;
                     let v = if let Some(ref st) = elem_simple_type {
                         coerced_val =
-                            crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
+                            crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                                 v,
                                 st,
-                                props,
+                                is_term_positive_int(term),
                             )
                             .unwrap_or_else(|_| v.clone());
                         &coerced_val
@@ -483,6 +504,7 @@ pub(crate) fn calc_elem_value_length_bits(
                             return bytes.saturating_mul(8);
                         }
                     }
+                    let tf = sch.term_text_format(term.id);
                     if term.framing.representation == crate::schema::types::Representation::Text {
                         let is_numeric = matches!(
                             v,
@@ -499,30 +521,42 @@ pub(crate) fn calc_elem_value_length_bits(
                                 | DfdlValue::UnsignedByte(_)
                         );
                         if is_numeric {
-                            if props.text_number_rep == crate::schema::types::TextNumberRep::Zoned
-                            {
-                                let eff_st = elem_simple_type.unwrap_or_else(|| v.simple_type());
-                                let eff_signed = crate::util::effective_binary_signed(
-                                    eff_st,
-                                    props.decimal_signed,
+                            let text_number_rep = tf.map_or_else(
+                                crate::schema::types::TextNumberRep::default,
+                                |t| t.text_number_rep,
+                            );
+                            let decimal_signed = tf.is_none_or(|t| t.decimal_signed);
+                            let text_standard_base = tf.map_or(10, |t| t.text_standard_base);
+                            let compiled_num_pat =
+                                tf.and_then(|t| t.compiled_number_pattern.as_ref());
+                            let raw_num_pat = tf.and_then(|t| t.text_number_pattern.as_deref());
+                            let rounding =
+                                crate::kernel::shared::rounding::NumberRounding::from_text_format(
+                                    tf,
                                 );
+                            if text_number_rep == crate::schema::types::TextNumberRep::Zoned {
+                                let eff_st = elem_simple_type.unwrap_or_else(|| v.simple_type());
+                                let eff_signed =
+                                    crate::util::effective_binary_signed(eff_st, decimal_signed);
                                 let is_ebcdic = eff_enc == crate::encoding::EncodingKind::Ebcdic;
+                                let zoned_sign_style = tf.map_or_else(
+                                    crate::schema::types::TextZonedSignStyle::default,
+                                    |t| t.text_zoned_sign_style,
+                                );
                                 if let Ok(s) = crate::kernel::shared::numbers::encode_zoned_number_with_compiled(
                                     v,
-                                    props.compiled_number_pattern(),
-                                    props.text_number_pattern(),
-                                    props.text_zoned_sign_style(),
+                                    compiled_num_pat,
+                                    raw_num_pat,
+                                    zoned_sign_style,
                                     is_ebcdic,
                                     eff_signed,
-                                    crate::kernel::shared::rounding::NumberRounding::from_props(
-                                        props,
-                                    ),
+                                    rounding,
                                 ) {
                                     return encoded_text_bit_len(&s, &eff_enc);
                                 }
-                            } else if props.text_standard_base != 10 {
+                            } else if text_standard_base != 10 {
                                 let formatted_radix = if let Some(n) = v.as_i128().filter(|&n| n >= 0) {
-                                    match props.text_standard_base {
+                                    match text_standard_base {
                                         2 => Some(alloc::format!("{:b}", n)),
                                         8 => Some(alloc::format!("{:o}", n)),
                                         16 => Some(alloc::format!("{:x}", n)),
@@ -534,7 +568,7 @@ pub(crate) fn calc_elem_value_length_bits(
                                         let int_part = trimmed.split('.').next().unwrap_or(trimmed);
                                         Some(crate::kernel::unparser::element::convert_big_dec_to_radix(
                                             int_part,
-                                            props.text_standard_base,
+                                            text_standard_base,
                                         ))
                                     } else {
                                         None
@@ -546,60 +580,89 @@ pub(crate) fn calc_elem_value_length_bits(
                                     return encoded_text_bit_len(&s, &eff_enc);
                                 }
                             }
-                            let zero_rep_opt = if props.text_number_rep
+                            let zero_rep_opt = if text_number_rep
                                 != crate::schema::types::TextNumberRep::Zoned
                                 && crate::kernel::shared::numbers::is_numeric_zero(v)
                             {
-                                props.text_standard_zero_rep().and_then(|raw_zero| {
-                                    raw_zero
-                                        .split_whitespace()
-                                        .next()
-                                        .filter(|first| !first.is_empty())
-                                        .map(crate::expr::properties::decode_dfdl_character_entities)
-                                })
+                                tf.and_then(|t| t.text_standard_zero_rep.as_deref()).and_then(
+                                    |raw_zero| {
+                                        raw_zero
+                                            .split_whitespace()
+                                            .next()
+                                            .filter(|first| !first.is_empty())
+                                            .map(crate::expr::properties::decode_dfdl_character_entities)
+                                    },
+                                )
                             } else {
                                 None
                             };
                             if let Some(z) = zero_rep_opt {
                                 return encoded_text_bit_len(&z, &eff_enc);
                             }
-                            let dec = props
-                                .text_standard_decimal_separator_prop()
-                                .and_then(|p| eval_dfdl_prop_str(p, ctx, current_path))
-                                .unwrap_or_else(|| {
-                                    props.text_standard_decimal_separator_str().to_string()
-                                });
-                            let grp = props
-                                .text_standard_grouping_separator_prop()
-                                .and_then(|p| eval_dfdl_prop_str(p, ctx, current_path))
-                                .unwrap_or_else(|| {
-                                    props.text_standard_grouping_separator_str().to_string()
-                                });
-                            let exp = props
-                                .text_standard_exponent_rep_prop()
-                                .and_then(|p| eval_dfdl_prop_str(p, ctx, current_path));
+                            let dec = eval_sir_dynamic_str(
+                                sch,
+                                term.id,
+                                crate::schema::semantic::ExprOrigin::DynamicProperty(
+                                    "textStandardDecimalSeparator",
+                                ),
+                                Some(tf.map_or(".", |t| t.text_standard_decimal_separator.as_str())),
+                                ctx,
+                                current_path,
+                            )
+                            .unwrap_or_else(|| String::from("."));
+                            let grp = eval_sir_dynamic_str(
+                                sch,
+                                term.id,
+                                crate::schema::semantic::ExprOrigin::DynamicProperty(
+                                    "textStandardGroupingSeparator",
+                                ),
+                                Some(tf.map_or(",", |t| t.text_standard_grouping_separator.as_str())),
+                                ctx,
+                                current_path,
+                            )
+                            .unwrap_or_else(|| String::from(","));
+                            let exp = eval_sir_dynamic_str(
+                                sch,
+                                term.id,
+                                crate::schema::semantic::ExprOrigin::DynamicProperty(
+                                    "textStandardExponentRep",
+                                ),
+                                tf.and_then(|t| t.text_standard_exponent_rep.as_deref()),
+                                ctx,
+                                current_path,
+                            );
                             let dec_first =
                                 crate::kernel::shared::numbers::first_decimal_sep(&dec);
                             let s = crate::kernel::shared::numbers::format_text_number_with_compiled(
                                 v,
-                                props.text_number_pattern(),
-                                props.compiled_number_pattern(),
+                                raw_num_pat,
+                                compiled_num_pat,
                                 &dec_first,
                                 &grp,
                                 exp.as_deref(),
-                                crate::kernel::shared::rounding::NumberRounding::from_props(props),
+                                rounding,
                             );
                             return encoded_text_bit_len(&s, &eff_enc);
                         }
                         if let DfdlValue::Boolean(b) = v {
-                            let raw_prop = if *b {
-                                props.text_boolean_true_rep_prop()
+                            let (origin, raw_opt) = if *b {
+                                (
+                                    crate::schema::semantic::ExprOrigin::DynamicProperty(
+                                        "textBooleanTrueRep",
+                                    ),
+                                    tf.and_then(|t| t.text_boolean_true_rep.as_deref()),
+                                )
                             } else {
-                                props.text_boolean_false_rep_prop()
+                                (
+                                    crate::schema::semantic::ExprOrigin::DynamicProperty(
+                                        "textBooleanFalseRep",
+                                    ),
+                                    tf.and_then(|t| t.text_boolean_false_rep.as_deref()),
+                                )
                             };
-                            let text_rep = if let Some(prop) = raw_prop {
-                                let eval = eval_dfdl_prop_str(prop, ctx, current_path)
-                                    .unwrap_or_else(|| prop.as_str().to_string());
+                            let text_rep = if let Some(eval) =
+                                eval_sir_dynamic_str(sch, term.id, origin, raw_opt, ctx, current_path)
+                            {
                                 let first = eval.split_whitespace().next().unwrap_or("");
                                 crate::expr::properties::decode_dfdl_character_entities(first)
                             } else {
@@ -614,27 +677,43 @@ pub(crate) fn calc_elem_value_length_bits(
                             DfdlValue::Date(_) | DfdlValue::Time(_) | DfdlValue::DateTime(_)
                         );
                         if is_calendar {
-                            if let Some(pat) = props.calendar_pattern_str() {
-                                let s_val = alloc::format!("{}", v);
-                                let eval_lang = props
-                                    .calendar_language_prop()
-                                    .and_then(|p| eval_dfdl_prop_str(p, ctx, current_path));
-                                let eval_tz = props
-                                    .calendar_time_zone_prop()
-                                    .and_then(|p| eval_dfdl_prop_str(p, ctx, current_path));
-                                if let Ok(formatted) =
-                                    crate::kernel::shared::calendar::format_calendar_with_compiled_opts(
-                                        &s_val,
-                                        pat,
-                                        props.compiled_calendar_pattern(),
-                                        eval_lang.as_deref(),
-                                        eval_tz.as_deref(),
-                                        props.calendar_first_day_of_week(),
-                                        props.calendar_days_in_first_week(),
-                                        props.calendar_observe_dst(),
-                                    )
-                                {
-                                    return encoded_text_bit_len(&formatted, &eff_enc);
+                            if let Some(cal) = sch.term_calendar(term.id) {
+                                if let Some(pat) = cal.pattern_raw.as_deref() {
+                                    let s_val = alloc::format!("{}", v);
+                                    let eval_lang = eval_sir_dynamic_str(
+                                        sch,
+                                        term.id,
+                                        crate::schema::semantic::ExprOrigin::DynamicProperty(
+                                            "calendarLanguage",
+                                        ),
+                                        cal.language.as_deref(),
+                                        ctx,
+                                        current_path,
+                                    );
+                                    let eval_tz = eval_sir_dynamic_str(
+                                        sch,
+                                        term.id,
+                                        crate::schema::semantic::ExprOrigin::DynamicProperty(
+                                            "calendarTimeZone",
+                                        ),
+                                        cal.time_zone_raw.as_deref(),
+                                        ctx,
+                                        current_path,
+                                    );
+                                    if let Ok(formatted) =
+                                        crate::kernel::shared::calendar::format_calendar_with_compiled_opts(
+                                            &s_val,
+                                            pat,
+                                            cal.compiled_pattern.as_ref(),
+                                            eval_lang.as_deref(),
+                                            eval_tz.as_deref(),
+                                            cal.first_day_of_week,
+                                            cal.days_in_first_week,
+                                            cal.observe_dst,
+                                        )
+                                    {
+                                        return encoded_text_bit_len(&formatted, &eff_enc);
+                                    }
                                 }
                             }
                         }
@@ -643,13 +722,8 @@ pub(crate) fn calc_elem_value_length_bits(
                     }
                     // Binary representation
                     if term.framing.length_kind == crate::schema::types::LengthKind::Explicit {
-                        if let Some(len) = resolve_prop_usize(
-                            props.length_prop.as_ref(),
-                            props.length,
-                            ctx,
-                            current_path,
-                        ) {
-                            return match props.length_units {
+                        if let Some(len) = resolve_term_length_usize(sch, term, ctx, current_path) {
+                            return match term.framing.length_units {
                                 crate::schema::types::LengthUnits::Bits => len,
                                 crate::schema::types::LengthUnits::Bytes => len.saturating_mul(8),
                                 crate::schema::types::LengthUnits::Characters => len.saturating_mul(
@@ -662,8 +736,13 @@ pub(crate) fn calc_elem_value_length_bits(
                         // DFDL §13.10: implicit binary xs:boolean length is 32 bits (4 bytes).
                         return 32;
                     }
+                    let bf = sch.term_binary_format(term.id);
+                    let bin_num_rep = bf.map_or_else(
+                        crate::schema::types::BinaryNumberRep::default,
+                        |b| b.binary_number_rep,
+                    );
                     if matches!(
-                        props.binary_number_rep,
+                        bin_num_rep,
                         crate::schema::types::BinaryNumberRep::Packed
                             | crate::schema::types::BinaryNumberRep::Bcd
                             | crate::schema::types::BinaryNumberRep::Ibm4690Packed
@@ -671,7 +750,7 @@ pub(crate) fn calc_elem_value_length_bits(
                         let s = alloc::format!("{}", v);
                         let is_neg = s.trim_start().starts_with('-');
                         let digits = s.chars().filter(|c| c.is_ascii_digit()).count().max(1);
-                        let bytes = match props.binary_number_rep {
+                        let bytes = match bin_num_rep {
                             crate::schema::types::BinaryNumberRep::Packed => {
                                 digits.saturating_add(1).div_ceil(2)
                             }
@@ -687,11 +766,13 @@ pub(crate) fn calc_elem_value_length_bits(
                         let eff_st = elem_simple_type.unwrap_or(crate::infoset::DfdlSimpleType::Decimal);
                         let eff_vp = crate::util::effective_virtual_point(
                             eff_st,
-                            props.binary_decimal_virtual_point,
+                            bf.map_or(0, |b| b.binary_decimal_virtual_point),
                         );
                         let eff_signed = crate::util::effective_binary_signed(
                             eff_st,
-                            props.decimal_signed,
+                            bf.map(|b| b.decimal_signed)
+                                .or_else(|| tf.map(|t| t.decimal_signed))
+                                .unwrap_or(true),
                         );
                         if let Ok((is_neg, scaled)) =
                             crate::util::scale_decimal_string_exact(s, eff_vp)
@@ -713,7 +794,11 @@ pub(crate) fn calc_elem_value_length_bits(
                         v,
                         DfdlValue::Date(_) | DfdlValue::Time(_) | DfdlValue::DateTime(_)
                     ) {
-                        return match props.binary_calendar_rep() {
+                        let bin_cal_rep = sch.term_calendar(term.id).map_or_else(
+                            crate::schema::types::BinaryCalendarRep::default,
+                            |c| c.binary_rep,
+                        );
+                        return match bin_cal_rep {
                             crate::schema::types::BinaryCalendarRep::BinarySeconds => 32,
                             crate::schema::types::BinaryCalendarRep::BinaryMilliseconds => 64,
                             _ => 32,
@@ -745,24 +830,21 @@ pub(crate) fn calc_elem_value_length_bits(
                         let sub_bits = calc_elem_value_length_bits(sub, schema, &sub_path, ctx);
                         total = total.saturating_add(sub_bits);
                         if let Some(sch) = schema {
-                            if let Some((term, props)) = sch
-                                .find_term_by_path(&sub_path)
-                                .and_then(|t| sch.cold_format_props(t.id).map(|p| (t, p)))
-                            {
+                            if let Some(term) = sch.find_term_by_path(&sub_path) {
+                                let extras = sch.term_framing_extras(term.id);
                                 if term.framing.length_kind
                                     == crate::schema::types::LengthKind::Prefixed
                                 {
-                                    let prefix_bytes = props
-                                        .prefix_length_type
-                                        .as_ref()
+                                    let prefix_bytes = extras
+                                        .and_then(|e| e.prefix_length_type.as_ref())
                                         .map(|d| d.prefix_bytes())
                                         .unwrap_or(2);
                                     total = total.saturating_add(prefix_bytes.saturating_mul(8));
                                 }
-                                if let Some(term_str) = props.terminator_str() {
+                                if let Some(term_str) = extras.and_then(|e| e.terminator_raw.as_deref()) {
                                     total = total.saturating_add(term_str.len().saturating_mul(8));
                                 }
-                                if let Some(init_str) = props.initiator_str() {
+                                if let Some(init_str) = extras.and_then(|e| e.initiator_raw.as_deref()) {
                                     total = total.saturating_add(init_str.len().saturating_mul(8));
                                 }
                             }
@@ -1013,44 +1095,37 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
             None
         }
     })?;
-    let props = schema.cold_format_props(term.id)?;
     let ast_cow = if let Some(sir_ast) = schema.term_expr_ast(
         term.id,
         crate::schema::semantic::ExprOrigin::OutputValueCalc,
     ) {
         Some(alloc::borrow::Cow::Borrowed(sir_ast))
-    } else {
-        match props.output_value_calc_prop.as_ref() {
-            Some(crate::schema::types::DfdlProp::Constant(c)) => {
-                match crate::expr::PropertySyntax::parse(c) {
-                    crate::expr::PropertySyntax::Expression(body) => {
-                        Some(alloc::borrow::Cow::Owned(crate::expr::parse_expr(body).ok()?))
-                    }
-                    crate::expr::PropertySyntax::UnterminatedExpression(_) => None,
-                    crate::expr::PropertySyntax::Literal(_) => Some(alloc::borrow::Cow::Owned(
-                        crate::expr::ast::ExprAst::Literal(
-                            crate::infoset::value::DfdlValue::String(c.clone()),
-                        ),
-                    )),
-                }
+    } else if let Some(raw_ovc) = schema
+        .term_framing_extras(term.id)
+        .and_then(|e| e.output_value_calc_raw.as_deref())
+    {
+        match crate::expr::PropertySyntax::parse(raw_ovc) {
+            crate::expr::PropertySyntax::Expression(body) => {
+                Some(alloc::borrow::Cow::Owned(crate::expr::parse_expr(body).ok()?))
             }
-            Some(crate::schema::types::DfdlProp::Expression(expr)) => {
-                Some(alloc::borrow::Cow::Borrowed(&expr.ast))
-            }
-            None => None,
+            crate::expr::PropertySyntax::UnterminatedExpression(_) => None,
+            crate::expr::PropertySyntax::Literal(_) => Some(alloc::borrow::Cow::Owned(
+                crate::expr::ast::ExprAst::Literal(
+                    crate::infoset::value::DfdlValue::String(String::from(raw_ovc)),
+                ),
+            )),
         }
+    } else {
+        None
     };
     let ast = ast_cow?;
     if ctx.unparsed_start_bits.is_some() {
-        let mut anc_has_nvi = !props.new_variable_instances_compiled.is_empty();
+        let mut anc_has_nvi = term.statements.has_new_variable_instances;
         if !anc_has_nvi {
             let mut cur = norm.clone();
             while let Some(p) = cur.parent_path() {
                 if let Some(t) = schema.find_term_by_path(&p) {
-                    if schema
-                        .cold_format_props(t.id)
-                        .is_some_and(|tp| !tp.new_variable_instances_compiled.is_empty())
-                    {
+                    if t.statements.has_new_variable_instances {
                         anc_has_nvi = true;
                         break;
                     }
@@ -1086,11 +1161,13 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
         .with_current_term(term.id);
     let raw_val = eval_expr(&ast, &mut sub_ctx).ok()?;
     if let Some(st) = term.simple_type() {
-        if let Ok(coerced) = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
-            &raw_val,
-            &st,
-            props,
-        ) {
+        if let Ok(coerced) =
+            crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
+                &raw_val,
+                &st,
+                is_term_positive_int(term),
+            )
+        {
             return Some(coerced);
         }
     }

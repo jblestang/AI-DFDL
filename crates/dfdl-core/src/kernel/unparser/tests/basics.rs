@@ -51,16 +51,6 @@ use super::*;
             is_nillable: false,
             default_value: None,
         };
-        let root_id = builder
-            .add_term_with_props(
-                crate::types::QName::local("root"),
-                TermKind::Element(elem),
-                ResolvedProperties::default(),
-            )
-            .unwrap();
-        builder.set_root(root_id);
-        let schema = builder.build().unwrap();
-        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let props = ResolvedProperties {
             representation: Representation::Text,
             length_kind: LengthKind::Explicit,
@@ -68,8 +58,23 @@ use super::*;
             truncate_specified_length_string: false,
             ..Default::default()
         };
+        let root_id = builder
+            .add_term_with_props(
+                crate::types::QName::local("root"),
+                TermKind::Element(elem),
+                props,
+            )
+            .unwrap();
+        builder.set_root(root_id);
+        let schema = builder.build().unwrap();
+        let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let val = DfdlValue::Double(0.555);
-        let res = unparser.unparse_text_value(&val, &props);
+        let res = unparser.unparse_text_value_for_type_with_trunc(
+            &val,
+            schema.semantic().semantic_term(root_id).unwrap(),
+            None,
+            true,
+        );
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert!(err.message.as_str().contains("cannot truncate"));
@@ -98,7 +103,7 @@ use super::*;
             .add_term_with_props(
                 crate::types::QName::local("root"),
                 TermKind::Element(elem),
-                ResolvedProperties::default(),
+                props.clone(),
             )
             .unwrap();
         builder.set_root(root_id);
@@ -106,8 +111,13 @@ use super::*;
         {
             let mut unparser = UnparserEngine::new(&schema, &mut writer);
             unparser
-                .unparse_text_value(val, props)
-                .map_err(|e| String::from(e.message.as_str()))?;
+                .unparse_text_value_for_type_with_trunc(
+                    val,
+                    schema.semantic().semantic_term(root_id).unwrap(),
+                    None,
+                    true,
+                )
+                .map_err(|e| alloc::string::String::from(e.message.as_str()))?;
         }
         writer.flush().unwrap();
         Ok(writer.into_sink().into_vec())
@@ -417,47 +427,43 @@ use super::*;
 
         // Right justification: truncate left, pad left
         props.text_string_justification = crate::schema::ir::TextJustification::Right;
+        let (schema_r, root_r) = super::build_test_term_schema(props.clone(), crate::infoset::DfdlSimpleType::String, false);
         let mut writer = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut builder = crate::schema::builder::SchemaBuilder::new();
-        let root_elem = crate::schema::ir::CompiledElement {
-            name: crate::types::QName::local("root"),
-            type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::String),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let root_id = builder
-            .add_term_with_props(
-                root_elem.name.clone(),
-                TermKind::Element(root_elem),
-                ResolvedProperties::default(),
-            )
-            .unwrap();
-        builder.set_root(root_id);
-        let schema = builder.build().unwrap();
-        let mut unparser = UnparserEngine::new(&schema, &mut writer);
+        let mut unparser = UnparserEngine::new(&schema_r, &mut writer);
         unparser
-            .unparse_simple_value(&DfdlValue::String(String::from("12345678")), &props)
+            .unparse_simple_value_for_term(
+                schema_r.semantic().semantic_term(root_r).unwrap(),
+                &DfdlValue::String(String::from("12345678")),
+                None,
+            )
             .unwrap();
         writer.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer.into_sink().as_slice()).unwrap(), "45678");
 
         // Padding with Right justification
         let mut writer_pad = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser_pad = UnparserEngine::new(&schema, &mut writer_pad);
+        let mut unparser_pad = UnparserEngine::new(&schema_r, &mut writer_pad);
         unparser_pad
-            .unparse_simple_value(&DfdlValue::String(String::from("12")), &props)
+            .unparse_simple_value_for_term(
+                schema_r.semantic().semantic_term(root_r).unwrap(),
+                &DfdlValue::String(String::from("12")),
+                None,
+            )
             .unwrap();
         writer_pad.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_pad.into_sink().as_slice()).unwrap(), "###12");
 
         // Center justification: truncation is prohibited by DFDL §13.7.1.3
         props.text_string_justification = crate::schema::ir::TextJustification::Center;
+        let (schema_c, root_c) = super::build_test_term_schema(props, crate::infoset::DfdlSimpleType::String, false);
         let mut writer_ctr = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser_ctr = UnparserEngine::new(&schema, &mut writer_ctr);
+        let mut unparser_ctr = UnparserEngine::new(&schema_c, &mut writer_ctr);
         let err = unparser_ctr
-            .unparse_simple_value(&DfdlValue::String(String::from("1234567")), &props)
+            .unparse_simple_value_for_term(
+                schema_c.semantic().semantic_term(root_c).unwrap(),
+                &DfdlValue::String(String::from("1234567")),
+                None,
+            )
             .unwrap_err();
         assert!(err.message.as_str().contains("textStringJustification is 'center'"));
         assert!(err.message.as_str().contains("truncateSpecifiedLengthString is 'yes'"));
@@ -466,25 +472,6 @@ use super::*;
     /// Verifies that number padding respects textNumberJustification and textNumberPadCharacter (§13.2.1).
     #[test]
     fn test_unparse_text_number_justification_and_padding() {
-        let mut builder = crate::schema::builder::SchemaBuilder::new();
-        let num_elem = crate::schema::ir::CompiledElement {
-            name: crate::types::QName::local("num"),
-            type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::Int),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let root_id = builder
-            .add_term_with_props(
-                crate::types::QName::local("num"),
-                TermKind::Element(num_elem),
-                ResolvedProperties::default(),
-            )
-            .unwrap();
-        builder.set_root(root_id);
-        let schema = builder.build().unwrap();
-
         let mut base_props = ResolvedProperties {
             representation: Representation::Text,
             length_kind: crate::schema::ir::LengthKind::Explicit,
@@ -497,27 +484,30 @@ use super::*;
         // 1. Right justification: "xx20"
         let mut props_right = base_props.clone();
         props_right.text_number_justification = crate::schema::ir::TextJustification::Right;
+        let (sch_r, rid_r) = super::build_test_term_schema(props_right, crate::infoset::DfdlSimpleType::Int, false);
         let mut writer_r = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser_r = UnparserEngine::new(&schema, &mut writer_r);
-        unparser_r.unparse_simple_value(&DfdlValue::Int(20), &props_right).unwrap();
+        let mut unparser_r = UnparserEngine::new(&sch_r, &mut writer_r);
+        unparser_r.unparse_simple_value_for_term(sch_r.semantic().semantic_term(rid_r).unwrap(), &DfdlValue::Int(20), None).unwrap();
         writer_r.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_r.into_sink().as_slice()).unwrap(), "xx20");
 
         // 2. Left justification: "20xx"
         let mut props_left = base_props.clone();
         props_left.text_number_justification = crate::schema::ir::TextJustification::Left;
+        let (sch_l, rid_l) = super::build_test_term_schema(props_left, crate::infoset::DfdlSimpleType::Int, false);
         let mut writer_l = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser_l = UnparserEngine::new(&schema, &mut writer_l);
-        unparser_l.unparse_simple_value(&DfdlValue::Int(20), &props_left).unwrap();
+        let mut unparser_l = UnparserEngine::new(&sch_l, &mut writer_l);
+        unparser_l.unparse_simple_value_for_term(sch_l.semantic().semantic_term(rid_l).unwrap(), &DfdlValue::Int(20), None).unwrap();
         writer_l.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_l.into_sink().as_slice()).unwrap(), "20xx");
 
         // 3. Center justification: "x20x"
         let mut props_ctr = base_props;
         props_ctr.text_number_justification = crate::schema::ir::TextJustification::Center;
+        let (sch_c, rid_c) = super::build_test_term_schema(props_ctr, crate::infoset::DfdlSimpleType::Int, false);
         let mut writer_c = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser_c = UnparserEngine::new(&schema, &mut writer_c);
-        unparser_c.unparse_simple_value(&DfdlValue::Int(20), &props_ctr).unwrap();
+        let mut unparser_c = UnparserEngine::new(&sch_c, &mut writer_c);
+        unparser_c.unparse_simple_value_for_term(sch_c.semantic().semantic_term(rid_c).unwrap(), &DfdlValue::Int(20), None).unwrap();
         writer_c.flush().unwrap();
         assert_eq!(core::str::from_utf8(writer_c.into_sink().as_slice()).unwrap(), "x20x");
     }
@@ -686,28 +676,7 @@ use super::*;
     /// Verifies binary decimal unparsing, virtual scale point, and minimum length bounds (§13.7).
     #[test]
     fn test_unparse_binary_decimal_signedness_and_bounds() {
-        let mut builder = crate::schema::builder::SchemaBuilder::new();
-        let root_elem = crate::schema::ir::CompiledElement {
-            name: crate::types::QName::local("root"),
-            type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::Decimal),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let root_id = builder
-            .add_term_with_props(
-                root_elem.name.clone(),
-                TermKind::Element(root_elem),
-                ResolvedProperties::default(),
-            )
-            .unwrap();
-        builder.set_root(root_id);
-        let schema = builder.build().unwrap();
-
         // 1. Unsigned binary decimal with 0 bits length -> error
-        let mut writer1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser1 = UnparserEngine::new(&schema, &mut writer1);
         let props_u = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
@@ -716,27 +685,13 @@ use super::*;
             length_units: crate::schema::ir::LengthUnits::Bits,
             ..ResolvedProperties::default()
         };
-        let err1 = unparser1.unparse_simple_value(&DfdlValue::Decimal(String::from("1")), &props_u).unwrap_err();
+        let (sch_u, rid_u) = super::build_test_term_schema(props_u, crate::infoset::DfdlSimpleType::Decimal, false);
+        let mut writer1 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut unparser1 = UnparserEngine::new(&sch_u, &mut writer1);
+        let err1 = unparser1.unparse_simple_value_for_term(sch_u.semantic().semantic_term(rid_u).unwrap(), &DfdlValue::Decimal(String::from("1")), None).unwrap_err();
         assert!(err1.message.as_str().contains("unsigned binary number: minimum length is 1 bit(s), but 0 out of range"));
 
         // 2. Signed binary decimal with 1 bit when disallow_signed_integer_length_1bit is true -> error
-        let mut sb_disallow = SchemaBuilder::new();
-        sb_disallow.set_disallow_signed_integer_length_1bit(true);
-        let dummy_el = crate::schema::ir::CompiledElement {
-            name: crate::types::QName::local("dummy"),
-            type_ir: crate::schema::ir::CompiledType::Simple(crate::infoset::DfdlSimpleType::Int),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let d_id = sb_disallow
-            .add_term(crate::types::QName::local("dummy"), TermKind::Element(dummy_el))
-            .unwrap();
-        sb_disallow.set_root(d_id);
-        let schema_disallow = sb_disallow.build().unwrap();
-        let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser2 = UnparserEngine::new(&schema_disallow, &mut writer2);
         let props_s = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
@@ -745,12 +700,13 @@ use super::*;
             length_units: crate::schema::ir::LengthUnits::Bits,
             ..ResolvedProperties::default()
         };
-        let err2 = unparser2.unparse_simple_value(&DfdlValue::Decimal(String::from("1")), &props_s).unwrap_err();
+        let (schema_disallow, d_id) = super::build_test_term_schema(props_s, crate::infoset::DfdlSimpleType::Int, true);
+        let mut writer2 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut unparser2 = UnparserEngine::new(&schema_disallow, &mut writer2);
+        let err2 = unparser2.unparse_simple_value_for_term(schema_disallow.semantic().semantic_term(d_id).unwrap(), &DfdlValue::Decimal(String::from("1")), None).unwrap_err();
         assert!(err2.message.as_str().contains("signed binary number: minimum length is 2 bit(s), but 1 out of range"));
 
         // 3. Binary decimal unparsing with virtual decimal point
-        let mut writer3 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        let mut unparser3 = UnparserEngine::new(&schema, &mut writer3);
         let props_scale = ResolvedProperties {
             representation: Representation::Binary,
             binary_number_rep: crate::schema::ir::BinaryNumberRep::Binary,
@@ -760,8 +716,11 @@ use super::*;
             binary_decimal_virtual_point: 2,
             ..ResolvedProperties::default()
         };
+        let (sch_sc, rid_sc) = super::build_test_term_schema(props_scale, crate::infoset::DfdlSimpleType::Decimal, false);
+        let mut writer3 = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
+        let mut unparser3 = UnparserEngine::new(&sch_sc, &mut writer3);
         // "12.34" * 10^2 = 1234 (0x04D2)
-        unparser3.unparse_simple_value(&DfdlValue::Decimal(String::from("12.34")), &props_scale).unwrap();
+        unparser3.unparse_simple_value_for_term(sch_sc.semantic().semantic_term(rid_sc).unwrap(), &DfdlValue::Decimal(String::from("12.34")), None).unwrap();
         writer3.flush().unwrap();
         assert_eq!(writer3.into_sink().into_vec().as_slice(), &[0x04, 0xD2]);
     }

@@ -8,7 +8,7 @@ use alloc::string::String;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlSimpleType, DfdlValue};
 use crate::io::traits::{BitOrder, ByteOrder};
-use crate::schema::ir::BinaryBooleanRep;
+use crate::schema::types::BinaryBooleanRep;
 
 /// Returns effective byte order when reading a `bits`-wide scalar given active bitstream `bit_order`.
 ///

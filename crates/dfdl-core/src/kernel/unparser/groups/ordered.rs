@@ -15,7 +15,7 @@ use crate::schema::semantic::{
     SequencePlan,
 };
 use crate::schema::types::{
-    DfdlProp, LengthKind, LengthUnits, NodeId, OccursCountKind, Representation, SeparatorPosition,
+    LengthKind, LengthUnits, NodeId, OccursCountKind, Representation, SeparatorPosition,
     SeparatorSuppressionPolicy, SequenceKind,
 };
 
@@ -185,14 +185,54 @@ impl<'a> UnparserEngine<'a> {
         if ctx.sep_is_evaluated {
             return Ok((ctx.sep_opt.map(Cow::Borrowed), true));
         }
-        match self.term_props(ctx.term.id)?.separator_prop.as_ref() {
-            Some(DfdlProp::Constant(c)) => {
-                Ok((Some(Cow::Borrowed(c.as_str())).filter(|s| !s.is_empty()), true))
+        match ctx.term.framing.separator {
+            DelimiterKind::Static { .. } => {
+                let sep = ctx
+                    .term
+                    .static_delims
+                    .as_deref()
+                    .and_then(|d| d.separator.as_deref())
+                    .filter(|s| !s.is_empty());
+                Ok((sep.map(Cow::Borrowed), true))
             }
-            Some(DfdlProp::Expression(expr)) => {
-                self.eval_dynamic_separator_ast(ctx, &expr.ast, start_m_idx)
+            DelimiterKind::Dynamic => {
+                if let Some(sir_ast) = self.schema.term_expr_ast(
+                    ctx.term.id,
+                    crate::schema::semantic::ExprOrigin::DynamicProperty("separator"),
+                ) {
+                    return self.eval_dynamic_separator_ast(ctx, sir_ast, start_m_idx);
+                }
+                match ctx.sep_opt {
+                    Some(raw_sep) => match crate::expr::PropertySyntax::parse(raw_sep) {
+                        crate::expr::PropertySyntax::Expression(inner) => {
+                            let ast = crate::expr::parse_expr(inner).map_err(|e| {
+                                if e.kind == DFDLErrorKind::SchemaDefinition
+                                    || e.is_suspension_retryable()
+                                {
+                                    e
+                                } else {
+                                    DFDLError::new(
+                                        DFDLErrorKind::SchemaDefinition,
+                                        &alloc::format!(
+                                            "Schema Definition Error: Invalid separator expression '{}': {}",
+                                            raw_sep, e
+                                        ),
+                                    )
+                                }
+                            })?;
+                            self.eval_dynamic_separator_ast(ctx, &ast, start_m_idx)
+                        }
+                        crate::expr::PropertySyntax::Literal(lit) => {
+                            Ok((Some(Cow::Borrowed(lit)).filter(|s| !s.is_empty()), true))
+                        }
+                        crate::expr::PropertySyntax::UnterminatedExpression(unterminated) => {
+                            Err(crate::expr::PropertySyntax::unterminated_error(unterminated))
+                        }
+                    },
+                    None => Ok((None, false)),
+                }
             }
-            None => match ctx.sep_opt {
+            DelimiterKind::None => match ctx.sep_opt {
                 Some(raw_sep) => {
                     if let Some(sir_ast) = self.schema.term_expr_ast(
                         ctx.term.id,
@@ -1442,10 +1482,9 @@ impl<'a> UnparserEngine<'a> {
         term: &SemanticTerm,
         seq: &SequencePlan,
     ) -> DFDLResult<()> {
-        let props = self.term_props(term.id)?;
         if seq.members.len() < 2
             || seq.kind != SequenceKind::Ordered
-            || !props.separator_str().is_none_or(str::is_empty)
+            || !term.framing.separator.is_none()
         {
             return Ok(());
         }
@@ -1459,8 +1498,7 @@ impl<'a> UnparserEngine<'a> {
             if mterm.simple_type().is_none() {
                 break;
             }
-            let mprops = self.term_props(mid)?;
-            let Some(explicit_len) = mprops.length else {
+            let Some(explicit_len) = mterm.framing.explicit_length else {
                 break;
             };
             if mterm.min_occurs() != 1
@@ -1476,8 +1514,8 @@ impl<'a> UnparserEngine<'a> {
                     .analysis
                     .local_effects
                     .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
-                || !mprops.initiator_str().is_none_or(str::is_empty)
-                || !mprops.terminator_str().is_none_or(str::is_empty)
+                || !mterm.framing.initiator.is_none()
+                || !mterm.framing.terminator.is_none()
             {
                 break;
             }
@@ -1493,7 +1531,7 @@ impl<'a> UnparserEngine<'a> {
                 crate::kernel::shared::framing::check_bit_order_byte_boundary(known_bit_pos)?;
                 known_bit_order = framing.bit_order;
             }
-            let len_bits = match mprops.length_units {
+            let len_bits = match framing.length_units {
                 LengthUnits::Bits => explicit_len,
                 LengthUnits::Bytes | LengthUnits::Characters => explicit_len.saturating_mul(8),
             };
@@ -1533,15 +1571,15 @@ impl<'a> UnparserEngine<'a> {
         self.precheck_sequence_bit_order_boundaries(term, seq)?;
         let saved_delims_len = self.active_delimiters.len();
         self.sequence_depth = self.sequence_depth.saturating_add(1);
-        let term_props = self.term_props(term.id)?;
+        let term_fe = term.framing_extras(self.schema);
         let seq_res = (|| -> DFDLResult<()> {
-            if let Some(sep) = term_props.separator_str() {
+            if let Some(sep) = term_fe.and_then(|fe| fe.separator_raw.as_deref()) {
                 if !sep.is_empty() {
-                    let is_dyn = term_props
-                        .separator_prop
-                        .as_ref()
-                        .is_some_and(DfdlProp::is_expression);
-                    match self.extract_delimiter_tokens("separator", sep, term_props) {
+                    let is_dyn = matches!(
+                        term.framing.separator,
+                        crate::schema::semantic::DelimiterKind::Dynamic
+                    );
+                    match self.extract_delimiter_tokens("separator", sep, term) {
                         Ok(sep_tokens) => {
                             self.active_delimiters
                                 .extend(sep_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
@@ -1551,13 +1589,13 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
             }
-            if let Some(term_str) = term_props.terminator_str() {
+            if let Some(term_str) = term_fe.and_then(|fe| fe.terminator_raw.as_deref()) {
                 if !term_str.is_empty() {
-                    let is_dyn = term_props
-                        .terminator_prop
-                        .as_ref()
-                        .is_some_and(DfdlProp::is_expression);
-                    match self.extract_delimiter_tokens("terminator", term_str, term_props) {
+                    let is_dyn = matches!(
+                        term.framing.terminator,
+                        crate::schema::semantic::DelimiterKind::Dynamic
+                    );
+                    match self.extract_delimiter_tokens("terminator", term_str, term) {
                         Ok(term_tokens) => {
                             self.active_delimiters
                                 .extend(term_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
@@ -1567,7 +1605,9 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
             }
-            let sep_opt = term_props.separator_str().filter(|s| !s.is_empty());
+            let sep_opt = term_fe
+                .and_then(|fe| fe.separator_raw.as_deref())
+                .filter(|s| !s.is_empty());
             let sep_pos = seq.separator_position;
             let mut total_element_count: usize = 0;
 
@@ -1710,7 +1750,7 @@ out_segs,)?;
     pub(super) fn write_delimiter_with_mta(
         &mut self,
         delim: &str,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
         pre_evaluated: bool,
     ) -> DFDLResult<()> {
         if delim.is_empty() {
@@ -1721,9 +1761,9 @@ out_segs,)?;
                 crate::kernel::shared::delimiters::first_delimiter_alternative(delim),
             )
         } else {
-            self.eval_first_delimiter_alt(delim, props)?
+            self.eval_first_delimiter_alt(delim, term)?
         };
-        self.write_delimiter_first_alt_with_mta(&first_alt, props, true)
+        self.write_delimiter_first_alt_with_mta(&first_alt, term, true)
     }
 
     /// Writes a sequence separator inside the sequence's own `dfdl:occursIndex()` context (`P1-43`).
@@ -1736,11 +1776,7 @@ out_segs,)?;
         let prev_arr = self.in_array_context;
         self.current_occurs_index = seq_args.seq_occurs_index;
         self.in_array_context = seq_args.seq_in_array_context;
-        let res = self.write_delimiter_with_mta(
-            sep,
-            self.term_props(seq_args.term.id)?,
-            seq_args.sep_is_evaluated,
-        );
+        let res = self.write_delimiter_with_mta(sep, seq_args.term, seq_args.sep_is_evaluated);
         self.current_occurs_index = prev_idx;
         self.in_array_context = prev_arr;
         res
@@ -1989,8 +2025,13 @@ out_segs,)?;
                         FixedBinaryScalarCodec::BinaryBcdCalendar { .. },
                         DfdlValue::DateTime(s) | DfdlValue::Date(s) | DfdlValue::Time(s),
                     ) => {
-                        let step_props = self.term_props(step.term_id)?;
-                        self.unparse_binary_calendar_val(val, s, step_props)?;
+                        let Some(step_term) = self.schema.semantic_term(step.term_id) else {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::SchemaDefinition,
+                                "Term NodeId missing from compiled schema graph",
+                            ));
+                        };
+                        self.unparse_binary_calendar_val(val, s, step_term)?;
                     }
                     _ => {
                         return Err(DFDLError::new_static(

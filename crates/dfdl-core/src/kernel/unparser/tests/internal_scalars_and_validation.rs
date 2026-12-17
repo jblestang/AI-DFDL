@@ -76,48 +76,38 @@ use alloc::boxed::Box;
         assert!(validate_unparse_value(&DfdlValue::UnsignedByte(42), &DfdlSimpleType::UnsignedByte, &default_props, None).is_ok());
 
         // 4. unparse_binary_value String branches (hex, integer, raw) (lines 2638-2679)
-        let mut builder = SchemaBuilder::new();
-        let elem = crate::schema::ir::CompiledElement {
-            name: crate::types::QName::local("root"),
-            type_ir: crate::schema::ir::CompiledType::Simple(DfdlSimpleType::String),
-            min_occurs: 1,
-            max_occurs: Some(1),
-            is_nillable: false,
-            default_value: None,
-        };
-        let root_id = builder.add_term_with_props(crate::types::QName::local("root"), TermKind::Element(elem), ResolvedProperties::default()).unwrap();
-        builder.set_root(root_id);
-        let schema = builder.build().unwrap();
-
         // Hex string unparsing
         let mut w_hex = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_hex = UnparserEngine::new(&schema, &mut w_hex);
             let mut hex_props = default_props.clone();
             hex_props.representation = Representation::Binary;
-            u_hex.unparse_binary_value(&DfdlValue::String("ABCD".into()), &hex_props).unwrap();
+            let (sch_hex, rid_hex) = crate::kernel::unparser::tests::build_test_term_schema(hex_props, DfdlSimpleType::String, false);
+            let mut u_hex = UnparserEngine::new(&sch_hex, &mut w_hex);
+            u_hex.unparse_binary_value_with_plan(None, &DfdlValue::String("ABCD".into()), sch_hex.semantic().semantic_term(rid_hex).unwrap(), None).unwrap();
         }
         assert_eq!(w_hex.into_sink().into_vec(), alloc::vec![0xAB, 0xCD]);
 
         // Integer string binary unparsing
         let mut w_int = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_int = UnparserEngine::new(&schema, &mut w_int);
             let mut int_props = default_props.clone();
             int_props.representation = Representation::Binary;
             int_props.length = Some(32);
             int_props.length_units = crate::schema::ir::LengthUnits::Bits;
-            u_int.unparse_binary_value(&DfdlValue::String("305419896".into()), &int_props).unwrap();
+            let (sch_int, rid_int) = crate::kernel::unparser::tests::build_test_term_schema(int_props, DfdlSimpleType::String, false);
+            let mut u_int = UnparserEngine::new(&sch_int, &mut w_int);
+            u_int.unparse_binary_value_with_plan(None, &DfdlValue::String("305419896".into()), sch_int.semantic().semantic_term(rid_int).unwrap(), None).unwrap();
         }
         assert_eq!(w_int.into_sink().into_vec(), alloc::vec![0x12, 0x34, 0x56, 0x78]);
 
         // Raw string binary unparsing
         let mut w_raw = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_raw = UnparserEngine::new(&schema, &mut w_raw);
             let mut raw_props = default_props.clone();
             raw_props.representation = Representation::Binary;
-            u_raw.unparse_binary_value(&DfdlValue::String("xyz".into()), &raw_props).unwrap();
+            let (sch_raw, rid_raw) = crate::kernel::unparser::tests::build_test_term_schema(raw_props, DfdlSimpleType::String, false);
+            let mut u_raw = UnparserEngine::new(&sch_raw, &mut w_raw);
+            u_raw.unparse_binary_value_with_plan(None, &DfdlValue::String("xyz".into()), sch_raw.semantic().semantic_term(rid_raw).unwrap(), None).unwrap();
         }
         assert_eq!(w_raw.into_sink().into_vec(), b"xyz");
 
@@ -136,8 +126,9 @@ use alloc::boxed::Box;
         };
         let mut w_pr = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_pr = UnparserEngine::new(&schema, &mut w_pr);
-            u_pr.unparse_text_value(&DfdlValue::String("hi".into()), &props_pad_r).unwrap();
+            let (sch_pr, rid_pr) = crate::kernel::unparser::tests::build_test_term_schema(props_pad_r.clone(), DfdlSimpleType::String, false);
+            let mut u_pr = UnparserEngine::new(&sch_pr, &mut w_pr);
+            u_pr.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pr.semantic().semantic_term(rid_pr).unwrap(), None, true).unwrap();
         }
         assert_eq!(w_pr.into_sink().into_vec(), b"###hi");
 
@@ -145,8 +136,9 @@ use alloc::boxed::Box;
         props_pad_c.text_string_justification = crate::schema::ir::TextJustification::Center;
         let mut w_pc = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_pc = UnparserEngine::new(&schema, &mut w_pc);
-            u_pc.unparse_text_value(&DfdlValue::String("hi".into()), &props_pad_c).unwrap();
+            let (sch_pc, rid_pc) = crate::kernel::unparser::tests::build_test_term_schema(props_pad_c, DfdlSimpleType::String, false);
+            let mut u_pc = UnparserEngine::new(&sch_pc, &mut w_pc);
+            u_pc.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pc.semantic().semantic_term(rid_pc).unwrap(), None, true).unwrap();
         }
         assert_eq!(w_pc.into_sink().into_vec(), b"##hi#");
 
@@ -155,8 +147,9 @@ use alloc::boxed::Box;
         props_pad_l.text_trim_kind = crate::schema::ir::TextTrimKind::Head;
         let mut w_pl = BitWriter::new(VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         {
-            let mut u_pl = UnparserEngine::new(&schema, &mut w_pl);
-            u_pl.unparse_text_value(&DfdlValue::String("hi".into()), &props_pad_l).unwrap();
+            let (sch_pl, rid_pl) = crate::kernel::unparser::tests::build_test_term_schema(props_pad_l, DfdlSimpleType::String, false);
+            let mut u_pl = UnparserEngine::new(&sch_pl, &mut w_pl);
+            u_pl.unparse_text_value_for_type_with_trunc(&DfdlValue::String("hi".into()), sch_pl.semantic().semantic_term(rid_pl).unwrap(), None, true).unwrap();
         }
         assert_eq!(w_pl.into_sink().into_vec(), b"###hi");
     }
@@ -258,29 +251,39 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
 
     // 2. P1-29 & P1-30 on binary unparser.
     {
-        let mut b = SchemaBuilder::new();
-        let dummy = b
-            .add_term(
-                QName::local("dummy"),
-                TermKind::Element(CompiledElement {
-                    name: QName::local("dummy"),
-                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+        let run_props_bin = |val: &DfdlValue, p: ResolvedProperties, st: DfdlSimpleType| -> DFDLResult<()> {
+            let term = crate::schema::ir::CompiledTerm {
+                id: crate::schema::types::NodeId(0),
+                name: QName::local("root"),
+                kind: TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Simple(st),
                     min_occurs: 1,
                     max_occurs: Some(1),
                     is_nillable: false,
                     default_value: None,
                 }),
+                properties: alloc::sync::Arc::new(p),
+            };
+            let s = crate::schema::ir::CompiledSchema::new_for_test(
+                crate::schema::types::NodeId(0),
+                alloc::vec![term],
+                crate::expr::variables::VariableMap::new(),
+            );
+            let mut bw2 = crate::io::bitstream::BitWriter::new(
+                VecByteSink::new(),
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            let mut e2 = UnparserEngine::new(&s, &mut bw2);
+            let sterm = s.semantic().semantic_term(crate::schema::types::NodeId(0)).unwrap();
+            e2.unparse_binary_value_with_plan(
+                s.semantic().codec_plan(crate::schema::types::NodeId(0)),
+                val,
+                sterm,
+                Some(st),
             )
-            .unwrap();
-        b.set_root(dummy);
-        let sch = b.build().unwrap();
-        let sink = VecByteSink::new();
-        let mut bw = crate::io::bitstream::BitWriter::new(
-            sink,
-            BitOrder::MostSignificantBitFirst,
-            ByteOrder::BigEndian,
-        );
-        let mut eng = UnparserEngine::new(&sch, &mut bw);
+        };
 
         // P1-29: lengthKind="pattern" disallowed for binary number & binary calendar unparse -> SDE.
         let p_pat_int = ResolvedProperties {
@@ -289,13 +292,9 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
             ..Default::default()
         };
         assert_eq!(
-            eng.unparse_binary_value_for_type(
-                &DfdlValue::Int(1),
-                &p_pat_int,
-                Some(DfdlSimpleType::Int),
-            )
-            .unwrap_err()
-            .kind,
+            run_props_bin(&DfdlValue::Int(1), p_pat_int.clone(), DfdlSimpleType::Int)
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::SchemaDefinition
         );
         let mut p_pat_cal = p_pat_int;
@@ -303,9 +302,13 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
         p_pat_cal.calendar_mut().calendar_pattern_kind_explicit = true;
         p_pat_cal.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyyyMMdd".into()));
         assert_eq!(
-            eng.unparse_binary_calendar("2024-05-01", &p_pat_cal)
-                .unwrap_err()
-                .kind,
+            run_props_bin(
+                &DfdlValue::Date("2024-05-01".into()),
+                p_pat_cal,
+                DfdlSimpleType::Date,
+            )
+            .unwrap_err()
+            .kind,
             DFDLErrorKind::SchemaDefinition
         );
 
@@ -318,10 +321,10 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
             ..Default::default()
         };
         assert_eq!(
-            eng.unparse_binary_value_for_type(
+            run_props_bin(
                 &DfdlValue::Decimal("0".into()),
-                &p_dec0,
-                Some(DfdlSimpleType::Decimal),
+                p_dec0,
+                DfdlSimpleType::Decimal,
             )
             .unwrap_err()
             .kind,
@@ -336,13 +339,9 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
             ..Default::default()
         };
         assert_eq!(
-            eng.unparse_binary_value_for_type(
-                &DfdlValue::Int(1),
-                &p_bcd7_static,
-                Some(DfdlSimpleType::Int),
-            )
-            .unwrap_err()
-            .kind,
+            run_props_bin(&DfdlValue::Int(1), p_bcd7_static, DfdlSimpleType::Int)
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::SchemaDefinition
         );
         let p_bcd7_dyn = ResolvedProperties {
@@ -354,13 +353,9 @@ fn test_wave_pu34_binary_and_calendar_unparse() {
             ..Default::default()
         };
         assert_eq!(
-            eng.unparse_binary_value_for_type(
-                &DfdlValue::Int(1),
-                &p_bcd7_dyn,
-                Some(DfdlSimpleType::Int),
-            )
-            .unwrap_err()
-            .kind,
+            run_props_bin(&DfdlValue::Int(1), p_bcd7_dyn, DfdlSimpleType::Int)
+                .unwrap_err()
+                .kind,
             DFDLErrorKind::Unparse
         );
     }

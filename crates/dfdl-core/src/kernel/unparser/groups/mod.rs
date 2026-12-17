@@ -9,8 +9,8 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::state::ElementState;
 use crate::infoset::tree::InfosetElement;
 use crate::infoset::value::DfdlValue;
-use crate::schema::semantic::{SemanticSchema, SemanticTerm, SequencePlan};
-use crate::schema::types::{DfdlProp, NodeId, OccursCountKind, SeparatorPosition};
+use crate::schema::semantic::{DelimiterKind, SemanticSchema, SemanticTerm, SequencePlan};
+use crate::schema::types::{NodeId, OccursCountKind, SeparatorPosition};
 
 use crate::kernel::unparser::{suspensions, UnparserEngine};
 
@@ -196,11 +196,7 @@ impl<'a> UnparserEngine<'a> {
             synth_state_opt,
         } = req;
         let can_suspend = self.schema.term_can_suspend_refined(member_id);
-        let sep_is_dyn = self
-            .term_props(seq_term.id)?
-            .separator_prop
-            .as_ref()
-            .is_some_and(DfdlProp::is_expression);
+        let sep_is_dyn = matches!(seq_term.framing.separator, DelimiterKind::Dynamic);
         for occ in start_occ..end_occ {
             let cp = self.checkpoint_for_suspension();
             let dummy = match synth_state_opt {
@@ -555,8 +551,10 @@ out_segs,)?;
         let Some(m_term) = self.schema.semantic_term(member_id) else {
             return Ok(());
         };
-        let m_props = self.term_props(member_id)?;
-        let Some(raw_stop) = m_props.occurs_stop_value() else {
+        let Some(raw_stop) = m_term
+            .framing_extras(self.schema)
+            .and_then(|fe| fe.occurs_stop_value.as_deref())
+        else {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::Unparse,
                 "Unparse Error: occursCountKind='stopValue' requires dfdl:occursStopValue",
@@ -565,6 +563,7 @@ out_segs,)?;
         let first_tok = raw_stop.split_whitespace().next().unwrap_or("");
         let prev_raw_stop = self.raw_stop_bytes_override.take();
         let m_simple_type = m_term.simple_type();
+        let positive_int = m_term.is_positive_integer();
         let stop_val = if first_tok == "%ES;" {
             let empty = alloc::string::String::new();
             match m_simple_type {
@@ -572,8 +571,10 @@ out_segs,)?;
                     crate::infoset::DfdlSimpleType::Date => DfdlValue::Date(empty),
                     crate::infoset::DfdlSimpleType::Time => DfdlValue::Time(empty),
                     crate::infoset::DfdlSimpleType::DateTime => DfdlValue::DateTime(empty),
-                    _ => crate::kernel::shared::coercion::parse_typed_literal_token(
-                        &empty, st, m_props,
+                    _ => crate::kernel::shared::coercion::parse_typed_literal_token_with_positive(
+                        &empty,
+                        st,
+                        positive_int,
                     )
                     .ok_or_else(|| {
                         DFDLError::new(
@@ -588,7 +589,7 @@ out_segs,)?;
                 None => DfdlValue::String(empty),
             }
         } else if super::framing::delimiter_has_raw_byte_entity(first_tok) {
-            let raw_bytes = self.encode_unparse_delimiter_bytes(first_tok, m_props)?;
+            let raw_bytes = self.encode_unparse_delimiter_bytes(first_tok, m_term)?;
             let is_hex_binary =
                 m_simple_type == Some(crate::infoset::DfdlSimpleType::HexBinary);
             if is_hex_binary {
@@ -616,7 +617,7 @@ out_segs,)?;
             }
         } else {
             let nl = if first_tok.contains("%NL;") {
-                self.resolve_output_new_line(m_props)?
+                self.resolve_output_new_line(m_term)?
             } else {
                 alloc::string::String::from("\n")
             };
@@ -631,8 +632,10 @@ out_segs,)?;
                     crate::infoset::DfdlSimpleType::Date => DfdlValue::Date(stop_str),
                     crate::infoset::DfdlSimpleType::Time => DfdlValue::Time(stop_str),
                     crate::infoset::DfdlSimpleType::DateTime => DfdlValue::DateTime(stop_str),
-                    _ => crate::kernel::shared::coercion::parse_typed_literal_token(
-                        &stop_str, st, m_props,
+                    _ => crate::kernel::shared::coercion::parse_typed_literal_token_with_positive(
+                        &stop_str,
+                        st,
+                        positive_int,
                     )
                     .ok_or_else(|| {
                         DFDLError::new(
@@ -675,11 +678,7 @@ out_segs,)?;
         if m_term.occurrence().map(|o| o.occurs_count_kind) != Some(OccursCountKind::StopValue) {
             return Ok(false);
         }
-        let sep_is_dyn = self
-            .term_props(eval_ctx.term.id)?
-            .separator_prop
-            .as_ref()
-            .is_some_and(DfdlProp::is_expression);
+        let sep_is_dyn = matches!(eval_ctx.term.framing.separator, DelimiterKind::Dynamic);
         if let Some(sep) = eval_ctx.sep_opt {
             if eval_ctx.sep_pos == SeparatorPosition::Prefix
                 || (eval_ctx.sep_pos == SeparatorPosition::Infix && *total_element_count > 0)

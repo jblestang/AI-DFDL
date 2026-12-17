@@ -7,27 +7,31 @@ extern crate alloc;
 use super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::ir::ResolvedProperties;
-use crate::schema::semantic::SemanticTerm;
-use crate::schema::types::{AlignmentKind, NodeId, TestKind};
+use crate::schema::semantic::{DelimiterKind, SemanticTerm};
+use crate::schema::types::{AlignmentKind, NodeId};
 
 impl<'a> ParserEngine<'a> {
     /// Parses a `GroupRef` term referencing `target_id`.
     pub(in crate::kernel::parser) fn parse_group_ref_term(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         target_id: NodeId,
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
+    let extras = term.framing_extras(self.schema);
     let g_res: DFDLResult<()> = (|| -> DFDLResult<()> {
-        let eval_init = if let Some(ref init_prop) = props.initiator_prop {
-            if init_prop.as_constant().is_some_and(|s| s.trim().is_empty()) {
-                None
-            } else {
-                let evaluated =
-                    self.evaluate_delimiter_prop_cow("initiator", init_prop, builder)?;
+        let static_init = extras.and_then(|fe| fe.initiator_raw.as_deref());
+        let eval_init = match (term.framing.initiator, static_init) {
+            (DelimiterKind::None, _) => None,
+            (DelimiterKind::Static { .. }, Some(s)) if s.trim().is_empty() => None,
+            _ => {
+                let evaluated = self.evaluate_delim_sir_cow(
+                    term,
+                    "initiator",
+                    static_init,
+                    builder,
+                )?;
                 let is_empty_init = evaluated.is_empty()
                     || evaluated
                         .split_whitespace()
@@ -44,15 +48,13 @@ impl<'a> ParserEngine<'a> {
                     Some(evaluated)
                 }
             }
-        } else {
-            None
         };
         if let Some(ref init) = eval_init {
             let init_is_empty = Self::is_empty_only_delimiter(init);
             let pre_mta_cp = self.reader.checkpoint();
             if !init_is_empty {
-                let enc = self.eff_encoding(props);
-                self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
+                let enc = self.eff_encoding_sir(term);
+                self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
             }
             let post_mta_pos = self.reader.position().0;
             self.match_literal_delimiter(init)?;
@@ -62,9 +64,11 @@ impl<'a> ParserEngine<'a> {
             self.on_initiator_matched(false, parent_initiated_content);
         }
 
-        let eval_term = if let Some(ref term_prop) = props.terminator_prop {
-            let evaluated =
-                self.evaluate_delimiter_prop("terminator", term_prop, builder)?;
+        let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+        let eval_term = if !term.framing.terminator.is_none() {
+            let evaluated = self
+                .evaluate_delim_sir_cow(term, "terminator", static_term, builder)?
+                .into_owned();
             if evaluated.is_empty() {
                 None
             } else {
@@ -74,10 +78,10 @@ impl<'a> ParserEngine<'a> {
             None
         };
         if let Some(ref t) = eval_term {
-            let grp_enc = self.eff_encoding(props);
+            let grp_enc = self.eff_encoding_sir(term);
             self.push_in_scope_terminator_and_delimiter(
                 t.clone(),
-                props.ignore_case,
+                term.framing.ignore_case,
                 grp_enc,
             );
         }
@@ -94,17 +98,17 @@ impl<'a> ParserEngine<'a> {
         if let Some(ref t) = eval_term {
             let _ = self.in_scope_terminators.pop();
             let _ = self.in_scope_delimiters.pop();
-            if inner_g_res.is_ok() && !self.can_omit_document_final_terminator(props) {
+            if inner_g_res.is_ok() && !self.can_omit_document_final_terminator_sir(term) {
                 let term_res = (|| -> DFDLResult<()> {
                     let term_is_empty = Self::is_empty_only_delimiter(t);
                     let pre_mta_cp = self.reader.checkpoint();
                     if !term_is_empty {
-                        let enc = self.eff_encoding(props);
-                        if props.alignment_kind == AlignmentKind::Automatic {
+                        let enc = self.eff_encoding_sir(term);
+                        if term.framing.alignment_kind == AlignmentKind::Automatic {
                             self.align_mandatory_text(&enc)?;
                         }
-                        self.ensure_bit_order(props.bit_order)?;
-                        if props.alignment_kind == AlignmentKind::Manual {
+                        self.ensure_bit_order(term.framing.bit_order)?;
+                        if term.framing.alignment_kind == AlignmentKind::Manual {
                             self.check_mandatory_alignment(&enc)?;
                         }
                     }
@@ -123,20 +127,20 @@ impl<'a> ParserEngine<'a> {
         inner_g_res?;
         self.apply_term_trailing_skip(term)
     })();
+    let stmt_plan = self.schema.statement_plan(term.id);
+    let has_expr_disc = stmt_plan.is_some_and(|sp| sp.has_expr_discriminator);
+    let has_asserts = stmt_plan.is_some_and(|sp| sp.has_pattern_asserts || sp.has_expr_asserts);
     if g_res.is_ok() {
         // DFDL §9.5.1: Expression discriminators run before expression asserts.
-        if props.discriminator.is_some() && props.discriminator_test_kind != TestKind::Pattern {
-            self.evaluate_discriminator(term, props, None, builder)?;
+        if has_expr_disc {
+            self.evaluate_discriminator(term, None, builder)?;
         }
-        if !props.asserts.is_empty() {
-            self.evaluate_asserts(term, props, None, builder)?;
+        if has_asserts {
+            self.evaluate_asserts(term, None, builder)?;
         }
     } else if let Err(ref orig_err) = g_res {
-        if !orig_err.is_fatal()
-            && props.discriminator.is_some()
-            && props.discriminator_test_kind != TestKind::Pattern
-        {
-            if let Err(disc_err) = self.evaluate_discriminator(term, props, None, builder) {
+        if !orig_err.is_fatal() && has_expr_disc {
+            if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
                 if disc_err.is_fatal() {
                     return Err(disc_err);
                 }

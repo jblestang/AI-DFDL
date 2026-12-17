@@ -14,7 +14,6 @@ use crate::infoset::events::{InfosetEvent, InfosetEventSink};
 use crate::infoset::{DfdlValue, InfosetBuilder, InfosetDocument};
 use crate::io::bitstream::BitReader;
 use crate::io::traits::ByteSource;
-use crate::schema::ir::ResolvedProperties;
 use crate::schema::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
 use crate::schema::types::{LengthUnits, NodeId};
 
@@ -75,7 +74,7 @@ pub(crate) struct PointOfUncertainty {
 }
 
 /// Sparse per-element runtime property overrides evaluated from DFDL expressions,
-/// avoiding cloning an entire [`crate::schema::ir::ResolvedProperties`] struct on every dynamic element.
+/// avoiding cloning per-element format metadata on dynamic elements.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DynamicPropOverrides {
     pub(crate) byte_order: Option<crate::io::traits::ByteOrder>,
@@ -85,7 +84,7 @@ pub(crate) struct DynamicPropOverrides {
     pub(crate) text_standard_exponent_rep: Option<String>,
     pub(crate) calendar_language: Option<String>,
     pub(crate) calendar_time_zone: Option<String>,
-    pub(crate) binary_float_rep: Option<crate::schema::ir::BinaryFloatRep>,
+    pub(crate) binary_float_rep: Option<crate::schema::types::BinaryFloatRep>,
 }
 
 pub(crate) use checkpoint::{ParserCheckpoint, PouToken, RollbackMode};
@@ -104,12 +103,16 @@ impl DynamicPropOverrides {
             && self.binary_float_rep.is_none()
     }
 
+    /// Returns the dynamically overridden encoding if present, otherwise borrows `term`'s static encoding.
     #[inline]
-    pub(crate) fn encoding_or<'r>(
+    pub(crate) fn encoding_or_term<'r>(
         &'r self,
-        props: &'r crate::schema::ir::ResolvedProperties,
+        schema: &'r SemanticSchema,
+        term: &SemanticTerm,
     ) -> &'r crate::encoding::EncodingKind {
-        self.encoding.as_ref().unwrap_or(&props.encoding)
+        self.encoding
+            .as_ref()
+            .unwrap_or_else(|| schema.encoding(term.framing.encoding_id))
     }
 }
 
@@ -121,8 +124,8 @@ pub struct ParserEngine<'a> {
     pub(crate) current_occurs_index: usize,
     pub(crate) in_array_context: bool,
     pub(crate) has_following_enclosing_sibling: bool,
-    pub(crate) in_scope_delimiters: Vec<crate::schema::ir::InScopeDelimiter>,
-    pub(crate) in_scope_terminators: Vec<crate::schema::ir::InScopeDelimiter>,
+    pub(crate) in_scope_delimiters: Vec<crate::schema::semantic::InScopeDelimiter>,
+    pub(crate) in_scope_terminators: Vec<crate::schema::semantic::InScopeDelimiter>,
     pub(crate) pou_stack: Vec<PointOfUncertainty>,
     pub(crate) validation_mode: ValidationMode,
     /// Encoding of the term being parsed, so delimiters are matched in its character width
@@ -213,13 +216,6 @@ impl<'a> ParserEngine<'a> {
         }
     }
 
-    /// Returns the authoritative borrowed [`ResolvedProperties`] for `id` from cold formatting
-    /// storage or fails with `SchemaDefinition`.
-    #[inline]
-    pub(crate) fn term_props(&self, id: NodeId) -> DFDLResult<&'a ResolvedProperties> {
-        self.schema.cold_format_props_or_err(id)
-    }
-
     /// Forces general member-by-member execution instead of fused semantic fast paths (`Phase B`).
     #[inline]
     #[must_use]
@@ -300,91 +296,119 @@ impl<'a> ParserEngine<'a> {
         &self.warnings
     }
 
-    /// Effective byte order, applying any sparse per-element expression override.
+    /// Effective byte order for `term`, applying any sparse per-element expression override.
     #[inline]
-    pub(crate) fn eff_byte_order(&self, props: &crate::schema::ir::ResolvedProperties) -> crate::io::traits::ByteOrder {
-        self.dynamic_overrides.byte_order.unwrap_or(props.byte_order)
-    }
-
-    /// Effective `dfdl:binaryFloatRep`, applying any sparse per-element expression override.
-    #[inline]
-    pub(crate) fn eff_binary_float_rep(
-        &self,
-        props: &crate::schema::ir::ResolvedProperties,
-    ) -> crate::schema::ir::BinaryFloatRep {
+    pub(crate) fn eff_byte_order_sir(&self, term: &SemanticTerm) -> crate::io::traits::ByteOrder {
         self.dynamic_overrides
-            .binary_float_rep
-            .unwrap_or_else(|| props.binary_float_rep())
+            .byte_order
+            .unwrap_or(term.framing.byte_order)
     }
 
-    /// Borrowed effective character encoding, applying any sparse per-element expression override without cloning.
+    /// Effective `dfdl:binaryFloatRep` for `term`, applying any sparse per-element expression override.
     #[inline]
-    pub(crate) fn eff_encoding_ref<'r>(
+    pub(crate) fn eff_binary_float_rep_sir(
+        &self,
+        term: &SemanticTerm,
+    ) -> crate::schema::ir::BinaryFloatRep {
+        self.dynamic_overrides.binary_float_rep.unwrap_or_else(|| {
+            term.binary_format(self.schema)
+                .map_or_else(Default::default, |b| b.binary_float_rep)
+        })
+    }
+
+    /// Borrowed effective character encoding for `term`, applying any sparse expression override.
+    #[inline]
+    pub(crate) fn eff_encoding_ref_sir<'r>(
         &'r self,
-        props: &'r crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
     ) -> &'r crate::encoding::EncodingKind {
-        self.dynamic_overrides.encoding_or(props)
+        self.dynamic_overrides.encoding_or_term(self.schema, term)
     }
 
-    /// Effective character encoding, applying any sparse per-element expression override.
+    /// Effective character encoding for `term`, applying any sparse expression override.
     #[inline]
-    pub(crate) fn eff_encoding(&self, props: &crate::schema::ir::ResolvedProperties) -> crate::encoding::EncodingKind {
-        self.eff_encoding_ref(props).clone()
+    pub(crate) fn eff_encoding_sir(&self, term: &SemanticTerm) -> crate::encoding::EncodingKind {
+        self.eff_encoding_ref_sir(term).clone()
     }
 
-    /// Effective sub-byte character bit width for the active element.
+    /// Effective sub-byte character bit width for `term`.
     #[inline]
-    pub(crate) fn eff_encoding_char_bits(&self, props: &crate::schema::ir::ResolvedProperties) -> Option<usize> {
+    pub(crate) fn eff_encoding_char_bits_sir(&self, term: &SemanticTerm) -> Option<usize> {
         match self.dynamic_overrides.encoding {
             Some(ref enc) => enc.char_bits(),
-            None => props.encoding_char_bits,
+            None => term.framing.encoding_char_bits.map(usize::from),
         }
     }
 
-    /// Effective encoding unit width in bits for the active element.
+    /// Effective encoding unit width in bits for `term`.
     #[inline]
-    pub(crate) fn eff_encoding_unit_bits(&self, props: &crate::schema::ir::ResolvedProperties) -> usize {
+    pub(crate) fn eff_encoding_unit_bits_sir(&self, term: &SemanticTerm) -> usize {
         match self.dynamic_overrides.encoding {
             Some(ref enc) => enc.unit_bits(),
-            None => props.encoding_unit_bits,
+            None => usize::from(term.framing.encoding_unit_bits),
         }
     }
 
-    /// Effective character width in bits (`char_bits` for sub-byte, else `unit_bits`).
+    /// Effective character width in bits (`char_bits` for sub-byte, else `unit_bits`) for `term`.
     #[inline]
-    pub(crate) fn eff_encoding_char_width_bits(
-        &self,
-        props: &crate::schema::ir::ResolvedProperties,
-    ) -> usize {
-        self.eff_encoding_char_bits(props)
-            .unwrap_or_else(|| self.eff_encoding_unit_bits(props))
+    pub(crate) fn eff_encoding_char_width_bits_sir(&self, term: &SemanticTerm) -> usize {
+        self.eff_encoding_char_bits_sir(term)
+            .unwrap_or_else(|| self.eff_encoding_unit_bits_sir(term))
     }
 
-    /// Effective `textBooleanTrueRep`, checking sparse dynamic overrides first.
+    /// Effective `textBooleanTrueRep` for `term`, checking sparse dynamic overrides first.
     #[inline]
-    pub(crate) fn eff_bool_true_rep<'p>(&'p self, props: &'p crate::schema::ir::ResolvedProperties) -> Option<&'p str> {
+    pub(crate) fn eff_bool_true_rep_sir<'p>(&'p self, term: &'p SemanticTerm) -> Option<&'p str> {
         self.dynamic_overrides
             .text_boolean_true_rep
             .as_deref()
-            .or_else(|| props.text_boolean_true_rep_str())
+            .or_else(|| {
+                term.text_format(self.schema)
+                    .and_then(|tf| tf.text_boolean_true_rep.as_deref())
+            })
     }
 
-    /// Effective `textBooleanFalseRep`, checking sparse dynamic overrides first.
+    /// Effective `textBooleanFalseRep` for `term`, checking sparse dynamic overrides first.
     #[inline]
-    pub(crate) fn eff_bool_false_rep<'p>(&'p self, props: &'p crate::schema::ir::ResolvedProperties) -> Option<&'p str> {
+    pub(crate) fn eff_bool_false_rep_sir<'p>(&'p self, term: &'p SemanticTerm) -> Option<&'p str> {
         self.dynamic_overrides
             .text_boolean_false_rep
             .as_deref()
-            .or_else(|| props.text_boolean_false_rep_str())
+            .or_else(|| {
+                term.text_format(self.schema)
+                    .and_then(|tf| tf.text_boolean_false_rep.as_deref())
+            })
     }
 
-    /// Effective `textStandardExponentRep`, checking sparse dynamic overrides first.
+    /// Effective `textStandardExponentRep` for `term`, checking sparse dynamic overrides first.
     #[inline]
-    pub(crate) fn eff_exponent_rep<'p>(&'p self, props: &'p crate::schema::ir::ResolvedProperties) -> Option<&'p str> {
+    pub(crate) fn eff_exponent_rep_sir<'p>(&'p self, term: &'p SemanticTerm) -> Option<&'p str> {
         self.dynamic_overrides
             .text_standard_exponent_rep
             .as_deref()
-            .or_else(|| props.text_standard_exponent_rep_str())
+            .or_else(|| {
+                term.text_format(self.schema)
+                    .and_then(|tf| tf.text_standard_exponent_rep.as_deref())
+            })
+    }
+
+    /// Evaluates a dynamic DFDL string property from SIR `ExprOrigin::DynamicProperty(prop_name)`
+    /// if present, otherwise borrows `static_val` without allocation.
+    pub(crate) fn eval_sir_string_prop_opt<'p>(
+        &mut self,
+        term: &SemanticTerm,
+        prop_name: &'static str,
+        static_val: Option<&'p str>,
+        builder: &InfosetBuilder,
+        elem_name: Option<&str>,
+    ) -> DFDLResult<Option<alloc::borrow::Cow<'p, str>>> {
+        let origin = crate::schema::semantic::ExprOrigin::DynamicProperty(prop_name);
+        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+            let ns = self.schema.term_origin_namespaces(term.id, origin);
+            let evaluated = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
+            return Ok(Some(alloc::borrow::Cow::Owned(evaluated)));
+        }
+        Ok(static_val.map(alloc::borrow::Cow::Borrowed))
     }
 
     /// Returns a reference to the active variable map, falling back to the compiled schema's default map.
@@ -674,41 +698,38 @@ impl<'a> ParserEngine<'a> {
         res
     }
 
-    pub(crate) fn evaluate_dynamic_bo_enc(
+    /// Evaluates dynamic `byteOrder`/`encoding` overrides on `term` from SIR metadata.
+    pub(crate) fn evaluate_dynamic_bo_enc_sir(
         &mut self,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
         reads_byte_order: bool,
     ) -> DFDLResult<()> {
-        let dyn_encoding_opt = if let Some(ast) = props.encoding_prop.expr_ast() {
-            Some(self.evaluate_ast_at(
-                ast,
-                builder,
-                elem_name,
-                Some(props.binding_namespaces(crate::expr::PropertyKey::Encoding)),
-            )?)
+        let enc_origin = crate::schema::semantic::ExprOrigin::DynamicProperty("encoding");
+        let dyn_encoding_opt = if let Some(ast) = self.schema.term_expr_ast(term.id, enc_origin) {
+            let ns = self.schema.term_origin_namespaces(term.id, enc_origin);
+            Some(self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?)
         } else {
             None
         };
         let is_unsignaled_dyn = dyn_encoding_opt
             .as_deref()
             .is_some_and(|dyn_encoding| crate::encoding::EncodingKind::unsignaled_utf_bits(dyn_encoding) != 0);
-        let needs_byte_order = props.byte_order_prop.is_expression()
+        let bo_origin = crate::schema::semantic::ExprOrigin::DynamicProperty("byteOrder");
+        let bo_ast = self.schema.term_expr_ast(term.id, bo_origin);
+        let unsignaled_bits = term.framing.unsignaled_utf_bits;
+        let needs_byte_order = bo_ast.is_some()
             && (reads_byte_order
-                || props.unsignaled_utf_bits() != 0
+                || unsignaled_bits != 0
                 || is_unsignaled_dyn
-                || props.prefixed_inherits_byte_order());
+                || term.prefixed_inherits_byte_order(self.schema));
         if needs_byte_order {
-            if let Some(ast) = props.byte_order_prop.expr_ast() {
-                let bo = self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces(crate::expr::PropertyKey::ByteOrder)),
-                )?;
+            if let Some(ast) = bo_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, bo_origin);
+                let bo = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 let parsed_bo = crate::expr::properties::parse_byte_order(&bo)?;
-                if props.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
+                if term.framing.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
                     && parsed_bo == crate::io::traits::ByteOrder::BigEndian
                 {
                     return Err(DFDLError::new_static(
@@ -719,7 +740,10 @@ impl<'a> ParserEngine<'a> {
                 self.dynamic_overrides.byte_order = Some(parsed_bo);
             }
         }
-        let eff_bo = self.dynamic_overrides.byte_order.unwrap_or(props.byte_order);
+        let eff_bo = self
+            .dynamic_overrides
+            .byte_order
+            .unwrap_or(term.framing.byte_order);
         if let Some(dyn_encoding) = dyn_encoding_opt {
             let parsed_kind =
                 crate::encoding::EncodingKind::parse_name_with_byte_order(&dyn_encoding, eff_bo);
@@ -739,8 +763,9 @@ impl<'a> ParserEngine<'a> {
             }
             self.delim_encoding = parsed_kind.clone();
             self.dynamic_overrides.encoding = Some(parsed_kind);
-        } else if props.unsignaled_utf_bits() != 0 {
-            let resolved = match (props.unsignaled_utf_bits(), eff_bo) {
+        } else if unsignaled_bits != 0 {
+            let static_enc = self.schema.encoding(term.framing.encoding_id);
+            let resolved = match (unsignaled_bits, eff_bo) {
                 (16, crate::io::traits::ByteOrder::LittleEndian) => {
                     crate::encoding::EncodingKind::Utf16Le
                 }
@@ -753,7 +778,7 @@ impl<'a> ParserEngine<'a> {
                 (32, crate::io::traits::ByteOrder::BigEndian) => {
                     crate::encoding::EncodingKind::Utf32Be
                 }
-                _ => props.encoding.clone(),
+                _ => static_enc.clone(),
             };
             self.delim_encoding = resolved.clone();
             self.dynamic_overrides.encoding = Some(resolved);
@@ -948,22 +973,24 @@ impl<'a> ParserEngine<'a> {
         if !term.statements.has_set_variables {
             return Ok(());
         }
-        let props = self.term_props(term.id)?;
-        if props.set_variables_compiled.is_empty() {
+        let Some(set_vars) = term.statements.set_vars.as_deref() else {
+            return Ok(());
+        };
+        if set_vars.is_empty() {
             return Ok(());
         }
-        let set_var_slots = self
-            .schema
-            .expr_plan(term.id)
-            .map(|p| p.set_var_slots.as_slice());
+        let schema = self.schema;
         self.cached_var_length = None;
-        for (idx, (var_name, ast_opt, raw_str)) in props.set_variables_compiled.iter().enumerate() {
-            let slot_opt = set_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
-            let vmap = self.active_variable_map.as_ref().unwrap_or_else(|| self.schema.variable_map());
+        for stmt in set_vars {
+            let slot_opt = stmt.slot;
+            let vmap = self
+                .active_variable_map
+                .as_ref()
+                .unwrap_or_else(|| schema.variable_map());
             let is_unparse_only = slot_opt
                 .and_then(|slot| vmap.get_var_by_slot(slot))
                 .or_else(|| {
-                    vmap.find_var_index_by_qname(var_name)
+                    vmap.find_var_index_by_qname(&stmt.var_name)
                         .and_then(|v_idx| vmap.variables.get(v_idx))
                 })
                 .is_some_and(|var| {
@@ -972,7 +999,11 @@ impl<'a> ParserEngine<'a> {
             if is_unparse_only {
                 continue;
             }
-            let evaluated = if let Some(ref ast) = ast_opt {
+            let ast_opt = stmt
+                .expr_id
+                .and_then(|eid| schema.expr_entry(eid))
+                .and_then(|e| e.ast.as_ref());
+            let evaluated = if let Some(ast) = ast_opt {
                 let current_path = if ast.needs_infoset_doc() {
                     builder.try_current_path_for_element(elem_name)?
                 } else {
@@ -986,14 +1017,10 @@ impl<'a> ParserEngine<'a> {
                     |ctx| crate::expr::eval_expr(ast, ctx),
                 )
                 .map_err(|e| {
-                    let line_opt = props
-                        .ext
-                        .as_ref()
-                        .and_then(|ext| ext.set_variable_lines.get(idx).copied().flatten());
-                    self.format_variable_stmt_error(e, line_opt, "dfdl:setVariable")
+                    self.format_variable_stmt_error(e, stmt.source_line, "dfdl:setVariable")
                 })?
             } else {
-                DfdlValue::String(raw_str.clone())
+                DfdlValue::String(stmt.literal_value.clone().unwrap_or_default())
             };
             self.cached_var_length = None;
             if let Some(slot) = slot_opt {
@@ -1001,7 +1028,7 @@ impl<'a> ParserEngine<'a> {
                     .set_variable_validated_slot(slot, evaluated, true)?;
             } else {
                 self.variable_map_mut()
-                    .set_variable_validated(var_name, evaluated, true)?;
+                    .set_variable_validated(&stmt.var_name, evaluated, true)?;
             }
             let drained = core::mem::take(&mut self.variable_map_mut().warnings);
             self.warnings.extend(drained);
@@ -1019,34 +1046,37 @@ impl<'a> ParserEngine<'a> {
         if !term.statements.has_new_variable_instances {
             return Ok(());
         }
-        let props = self.term_props(term.id)?;
-        if props.new_variable_instances_compiled.is_empty() {
+        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
+            return Ok(());
+        };
+        if nvi_vars.is_empty() {
             return Ok(());
         }
-        let nvi_var_slots = self
-            .schema
-            .expr_plan(term.id)
-            .map(|p| p.nvi_var_slots.as_slice());
+        let schema = self.schema;
         self.cached_var_length = None;
-        for (idx, (var_name, ast_opt, raw_str_opt)) in
-            props.new_variable_instances_compiled.iter().enumerate()
-        {
-            let slot_opt = nvi_var_slots.and_then(|slots| slots.get(idx).copied().flatten());
+        for (idx, stmt) in nvi_vars.iter().enumerate() {
+            let slot_opt = stmt.slot;
             let vmap = self
                 .active_variable_map
                 .as_ref()
-                .unwrap_or_else(|| self.schema.variable_map());
+                .unwrap_or_else(|| schema.variable_map());
             let is_unparse_only = slot_opt
                 .and_then(|slot| vmap.get_var_by_slot(slot))
                 .or_else(|| {
-                    vmap.find_var_index_by_qname(var_name)
+                    vmap.find_var_index_by_qname(&stmt.var_name)
                         .and_then(|v_idx| vmap.variables.get(v_idx))
                 })
-                .is_some_and(|var| var.direction == crate::expr::variables::VariableDirection::UnparseOnly);
+                .is_some_and(|var| {
+                    var.direction == crate::expr::variables::VariableDirection::UnparseOnly
+                });
             if is_unparse_only {
                 continue;
             }
-            let eval_res = if let Some(ref ast) = ast_opt {
+            let ast_opt = stmt
+                .expr_id
+                .and_then(|eid| schema.expr_entry(eid))
+                .and_then(|e| e.ast.as_ref());
+            let eval_res = if let Some(ast) = ast_opt {
                 let current_path = if ast.needs_infoset_doc() {
                     builder.try_current_path_for_element(elem_name)?
                 } else {
@@ -1061,14 +1091,15 @@ impl<'a> ParserEngine<'a> {
                 )
                 .map(Some)
                 .map_err(|e| {
-                    let line_opt = props
-                        .ext
-                        .as_ref()
-                        .and_then(|ext| ext.new_variable_instance_lines.get(idx).copied().flatten());
-                    self.format_variable_stmt_error(e, line_opt, "dfdl:newVariableInstance")
+                    self.format_variable_stmt_error(
+                        e,
+                        stmt.source_line,
+                        "dfdl:newVariableInstance",
+                    )
                 })
             } else {
-                Ok(raw_str_opt
+                Ok(stmt
+                    .literal_value
                     .as_ref()
                     .map(|raw_str| DfdlValue::String(raw_str.clone())))
             };
@@ -1080,9 +1111,11 @@ impl<'a> ParserEngine<'a> {
                 }
             };
             let nvi_res = if let Some(slot) = slot_opt {
-                self.variable_map_mut().new_variable_instance_slot(slot, evaluated)
+                self.variable_map_mut()
+                    .new_variable_instance_slot(slot, evaluated)
             } else {
-                self.variable_map_mut().new_variable_instance(var_name, evaluated)
+                self.variable_map_mut()
+                    .new_variable_instance(&stmt.var_name, evaluated)
             };
             if let Err(e) = nvi_res {
                 self.pop_new_variable_instances_up_to(term, idx);
@@ -1275,7 +1308,7 @@ impl<'a> ParserEngine<'a> {
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         let term = self.schema.semantic_term(id).ok_or_else(|| {
-            if self.schema.cold_format_props(id).is_some() {
+            if self.schema.has_term_slot(id) {
                 DFDLError::new_static(
                     DFDLErrorKind::InternalInvariant,
                     "Internal Semantic IR invariant violation: missing SemanticTerm for term",
@@ -1323,11 +1356,9 @@ impl<'a> ParserEngine<'a> {
                         }
                         return Ok(());
                     }
-                    let props = self.term_props(id)?;
-                    self.evaluate_dynamic_bo_enc(props, builder, None, false)?;
+                    self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
                     let res = self.parse_sequence_term(
                         term,
-                        props,
                         seq,
                         builder,
                         parent_initiated_content,
@@ -1342,17 +1373,16 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
-        let props = self.term_props(id)?;
         if !is_element {
             if term.statements.has_pattern_statements() {
-                self.evaluate_dynamic_bo_enc(props, builder, None, false)?;
+                self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
             }
             // DFDL §9.5.1: Pattern statements evaluate before NVI, setVariable, and left framing.
             if term.statements.has_pattern_discriminator {
-                self.evaluate_discriminator(term, props, None, builder)?;
+                self.evaluate_discriminator(term, None, builder)?;
             }
             if term.statements.has_pattern_asserts {
-                self.evaluate_pattern_asserts(term, props, None, builder)?;
+                self.evaluate_pattern_asserts(term, None, builder)?;
             }
 
             let pre_body_res: DFDLResult<()> = (|| {
@@ -1363,7 +1393,7 @@ impl<'a> ParserEngine<'a> {
                 if term.statements.has_set_variables {
                     self.execute_set_variables(term, builder, None)?;
                 }
-                self.evaluate_dynamic_bo_enc(props, builder, None, false)?;
+                self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
                 let framing = self.require_framing_plan(id)?;
                 if framing.bit_order != outer_saved_bit_order
                     && self.alignment_bit_position().is_multiple_of(8)
@@ -1376,7 +1406,7 @@ impl<'a> ParserEngine<'a> {
             })();
             if let Err(ref orig_err) = pre_body_res {
                 if !orig_err.is_fatal() && term.statements.has_expr_discriminator {
-                    if let Err(disc_err) = self.evaluate_discriminator(term, props, None, builder) {
+                    if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
                         if disc_err.is_fatal() {
                             return Err(disc_err);
                         }
@@ -1389,17 +1419,16 @@ impl<'a> ParserEngine<'a> {
         let res = match &term.kind {
             SemanticTermKind::SimpleElement { .. }
             | SemanticTermKind::ComplexElement { .. } => {
-                self.parse_element(term, props, builder, parent_initiated_content)
+                self.parse_element(term, builder, parent_initiated_content)
             }
             SemanticTermKind::Sequence(seq) => {
-                self.parse_sequence_term(term, props, seq, builder, parent_initiated_content)
+                self.parse_sequence_term(term, seq, builder, parent_initiated_content)
             }
             SemanticTermKind::Choice(choice) => {
-                self.parse_choice_term(term, props, choice, builder, parent_initiated_content)
+                self.parse_choice_term(term, choice, builder, parent_initiated_content)
             }
             SemanticTermKind::GroupRef(gref) => self.parse_group_ref_term(
                 term,
-                props,
                 gref.immediate_target,
                 builder,
                 parent_initiated_content,
@@ -1502,12 +1531,9 @@ impl<'a> ParserEngine<'a> {
     /// Returns `true` when at document EOF and `documentFinalTerminatorCanBeMissing`
     /// allows omitting a delimiter/terminator because no enclosing terminator is in scope.
     #[inline]
-    pub(crate) fn can_omit_document_final_terminator(
-        &self,
-        props: &crate::schema::ir::ResolvedProperties,
-    ) -> bool {
+    pub(crate) fn can_omit_document_final_terminator_sir(&self, term: &SemanticTerm) -> bool {
         self.reader.is_document_eof()
-            && props.document_final_terminator_can_be_missing
+            && term.framing.document_final_terminator_can_be_missing
             && self.in_scope_terminators.is_empty()
             && self.outer_bounded_terminators == 0
     }

@@ -109,65 +109,67 @@ fn eval_dfdl_property(args: &[DfdlValue], ctx: &ExprContext) -> DFDLResult<DfdlV
         }
         cur = frame.prev;
     }
-    #[allow(unused_mut)]
-    let mut props = ctx
-        .current_term_id
-        .and_then(|tid| ctx.schema.and_then(|s| s.cold_format_props(tid)));
-    #[cfg(test)]
-    {
-        props = props.or(ctx.current_props);
-    }
-    let props = props
-        .or_else(|| {
-            ctx.schema.and_then(|s| {
-                let term = s.find_term_by_path(ctx.current_path)?;
-                s.cold_format_props(term.id)
-            })
-        })
-        .ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::SchemaDefinition,
-                "Schema Definition Error: No schema component properties in scope for dfdl:property",
-            )
-        })?;
-    if let Some(ast) = props.lookup_dfdl_property_ast(prop_name) {
-        let frame = crate::expr::eval::context::PropertyEvalFrame {
-            name: prop_name,
-            prev: ctx.active_property,
-        };
-        let mut sub_ctx = ctx.derive_for_path(ctx.current_path);
-        sub_ctx.active_property = Some(&frame);
-        let val = crate::expr::eval::eval_expr(ast, &mut sub_ctx)?;
-        return Ok(DfdlValue::String(alloc::format!("{}", val)));
-    }
-    let raw_val = props.lookup_dfdl_property(prop_name)?;
-    // `lookup_dfdl_property_ast` handles all 20 dynamic properties (including escape characters
-    // and choiceDispatchKey) for compiled schemas; this fallback only covers hand-built test
-    // fixtures whose `ResolvedProperties` omits pre-compiled ASTs.
-    if !matches!(
-        prop_name,
-        "escapeCharacter" | "escapeEscapeCharacter" | "choiceDispatchKey"
-    ) {
-        return Ok(DfdlValue::String(raw_val.into_owned()));
-    }
-    match crate::expr::PropertySyntax::parse(raw_val.as_ref()) {
-        crate::expr::PropertySyntax::Expression(inner) => {
-            // Standalone raw strings for escapeCharacter / escapeEscapeCharacter / choiceDispatchKey lack DfdlProp ASTs.
-            let ast = crate::expr::parse_expr(inner)?;
+    let finish_lookup = |ast_opt: Option<&crate::expr::ast::ExprAst>,
+                         raw_res: DFDLResult<alloc::borrow::Cow<'_, str>>|
+     -> DFDLResult<DfdlValue> {
+        let eval_with_frame = |ast: &crate::expr::ast::ExprAst| -> DFDLResult<DfdlValue> {
             let frame = crate::expr::eval::context::PropertyEvalFrame {
                 name: prop_name,
                 prev: ctx.active_property,
             };
             let mut sub_ctx = ctx.derive_for_path(ctx.current_path);
             sub_ctx.active_property = Some(&frame);
-            let val = crate::expr::eval::eval_expr(&ast, &mut sub_ctx)?;
+            let val = crate::expr::eval::eval_expr(ast, &mut sub_ctx)?;
             Ok(DfdlValue::String(alloc::format!("{}", val)))
+        };
+        if let Some(ast) = ast_opt {
+            return eval_with_frame(ast);
         }
-        crate::expr::PropertySyntax::Literal(lit) => Ok(DfdlValue::String(String::from(lit))),
-        crate::expr::PropertySyntax::UnterminatedExpression(raw) => {
-            Err(crate::expr::PropertySyntax::unterminated_error(raw))
+        let raw_val = raw_res?;
+        // `lookup_dfdl_property_ast` handles all 20 dynamic properties (including escape characters
+        // and choiceDispatchKey) for compiled schemas; this fallback only covers hand-built test
+        // fixtures whose `ResolvedProperties` omits pre-compiled ASTs.
+        if !matches!(
+            prop_name,
+            "escapeCharacter" | "escapeEscapeCharacter" | "choiceDispatchKey"
+        ) {
+            return Ok(DfdlValue::String(raw_val.into_owned()));
+        }
+        match crate::expr::PropertySyntax::parse(raw_val.as_ref()) {
+            crate::expr::PropertySyntax::Expression(inner) => {
+                // Standalone raw strings for escapeCharacter / escapeEscapeCharacter / choiceDispatchKey lack DfdlProp ASTs.
+                let ast = crate::expr::parse_expr(inner)?;
+                eval_with_frame(&ast)
+            }
+            crate::expr::PropertySyntax::Literal(lit) => Ok(DfdlValue::String(String::from(lit))),
+            crate::expr::PropertySyntax::UnterminatedExpression(raw) => {
+                Err(crate::expr::PropertySyntax::unterminated_error(raw))
+            }
+        }
+    };
+
+    if let Some(schema) = ctx.schema {
+        if let Some(tid) = ctx
+            .current_term_id
+            .or_else(|| schema.find_term_by_path(ctx.current_path).map(|t| t.id))
+        {
+            return finish_lookup(
+                schema.lookup_dfdl_property_ast(tid, prop_name),
+                schema.lookup_dfdl_property(tid, prop_name),
+            );
         }
     }
+    #[cfg(test)]
+    if let Some(props) = ctx.current_props {
+        return finish_lookup(
+            props.lookup_dfdl_property_ast(prop_name),
+            props.lookup_dfdl_property(prop_name),
+        );
+    }
+    Err(DFDLError::new_static(
+        DFDLErrorKind::SchemaDefinition,
+        "Schema Definition Error: No schema component properties in scope for dfdl:property",
+    ))
 }
 
 /// Evaluates XSD facet constraints and primitive integer bounds on `target_val` for `term`.

@@ -87,31 +87,20 @@ pub(super) fn eval_value_or_content_length<'a>(
         });
         let is_complex = elem_term_opt
             .is_some_and(|t| matches!(&t.kind, SemanticTermKind::ComplexElement { .. }));
-        let props_opt = ctx
-            .schema
-            .zip(elem_term_opt)
-            .and_then(|(sch, t)| sch.cold_format_props(t.id));
         let enc = match (ctx.schema, elem_term_opt) {
-            (Some(sch), Some(t))
-                if !t.framing.has_dynamic_encoding && t.framing.unsignaled_utf_bits == 0 =>
-            {
-                sch.term_encoding(t.id).clone()
+            (Some(sch), Some(t)) => {
+                navigation::resolve_semantic_term_encoding(sch, t, Some(ctx), &norm)
             }
-            _ => props_opt
-                .map(|p| navigation::resolve_term_encoding(p, Some(ctx), &norm))
-                .unwrap_or(crate::encoding::EncodingKind::Utf8),
+            _ => crate::encoding::EncodingKind::Utf8,
         };
-        let is_var_width = elem_term_opt.map_or_else(
-            || props_opt.is_some_and(|p| navigation::is_variable_width_for_props(&enc, p)),
-            |t| {
-                enc.is_variable_width()
-                    || (matches!(
-                        enc,
-                        crate::encoding::EncodingKind::Utf16Be
-                            | crate::encoding::EncodingKind::Utf16Le
-                    ) && t.framing.utf16_width == Utf16Width::Variable)
-            },
-        );
+        let is_var_width = elem_term_opt.is_some_and(|t| {
+            enc.is_variable_width()
+                || (matches!(
+                    enc,
+                    crate::encoding::EncodingKind::Utf16Be
+                        | crate::encoding::EncodingKind::Utf16Le
+                ) && t.framing.utf16_width == Utf16Width::Variable)
+        });
         if req_units == LengthUnits::Characters
             && elem_term_opt.is_some()
             && (!elem.children.is_empty() || is_complex)
@@ -153,15 +142,10 @@ pub(super) fn eval_value_or_content_length<'a>(
         })
         .or(path_term_opt);
     let unit_bits = match (ctx.schema, fallback_term_opt) {
-        (Some(sch), Some(t))
-            if !t.framing.has_dynamic_encoding && t.framing.unsignaled_utf_bits == 0 =>
-        {
-            crate::encoding::encoding_char_width_bits(sch.term_encoding(t.id))
-        }
-        (Some(sch), Some(t)) => sch.cold_format_props(t.id).map_or(8, |p| {
-            let enc = navigation::resolve_term_encoding(p, Some(ctx), &norm);
+        (Some(sch), Some(t)) => {
+            let enc = navigation::resolve_semantic_term_encoding(sch, t, Some(ctx), &norm);
             crate::encoding::encoding_char_width_bits(&enc)
-        }),
+        }
         _ => 8,
     }
     .max(1);
@@ -410,22 +394,20 @@ fn resolve_target_elem<'a>(
 
 fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Option<DfdlValue> {
     let elem = target.elem;
-    let props = ctx
-        .schema
-        .zip(target.term)
-        .and_then(|(s, t)| s.cold_format_props(t.id));
     let has_ovc_or_default = target.term.is_some_and(|t| {
         t.analysis
             .local_effects
             .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
             || t.default_value().is_some()
     });
-    let has_always_esc_block = props.is_some_and(|p| {
-        p.escape_scheme.as_ref().is_some_and(|s| {
+    let has_always_esc_block = ctx
+        .schema
+        .zip(target.term)
+        .and_then(|(s, t)| s.term_escape_scheme(t.id))
+        .is_some_and(|s| {
             s.escape_kind == EscapeKind::EscapeBlock
                 && s.generate_escape_block == GenerateEscapeBlock::Always
-        })
-    });
+        });
     if target.fn_name == "valueLength"
         && !target.is_complex
         && elem.children.is_empty()
@@ -458,24 +440,12 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
             } else {
                 s.clone()
             };
-            let utf16_fixed = target.term.map_or_else(
-                || {
-                    props.is_some_and(|p| {
-                        matches!(
-                            target.enc,
-                            crate::encoding::EncodingKind::Utf16Be
-                                | crate::encoding::EncodingKind::Utf16Le
-                        ) && p.utf16_width() == Utf16Width::Fixed
-                    })
-                },
-                |t| {
-                    matches!(
-                        target.enc,
-                        crate::encoding::EncodingKind::Utf16Be
-                            | crate::encoding::EncodingKind::Utf16Le
-                    ) && t.framing.utf16_width == Utf16Width::Fixed
-                },
-            );
+            let utf16_fixed = target.term.is_some_and(|t| {
+                matches!(
+                    target.enc,
+                    crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
+                ) && t.framing.utf16_width == Utf16Width::Fixed
+            });
             let char_count = if utf16_fixed {
                 text.encode_utf16().count()
             } else {
@@ -487,8 +457,9 @@ fn try_length_shortcut(target: &LengthTarget<'_>, ctx: &ExprContext<'_>) -> Opti
 
     let skip_location_shortcut = target.fn_name == "valueLength"
         && matches!(&elem.state, ElementState::Value(_))
-        && props.is_some_and(|p| {
-            p.text_trim_kind != TextTrimKind::None || p.text_pad_kind != TextPadKind::None
+        && target.term.is_some_and(|t| {
+            t.framing.text_trim_kind != TextTrimKind::None
+                || t.framing.text_pad_kind != TextPadKind::None
         });
     if skip_location_shortcut {
         return None;
@@ -536,15 +507,14 @@ fn measure_var_width_scalar_chars(
     ctx: &ExprContext<'_>,
 ) -> i64 {
     let val_bits = calc_elem_value_length_bits(target.elem, ctx.schema, target.norm, Some(ctx));
-    let props = ctx
-        .schema
-        .zip(target.term)
-        .and_then(|(s, t)| s.cold_format_props(t.id));
     let val_chars = match &target.elem.state {
         ElementState::Value(DfdlValue::String(s)) => s.chars().count(),
         ElementState::Value(v) => alloc::format!("{}", v).chars().count(),
-        ElementState::Nil => props
-            .and_then(|p| p.nil_value_str())
+        ElementState::Nil => ctx
+            .schema
+            .zip(target.term)
+            .and_then(|(s, t)| s.term_nil_plan(t.id))
+            .and_then(|n| n.nil_value.as_deref())
             .and_then(|raw| raw.split_whitespace().next())
             .map(|tok| {
                 crate::expr::properties::decode_dfdl_character_entities(tok)
@@ -556,11 +526,16 @@ fn measure_var_width_scalar_chars(
     };
     let total_chars = if target.fn_name == "contentLength"
         && bit_len > val_bits
-        && props.is_some_and(|p| p.text_pad_kind != TextPadKind::None)
+        && target
+            .term
+            .is_some_and(|t| t.framing.text_pad_kind != TextPadKind::None)
     {
-        let pad_byte_len = props
-            .map(|p| navigation::encoded_text_byte_len(&p.text_pad_char, &target.enc).max(1))
-            .unwrap_or(1);
+        let pad_char = ctx
+            .schema
+            .zip(target.term)
+            .and_then(|(s, t)| s.term_text_format(t.id))
+            .map_or(" ", |tf| tf.text_pad_char.as_str());
+        let pad_byte_len = navigation::encoded_text_byte_len(pad_char, &target.enc).max(1);
         let extra_bytes = (bit_len.saturating_sub(val_bits)) / 8;
         val_chars.saturating_add(extra_bytes.checked_div(pad_byte_len).unwrap_or(0))
     } else {
@@ -660,25 +635,23 @@ fn measure_dynamic_element_length(
         }
     }
 
-    let props = ctx
-        .schema
-        .zip(target.term)
-        .and_then(|(s, t)| s.cold_format_props(t.id));
     let needs_trunc_measure = target.fn_name == "valueLength"
         && elem.location.is_none()
         && target.term.is_some_and(|t| {
-            props.is_some_and(|p| p.truncate_specified_length_string)
+            t.framing.truncate_specified_length_string
                 && matches!(
                     t.framing.length_kind,
                     LengthKind::Explicit | LengthKind::Implicit
                 )
         });
-    let has_always_esc_block = props.is_some_and(|p| {
-        p.escape_scheme.as_ref().is_some_and(|s| {
+    let has_always_esc_block = ctx
+        .schema
+        .zip(target.term)
+        .and_then(|(s, t)| s.term_escape_scheme(t.id))
+        .is_some_and(|s| {
             s.escape_kind == EscapeKind::EscapeBlock
                 && s.generate_escape_block == GenerateEscapeBlock::Always
-        })
-    });
+        });
     let target_has_ovc = target.term.is_some_and(|t| {
         t.analysis
             .local_effects
@@ -691,19 +664,22 @@ fn measure_dynamic_element_length(
         || target_has_ovc
         || has_always_esc_block
     {
-        if let (Some(sch), Some(t), Some(props)) = (ctx.schema, target.term, props) {
+        if let (Some(sch), Some(t)) = (ctx.schema, target.term) {
             let is_hex_padded = t.simple_type() == Some(crate::infoset::DfdlSimpleType::HexBinary)
-                && (props.facets.min_length.is_some() || props.facets.length.is_some());
+                && t.validation()
+                    .and_then(|v| v.constraints.as_deref())
+                    .and_then(|c| c.facets.as_ref())
+                    .is_some_and(|f| f.min_length.is_some() || f.length.is_some());
             let should_measure = use_char_measure
                 || needs_trunc_measure
                 || t.analysis
                     .local_effects
                     .contains(EffectFlags::HAS_OUTPUT_VALUE_CALC)
-                || props.text_output_min_length > 0
+                || t.framing.text_output_min_length > 0
                 || t.framing.length_kind == LengthKind::Explicit
                 || t.framing.length_kind == LengthKind::Prefixed
                 || t.framing.length_kind == LengthKind::Implicit
-                || props.text_pad_kind != TextPadKind::None
+                || t.framing.text_pad_kind != TextPadKind::None
                 || is_hex_padded
                 || has_always_esc_block
                 || matches!(elem.state, ElementState::Empty | ElementState::Nil);

@@ -129,7 +129,7 @@ pub(crate) fn format_text_number(
 pub(crate) fn format_text_number_with_compiled(
     val: &crate::infoset::DfdlValue,
     pattern: Option<&str>,
-    compiled_pattern: Option<&crate::schema::ir::CompiledNumberPattern>,
+    compiled_pattern: Option<&crate::schema::semantic::CompiledNumberPattern>,
     decimal_sep: &str,
     grouping_sep: &str,
     exponent_rep: Option<&str>,
@@ -741,7 +741,7 @@ pub(crate) fn format_text_number_with_compiled(
 pub(crate) fn apply_pattern_affixes_and_pad_compiled(
     formatted_body: &str,
     eff_negative: bool,
-    c_pat: &crate::schema::ir::CompiledNumberPattern,
+    c_pat: &crate::schema::semantic::CompiledNumberPattern,
 ) -> String {
     let pos = &c_pat.positive;
     let (prefix, suffix, pad_info, is_explicit_neg) = if eff_negative {

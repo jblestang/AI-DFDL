@@ -12,8 +12,7 @@ use crate::infoset::events::InfosetEvent;
 use crate::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
 use crate::kernel::parser::delimiters::split_delimiter_alternatives;
 use crate::kernel::parser::ParserEngine;
-use crate::schema::ir::{parse_single_delim_tokens, DelimToken, ResolvedProperties};
-use crate::schema::semantic::SemanticTerm;
+use crate::schema::semantic::{parse_single_delim_tokens, DelimToken, NilPlan, SemanticTerm, TextFormatPlan};
 use crate::schema::types::{
     AlignmentKind, LengthKind, LengthUnits, NilKind, NilValueDelimiterPolicy, Representation,
     TextTrimKind, Utf16Width,
@@ -43,12 +42,9 @@ struct NilDecodedMatchOpts {
 
 impl<'a> ParserEngine<'a> {
     /// Validates static/runtime constraints on `dfdl:nilKind` and `dfdl:nilValue` for `term`.
-    fn validate_nil_config(
-        term: &SemanticTerm,
-        props: &ResolvedProperties,
-    ) -> DFDLResult<()> {
+    fn validate_nil_config(term: &SemanticTerm, nil_plan: &NilPlan) -> DFDLResult<()> {
         if term.complex_child_id().is_some() {
-            if props.nil_kind != NilKind::LiteralValue {
+            if nil_plan.nil_kind != NilKind::LiteralValue {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
@@ -57,7 +53,7 @@ impl<'a> ParserEngine<'a> {
                     ),
                 ));
             }
-            if let Some(nv) = props.nil_value_str() {
+            if let Some(nv) = nil_plan.nil_value.as_deref() {
                 if nv.trim() != "%ES;" {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
@@ -70,8 +66,8 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
-        if props.nil_kind == NilKind::LiteralCharacter {
-            if let Some(nil_raw) = props.nil_value_str() {
+        if nil_plan.nil_kind == NilKind::LiteralCharacter {
+            if let Some(nil_raw) = nil_plan.nil_value.as_deref() {
                 crate::expr::properties::resolution::nil::validate_literal_character_nil_value(
                     nil_raw,
                 )?;
@@ -85,7 +81,6 @@ impl<'a> ParserEngine<'a> {
     fn try_match_nil_logical_value(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &mut InfosetBuilder,
         spec: LogicalNilSpec<'_>,
         nil_bit_span: &mut (usize, usize),
@@ -134,11 +129,14 @@ impl<'a> ParserEngine<'a> {
                     crate::expr::properties::decode_dfdl_character_entities(
                         nil_str,
                     );
+                let positive_int = term
+                    .facets()
+                    .is_some_and(|f| f.min_exclusive.as_deref() == Some("0"));
                 let Some(nil_typed) =
-                    crate::kernel::parser::element::coercion::parse_typed_literal_token(
+                    crate::kernel::parser::element::coercion::parse_typed_literal_token_with_positive(
                         &decoded,
                         st,
-                        props,
+                        positive_int,
                     )
                 else {
                     return Err(DFDLError::new(
@@ -152,29 +150,27 @@ impl<'a> ParserEngine<'a> {
                 logical_nil_targets.push(nil_typed);
             }
         }
+        let extras = term.framing_extras(self.schema);
+        let has_rep_type = extras
+            .is_some_and(|e| e.rep_type.is_some() || e.rep_simple_type.is_some());
         if eff_nil_rep == Representation::Text
-            && props.length_kind != LengthKind::Prefixed
-            && props.rep_type().is_none()
-            && props.rep_simple_type().is_none()
+            && term.framing.length_kind != LengthKind::Prefixed
+            && !has_rep_type
         {
-            let enc = self.eff_encoding(props);
-            self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
+            let enc = self.eff_encoding_sir(term);
+            self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
         }
-        let nil_term = if expect_terminator {
-            if let Some(ref term_prop) = props.terminator_prop {
-                if term_prop.as_constant().is_some_and(String::is_empty) {
-                    None
-                } else {
-                    let t = self.evaluate_delim_prop_at(
-                        term_prop,
-                        "terminator",
-                        builder,
-                        Some(&term.name.local_name),
-                        Some(&props.in_scope_namespaces),
-                    )?;
-                    Self::validate_delimited_terminator(props.length_kind, &t)?;
-                    (!t.is_empty()).then_some(t)
-                }
+        let nil_term = if expect_terminator && !term.framing.terminator.is_none() {
+            let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+            if let Some(t) = self.evaluate_delim_sir_at(
+                term,
+                "terminator",
+                static_term,
+                builder,
+                Some(&term.name.local_name),
+            )? {
+                Self::validate_delimited_terminator(term.framing.length_kind, &t)?;
+                Some(t)
             } else {
                 None
             }
@@ -182,10 +178,10 @@ impl<'a> ParserEngine<'a> {
             None
         };
         if let Some(ref t) = nil_term {
-            let eff_enc = self.eff_encoding(props);
+            let eff_enc = self.eff_encoding_sir(term);
             self.push_in_scope_terminator_and_delimiter(
                 t.clone(),
-                props.ignore_case,
+                term.framing.ignore_case,
                 eff_enc,
             );
         }
@@ -194,10 +190,9 @@ impl<'a> ParserEngine<'a> {
             self.suppress_own_terminator = true;
         }
         let parse_attempt = self.parse_simple_value_with_plan(
-            term.id,
+            term,
             st,
             Some(&term.name.local_name),
-            props,
             builder,
         );
         self.suppress_own_terminator = prev_suppress;
@@ -213,7 +208,7 @@ impl<'a> ParserEngine<'a> {
                         &parsed_val,
                         nil_typed,
                         st,
-                        props.ignore_case,
+                        term.framing.ignore_case,
                     ) {
                         nil_bit_span.0 = val_start_bit;
                         nil_bit_span.1 = val_end_bit;
@@ -230,42 +225,43 @@ impl<'a> ParserEngine<'a> {
     }
 
     /// Matches `dfdl:nilKind="literalValue"|"literalCharacter"` under effective `Text` representation.
+    #[allow(clippy::too_many_arguments)]
     fn try_match_nil_text(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
+        nil_kind: NilKind,
         builder: &mut InfosetBuilder,
         alternatives: &[String],
         expect_terminator: bool,
         nil_content_start_bit: &mut usize,
     ) -> DFDLResult<bool> {
-        if props.length_kind != LengthKind::Prefixed
-            && props.rep_type().is_none()
-            && props.rep_simple_type().is_none()
-        {
-            let enc = self.eff_encoding(props);
-            self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
+        let extras = term.framing_extras(self.schema);
+        let has_rep_type = extras
+            .is_some_and(|e| e.rep_type.is_some() || e.rep_simple_type.is_some());
+        if term.framing.length_kind != LengthKind::Prefixed && !has_rep_type {
+            let enc = self.eff_encoding_sir(term);
+            self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
         }
         let mut text_start_cp = self.reader.checkpoint();
         *nil_content_start_bit = text_start_cp.bit_position.0;
+        let implicit_str_len = term.implicit_string_length();
         if term.simple_type() == Some(DfdlSimpleType::String)
-            && props.length_kind == LengthKind::Implicit
-            && props.implicit_string_length().is_none()
+            && term.framing.length_kind == LengthKind::Implicit
+            && implicit_str_len.is_none()
         {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: xs:string with dfdl:lengthKind='implicit' requires xs:length or xs:maxLength facet (DFDL-12-054R)",
             ));
         }
-        let is_delimited = props.length_kind == LengthKind::Delimited
-            || (props.length_kind == LengthKind::Implicit
-                && props.implicit_string_length().is_none());
+        let is_delimited = term.framing.length_kind == LengthKind::Delimited
+            || (term.framing.length_kind == LengthKind::Implicit && implicit_str_len.is_none());
         let mut nil_truncated = false;
         let mut sub_byte_malformed = false;
-        let text_bytes = if let Some(cb) = self.eff_encoding_char_bits(props) {
+        let char_bits = self.eff_encoding_char_bits_sir(term);
+        let text_bytes = if let Some(cb) = char_bits {
             self.read_nil_text_sub_byte(
                 term,
-                props,
                 builder,
                 NilSubByteSpec {
                     expect_terminator,
@@ -275,9 +271,9 @@ impl<'a> ParserEngine<'a> {
                 (&mut nil_truncated, &mut sub_byte_malformed),
             )?
         } else if is_delimited {
-            self.read_nil_text_delimited(term, props, builder, expect_terminator)?
+            self.read_nil_text_delimited(term, builder, expect_terminator)?
         } else if matches!(
-            props.length_kind,
+            term.framing.length_kind,
             LengthKind::Explicit
                 | LengthKind::Prefixed
                 | LengthKind::Pattern
@@ -286,7 +282,6 @@ impl<'a> ParserEngine<'a> {
         ) {
             self.read_nil_text_bounded(
                 term,
-                props,
                 builder,
                 &mut text_start_cp,
                 nil_content_start_bit,
@@ -303,13 +298,13 @@ impl<'a> ParserEngine<'a> {
 
         // P0-14 / DFDL §6.3.1.3 & §13.15: Match raw-byte `%#rXX;` nilValue
         // alternatives at byte level before text decoding / malformed checks.
-        let mut nil_matched = self.eff_encoding_char_bits(props).is_none()
-            && self.match_nil_raw_byte_alternatives(term, props, alternatives, &text_bytes);
+        let mut nil_matched = char_bits.is_none()
+            && self.match_nil_raw_byte_alternatives(term, nil_kind, alternatives, &text_bytes);
 
         if !nil_matched {
             nil_matched = self.match_nil_decoded_text_alternatives(
                 term,
-                props,
+                nil_kind,
                 alternatives,
                 NilDecodedMatchOpts {
                     expect_terminator,
@@ -330,34 +325,32 @@ impl<'a> ParserEngine<'a> {
     fn eval_nil_delimited_terminator(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
         expect_terminator: bool,
     ) -> DFDLResult<Option<String>> {
-        if !expect_terminator {
+        if !expect_terminator || term.framing.terminator.is_none() {
             return Ok(None);
         }
-        let Some(ref term_prop) = props.terminator_prop else {
-            return Ok(None);
-        };
-        if term_prop.as_constant().is_some_and(String::is_empty) {
-            return Ok(None);
-        }
-        let t = self.evaluate_delim_prop_at(
-            term_prop,
+        let static_term = term
+            .framing_extras(self.schema)
+            .and_then(|fe| fe.terminator_raw.as_deref());
+        let Some(t) = self.evaluate_delim_sir_at(
+            term,
             "terminator",
+            static_term,
             builder,
             Some(&term.name.local_name),
-            Some(&props.in_scope_namespaces),
-        )?;
-        Self::validate_delimited_terminator(props.length_kind, &t)?;
-        Ok((!t.is_empty()).then_some(t))
+        )?
+        else {
+            return Ok(None);
+        };
+        Self::validate_delimited_terminator(term.framing.length_kind, &t)?;
+        Ok(Some(t))
     }
 
     fn read_nil_text_sub_byte(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
         spec: NilSubByteSpec,
         start_refs: (&mut crate::io::Checkpoint, &mut usize),
@@ -369,21 +362,20 @@ impl<'a> ParserEngine<'a> {
         } = spec;
         let (text_start_cp, nil_content_start_bit) = start_refs;
         let (nil_truncated, sub_byte_malformed) = flags;
-        let sub_bounded_len = if props.length_kind == LengthKind::Implicit {
-            props.implicit_string_length()
+        let sub_bounded_len = if term.framing.length_kind == LengthKind::Implicit {
+            term.implicit_string_length()
         } else {
             self.evaluate_length_property_for_term(
-                term.id,
-                props,
+                term,
                 Some(&term.name.local_name),
                 builder,
             )?
         };
-        if props.length_kind == LengthKind::Prefixed {
+        if term.framing.length_kind == LengthKind::Prefixed {
             *text_start_cp = self.reader.checkpoint();
             *nil_content_start_bit = text_start_cp.bit_position.0;
         }
-        let eff_enc = self.eff_encoding(props);
+        let eff_enc = self.eff_encoding_sir(term);
         let req_bo = eff_enc.required_bit_order();
         let prev_bo = self.reader.bit_order();
         let switched_bo = req_bo.is_some_and(|bo| bo != prev_bo);
@@ -392,12 +384,14 @@ impl<'a> ParserEngine<'a> {
         }
         let mut sub_s = String::new();
         if let Some(len) = sub_bounded_len {
-            let effective_units =
-                if matches!(props.length_kind, LengthKind::Pattern | LengthKind::EndOfParent) {
-                    LengthUnits::Bits
-                } else {
-                    props.length_units
-                };
+            let effective_units = if matches!(
+                term.framing.length_kind,
+                LengthKind::Pattern | LengthKind::EndOfParent
+            ) {
+                LengthUnits::Bits
+            } else {
+                term.framing.length_units
+            };
             let num_chars = match effective_units {
                 LengthUnits::Bits => len.checked_div(cb).unwrap_or(0),
                 LengthUnits::Characters => len,
@@ -409,7 +403,7 @@ impl<'a> ParserEngine<'a> {
                     {
                         sub_s.push(ch);
                     } else {
-                        if props.encoding_error_policy_error {
+                        if term.framing.encoding_error_policy_error {
                             *sub_byte_malformed = true;
                         }
                         sub_s.push(crate::encoding::decode_sub_byte_char(code, &eff_enc));
@@ -431,7 +425,7 @@ impl<'a> ParserEngine<'a> {
             }
         } else {
             let sub_nil_term =
-                self.eval_nil_delimited_terminator(term, props, builder, expect_terminator)?;
+                self.eval_nil_delimited_terminator(term, builder, expect_terminator)?;
             while !self.reader.is_eof() {
                 if let Some(ref term_str) = sub_nil_term {
                     if self.peek_literal_delimiter(term_str) {
@@ -446,7 +440,7 @@ impl<'a> ParserEngine<'a> {
                     {
                         sub_s.push(ch);
                     } else {
-                        if props.encoding_error_policy_error {
+                        if term.framing.encoding_error_policy_error {
                             *sub_byte_malformed = true;
                         }
                         sub_s.push(crate::encoding::decode_sub_byte_char(code, &eff_enc));
@@ -465,12 +459,11 @@ impl<'a> ParserEngine<'a> {
     fn read_nil_text_delimited(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
         expect_terminator: bool,
     ) -> DFDLResult<Vec<u8>> {
         let mut text_bytes = Vec::new();
-        let eff_enc_kind = self.eff_encoding_ref(props).clone();
+        let eff_enc_kind = self.eff_encoding_sir(term);
         let unit_bytes: usize = match eff_enc_kind {
             crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le => 2,
             crate::encoding::EncodingKind::Utf32Be | crate::encoding::EncodingKind::Utf32Le => 4,
@@ -478,7 +471,7 @@ impl<'a> ParserEngine<'a> {
         };
         let unit_bits = unit_bytes.saturating_mul(8);
         let delim_nil_term =
-            self.eval_nil_delimited_terminator(term, props, builder, expect_terminator)?;
+            self.eval_nil_delimited_terminator(term, builder, expect_terminator)?;
         while !self.reader.is_eof() {
             if let Some(ref term_str) = delim_nil_term {
                 if self.peek_literal_delimiter(term_str) {
@@ -511,19 +504,17 @@ impl<'a> ParserEngine<'a> {
     fn read_nil_text_bounded(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
         text_start_cp: &mut crate::io::Checkpoint,
         nil_content_start_bit: &mut usize,
         nil_truncated: &mut bool,
     ) -> DFDLResult<Vec<u8>> {
         let mut text_bytes = Vec::new();
-        let bounded_len = if props.length_kind == LengthKind::Implicit {
-            props.implicit_string_length()
+        let bounded_len = if term.framing.length_kind == LengthKind::Implicit {
+            term.implicit_string_length()
         } else {
             self.evaluate_length_property_for_term(
-                term.id,
-                props,
+                term,
                 Some(&term.name.local_name),
                 builder,
             )?
@@ -531,20 +522,20 @@ impl<'a> ParserEngine<'a> {
         let Some(len) = bounded_len else {
             return Ok(text_bytes);
         };
-        if props.length_kind == LengthKind::Prefixed {
-            let enc = self.eff_encoding(props);
-            self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
+        if term.framing.length_kind == LengthKind::Prefixed {
+            let enc = self.eff_encoding_sir(term);
+            self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
             *text_start_cp = self.reader.checkpoint();
             *nil_content_start_bit = text_start_cp.bit_position.0;
         }
-        let eff_enc = self.eff_encoding_ref(props).clone();
-        let eff_nil_text_units = if props.length_kind == LengthKind::EndOfParent
-            || (props.length_kind == LengthKind::Pattern
-                && self.eff_encoding_char_bits(props).is_some())
+        let eff_enc = self.eff_encoding_sir(term);
+        let eff_nil_text_units = if term.framing.length_kind == LengthKind::EndOfParent
+            || (term.framing.length_kind == LengthKind::Pattern
+                && self.eff_encoding_char_bits_sir(term).is_some())
         {
             LengthUnits::Bits
         } else {
-            props.length_units
+            term.framing.length_units
         };
         match eff_nil_text_units {
             LengthUnits::Characters => {
@@ -560,7 +551,7 @@ impl<'a> ParserEngine<'a> {
                     crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
                 ) {
                     let is_be = eff_enc == crate::encoding::EncodingKind::Utf16Be;
-                    let is_var = props.utf16_width() == Utf16Width::Variable;
+                    let is_var = term.framing.utf16_width == Utf16Width::Variable;
                     for _ in 0..len {
                         let (Ok(b0), Ok(b1)) = (self.reader.read_bits(8), self.reader.read_bits(8))
                         else {
@@ -638,34 +629,33 @@ impl<'a> ParserEngine<'a> {
         Ok(text_bytes)
     }
 
-    fn nil_pad_char_and_trim<'p>(
-        term: &SemanticTerm,
-        props: &'p ResolvedProperties,
-    ) -> (&'p str, TextTrimKind) {
+    fn nil_pad_char_and_trim<'p>(&'p self, term: &SemanticTerm) -> (&'p str, TextTrimKind) {
+        let tf = term.text_format(self.schema);
+        let cal = term.calendar_plan(self.schema);
+        let default_pad = tf.map_or(" ", |t| t.text_pad_char.as_str());
         let pad_char_str = if let Some(st) = term.simple_type() {
             if st.is_numeric() {
-                props
-                    .text_number_pad_character()
-                    .unwrap_or(&props.text_pad_char)
+                tf.and_then(|t| t.text_number_pad_character.as_deref())
+                    .unwrap_or(default_pad)
             } else if matches!(
                 st,
                 DfdlSimpleType::Date | DfdlSimpleType::Time | DfdlSimpleType::DateTime
             ) {
-                props
-                    .text_calendar_pad_character()
-                    .unwrap_or(&props.text_pad_char)
+                cal.and_then(|c| c.text_calendar_pad_character.as_deref())
+                    .unwrap_or(default_pad)
             } else if st == DfdlSimpleType::Boolean {
-                props
-                    .text_boolean_pad_character()
-                    .unwrap_or(&props.text_pad_char)
+                tf.and_then(|t| t.text_boolean_pad_character.as_deref())
+                    .unwrap_or(default_pad)
             } else {
-                &props.text_pad_char
+                default_pad
             }
         } else {
-            &props.text_pad_char
+            default_pad
         };
         let trim_kind = match term.simple_type() {
-            Some(st) => props.effective_trim_kind(st),
+            Some(st) => {
+                TextFormatPlan::effective_trim_kind(term.framing.text_trim_kind, tf, cal, st)
+            }
             None => TextTrimKind::None,
         };
         (pad_char_str, trim_kind)
@@ -674,12 +664,12 @@ impl<'a> ParserEngine<'a> {
     fn match_nil_raw_byte_alternatives(
         &self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
+        nil_kind: NilKind,
         alternatives: &[String],
         text_bytes: &[u8],
     ) -> bool {
-        let raw_eff_enc = self.eff_encoding(props);
-        let (raw_pad_str, raw_trim_kind) = Self::nil_pad_char_and_trim(term, props);
+        let raw_eff_enc = self.eff_encoding_sir(term);
+        let (raw_pad_str, raw_trim_kind) = self.nil_pad_char_and_trim(term);
         let raw_pad_bytes =
             if let Some(rb) = crate::expr::properties::parse_raw_byte_entity(raw_pad_str) {
                 alloc::vec![rb]
@@ -696,7 +686,7 @@ impl<'a> ParserEngine<'a> {
             {
                 continue;
             }
-            let matched_raw = if props.nil_kind == NilKind::LiteralCharacter {
+            let matched_raw = if nil_kind == NilKind::LiteralCharacter {
                 matches!(
                     tokens.as_slice(),
                     [DelimToken::RawByte(raw_b)]
@@ -735,7 +725,7 @@ impl<'a> ParserEngine<'a> {
                     &mut tmp_reader,
                     &raw_eff_enc,
                     &tokens,
-                    props.ignore_case,
+                    term.framing.ignore_case,
                 )
                 .is_ok()
                     && tmp_reader.is_eof()
@@ -750,7 +740,7 @@ impl<'a> ParserEngine<'a> {
     fn match_nil_decoded_text_alternatives(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
+        nil_kind: NilKind,
         alternatives: &[String],
         opts: NilDecodedMatchOpts,
         text_bytes: &[u8],
@@ -760,9 +750,9 @@ impl<'a> ParserEngine<'a> {
             is_delimited,
             sub_byte_malformed,
         } = opts;
-        let (pad_char_str, eff_nil_trim) = Self::nil_pad_char_and_trim(term, props);
+        let (pad_char_str, eff_nil_trim) = self.nil_pad_char_and_trim(term);
         let pad_raw_byte = crate::expr::properties::parse_raw_byte_entity(pad_char_str);
-        let (raw_dec_res, raw_malformed) = if self.eff_encoding_char_bits(props).is_some() {
+        let (raw_dec_res, raw_malformed) = if self.eff_encoding_char_bits_sir(term).is_some() {
             (
                 crate::encoding::decode_text_bytes(
                     text_bytes,
@@ -771,8 +761,8 @@ impl<'a> ParserEngine<'a> {
                 sub_byte_malformed,
             )
         } else {
-            let eff_enc = self.eff_encoding_ref(props);
-            let mut dec_slice: &[u8] = if props.nil_kind == NilKind::LiteralCharacter {
+            let eff_enc = self.eff_encoding_ref_sir(term);
+            let mut dec_slice: &[u8] = if nil_kind == NilKind::LiteralCharacter {
                 let unit_bytes = match eff_enc {
                     crate::encoding::EncodingKind::Utf16Be
                     | crate::encoding::EncodingKind::Utf16Le => 2,
@@ -791,7 +781,7 @@ impl<'a> ParserEngine<'a> {
             } else {
                 text_bytes
             };
-            if props.nil_kind != NilKind::LiteralCharacter {
+            if nil_kind != NilKind::LiteralCharacter {
                 if let Some(rb) = pad_raw_byte {
                     crate::kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
                     let trim_l = matches!(
@@ -837,7 +827,7 @@ impl<'a> ParserEngine<'a> {
                     };
                 }
             }
-            let malformed = props.encoding_error_policy_error
+            let malformed = term.framing.encoding_error_policy_error
                 && crate::encoding::has_malformed_input(dec_slice, eff_enc);
             (
                 crate::encoding::decode_text_bytes(dec_slice, eff_enc),
@@ -871,7 +861,7 @@ impl<'a> ParserEngine<'a> {
         };
 
         let matches_target = |s: &str, target: &str| -> bool {
-            if props.ignore_case {
+            if term.framing.ignore_case {
                 crate::kernel::parser::delimiters::eq_unicode_ignore_case(s, target)
             } else {
                 s == target
@@ -905,7 +895,7 @@ impl<'a> ParserEngine<'a> {
                 "%NL;" => matches!(trimmed_str, "\r\n" | "\n" | "\r" | "\u{0085}" | "\u{2028}"),
                 "%ES;" | "" => {
                     if term.complex_child_id().is_some() {
-                        let has_terminator = props.terminator_str().is_some_and(|t| !t.is_empty());
+                        let has_terminator = !term.framing.terminator.is_none();
                         trimmed_str.is_empty()
                             && (!is_delimited
                                 || (expect_terminator && has_terminator)
@@ -918,7 +908,7 @@ impl<'a> ParserEngine<'a> {
                 _ => {
                     let unescaped =
                         crate::expr::properties::decode_dfdl_character_entities(nil_str);
-                    if props.nil_kind == NilKind::LiteralCharacter {
+                    if nil_kind == NilKind::LiteralCharacter {
                         // DFDL §13.15: literalCharacter applies before padding removal so
                         // space nil characters are not stripped by text pad trimming.
                         let target = if !unescaped.is_empty() {
@@ -941,7 +931,7 @@ impl<'a> ParserEngine<'a> {
                         crate::kernel::parser::delimiters::match_dfdl_string_literal(
                             nil_str,
                             match_haystack,
-                            props.ignore_case,
+                            term.framing.ignore_case,
                         )
                     }
                 }
@@ -957,7 +947,7 @@ impl<'a> ParserEngine<'a> {
     fn try_match_nil_binary(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
+        nil_kind: NilKind,
         builder: &mut InfosetBuilder,
         alternatives: &[String],
         expect_terminator: bool,
@@ -967,12 +957,14 @@ impl<'a> ParserEngine<'a> {
         // Evaluate explicit/prefixed length once before testing alternatives
         // so a lengthKind="prefixed" stream prefix is never consumed twice.
         let non_text_explicit_len = if matches!(
-            props.length_kind,
-            LengthKind::Explicit | LengthKind::Prefixed | LengthKind::Pattern | LengthKind::EndOfParent
+            term.framing.length_kind,
+            LengthKind::Explicit
+                | LengthKind::Prefixed
+                | LengthKind::Pattern
+                | LengthKind::EndOfParent
         ) {
             self.evaluate_length_property_for_term(
-                term.id,
-                props,
+                term,
                 Some(&term.name.local_name),
                 builder,
             )?
@@ -980,53 +972,56 @@ impl<'a> ParserEngine<'a> {
             None
         };
         *nil_content_start_bit = self.reader.position().0;
-        let eff_nil_units = if props.length_kind == LengthKind::EndOfParent
-            || (props.length_kind == LengthKind::Pattern
-                && self.eff_encoding_char_bits(props).is_some())
+        let eff_nil_units = if term.framing.length_kind == LengthKind::EndOfParent
+            || (term.framing.length_kind == LengthKind::Pattern
+                && self.eff_encoding_char_bits_sir(term).is_some())
         {
             LengthUnits::Bits
         } else {
-            props.length_units
+            term.framing.length_units
         };
         let bounded_bits_opt = non_text_explicit_len
             .map(|l| match eff_nil_units {
                 LengthUnits::Bits => l,
                 LengthUnits::Bytes => l.saturating_mul(8),
-                LengthUnits::Characters => l.saturating_mul(self.eff_encoding_char_width_bits(props)),
+                LengthUnits::Characters => {
+                    l.saturating_mul(self.eff_encoding_char_width_bits_sir(term))
+                }
             })
             .or_else(|| {
-                (props.length_kind == LengthKind::Implicit)
+                (term.framing.length_kind == LengthKind::Implicit)
                     .then(|| {
                         term.simple_type().and_then(|st| {
-                            crate::kernel::parser::element::coercion::implicit_binary_nil_bytes_simple(
-                                st, props,
+                            crate::kernel::parser::element::coercion::implicit_binary_nil_bytes_term(
+                                st,
+                                term,
+                                self.schema,
                             )
                             .map(|b| b.saturating_mul(8))
                         })
                     })
                     .flatten()
             });
-        let eff_enc_for_nil = self.eff_encoding(props);
-        let is_delim_or_implicit_complex = props.length_kind == LengthKind::Delimited
-            || (props.length_kind == LengthKind::Implicit && term.complex_child_id().is_some());
+        let eff_enc_for_nil = self.eff_encoding_sir(term);
+        let is_delim_or_implicit_complex = term.framing.length_kind == LengthKind::Delimited
+            || (term.framing.length_kind == LengthKind::Implicit
+                && term.complex_child_id().is_some());
+        let extras = term.framing_extras(self.schema);
         let eval_delim_term_opt = if bounded_bits_opt.is_none()
             && is_delim_or_implicit_complex
             && expect_terminator
+            && !term.framing.terminator.is_none()
         {
-            if let Some(ref term_prop) = props.terminator_prop {
-                if term_prop.as_constant().is_some_and(String::is_empty) {
-                    None
-                } else {
-                    let t = self.evaluate_delim_prop_at(
-                        term_prop,
-                        "terminator",
-                        builder,
-                        Some(&term.name.local_name),
-                        Some(&props.in_scope_namespaces),
-                    )?;
-                    Self::validate_delimited_terminator(props.length_kind, &t)?;
-                    (!t.is_empty() && t != "%ES;").then_some(t)
-                }
+            let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+            if let Some(t) = self.evaluate_delim_sir_at(
+                term,
+                "terminator",
+                static_term,
+                builder,
+                Some(&term.name.local_name),
+            )? {
+                Self::validate_delimited_terminator(term.framing.length_kind, &t)?;
+                (t != "%ES;").then_some(t)
             } else {
                 None
             }
@@ -1035,16 +1030,18 @@ impl<'a> ParserEngine<'a> {
         };
         for alt in alternatives {
             let nil_str = alt.as_str();
-            match props.nil_kind {
+            match nil_kind {
                 NilKind::LiteralCharacter => {
                     if !nil_str.is_empty() {
                         let rep_count =
-                            crate::kernel::parser::element::coercion::literal_character_repeat_count_simple(
+                            crate::kernel::parser::element::coercion::literal_character_repeat_count_term(
                                 non_text_explicit_len,
                                 term.simple_type(),
-                                props,
+                                term,
+                                self.schema,
                                 &eff_enc_for_nil,
                                 nil_str,
+                                term.framing.length_kind,
                             );
                         if rep_count > 0 {
                             let alt_cp = self.reader.checkpoint();
@@ -1088,7 +1085,7 @@ impl<'a> ParserEngine<'a> {
                         }
                         if let Some(ref term_eval) = eval_delim_term_opt {
                             if self.peek_literal_delimiter(term_eval)
-                                || self.can_omit_document_final_terminator(props)
+                                || self.can_omit_document_final_terminator_sir(term)
                             {
                                 nil_matched = true;
                                 break;
@@ -1134,7 +1131,7 @@ impl<'a> ParserEngine<'a> {
                                     true
                                 } else if let Some(ref term_eval) = eval_delim_term_opt {
                                     self.peek_literal_delimiter(term_eval)
-                                        || self.can_omit_document_final_terminator(props)
+                                        || self.can_omit_document_final_terminator_sir(term)
                                 } else {
                                     self.reader.is_eof()
                                         || self.peek_any_in_scope_delimiter()
@@ -1160,20 +1157,23 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn try_parse_nil(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &mut InfosetBuilder,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<bool> {
         if !term.is_nillable() {
             return Ok(false);
         }
-        Self::validate_nil_config(term, props)?;
-        let Some(nil_raw) = props.nil_value_str() else {
+        let Some(nil_plan) = term.nil_plan(self.schema) else {
+            return Ok(false);
+        };
+        Self::validate_nil_config(term, nil_plan)?;
+        let Some(nil_raw) = nil_plan.nil_value.as_deref() else {
             return Ok(false);
         };
         let parent_initiated_content = state.parent_initiated_content;
         let alternatives = split_delimiter_alternatives(nil_raw);
-        let nvdp = props.nil_value_delimiter_policy;
+        let nvdp = nil_plan.nil_value_delimiter_policy;
+        let nil_kind = nil_plan.nil_kind;
         let expect_initiator = matches!(
             nvdp,
             NilValueDelimiterPolicy::Both | NilValueDelimiterPolicy::Initiator
@@ -1187,56 +1187,53 @@ impl<'a> ParserEngine<'a> {
         let mut nil_matched_initiator = false;
         let mut nil_content_start_bit = nil_reader_cp.bit_position.0;
         let mut nil_content_end_bit = nil_content_start_bit;
+        let extras = term.framing_extras(self.schema);
 
         let mut try_nil = || -> DFDLResult<bool> {
-        if expect_initiator {
-            if let Some(ref init_prop) = props.initiator_prop {
-                if !init_prop.as_constant().is_some_and(String::is_empty) {
-                    let init = self.evaluate_delim_prop_at(
-                        init_prop,
-                        "initiator",
-                        builder,
-                        Some(&term.name.local_name),
-                        Some(&props.in_scope_namespaces),
-                    )?;
-                    if !init.is_empty() {
-                        let init_is_empty = Self::is_empty_only_delimiter(&init);
-                        if parent_initiated_content
-                            && init.split_whitespace().any(Self::is_empty_only_delimiter)
-                        {
-                            let msg = alloc::format!(
-                                "Runtime Schema Definition Error: Dynamic initiator for element '{}' resolved to empty-only delimiter '{}' under dfdl:initiatedContent='yes'",
-                                term.name.local_name,
-                                init
-                            );
-                            return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-                        }
-                        let pre_mta_cp = self.reader.checkpoint();
-                        if !init_is_empty {
-                            let enc = self.eff_encoding(props);
-                            self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
-                        }
-                        let post_mta_pos = self.reader.position().0;
-                        self.match_literal_delimiter(&init)?;
-                        if !init_is_empty && self.reader.position().0 == post_mta_pos {
-                            let _ = self.reader.rollback(pre_mta_cp);
-                        }
-                        nil_matched_initiator = true;
+            if expect_initiator && !term.framing.initiator.is_none() {
+                let static_init = extras.and_then(|fe| fe.initiator_raw.as_deref());
+                if let Some(init) = self.evaluate_delim_sir_at(
+                    term,
+                    "initiator",
+                    static_init,
+                    builder,
+                    Some(&term.name.local_name),
+                )? {
+                    let init_is_empty = Self::is_empty_only_delimiter(&init);
+                    if parent_initiated_content
+                        && init.split_whitespace().any(Self::is_empty_only_delimiter)
+                    {
+                        let msg = alloc::format!(
+                            "Runtime Schema Definition Error: Dynamic initiator for element '{}' resolved to empty-only delimiter '{}' under dfdl:initiatedContent='yes'",
+                            term.name.local_name,
+                            init
+                        );
+                        return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                     }
+                    let pre_mta_cp = self.reader.checkpoint();
+                    if !init_is_empty {
+                        let enc = self.eff_encoding_sir(term);
+                        self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
+                    }
+                    let post_mta_pos = self.reader.position().0;
+                    self.match_literal_delimiter(&init)?;
+                    if !init_is_empty && self.reader.position().0 == post_mta_pos {
+                        let _ = self.reader.rollback(pre_mta_cp);
+                    }
+                    nil_matched_initiator = true;
                 }
             }
-        }
 
             nil_content_start_bit = self.reader.position().0;
-            let eff_nil_rep = crate::kernel::parser::element::coercion::effective_nil_representation_simple(
-                term.simple_type(),
-                props,
-            );
+            let eff_nil_rep =
+                crate::kernel::parser::element::coercion::effective_nil_representation_term(
+                    term.simple_type(),
+                    term.framing.representation,
+                );
             let mut nil_span = (nil_content_start_bit, nil_content_end_bit);
-            let nil_matched = if props.nil_kind == NilKind::LogicalValue {
+            let nil_matched = if nil_kind == NilKind::LogicalValue {
                 let matched = self.try_match_nil_logical_value(
                     term,
-                    props,
                     builder,
                     LogicalNilSpec {
                         nil_raw,
@@ -1252,7 +1249,7 @@ impl<'a> ParserEngine<'a> {
             } else if eff_nil_rep == Representation::Text {
                 self.try_match_nil_text(
                     term,
-                    props,
+                    nil_kind,
                     builder,
                     &alternatives,
                     expect_terminator,
@@ -1261,56 +1258,57 @@ impl<'a> ParserEngine<'a> {
             } else {
                 self.try_match_nil_binary(
                     term,
-                    props,
+                    nil_kind,
                     builder,
                     &alternatives,
                     expect_terminator,
                     &mut nil_content_start_bit,
                 )?
             };
-        if nil_matched && props.nil_kind != NilKind::LogicalValue {
-            nil_content_end_bit = self.reader.position().0;
-        }
-        let skip_nil_term = self.can_omit_document_final_terminator(props);
-        if nil_matched && expect_terminator && !skip_nil_term {
-            if let Some(ref term_prop) = props.terminator_prop {
-                if !term_prop.as_constant().is_some_and(String::is_empty) {
-                    let term_str = self.evaluate_delim_prop_at(
-                        term_prop,
-                        "terminator",
-                        builder,
-                        Some(&term.name.local_name),
-                        Some(&props.in_scope_namespaces),
-                    )?;
-                    Self::validate_delimited_terminator(props.length_kind, &term_str)?;
-                    if !term_str.is_empty() {
-                        let term_is_empty = Self::is_empty_only_delimiter(&term_str);
-                        let pre_mta_cp = self.reader.checkpoint();
-                        if !term_is_empty {
-                            if props.alignment_kind == AlignmentKind::Automatic {
-                                let enc = self.eff_encoding(props);
-                                self.align_mandatory_text(&enc)?;
-                            }
-                            self.ensure_bit_order(props.bit_order)?;
-                            if props.alignment_kind == AlignmentKind::Manual {
-                                let enc = self.eff_encoding(props);
-                                self.check_mandatory_alignment(&enc)?;
-                            }
+            if nil_matched && nil_kind != NilKind::LogicalValue {
+                nil_content_end_bit = self.reader.position().0;
+            }
+            let skip_nil_term = self.can_omit_document_final_terminator_sir(term);
+            if nil_matched
+                && expect_terminator
+                && !skip_nil_term
+                && !term.framing.terminator.is_none()
+            {
+                let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+                if let Some(term_str) = self.evaluate_delim_sir_at(
+                    term,
+                    "terminator",
+                    static_term,
+                    builder,
+                    Some(&term.name.local_name),
+                )? {
+                    Self::validate_delimited_terminator(term.framing.length_kind, &term_str)?;
+                    let term_is_empty = Self::is_empty_only_delimiter(&term_str);
+                    let pre_mta_cp = self.reader.checkpoint();
+                    if !term_is_empty {
+                        if term.framing.alignment_kind == AlignmentKind::Automatic {
+                            let enc = self.eff_encoding_sir(term);
+                            self.align_mandatory_text(&enc)?;
                         }
-                        let post_mta_pos = self.reader.position().0;
-                        self.match_own_terminator(&term_str).map_err(|e| {
-                            DFDLError::new(
-                                DFDLErrorKind::Parse,
-                                &alloc::format!("Terminator '{}' not found: {}", term_prop.as_str(), e.message),
-                            )
-                        })?;
-                        if !term_is_empty && self.reader.position().0 == post_mta_pos {
-                            let _ = self.reader.rollback(pre_mta_cp);
+                        self.ensure_bit_order(term.framing.bit_order)?;
+                        if term.framing.alignment_kind == AlignmentKind::Manual {
+                            let enc = self.eff_encoding_sir(term);
+                            self.check_mandatory_alignment(&enc)?;
                         }
+                    }
+                    let post_mta_pos = self.reader.position().0;
+                    let term_raw = static_term.unwrap_or(&term_str);
+                    self.match_own_terminator(&term_str).map_err(|e| {
+                        DFDLError::new(
+                            DFDLErrorKind::Parse,
+                            &alloc::format!("Terminator '{}' not found: {}", term_raw, e.message),
+                        )
+                    })?;
+                    if !term_is_empty && self.reader.position().0 == post_mta_pos {
+                        let _ = self.reader.rollback(pre_mta_cp);
                     }
                 }
             }
-        }
 
             Ok(nil_matched)
         };
@@ -1340,7 +1338,6 @@ impl<'a> ParserEngine<'a> {
                 if let Err(ts_err) = self.apply_term_trailing_skip(term) {
                     self.run_on_error_expr_discriminator(
                         term,
-                        props,
                         Some(&term.name.local_name),
                         &ts_err,
                         builder,
@@ -1348,7 +1345,7 @@ impl<'a> ParserEngine<'a> {
                     return Err(ts_err);
                 }
             }
-            self.run_post_occurrence_statements(term, props, builder, state)?;
+            self.run_post_occurrence_statements(term, builder, state)?;
             return Ok(true);
         }
         let _ = self.reader.rollback(nil_reader_cp);

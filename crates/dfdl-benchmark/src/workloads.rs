@@ -217,8 +217,8 @@ pub struct SchemaFootprintSummary {
     pub term_count: usize,
     /// Number of compiled expressions in `expr_inventory`.
     pub expr_inventory_len: usize,
-    /// Distinct shared `Arc<ResolvedProperties>` pointers across `terms`.
-    pub unique_props_arcs: usize,
+    /// Total deduplicated entries across SIR format and framing pools.
+    pub sir_pool_entries: usize,
 }
 
 /// Complete compiled workload fixture (schema + canonical binary payload + parsed infoset).
@@ -371,7 +371,7 @@ pub fn summarize_schema_footprint(
         label,
         term_count: schema.term_count(),
         expr_inventory_len: schema.expr_inventory().len(),
-        unique_props_arcs: schema.unique_cold_props_arcs(),
+        sir_pool_entries: schema.unique_format_pool_entries(),
     }
 }
 
@@ -487,17 +487,17 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
 
     let workloads = build_all_workloads()?;
     println!("\n[2/4] Compiled schema footprint, compile time & Arc<ResolvedProperties> sharing:");
-    println!("+--------------------------------+-------+----------+------------+------------+");
-    println!("| Workload                       | Terms | ExprInv  | UniqueArcs | Compile ms |");
-    println!("+--------------------------------+-------+----------+------------+------------+");
+    println!("+--------------------------------+-------+----------+-------------+------------+");
+    println!("| Workload                       | Terms | ExprInv  | PoolEntries | Compile ms |");
+    println!("+--------------------------------+-------+----------+-------------+------------+");
     for w in &workloads {
         let s = summarize_schema_footprint(w.label, &w.schema);
         println!(
-            "| {:<30} | {:>5} | {:>8} | {:>10} | {:>10.2} |",
-            s.label, s.term_count, s.expr_inventory_len, s.unique_props_arcs, w.compile_ms
+            "| {:<30} | {:>5} | {:>8} | {:>11} | {:>10.2} |",
+            s.label, s.term_count, s.expr_inventory_len, s.sir_pool_entries, w.compile_ms
         );
     }
-    println!("+--------------------------------+-------+----------+------------+------------+");
+    println!("+--------------------------------+-------+----------+-------------+------------+");
 
     println!("\n[3/4] Multi-workload latency & throughput ({warmup} warmup, {iterations} iters):");
     let mut results: Vec<BenchmarkResult> = Vec::with_capacity(workloads.len().saturating_mul(2));

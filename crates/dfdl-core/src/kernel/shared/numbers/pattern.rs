@@ -7,10 +7,11 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub(crate) use crate::schema::ir::PatternPadPos;
-use crate::schema::ir::{
-    CompiledNumberPattern, NumberBodyKind, TextTrimKind, compute_dual_grouping_sizes,
+pub(crate) use crate::schema::semantic::PatternPadPos;
+use crate::schema::semantic::{
+    compute_dual_grouping_sizes, CompiledNumberPattern, NumberBodyKind,
 };
+use crate::schema::types::TextTrimKind;
 
 /// Result of [`extract_pattern_affixes`]: `(prefix, suffix, (primary, secondary) grouping, pad)`.
 #[cfg(test)]

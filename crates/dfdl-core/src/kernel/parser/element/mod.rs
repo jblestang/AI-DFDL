@@ -14,13 +14,22 @@ mod unordered;
 mod tests;
 
 pub(crate) use coercion::{
-    coerce_length_expr_value, dfdl_values_logically_equal, parse_typed_literal_token,
-    validate_expression_result_coercion,
+    coerce_length_expr_value, dfdl_values_logically_equal, validate_expression_result_coercion,
 };
 #[cfg(test)]
-pub(crate) use coercion::{
-    coerce_and_validate_ivc_value, dfdl_simple_type_name, dfdl_value_type_name,
-};
+pub(crate) use coercion::{dfdl_simple_type_name, dfdl_value_type_name};
+#[cfg(test)]
+pub(crate) fn coerce_and_validate_ivc_value(
+    raw_val: &DfdlValue,
+    st: &crate::infoset::DfdlSimpleType,
+    props: &crate::schema::ir::ResolvedProperties,
+) -> DFDLResult<DfdlValue> {
+    coercion::coerce_and_validate_ivc_value_with_positive(
+        raw_val,
+        st,
+        props.facets.min_exclusive.as_deref() == Some("0"),
+    )
+}
 #[cfg(test)]
 use checks::validate_string_as_xml;
 
@@ -28,13 +37,12 @@ use super::{ParserEngine, PouKind, PouToken, RollbackMode, ValidationMode};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlValue, InfosetBuilder};
 use crate::schema::semantic::{
-    OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind,
+    DelimiterKind, OccurrencePlan, SemanticSchema, SemanticTerm, SemanticTermKind,
 };
 use crate::schema::types::{
-    AlignmentKind, DfdlProp, EmptyElementParsePolicy, NodeId, OccursCountKind, ParseUnparsePolicy,
+    AlignmentKind, EmptyElementParsePolicy, NodeId, OccursCountKind, ParseUnparsePolicy,
     SeparatorPosition, SeparatorSuppressionPolicy,
 };
-use crate::schema::ir::ResolvedProperties;
 
 /// Separator and positional context passed when parsing an element member inside a sequence.
 #[derive(Clone, Copy)]
@@ -62,7 +70,6 @@ pub(super) struct SeparatorMatchSpec<'b> {
 /// Mutable state threaded through the separated-element occurrence parsing loop.
 struct SeparatedLoopState<'b, 'a> {
     term: &'a SemanticTerm,
-    props: &'a ResolvedProperties,
     sep_ctx: SeparatorParseContext<'b>,
     occ: OccurrencePlan,
     min_occurs: usize,
@@ -91,7 +98,7 @@ impl<'a> ParserEngine<'a> {
         &mut self,
         spec: SeparatorMatchSpec<'_>,
         builder: &InfosetBuilder,
-        elem_ctx: Option<(&SemanticTerm, &ResolvedProperties)>,
+        elem_ctx: Option<&SemanticTerm>,
     ) -> DFDLResult<()> {
         if Self::is_empty_only_delimiter(spec.sep) {
             return Ok(());
@@ -126,7 +133,7 @@ impl<'a> ParserEngine<'a> {
                     .schema
                     .find_term_by_path(&curr_path)
                     .and_then(|pt| self.schema.format_term_qname(pt.id))
-                    .or_else(|| elem_ctx.and_then(|(t, _)| self.schema.format_term_qname(t.id)))
+                    .or_else(|| elem_ctx.and_then(|t| self.schema.format_term_qname(t.id)))
                     .unwrap_or_else(|| alloc::string::String::from("sequence"));
                 let msg = alloc::format!(
                     "Parse Error: {} separator: Found enclosing delimiter: '{}' during scan for local delimiter(s): '{}' (Separator '{}' from {}; Delimiter mismatch: in-scope terminator matches longer than separator)",
@@ -137,7 +144,7 @@ impl<'a> ParserEngine<'a> {
         }
         let post_mta_pos = self.reader.position().0;
         self.match_literal_delimiter(spec.sep).map_err(|e| {
-            let Some((term, _)) = elem_ctx else {
+            let Some(term) = elem_ctx else {
                 return e;
             };
             let disp_sep = if spec.sep == "%SP;" { " " } else { spec.sep };
@@ -181,19 +188,17 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_element(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<()> {
         let _ = self.parse_element_with_separators(
             term,
-            props,
             builder,
             SeparatorParseContext {
                 sep_opt: None,
                 sep_pos: SeparatorPosition::Infix,
                 sep_policy: SeparatorSuppressionPolicy::AnyEmpty,
-                seq_alignment_kind: props.alignment_kind,
+                seq_alignment_kind: term.framing.alignment_kind,
                 seq_bit_order: self.reader.bit_order(),
                 total_element_count: 0,
                 member_idx: 0,
@@ -207,7 +212,6 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_element_with_separators(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         builder: &mut InfosetBuilder,
         sep_ctx: SeparatorParseContext<'_>,
     ) -> DFDLResult<(usize, usize)> {
@@ -215,7 +219,7 @@ impl<'a> ParserEngine<'a> {
         let prev_in_array = self.in_array_context;
         let prev_term_id = self.current_term_id;
         self.current_term_id = Some(term.id);
-        let res = self.parse_element_with_separators_inner(term, props, builder, sep_ctx);
+        let res = self.parse_element_with_separators_inner(term, builder, sep_ctx);
         self.current_term_id = prev_term_id;
         self.current_occurs_index = prev_occurs_index;
         self.in_array_context = prev_in_array;
@@ -225,13 +229,12 @@ impl<'a> ParserEngine<'a> {
     fn parse_element_with_separators_inner(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         builder: &mut InfosetBuilder,
         sep_ctx: SeparatorParseContext<'_>,
     ) -> DFDLResult<(usize, usize)> {
         let occ = *self.require_occurrence_plan(term.id)?;
 
-        if props.parse_unparse_policy == ParseUnparsePolicy::UnparseOnly {
+        if term.framing.parse_unparse_policy == ParseUnparsePolicy::UnparseOnly {
             let msg = alloc::format!(
                 "Schema Definition Error: Cannot parse element '{}' without parse support (dfdlx:parseUnparsePolicy is 'unparseOnly')",
                 term.name.local_name
@@ -239,25 +242,28 @@ impl<'a> ParserEngine<'a> {
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
 
+        let has_ivc = term
+            .framing_extras(self.schema)
+            .is_some_and(|e| e.input_value_calc_raw.is_some());
         if occ.is_scalar
             && sep_ctx.sep_opt.is_none()
-            && props.input_value_calc_prop.is_none()
+            && !has_ivc
             && self.schema.term_has_representation(term.id)
         {
             return self.parse_mandatory_scalar_fast_path(
                 term,
-                props,
                 builder,
                 sep_ctx.parent_initiated_content,
             );
         }
 
-        let max_occurs = self.resolve_element_max_occurs(term, props, builder, occ.is_scalar)?;
+        let max_occurs = self.resolve_element_max_occurs(term, occ.occurs_count_kind, builder, occ.is_scalar)?;
 
-        if props.input_value_calc_prop.is_some() || !self.schema.term_has_representation(term.id) {
+        if has_ivc || !self.schema.term_has_representation(term.id) {
             return self.parse_separators_none_element(
                 term,
-                props,
+                occ.occurs_count_kind,
+                has_ivc,
                 builder,
                 max_occurs,
                 occ.is_array,
@@ -276,12 +282,11 @@ impl<'a> ParserEngine<'a> {
         let initial_occurrences = if !occ.is_array {
             0
         } else {
-            let is_hidden = self.in_hidden_group || props.is_hidden;
+            let is_hidden = self.in_hidden_group || term.framing.is_hidden;
             builder.count_child_occurrences_qname(&term.name, is_hidden)
         };
         let mut state = SeparatedLoopState {
             term,
-            props,
             sep_ctx,
             occ,
             min_occurs,
@@ -303,7 +308,6 @@ impl<'a> ParserEngine<'a> {
         {
             return self.parse_mandatory_scalar_fast_path(
                 term,
-                props,
                 builder,
                 state.sep_ctx.parent_initiated_content,
             );
@@ -347,13 +351,13 @@ impl<'a> ParserEngine<'a> {
     fn resolve_element_max_occurs(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
+        occurs_count_kind: OccursCountKind,
         builder: &InfosetBuilder,
         is_scalar: bool,
     ) -> DFDLResult<usize> {
         let min_occurs = term.min_occurs();
         let max_occurs = term.max_occurs();
-        match props.occurs_count_kind {
+        match occurs_count_kind {
             OccursCountKind::Expression if is_scalar => Ok(1),
             OccursCountKind::Expression => {
                 let eval_ast_fn = |ast: &crate::expr::ast::ExprAst, this: &mut Self| -> DFDLResult<usize> {
@@ -458,11 +462,16 @@ impl<'a> ParserEngine<'a> {
                         )),
                     }
                 };
-                if let Some(ref prop) = props.occurs_count_prop {
-                    match prop {
-                        DfdlProp::Constant(v) => Ok(*v),
-                        DfdlProp::Expression(expr) => eval_ast_fn(&expr.ast, self),
-                    }
+                if let Some(ast) = self
+                    .schema
+                    .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::OccursCount)
+                {
+                    eval_ast_fn(ast, self)
+                } else if let Some(v) = term
+                    .framing_extras(self.schema)
+                    .and_then(|fe| fe.occurs_count_constant)
+                {
+                    Ok(v)
                 } else if max_occurs.is_none() || max_occurs > Some(1) || min_occurs == 0 {
                     Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
@@ -505,14 +514,15 @@ impl<'a> ParserEngine<'a> {
     fn parse_separators_none_element(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
+        occurs_count_kind: OccursCountKind,
+        has_ivc: bool,
         builder: &mut InfosetBuilder,
         max_occurs: usize,
         is_array: bool,
     ) -> DFDLResult<(usize, usize)> {
         let min_occurs = term.min_occurs();
         let max_occurs_bound = term.max_occurs();
-        let target_occurs = match props.occurs_count_kind {
+        let target_occurs = match occurs_count_kind {
             OccursCountKind::Expression => max_occurs,
             _ if max_occurs_bound == Some(0) => 0,
             _ => min_occurs.max(1),
@@ -521,7 +531,7 @@ impl<'a> ParserEngine<'a> {
         let initial_occurrences = if max_occurs_bound == Some(1) {
             0
         } else {
-            let is_hidden = self.in_hidden_group || props.is_hidden;
+            let is_hidden = self.in_hidden_group || term.framing.is_hidden;
             builder.count_child_occurrences_qname(&term.name, is_hidden)
         };
         for _ in 0..target_occurs {
@@ -531,7 +541,7 @@ impl<'a> ParserEngine<'a> {
                 self.in_array_context = true;
             }
             let is_occurrence_pou = !matches!(
-                props.occurs_count_kind,
+                occurs_count_kind,
                 OccursCountKind::Expression | OccursCountKind::Fixed
             ) && count >= min_occurs;
             let cp = self.checkpoint_state(builder);
@@ -543,13 +553,12 @@ impl<'a> ParserEngine<'a> {
                 None
             };
             let ivc_res = self
-                .evaluate_element_pattern_statements(term, props, builder)
+                .evaluate_element_pattern_statements(term, builder)
                 .and_then(|()| {
                     let mut unused_stop = false;
                     let mut unused_taa = false;
                     self.parse_single_element_occurrence_with_stop(
                         term,
-                        props,
                         builder,
                         is_occurrence_pou,
                         false,
@@ -564,7 +573,7 @@ impl<'a> ParserEngine<'a> {
                 Ok(()) => {
                     let empty_opt_complex = is_occurrence_pou
                         && !discriminated
-                        && props.input_value_calc_prop.is_none()
+                        && !has_ivc
                         && term.complex_child_id().is_some()
                         && builder.checkpoint() != cp.builder_cp
                         && builder.last_child_element().is_some_and(|e| {
@@ -617,7 +626,7 @@ impl<'a> ParserEngine<'a> {
 
     fn slot_requires_sep(&self, state: &SeparatedLoopState<'_, '_>) -> bool {
         state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never
-            && state.props.occurs_count_kind == OccursCountKind::Implicit
+            && state.occ.occurs_count_kind == OccursCountKind::Implicit
             && state
                 .sep_ctx
                 .sep_opt
@@ -673,7 +682,6 @@ impl<'a> ParserEngine<'a> {
     fn parse_mandatory_scalar_fast_path(
         &mut self,
         term: &'a SemanticTerm,
-        props: &'a ResolvedProperties,
         builder: &mut InfosetBuilder,
         parent_initiated_content: bool,
     ) -> DFDLResult<(usize, usize)> {
@@ -681,12 +689,11 @@ impl<'a> ParserEngine<'a> {
         // checkpointing, stack allocations, and rollback bookkeeping.
         let cp = self.checkpoint_state(builder);
         let fast_res: DFDLResult<()> = (|| {
-            self.evaluate_element_pattern_statements(term, props, builder)?;
+            self.evaluate_element_pattern_statements(term, builder)?;
             let mut unused_stop = false;
             let mut unused_taa = false;
             self.parse_single_element_occurrence_with_stop(
                 term,
-                props,
                 builder,
                 false,
                 parent_initiated_content,
@@ -705,11 +712,12 @@ impl<'a> ParserEngine<'a> {
 
     fn should_skip_slot_at_eof(&self, state: &mut SeparatedLoopState<'_, '_>) -> bool {
         let ic_has_non_empty_const_init = !state.sep_ctx.parent_initiated_content
-            || state
-                .props
-                .initiator_prop
-                .as_ref()
-                .is_some_and(|p| p.as_constant().is_some_and(|s| !s.trim().is_empty()));
+            || (matches!(state.term.framing.initiator, DelimiterKind::Static { .. })
+                && state
+                    .term
+                    .framing_extras(self.schema)
+                    .and_then(|fe| fe.initiator_raw.as_deref())
+                    .is_some_and(|s| !s.trim().is_empty()));
         let skip_at_eof = if !ic_has_non_empty_const_init {
             false
         } else if state.count > 0 {
@@ -728,7 +736,12 @@ impl<'a> ParserEngine<'a> {
         let at_es_stop_eof = state.occ.is_stop_value
             && !state.found_stop_value
             && self.reader.is_eof()
-            && stop_value_allows_es(state.props.occurs_stop_value());
+            && stop_value_allows_es(
+                state
+                    .term
+                    .framing_extras(self.schema)
+                    .and_then(|fe| fe.occurs_stop_value.as_deref()),
+            );
         let slot_requires_sep = self.slot_requires_sep(state);
         if skip_at_eof
             && !at_es_stop_eof
@@ -790,7 +803,7 @@ impl<'a> ParserEngine<'a> {
                                 encoding: &d_enc,
                             },
                             builder,
-                            Some((state.term, state.props)),
+                            Some(state.term),
                         )?;
                         sep_consumed = true;
                     } else if state.sep_ctx.sep_pos == SeparatorPosition::Infix
@@ -798,11 +811,12 @@ impl<'a> ParserEngine<'a> {
                         && !state.occ.is_stop_value
                         && !(state.term.is_nillable()
                             && state
-                                .props
-                                .nil_value_str()
+                                .term
+                                .nil_plan(self.schema)
+                                .and_then(|np| np.nil_value.as_deref())
                                 .is_some_and(|raw| raw.split_whitespace().any(|tok| tok == "%ES;")))
-                        && state.props.occurs_count_kind != OccursCountKind::Expression
-                        && state.props.occurs_count_kind != OccursCountKind::Fixed
+                        && state.occ.occurs_count_kind != OccursCountKind::Expression
+                        && state.occ.occurs_count_kind != OccursCountKind::Fixed
                         && state.count == 0
                         && state.sep_ctx.total_element_count == 0
                         && state.term.min_occurs() == 0
@@ -827,12 +841,11 @@ impl<'a> ParserEngine<'a> {
             }
 
             pre_elem_cp = self.reader.checkpoint();
-            self.evaluate_element_pattern_statements(state.term, state.props, builder)?;
+            self.evaluate_element_pattern_statements(state.term, builder)?;
 
             let mut treat_as_absent = false;
             let res = self.parse_single_element_occurrence_with_stop(
                 state.term,
-                state.props,
                 builder,
                 is_occurrence_pou,
                 state.sep_ctx.parent_initiated_content,
@@ -881,7 +894,7 @@ impl<'a> ParserEngine<'a> {
                             encoding: &d_enc,
                         },
                         builder,
-                        Some((state.term, state.props)),
+                        Some(state.term),
                     )?;
                 }
             }
@@ -1026,7 +1039,7 @@ impl<'a> ParserEngine<'a> {
         }
         if is_discriminated {
             self.rollback_checkpoint(builder, cp, RollbackMode::FullResetBitOrder)?;
-            let qname = state.props.format_element_qname(&state.term.name);
+            let qname = self.schema.format_element_qname(state.term, &state.term.name);
             let msg = alloc::format!("Parse Error: Failed to populate {}: {}", qname, e);
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg).with_populate_context());
         }
@@ -1303,7 +1316,7 @@ impl<'a> ParserEngine<'a> {
             Ok(false)
         } else {
             if state.occ.is_array {
-                let qname = state.props.format_element_qname(&state.term.name);
+                let qname = self.schema.format_element_qname(state.term, &state.term.name);
                 let occ = state.count.saturating_add(1);
                 let msg =
                     alloc::format!("Parse Error: Failed to populate {}[{}]: {}", qname, occ, e);
@@ -1347,7 +1360,7 @@ impl<'a> ParserEngine<'a> {
         }
 
         if matches!(
-            state.props.occurs_count_kind,
+            state.occ.occurs_count_kind,
             OccursCountKind::Parsed | OccursCountKind::Expression | OccursCountKind::StopValue
         ) && self.validation_mode != ValidationMode::Off
         {
@@ -1401,7 +1414,7 @@ impl<'a> ParserEngine<'a> {
         if let Some(sep) = state.sep_ctx.sep_opt {
             if !sep.is_empty()
                 && state.sep_ctx.sep_policy == SeparatorSuppressionPolicy::Never
-                && state.props.occurs_count_kind == OccursCountKind::Implicit
+                && state.occ.occurs_count_kind == OccursCountKind::Implicit
             {
                 let needs_sep = self.slot_requires_sep(state);
                 if let Some(max) = elem_max_occurs {
@@ -1515,8 +1528,11 @@ pub(crate) fn stop_value_matches(
     raw_stop: &str,
     elem: &crate::infoset::tree::InfosetElement,
     simple_ty: Option<crate::infoset::DfdlSimpleType>,
-    props: &ResolvedProperties,
+    term: &SemanticTerm,
 ) -> bool {
+    let positive_int = term
+        .facets()
+        .is_some_and(|f| f.min_exclusive.as_deref() == Some("0"));
     for tok in raw_stop.split_whitespace() {
         let is_es = tok == "%ES;";
         let decoded = if is_es {
@@ -1532,8 +1548,13 @@ pub(crate) fn stop_value_matches(
             }
             crate::infoset::state::ElementState::Value(val) => {
                 if let Some(st) = simple_ty {
-                    if let Some(tok_val) = parse_typed_literal_token(&decoded, st, props) {
-                        if dfdl_values_logically_equal(val, &tok_val, st, props.ignore_case) {
+                    if let Some(tok_val) = coercion::parse_typed_literal_token_with_positive(
+                        &decoded,
+                        st,
+                        positive_int,
+                    ) {
+                        if dfdl_values_logically_equal(val, &tok_val, st, term.framing.ignore_case)
+                        {
                             return true;
                         }
                         continue;
@@ -1543,7 +1564,7 @@ pub(crate) fn stop_value_matches(
                     }
                 }
                 let formatted = alloc::format!("{}", val);
-                if props.ignore_case {
+                if term.framing.ignore_case {
                     if formatted.eq_ignore_ascii_case(&decoded) {
                         return true;
                     }

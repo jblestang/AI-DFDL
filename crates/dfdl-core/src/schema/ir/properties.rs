@@ -1236,37 +1236,15 @@ impl ResolvedProperties {
         byte_pos: Option<usize>,
         out: &mut Vec<DFDLError>,
     ) -> usize {
-        let mut dropped = 0usize;
         let qname = self.format_element_qname(name);
-        if self.string_as_xml {
-            let msg = alloc::format!(
-                "Validation Error: Element '{}' is a simple type and cannot contain XML element children (stringAsXml)",
-                qname
-            );
-            if crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_err()
-            {
-                dropped = dropped.saturating_add(1);
-            }
-            return dropped;
-        }
-        let val_disp = alloc::format!("{}", val);
-        for detail in self.facets.validate_value_all(val) {
-            let msg = match byte_pos {
-                Some(bp) => alloc::format!(
-                    "Validation Error: element '{}' {} (Value '{}' of element '{}' is not valid) (at byte {})",
-                    qname, detail, val_disp, qname, bp
-                ),
-                None => alloc::format!(
-                    "Validation Error: element '{}' {} (Value '{}' of element '{}' is not valid)",
-                    qname, detail, val_disp, qname
-                ),
-            };
-            if crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_err()
-            {
-                dropped = dropped.saturating_add(1);
-            }
-        }
-        dropped
+        crate::schema::semantic::validation::push_facet_validation_errors_with(
+            &qname,
+            self.string_as_xml,
+            Some(&self.facets),
+            val,
+            byte_pos,
+            out,
+        )
     }
 
     /// Validates `val` against `xs:element/@fixed` when present and pushes a
@@ -1279,26 +1257,15 @@ impl ResolvedProperties {
         byte_pos: Option<usize>,
         out: &mut Vec<DFDLError>,
     ) -> bool {
-        let Some(fixed) = self.fixed_value() else {
-            return true;
-        };
-        if crate::kernel::shared::coercion::dfdl_values_logically_equal(
-            val, fixed, st, false,
-        ) {
-            return true;
-        }
         let qname = self.format_element_qname(name);
-        let msg = match byte_pos {
-            Some(bp) => alloc::format!(
-                "Validation Error: element '{}' value '{}' does not match fixed value '{}' (at byte {})",
-                qname, val, fixed, bp
-            ),
-            None => alloc::format!(
-                "Validation Error: element '{}' value '{}' does not match fixed value '{}'",
-                qname, val, fixed
-            ),
-        };
-        crate::util::try_push(out, DFDLError::new(DFDLErrorKind::Validation, &msg)).is_ok()
+        crate::schema::semantic::validation::push_fixed_value_validation_error_with(
+            &qname,
+            self.fixed_value(),
+            val,
+            st,
+            byte_pos,
+            out,
+        )
     }
 
     /// Resolves a DFDL property value by name for `dfdl:property($propertyName)` (§18.5.3).
@@ -1724,6 +1691,7 @@ impl ResolvedProperties {
 
     /// Returns the pre-compiled expression AST for `prop_name` when stored in a `DfdlProp`
     /// as [`DfdlProp::Expression`], avoiding re-parsing already-unescaped `{{` constants.
+    #[cfg(test)]
     pub(crate) fn lookup_dfdl_property_ast(
         &self,
         prop_name: &str,

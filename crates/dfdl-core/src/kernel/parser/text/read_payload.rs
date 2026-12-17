@@ -8,7 +8,8 @@ use alloc::vec::Vec;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
-use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{SemanticTerm, TextFormatPlan};
+use crate::schema::types::{LengthUnits, TextTrimKind, Utf16Width};
 use crate::util::{try_extend_from_slice, try_push};
 
 use super::super::ParserEngine;
@@ -35,7 +36,7 @@ struct TextReadLayout {
 struct SubByteReadReq<'a> {
     cb: usize,
     simple_type: crate::infoset::DfdlSimpleType,
-    props: &'a ResolvedProperties,
+    term: &'a SemanticTerm,
     layout: &'a TextReadLayout,
     raw_len: Option<usize>,
     builder: &'a InfosetBuilder,
@@ -121,15 +122,15 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn read_text_payload(
         &mut self,
         simple_type: crate::infoset::DfdlSimpleType,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         dynamic_len: Option<usize>,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<(String, Vec<u8>, bool)> {
-        let eff_unit_bits = self.eff_encoding_unit_bits(props);
-        let eff_char_bits = self.eff_encoding_char_bits(props);
+        let eff_unit_bits = self.eff_encoding_unit_bits_sir(term);
+        let eff_char_bits = self.eff_encoding_char_bits_sir(term);
         let (is_utf8, is_utf16, is_utf16_be, is_utf32, default_char_bits) = {
-            let enc = self.eff_encoding_ref(props);
+            let enc = self.eff_encoding_ref_sir(term);
             self.check_mandatory_alignment(enc)?;
             (
                 *enc == crate::encoding::EncodingKind::Utf8,
@@ -147,7 +148,7 @@ impl<'a> ParserEngine<'a> {
         };
         let raw_len = dynamic_len;
         if raw_len.is_none()
-            && props.length_kind == crate::schema::ir::LengthKind::Implicit
+            && term.framing.length_kind == crate::schema::types::LengthKind::Implicit
             && simple_type == crate::infoset::DfdlSimpleType::String
         {
             return Err(DFDLError::new_static(
@@ -163,14 +164,13 @@ impl<'a> ParserEngine<'a> {
             1
         };
         let unit_bits = unit_bytes.saturating_mul(8);
-        let utf16_var =
-            is_utf16 && props.utf16_width() == crate::schema::ir::Utf16Width::Variable;
-        let byte_len = raw_len.map(|l| match props.length_units {
-            crate::schema::ir::LengthUnits::Bits => l.saturating_add(7) / 8,
-            crate::schema::ir::LengthUnits::Characters => {
+        let utf16_var = is_utf16 && term.framing.utf16_width == Utf16Width::Variable;
+        let byte_len = raw_len.map(|l| match term.framing.length_units {
+            LengthUnits::Bits => l.saturating_add(7) / 8,
+            LengthUnits::Characters => {
                 l.saturating_mul(eff_unit_bits).saturating_add(7) / 8
             }
-            crate::schema::ir::LengthUnits::Bytes => l,
+            LengthUnits::Bytes => l,
         });
         let mut bytes = if let Some(l) = byte_len {
             Vec::with_capacity(l.min(1024))
@@ -178,42 +178,46 @@ impl<'a> ParserEngine<'a> {
             Vec::new()
         };
 
-        let eval_sep = match props.separator_prop.as_ref() {
-            Some(prop) if !prop.as_constant().is_some_and(String::is_empty) => {
-                Some(self.evaluate_prop_cow(prop, builder, elem_name, Some(&props.in_scope_namespaces))?)
-            }
-            _ => None,
+        let eval_sep = if term.framing.separator.is_none() {
+            None
+        } else {
+            let static_sep = term
+                .framing_extras(self.schema)
+                .and_then(|fe| fe.separator_raw.as_deref());
+            self.eval_sir_string_prop_opt(term, "separator", static_sep, builder, elem_name)?
+                .filter(|s| !s.is_empty())
         };
         let sep_str = eval_sep.as_deref();
 
-        let eval_term = if self.suppress_own_terminator {
+        let eval_term = if self.suppress_own_terminator || term.framing.terminator.is_none() {
             None
         } else {
-            match props.terminator_prop.as_ref() {
-                Some(prop) if !prop.as_constant().is_some_and(String::is_empty) => {
-                    Some(self.evaluate_prop_cow(prop, builder, elem_name, Some(&props.in_scope_namespaces))?)
-                }
-                _ => None,
-            }
+            let static_term = term
+                .framing_extras(self.schema)
+                .and_then(|fe| fe.terminator_raw.as_deref());
+            self.eval_sir_string_prop_opt(term, "terminator", static_term, builder, elem_name)?
+                .filter(|s| !s.is_empty())
         };
         let term_str = eval_term.as_deref();
 
-        let eff_trim = props.effective_trim_kind(simple_type);
+        let eff_trim = TextFormatPlan::effective_trim_kind(
+            term.framing.text_trim_kind,
+            term.text_format(self.schema),
+            term.calendar_plan(self.schema),
+            simple_type,
+        );
         let trim_leading = matches!(
             eff_trim,
-            crate::schema::ir::TextTrimKind::Head
-                | crate::schema::ir::TextTrimKind::Both
-                | crate::schema::ir::TextTrimKind::PadChar
+            TextTrimKind::Head | TextTrimKind::Both | TextTrimKind::PadChar
         );
         let trim_trailing = matches!(
             eff_trim,
-            crate::schema::ir::TextTrimKind::Tail
-                | crate::schema::ir::TextTrimKind::Both
-                | crate::schema::ir::TextTrimKind::PadChar
+            TextTrimKind::Tail | TextTrimKind::Both | TextTrimKind::PadChar
         );
-        let pad_raw_str = super::pad_char_for_type(simple_type, props);
+        let esc_scheme = term.escape_scheme(self.schema);
+        let pad_raw_str = super::pad_char_for_type(simple_type, self.schema, term);
         let pad_raw_byte = crate::expr::properties::parse_raw_byte_entity(pad_raw_str);
-        let pad_decoded = if pad_raw_byte.is_some() || props.escape_scheme.is_none() {
+        let pad_decoded = if pad_raw_byte.is_some() || esc_scheme.is_none() {
             String::new()
         } else {
             crate::expr::properties::decode_dfdl_character_entities(pad_raw_str)
@@ -240,7 +244,7 @@ impl<'a> ParserEngine<'a> {
             let (s, bounded, trimmed) = self.read_sub_byte_text_payload(&SubByteReadReq {
                 cb,
                 simple_type,
-                props,
+                term,
                 layout: &layout,
                 raw_len,
                 builder,
@@ -252,17 +256,17 @@ impl<'a> ParserEngine<'a> {
             already_trimmed = trimmed;
             s
         } else {
-            if props.length_kind == crate::schema::ir::LengthKind::EndOfParent {
+            if term.framing.length_kind == crate::schema::types::LengthKind::EndOfParent {
                 used_bounded_read = true;
                 self.read_end_of_parent_text_bytes(&mut bytes)?;
             } else if let Some(char_or_byte_len) = raw_len {
                 used_bounded_read = true;
-                self.read_explicit_text_bytes(props, &layout, char_or_byte_len, byte_len, &mut bytes)?;
-            } else if let Some(scheme) = props.escape_scheme.as_ref().filter(|s| {
+                self.read_explicit_text_bytes(term, &layout, char_or_byte_len, byte_len, &mut bytes)?;
+            } else if let Some(scheme) = esc_scheme.filter(|s| {
                 // DFDL §13.2.1: EscapeBlock is strictly xs:string; EscapeCharacter is preserved
                 // on non-string simple types for parser tolerance (e.g. assert.tdml::assertPatternMatch e9).
                 simple_type == crate::infoset::DfdlSimpleType::String
-                    || s.escape_kind != crate::schema::ir::EscapeKind::EscapeBlock
+                    || s.escape_kind != crate::schema::types::EscapeKind::EscapeBlock
             }) {
                 let ByteDelimitedEscapeResult {
                     already_trimmed: esc_trimmed,
@@ -272,7 +276,7 @@ impl<'a> ParserEngine<'a> {
                 } = self.read_byte_delimited_escaped(
                     &ByteEscapedDelimReq {
                         scheme,
-                        props,
+                        term,
                         pad_decoded: &layout.pad_decoded,
                         pad_raw_byte: layout.pad_raw_byte,
                         trim_leading: layout.trim_leading,
@@ -294,12 +298,12 @@ impl<'a> ParserEngine<'a> {
                     delimited_escape_char_pair = Some((ec_opt, eec_opt, delims));
                 }
             } else {
-                self.read_byte_delimited_plain(props, &layout, sep_str, term_str, &mut bytes)?;
+                self.read_byte_delimited_plain(term, &layout, sep_str, term_str, &mut bytes)?;
             }
 
             self.trim_and_decode_text_bytes(
                 simple_type,
-                props,
+                term,
                 &layout,
                 &mut bytes,
                 &mut already_trimmed,
@@ -307,15 +311,15 @@ impl<'a> ParserEngine<'a> {
         };
 
         if used_bounded_read {
-            if let Some(scheme) = props.escape_scheme.as_ref().filter(|s| {
+            if let Some(scheme) = esc_scheme.filter(|s| {
                 simple_type == crate::infoset::DfdlSimpleType::String
-                    || s.escape_kind != crate::schema::ir::EscapeKind::EscapeBlock
+                    || s.escape_kind != crate::schema::types::EscapeKind::EscapeBlock
             }) {
                 let (unescaped, trimmed) = self.unescape_bounded_text(
                     &raw_val_string,
                     &BoundedUnescapeReq {
                         scheme,
-                        props,
+                        term,
                         pad_decoded: &layout.pad_decoded,
                         trim_leading: layout.trim_leading,
                         trim_trailing: layout.trim_trailing,
@@ -327,8 +331,8 @@ impl<'a> ParserEngine<'a> {
                 already_trimmed = already_trimmed || trimmed;
             }
         } else if let Some((ec_opt, eec_opt, ref delim_specs)) = delimited_escape_char_pair {
-            if let Some(ref scheme) = props.escape_scheme {
-                let eff_enc = self.eff_encoding(props);
+            if let Some(scheme) = esc_scheme {
+                let eff_enc = self.eff_encoding_sir(term);
                 raw_val_string = unescape_escape_character_text(
                     &raw_val_string,
                     &EscapeCharTextOpts {
@@ -354,7 +358,7 @@ impl<'a> ParserEngine<'a> {
         let SubByteReadReq {
             cb,
             simple_type,
-            props,
+            term,
             layout,
             raw_len,
             builder,
@@ -362,7 +366,7 @@ impl<'a> ParserEngine<'a> {
             sep_str,
             term_str,
         } = *req;
-        let sub_byte_encoding = self.eff_encoding(props);
+        let sub_byte_encoding = self.eff_encoding_sir(term);
         let req_bo = sub_byte_encoding.required_bit_order();
         let prev_bit_order = self.reader.bit_order();
         let switched_bo = req_bo.is_some_and(|bo| bo != prev_bit_order);
@@ -375,20 +379,18 @@ impl<'a> ParserEngine<'a> {
             if let Some(char_or_byte_len) = raw_len {
                 used_bounded_read = true;
                 let effective_units = if matches!(
-                    props.length_kind,
-                    crate::schema::ir::LengthKind::Pattern
-                        | crate::schema::ir::LengthKind::EndOfParent
+                    term.framing.length_kind,
+                    crate::schema::types::LengthKind::Pattern
+                        | crate::schema::types::LengthKind::EndOfParent
                 ) {
-                    crate::schema::ir::LengthUnits::Bits
+                    LengthUnits::Bits
                 } else {
-                    props.length_units
+                    term.framing.length_units
                 };
                 let num_chars = match effective_units {
-                    crate::schema::ir::LengthUnits::Bits => {
-                        char_or_byte_len.checked_div(cb).unwrap_or(0)
-                    }
-                    crate::schema::ir::LengthUnits::Characters => char_or_byte_len,
-                    crate::schema::ir::LengthUnits::Bytes => (char_or_byte_len.saturating_mul(8))
+                    LengthUnits::Bits => char_or_byte_len.checked_div(cb).unwrap_or(0),
+                    LengthUnits::Characters => char_or_byte_len,
+                    LengthUnits::Bytes => (char_or_byte_len.saturating_mul(8))
                         .checked_div(cb)
                         .unwrap_or(0),
                 };
@@ -406,13 +408,11 @@ impl<'a> ParserEngine<'a> {
                     codes.push(self.reader.read_bits(cb)?);
                 }
                 let unused_bits = match effective_units {
-                    crate::schema::ir::LengthUnits::Bits => {
-                        char_or_byte_len.checked_rem(cb).unwrap_or(0)
-                    }
-                    crate::schema::ir::LengthUnits::Bytes => (char_or_byte_len.saturating_mul(8))
+                    LengthUnits::Bits => char_or_byte_len.checked_rem(cb).unwrap_or(0),
+                    LengthUnits::Bytes => (char_or_byte_len.saturating_mul(8))
                         .checked_rem(cb)
                         .unwrap_or(0),
-                    crate::schema::ir::LengthUnits::Characters => 0,
+                    LengthUnits::Characters => 0,
                 };
                 if unused_bits > 0 {
                     self.reader.skip_bits(unused_bits)?;
@@ -426,14 +426,14 @@ impl<'a> ParserEngine<'a> {
                         trim_leading: layout.trim_leading,
                         trim_trailing: layout.trim_trailing,
                         simple_type,
-                        encoding_error_policy_error: props.encoding_error_policy_error,
+                        encoding_error_policy_error: term.framing.encoding_error_policy_error,
                     },
                 )?;
                 already_trimmed = raw_trimmed;
                 Ok(decoded_s)
-            } else if let Some(scheme) = props.escape_scheme.as_ref().filter(|s| {
+            } else if let Some(scheme) = term.escape_scheme(self.schema).filter(|s| {
                 simple_type == crate::infoset::DfdlSimpleType::String
-                    || s.escape_kind != crate::schema::ir::EscapeKind::EscapeBlock
+                    || s.escape_kind != crate::schema::types::EscapeKind::EscapeBlock
             }) {
                 let mut s = String::new();
                 already_trimmed = self.read_sub_byte_delimited_escaped(
@@ -442,7 +442,7 @@ impl<'a> ParserEngine<'a> {
                         cb,
                         sub_byte_encoding: &sub_byte_encoding,
                         scheme,
-                        props,
+                        term,
                         pad_decoded: &layout.pad_decoded,
                         pad_raw_byte: layout.pad_raw_byte,
                         trim_leading: layout.trim_leading,
@@ -463,8 +463,8 @@ impl<'a> ParserEngine<'a> {
                             break;
                         }
                     }
-                    if let Some(term) = term_str {
-                        if !term.is_empty() && self.peek_literal_delimiter(term) {
+                    if let Some(term_lit) = term_str {
+                        if !term_lit.is_empty() && self.peek_literal_delimiter(term_lit) {
                             break;
                         }
                     }
@@ -486,7 +486,7 @@ impl<'a> ParserEngine<'a> {
                         trim_leading: layout.trim_leading,
                         trim_trailing: layout.trim_trailing,
                         simple_type,
-                        encoding_error_policy_error: props.encoding_error_policy_error,
+                        encoding_error_policy_error: term.framing.encoding_error_policy_error,
                     },
                 )?;
                 already_trimmed = raw_trimmed;
@@ -528,25 +528,25 @@ impl<'a> ParserEngine<'a> {
 
     fn read_explicit_text_bytes(
         &mut self,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         layout: &TextReadLayout,
         char_or_byte_len: usize,
         byte_len: Option<usize>,
         bytes: &mut Vec<u8>,
     ) -> DFDLResult<()> {
-        if props.length_units == crate::schema::ir::LengthUnits::Characters && layout.is_utf8 {
+        if term.framing.length_units == LengthUnits::Characters && layout.is_utf8 {
             for _ in 0..char_or_byte_len {
                 self.read_utf8_char_bytes(bytes, Some(char_or_byte_len))?;
             }
-        } else if props.length_units == crate::schema::ir::LengthUnits::Characters && layout.is_utf16 {
+        } else if term.framing.length_units == LengthUnits::Characters && layout.is_utf16 {
             let is_be = layout.is_utf16_be;
-            let is_variable_utf16 = props.utf16_width() == crate::schema::ir::Utf16Width::Variable;
+            let is_variable_utf16 = term.framing.utf16_width == Utf16Width::Variable;
             for _ in 0..char_or_byte_len {
                 let mut pair = [0u8; 2];
                 let mut got = 0usize;
                 for slot in &mut pair {
                     if self.reader.available_bits() < 8 {
-                        if got > 0 && !props.encoding_error_policy_error {
+                        if got > 0 && !term.framing.encoding_error_policy_error {
                             break;
                         }
                         return Err(DFDLError::new(
@@ -586,12 +586,12 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
             }
-        } else if props.length_units == crate::schema::ir::LengthUnits::Characters && layout.is_utf32 {
+        } else if term.framing.length_units == LengthUnits::Characters && layout.is_utf32 {
             for _ in 0..char_or_byte_len {
                 let mut got = 0usize;
                 for _ in 0..4 {
                     if self.reader.available_bits() < 8 {
-                        if got > 0 && !props.encoding_error_policy_error {
+                        if got > 0 && !term.framing.encoding_error_policy_error {
                             break;
                         }
                         return Err(DFDLError::new(
@@ -607,7 +607,7 @@ impl<'a> ParserEngine<'a> {
                     try_push(bytes, b)?;
                 }
             }
-        } else if props.length_units == crate::schema::ir::LengthUnits::Bits {
+        } else if term.framing.length_units == LengthUnits::Bits {
             if char_or_byte_len > self.reader.available_bits() {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,
@@ -671,7 +671,7 @@ impl<'a> ParserEngine<'a> {
 
     fn read_byte_delimited_plain(
         &mut self,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         layout: &TextReadLayout,
         sep_str: Option<&str>,
         term_str: Option<&str>,
@@ -723,13 +723,13 @@ impl<'a> ParserEngine<'a> {
                 try_push(bytes, b)?;
             }
         } else {
-            let eff_delim_enc = self.eff_encoding(props);
+            let eff_delim_enc = self.eff_encoding_sir(term);
             let compiled_sep = sep_str
                 .filter(|s| !s.is_empty())
-                .and_then(|s| crate::schema::ir::CompiledDelimiter::compile(s, &eff_delim_enc));
+                .and_then(|s| crate::schema::semantic::CompiledDelimiter::compile(s, &eff_delim_enc));
             let compiled_term = term_str
                 .filter(|t| !t.is_empty())
-                .and_then(|t| crate::schema::ir::CompiledDelimiter::compile(t, &eff_delim_enc));
+                .and_then(|t| crate::schema::semantic::CompiledDelimiter::compile(t, &eff_delim_enc));
             let sep_compiled_ok = sep_str.is_none_or(|s| s.is_empty() || compiled_sep.is_some());
             let term_compiled_ok = term_str.is_none_or(|t| t.is_empty() || compiled_term.is_some());
             if let Some(stop_table) = (layout.unit_bytes == 1 && sep_compiled_ok && term_compiled_ok)
@@ -842,12 +842,12 @@ impl<'a> ParserEngine<'a> {
     fn trim_and_decode_text_bytes(
         &self,
         simple_type: crate::infoset::DfdlSimpleType,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         layout: &TextReadLayout,
         bytes: &mut Vec<u8>,
         already_trimmed: &mut bool,
     ) -> DFDLResult<String> {
-        let eff_enc = self.eff_encoding_ref(props);
+        let eff_enc = self.eff_encoding_ref_sir(term);
         if let Some(rb) = layout.pad_raw_byte {
             crate::kernel::shared::framing::check_raw_byte_pad_encoding(rb, eff_enc)?;
             if !*already_trimmed {
@@ -888,7 +888,7 @@ impl<'a> ParserEngine<'a> {
             return match alloc::string::String::from_utf8(owned) {
                 Ok(s) => Ok(s),
                 Err(e) => {
-                    if props.encoding_error_policy_error {
+                    if term.framing.encoding_error_policy_error {
                         return Err(DFDLError::new(
                             DFDLErrorKind::Parse,
                             &alloc::format!(
@@ -901,7 +901,9 @@ impl<'a> ParserEngine<'a> {
                 }
             };
         }
-        if props.encoding_error_policy_error && crate::encoding::has_malformed_input(bytes, eff_enc) {
+        if term.framing.encoding_error_policy_error
+            && crate::encoding::has_malformed_input(bytes, eff_enc)
+        {
             return Err(DFDLError::new(
                 DFDLErrorKind::Parse,
                 &alloc::format!(

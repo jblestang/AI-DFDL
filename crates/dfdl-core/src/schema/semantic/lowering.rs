@@ -19,7 +19,13 @@ use super::expr_plan::{
     lower_expr_and_suspension_plans, CompiledExprEntry, ExprId, LoweredExprPlans, SuspensionPlan,
     TermExprPlan,
 };
-use super::framing::{ContentBoundary, EncodingId, FramingPlan};
+use super::format::{
+    BinaryFormatPlan, BinaryFormatPlanId, FramingExtrasId, FramingExtrasPlan, TextFormatPlan,
+    TextFormatPlanId,
+};
+use super::framing::{
+    ContentBoundary, EncodingId, EscapeSchemeId, FramingPlan, NilPlan, NilPlanId,
+};
 use super::group_ref::{resolve_group_ref, ResolvedGroupRef};
 use super::sequence::{OccurrencePlan, SequencePlan};
 use super::validation::{CompiledValidationPlan, LoweredVarStmt, StatementPlan};
@@ -29,9 +35,11 @@ use crate::expr::variables::VariableMap;
 use crate::expr::PropertyKeyName;
 use crate::infoset::DfdlSimpleType;
 use crate::limits::{MAX_COMPILE_GRAPH_DEPTH, MAX_COMPILE_SCHEMA_TERMS};
+use crate::schema::ir::CompiledEscapeScheme;
 use crate::schema::ir::{
     BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, CompiledTerm, CompiledType, DfdlProp,
-    NodeId, OccursCountKind, ResolvedProperties, SequenceKind, TermKind,
+    LengthKind, NodeId, OccursCountKind, PrefixLengthDescriptor, ResolvedProperties, SequenceKind,
+    SimpleTypeFacets, TermKind,
 };
 use crate::types::UnqualifiedPathStepPolicy;
 
@@ -58,7 +66,7 @@ const DISALLOWED_CONST_LEN_EFFECTS: EffectFlags = EffectFlags::NONE
     .union(EffectFlags::HAS_LAYER)
     .union(EffectFlags::HAS_REP_TYPE);
 
-/// Compact static initiator/terminator delimiter literals lowered into [`SemanticTerm`]
+/// Compact static initiator/terminator/separator delimiter literals lowered into [`SemanticTerm`]
 /// only when a term defines non-empty literal framing delimiters.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StaticDelimiterLiterals {
@@ -66,6 +74,8 @@ pub struct StaticDelimiterLiterals {
     pub initiator: Option<alloc::string::String>,
     /// Static non-empty `dfdl:terminator` literal/entity specification, if any.
     pub terminator: Option<alloc::string::String>,
+    /// Static non-empty `dfdl:separator` literal/entity specification, if any.
+    pub separator: Option<alloc::string::String>,
 }
 
 /// Global runtime tunables carried on [`SemanticSchema`] independently of HIR.
@@ -280,9 +290,92 @@ impl SemanticTerm {
     pub fn effective_default_value(&self) -> Option<&crate::infoset::DfdlValue> {
         self.default_value().or_else(|| self.fixed_value())
     }
+
+    /// Returns declared XSD simple-type restriction facets when present on an element term.
+    #[inline]
+    #[must_use]
+    pub fn facets(&self) -> Option<&SimpleTypeFacets> {
+        self.validation()
+            .and_then(|v| v.constraints.as_deref())
+            .and_then(|c| c.facets.as_ref())
+    }
+
+    /// Returns `true` if `xs:integer` carries `minExclusive="0"` (`xs:positiveInteger`).
+    #[inline]
+    #[must_use]
+    pub fn is_positive_integer(&self) -> bool {
+        self.validation()
+            .and_then(|v| v.constraints.as_deref())
+            .is_some_and(|c| c.min_exclusive.as_deref() == Some("0"))
+    }
+
+    /// Returns effective fixed string length under `dfdl:lengthKind="implicit"` (§12.3.3).
+    #[inline]
+    #[must_use]
+    pub fn implicit_string_length(&self) -> Option<usize> {
+        if self.framing.length_kind == LengthKind::Implicit {
+            self.facets().and_then(|f| f.max_length.or(f.length))
+        } else {
+            None
+        }
+    }
+
+    /// Returns whether a `lengthKind="prefixed"` element has any binary prefix
+    /// (`prefixLengthType`) that inherits `byteOrder` from this component.
+    #[inline]
+    #[must_use]
+    pub fn prefixed_inherits_byte_order(&self, schema: &SemanticSchema) -> bool {
+        self.framing.length_kind == LengthKind::Prefixed
+            && schema
+                .term_framing_extras(self.id)
+                .and_then(|e| e.prefix_length_type.as_deref())
+                .is_none_or(PrefixLengthDescriptor::inherits_binary_byte_order)
+    }
+
+    /// Returns lowered text-formatting properties for this term, if non-default.
+    #[inline]
+    #[must_use]
+    pub fn text_format<'s>(&self, schema: &'s SemanticSchema) -> Option<&'s TextFormatPlan> {
+        schema.term_text_format(self.id)
+    }
+
+    /// Returns lowered binary-formatting properties for this term, if non-default.
+    #[inline]
+    #[must_use]
+    pub fn binary_format<'s>(&self, schema: &'s SemanticSchema) -> Option<&'s BinaryFormatPlan> {
+        schema.term_binary_format(self.id)
+    }
+
+    /// Returns lowered extended framing/property-lookup metadata for this term, if non-default.
+    #[inline]
+    #[must_use]
+    pub fn framing_extras<'s>(&self, schema: &'s SemanticSchema) -> Option<&'s FramingExtrasPlan> {
+        schema.term_framing_extras(self.id)
+    }
+
+    /// Returns lowered calendar formatting plan for this term, if present.
+    #[inline]
+    #[must_use]
+    pub fn calendar_plan<'s>(&self, schema: &'s SemanticSchema) -> Option<&'s CalendarPlan> {
+        schema.term_calendar(self.id)
+    }
+
+    /// Returns lowered escape scheme for this term, if present.
+    #[inline]
+    #[must_use]
+    pub fn escape_scheme<'s>(&self, schema: &'s SemanticSchema) -> Option<&'s CompiledEscapeScheme> {
+        schema.term_escape_scheme(self.id)
+    }
+
+    /// Returns lowered nil representation plan for this term, if present.
+    #[inline]
+    #[must_use]
+    pub fn nil_plan<'s>(&self, schema: &'s SemanticSchema) -> Option<&'s NilPlan> {
+        schema.term_nil_plan(self.id)
+    }
 }
 
-/// Precomputed Semantic IR terms, expression inventory, global context, and cold HIR fallback aligned by `NodeId` slot.
+/// Precomputed Semantic IR terms, expression inventory, global context, and deduplicated format pools aligned by `NodeId` slot.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SemanticSchema {
     root_element_id: NodeId,
@@ -296,15 +389,40 @@ pub struct SemanticSchema {
     source_name: Option<alloc::string::String>,
     /// Deduplicated character encoding pool indexed by [`FramingPlan::encoding_id`].
     encodings: Vec<EncodingKind>,
+    /// Deduplicated escape scheme pool indexed by [`FramingPlan::escape_scheme_id`].
+    escape_schemes: Vec<CompiledEscapeScheme>,
+    /// Deduplicated nil representation plan pool indexed by [`FramingPlan::nil_plan_id`].
+    nil_plans: Vec<NilPlan>,
     /// Deduplicated lowered calendar plans indexed by [`CalendarPlanId`].
     calendars: Vec<CalendarPlan>,
+    /// Deduplicated text formatting plans indexed by [`FramingPlan::text_format_id`].
+    text_formats: Vec<TextFormatPlan>,
+    /// Deduplicated binary formatting plans indexed by [`FramingPlan::binary_format_id`].
+    binary_formats: Vec<BinaryFormatPlan>,
+    /// Deduplicated rare framing/property extras indexed by [`FramingPlan::framing_extras_id`].
+    framing_extras: Vec<FramingExtrasPlan>,
     /// Deduplicated in-scope XML namespace environment pool indexed by [`SemanticTerm::ns_env_id`].
     namespace_envs: Vec<Vec<(alloc::string::String, alloc::string::String)>>,
     /// Per-property namespace binding overrides (only populated when imported/merged formats differ).
     prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)>,
-    /// Niveau 2 (Strangler-Fig internal escape hatch): shared `Arc<ResolvedProperties>` for cold
-    /// formatting details not yet lowered into dedicated SIR sub-plans (`pub(crate)` access only).
-    cold_props: Vec<Option<alloc::sync::Arc<ResolvedProperties>>>,
+}
+
+/// Interns `item` into `pool`, returning an existing or newly pushed `Id` wrapped via `wrap`.
+fn intern_u16_pool<T: PartialEq, Id>(
+    pool: &mut Vec<T>,
+    item: T,
+    wrap: fn(u16) -> Id,
+    overflow_msg: &'static str,
+) -> DFDLResult<Id> {
+    if let Some(pos) = pool.iter().position(|existing| existing == &item) {
+        return u16::try_from(pos)
+            .map(wrap)
+            .map_err(|_| DFDLError::new_static(DFDLErrorKind::ImplementationLimit, overflow_msg));
+    }
+    let idx = u16::try_from(pool.len())
+        .map_err(|_| DFDLError::new_static(DFDLErrorKind::ImplementationLimit, overflow_msg))?;
+    pool.push(item);
+    Ok(wrap(idx))
 }
 
 /// Recursively returns `true` if `ast` (or any path predicate inside it) references `$var`.
@@ -538,31 +656,22 @@ impl SemanticSchema {
         let mut calendars: Vec<CalendarPlan> = Vec::new();
         let mut term_calendars: Vec<Option<CalendarPlanId>> = vec![None; slot_len];
         for term in terms {
-            if let TermKind::Element(ref elem) = term.kind {
-                if let CompiledType::Simple(st) = elem.type_ir {
-                    if let Some(plan) = CalendarPlan::from_term_props(st, &term.properties) {
-                        let cal_id = if let Some(pos) = calendars.iter().position(|c| *c == plan) {
-                            let idx = u16::try_from(pos).map_err(|_| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
-                                    "Implementation Limit Exceeded: calendar pool index overflow",
-                                )
-                            })?;
-                            CalendarPlanId(idx)
-                        } else {
-                            let idx = u16::try_from(calendars.len()).map_err(|_| {
-                                DFDLError::new_static(
-                                    DFDLErrorKind::ImplementationLimit,
-                                    "Implementation Limit Exceeded: calendar pool index overflow",
-                                )
-                            })?;
-                            calendars.push(plan);
-                            CalendarPlanId(idx)
-                        };
-                        if let Some(slot_ref) = term_calendars.get_mut(term.id.0 as usize) {
-                            *slot_ref = Some(cal_id);
-                        }
-                    }
+            let elem_simple_type = match term.kind {
+                TermKind::Element(ref elem) => match elem.type_ir {
+                    CompiledType::Simple(st) => Some(st),
+                    CompiledType::Complex(_) => None,
+                },
+                _ => None,
+            };
+            if let Some(plan) = CalendarPlan::from_props_any(elem_simple_type, &term.properties) {
+                let cal_id = intern_u16_pool(
+                    &mut calendars,
+                    plan,
+                    CalendarPlanId,
+                    "Implementation Limit Exceeded: calendar pool index overflow",
+                )?;
+                if let Some(slot_ref) = term_calendars.get_mut(term.id.0 as usize) {
+                    *slot_ref = Some(cal_id);
                 }
             }
         }
@@ -597,28 +706,14 @@ impl SemanticSchema {
         }
 
         let mut encodings: Vec<EncodingKind> = alloc::vec![EncodingKind::Utf8];
+        let mut escape_schemes: Vec<CompiledEscapeScheme> = Vec::new();
+        let mut nil_plans: Vec<NilPlan> = Vec::new();
+        let mut text_formats: Vec<TextFormatPlan> = Vec::new();
+        let mut binary_formats: Vec<BinaryFormatPlan> = Vec::new();
+        let mut framing_extras: Vec<FramingExtrasPlan> = Vec::new();
         let mut namespace_envs: Vec<Vec<(alloc::string::String, alloc::string::String)>> =
             alloc::vec![Vec::new()];
         let mut prop_ns_overrides: Vec<(NodeId, PropertyKeyName, NamespaceEnvId)> = Vec::new();
-        let intern_encoding =
-            |pool: &mut Vec<EncodingKind>, enc: &EncodingKind| -> DFDLResult<EncodingId> {
-                if let Some(pos) = pool.iter().position(|e| e == enc) {
-                    return u16::try_from(pos).map(EncodingId).map_err(|_| {
-                        DFDLError::new_static(
-                            DFDLErrorKind::ImplementationLimit,
-                            "Implementation Limit Exceeded: encoding pool index overflow",
-                        )
-                    });
-                }
-                let idx = u16::try_from(pool.len()).map_err(|_| {
-                    DFDLError::new_static(
-                        DFDLErrorKind::ImplementationLimit,
-                        "Implementation Limit Exceeded: encoding pool index overflow",
-                    )
-                })?;
-                pool.push(enc.clone());
-                Ok(EncodingId(idx))
-            };
         let intern_ns = |pool: &mut Vec<Vec<(alloc::string::String, alloc::string::String)>>,
                          ns: &[(alloc::string::String, alloc::string::String)]|
          -> DFDLResult<NamespaceEnvId> {
@@ -641,12 +736,8 @@ impl SemanticSchema {
         };
 
         let mut semantic_terms: Vec<Option<SemanticTerm>> = vec![None; slot_len];
-        let mut cold_props: Vec<Option<alloc::sync::Arc<ResolvedProperties>>> = vec![None; slot_len];
         for term in terms {
             let slot = term.id.0 as usize;
-            if let Some(cp_slot) = cold_props.get_mut(slot) {
-                *cp_slot = Some(alloc::sync::Arc::clone(&term.properties));
-            }
             let Some(analysis) = analyses.get(slot).cloned() else {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::InternalInvariant,
@@ -659,7 +750,58 @@ impl SemanticSchema {
                     "Internal SIR lowering error: missing FramingPlan slot",
                 ));
             };
-            framing.encoding_id = intern_encoding(&mut encodings, &term.properties.encoding)?;
+            framing.encoding_id = intern_u16_pool(
+                &mut encodings,
+                term.properties.encoding.clone(),
+                EncodingId,
+                "Implementation Limit Exceeded: encoding pool index overflow",
+            )?;
+            framing.escape_scheme_id = match term.properties.escape_scheme.as_deref() {
+                Some(scheme) => Some(intern_u16_pool(
+                    &mut escape_schemes,
+                    scheme.clone(),
+                    EscapeSchemeId,
+                    "Implementation Limit Exceeded: escape scheme pool index overflow",
+                )?),
+                None => None,
+            };
+            framing.nil_plan_id = match NilPlan::from_term(term) {
+                Some(plan) => Some(intern_u16_pool(
+                    &mut nil_plans,
+                    plan,
+                    NilPlanId,
+                    "Implementation Limit Exceeded: nil plan pool index overflow",
+                )?),
+                None => None,
+            };
+            framing.calendar_plan_id = term_calendars.get(slot).copied().flatten();
+            framing.text_format_id = match TextFormatPlan::from_props(&term.properties) {
+                Some(plan) => Some(intern_u16_pool(
+                    &mut text_formats,
+                    plan,
+                    TextFormatPlanId,
+                    "Implementation Limit Exceeded: text format pool index overflow",
+                )?),
+                None => None,
+            };
+            framing.binary_format_id = match BinaryFormatPlan::from_props(&term.properties) {
+                Some(plan) => Some(intern_u16_pool(
+                    &mut binary_formats,
+                    plan,
+                    BinaryFormatPlanId,
+                    "Implementation Limit Exceeded: binary format pool index overflow",
+                )?),
+                None => None,
+            };
+            framing.framing_extras_id = match FramingExtrasPlan::from_props(&term.properties) {
+                Some(plan) => Some(intern_u16_pool(
+                    &mut framing_extras,
+                    plan,
+                    FramingExtrasId,
+                    "Implementation Limit Exceeded: framing extras pool index overflow",
+                )?),
+                None => None,
+            };
             let ns_env_id = intern_ns(&mut namespace_envs, &term.properties.in_scope_namespaces)?;
             if let Some(ref ext) = term.properties.ext {
                 for (prop_key, ns) in &ext.binding_ns_envs {
@@ -694,19 +836,83 @@ impl SemanticSchema {
                     "Internal SIR lowering error: missing TermExprPlan slot",
                 ));
             };
+            if let Some(set_vars) = statements.set_vars.as_mut() {
+                for (idx, dst) in set_vars.iter_mut().enumerate() {
+                    dst.slot = expr_plan.set_var_slots.get(idx).copied().flatten();
+                    if term
+                        .properties
+                        .set_variables_compiled
+                        .get(idx)
+                        .is_some_and(|(_, ast_opt, _)| ast_opt.is_some())
+                    {
+                        dst.expr_id = expr_plan.set_var_exprs.get(idx).copied().flatten();
+                    }
+                }
+            } else if !expr_plan.set_var_slots.is_empty() {
+                let set_var_lines = term
+                    .properties
+                    .ext
+                    .as_deref()
+                    .map(|e| e.set_variable_lines.as_slice())
+                    .unwrap_or(&[]);
+                statements.set_vars = Some(
+                    term.properties
+                        .set_variables_compiled
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, (qn, ast_opt, raw))| LoweredVarStmt {
+                            var_name: qn.clone(),
+                            slot: expr_plan.set_var_slots.get(idx).copied().flatten(),
+                            expr_id: if ast_opt.is_some() {
+                                expr_plan.set_var_exprs.get(idx).copied().flatten()
+                            } else {
+                                None
+                            },
+                            literal_value: ast_opt.is_none().then(|| raw.clone()),
+                            source_line: set_var_lines.get(idx).copied().flatten(),
+                        })
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                );
+            }
             if let Some(nvi_vars) = statements.nvi_vars.as_mut() {
-                for (dst, &slot_opt) in nvi_vars.iter_mut().zip(expr_plan.nvi_var_slots.iter()) {
-                    dst.slot = slot_opt;
+                for (idx, dst) in nvi_vars.iter_mut().enumerate() {
+                    dst.slot = expr_plan.nvi_var_slots.get(idx).copied().flatten();
+                    if term
+                        .properties
+                        .new_variable_instances_compiled
+                        .get(idx)
+                        .is_some_and(|(_, ast_opt, _)| ast_opt.is_some())
+                    {
+                        dst.expr_id = expr_plan.nvi_exprs.get(idx).copied().flatten();
+                    }
                 }
             } else if !expr_plan.nvi_var_slots.is_empty() {
+                let nvi_lines = term
+                    .properties
+                    .ext
+                    .as_deref()
+                    .map(|e| e.new_variable_instance_lines.as_slice())
+                    .unwrap_or(&[]);
                 statements.nvi_vars = Some(
                     term.properties
                         .new_variable_instances_compiled
                         .iter()
-                        .zip(expr_plan.nvi_var_slots.iter().copied())
-                        .map(|((qn, _, _), slot_opt)| LoweredVarStmt {
+                        .enumerate()
+                        .map(|(idx, (qn, ast_opt, raw_opt))| LoweredVarStmt {
                             var_name: qn.clone(),
-                            slot: slot_opt,
+                            slot: expr_plan.nvi_var_slots.get(idx).copied().flatten(),
+                            expr_id: if ast_opt.is_some() {
+                                expr_plan.nvi_exprs.get(idx).copied().flatten()
+                            } else {
+                                None
+                            },
+                            literal_value: if ast_opt.is_none() {
+                                raw_opt.clone()
+                            } else {
+                                None
+                            },
+                            source_line: nvi_lines.get(idx).copied().flatten(),
                         })
                         .collect::<Vec<_>>()
                         .into_boxed_slice(),
@@ -800,10 +1006,18 @@ impl SemanticSchema {
                 .and_then(|p| p.as_constant())
                 .filter(|s| !s.is_empty())
                 .cloned();
-            let static_delims = if init_lit.is_some() || term_lit.is_some() {
+            let sep_lit = term
+                .properties
+                .separator_prop
+                .as_ref()
+                .and_then(|p| p.as_constant())
+                .filter(|s| !s.is_empty())
+                .cloned();
+            let static_delims = if init_lit.is_some() || term_lit.is_some() || sep_lit.is_some() {
                 Some(alloc::boxed::Box::new(StaticDelimiterLiterals {
                     initiator: init_lit,
                     terminator: term_lit,
+                    separator: sep_lit,
                 }))
             } else {
                 None
@@ -851,10 +1065,14 @@ impl SemanticSchema {
             warnings: Vec::new(),
             source_name: None,
             encodings,
+            escape_schemes,
+            nil_plans,
             calendars,
+            text_formats,
+            binary_formats,
+            framing_extras,
             namespace_envs,
             prop_ns_overrides,
-            cold_props,
         })
     }
 
@@ -883,6 +1101,59 @@ impl SemanticSchema {
             if self.encoding(sem_term.framing.encoding_id) != &term.properties.encoding {
                 return missing(
                     "Internal SIR invariant error: FramingPlan encoding pool mismatch",
+                );
+            }
+            if self.term_escape_scheme(term.id) != term.properties.escape_scheme.as_deref() {
+                return missing(
+                    "Internal SIR invariant error: FramingPlan escape scheme pool mismatch",
+                );
+            }
+            if self.term_nil_plan(term.id) != NilPlan::from_term(term).as_ref() {
+                return missing(
+                    "Internal SIR invariant error: FramingPlan nil plan pool mismatch",
+                );
+            }
+            let elem_simple_type = match term.kind {
+                TermKind::Element(ref elem) => match elem.type_ir {
+                    CompiledType::Simple(st) => Some(st),
+                    CompiledType::Complex(_) => None,
+                },
+                _ => None,
+            };
+            if self.term_calendar(term.id)
+                != CalendarPlan::from_props_any(elem_simple_type, &term.properties).as_ref()
+            {
+                return missing(
+                    "Internal SIR invariant error: FramingPlan calendar plan pool mismatch",
+                );
+            }
+            if self.term_text_format(term.id)
+                != TextFormatPlan::from_props(&term.properties).as_ref()
+            {
+                return missing(
+                    "Internal SIR invariant error: FramingPlan text format pool mismatch",
+                );
+            }
+            if self.term_binary_format(term.id)
+                != BinaryFormatPlan::from_props(&term.properties).as_ref()
+            {
+                return missing(
+                    "Internal SIR invariant error: FramingPlan binary format pool mismatch",
+                );
+            }
+            if self.term_framing_extras(term.id)
+                != FramingExtrasPlan::from_props(&term.properties).as_ref()
+            {
+                return missing(
+                    "Internal SIR invariant error: FramingPlan framing extras pool mismatch",
+                );
+            }
+            let expected_stmts = StatementPlan::from_term(term);
+            if sem_term.statements.asserts != expected_stmts.asserts
+                || sem_term.statements.discriminator != expected_stmts.discriminator
+            {
+                return missing(
+                    "Internal SIR invariant error: StatementPlan asserts/discriminator mismatch",
                 );
             }
             if self.namespaces(sem_term.ns_env_id) != term.properties.in_scope_namespaces.as_slice()
@@ -1211,6 +1482,13 @@ impl SemanticSchema {
         self.tunables
     }
 
+    /// Test-only helper copying runtime tunables onto a synthetic lowered test schema.
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn set_tunables_for_test(&mut self, tunables: RuntimeTunables) {
+        self.tunables = tunables;
+    }
+
     /// Returns `true` when 1-bit signed binary integers are disallowed (`allowSignedIntegerLength1Bit=false`).
     #[inline]
     #[must_use]
@@ -1352,39 +1630,11 @@ impl SemanticSchema {
         super::capability::analyze_choice_branch_capability(self, branch_id, profile)
     }
 
-    /// Niveau 2 (Strangler-Fig internal escape hatch): returns cold formatting properties for `id`
-    /// strictly inside `dfdl-core` while remaining inaccessible to external backends.
+    /// Returns `true` when `id` maps to a declared term slot in this lowered schema.
     #[inline]
     #[must_use]
-    pub(crate) fn cold_format_props(&self, id: NodeId) -> Option<&ResolvedProperties> {
-        self.cold_props
-            .get(id.0 as usize)
-            .and_then(Option::as_deref)
-    }
-
-    /// Fallible variant of [`Self::cold_format_props`] returning `InternalInvariant` if `id`
-    /// has no lowered cold property slot.
-    #[inline]
-    pub(crate) fn cold_format_props_or_err(&self, id: NodeId) -> DFDLResult<&ResolvedProperties> {
-        self.cold_format_props(id).ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "Internal SIR error: missing cold properties for term",
-            )
-        })
-    }
-
-    /// Returns the shared `Arc<ResolvedProperties>` handle for `id` (telemetry & compiler sharing checks).
-    #[allow(dead_code)]
-    #[inline]
-    #[must_use]
-    pub(crate) fn cold_props_arc(
-        &self,
-        id: NodeId,
-    ) -> Option<&alloc::sync::Arc<ResolvedProperties>> {
-        self.cold_props
-            .get(id.0 as usize)
-            .and_then(Option::as_ref)
+    pub(crate) fn has_term_slot(&self, id: NodeId) -> bool {
+        (id.0 as usize) < self.terms.len()
     }
 
     /// Verifies Semantic IR self-consistency directly against `SemanticSchema` without consulting HIR.
@@ -1400,6 +1650,65 @@ impl SemanticSchema {
                 return missing(
                     "Internal SIR invariant error: out-of-bounds EncodingId handle",
                 );
+            }
+            if let Some(es_id) = sem.framing.escape_scheme_id {
+                if (es_id.0 as usize) >= self.escape_schemes.len() || !sem.framing.has_escape_scheme
+                {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds EscapeSchemeId handle",
+                    );
+                }
+            }
+            if let Some(np_id) = sem.framing.nil_plan_id {
+                if (np_id.0 as usize) >= self.nil_plans.len() {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds NilPlanId handle",
+                    );
+                }
+            }
+            if let Some(cal_id) = sem.framing.calendar_plan_id {
+                if (cal_id.0 as usize) >= self.calendars.len() {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds CalendarPlanId handle",
+                    );
+                }
+            }
+            if let Some(tf_id) = sem.framing.text_format_id {
+                if (tf_id.0 as usize) >= self.text_formats.len() {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds TextFormatPlanId handle",
+                    );
+                }
+            }
+            if let Some(bf_id) = sem.framing.binary_format_id {
+                if (bf_id.0 as usize) >= self.binary_formats.len() {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds BinaryFormatPlanId handle",
+                    );
+                }
+            }
+            if let Some(fe_id) = sem.framing.framing_extras_id {
+                if (fe_id.0 as usize) >= self.framing_extras.len() {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds FramingExtrasId handle",
+                    );
+                }
+            }
+            for stmt in sem
+                .statements
+                .set_vars
+                .iter()
+                .flat_map(|s| s.iter())
+                .chain(sem.statements.nvi_vars.iter().flat_map(|s| s.iter()))
+            {
+                if let Some(eid) = stmt.expr_id {
+                    let Some(entry) = self.expr_entry(eid) else {
+                        return missing("Internal SIR invariant error: out-of-bounds variable stmt ExprId handle");
+                    };
+                    if entry.id != eid || entry.owner != sem.id {
+                        return missing("Internal SIR invariant error: variable stmt ExprId entry id/owner mismatch");
+                    }
+                }
             }
             if (sem.ns_env_id.0 as usize) >= self.namespace_envs.len() {
                 return missing(
@@ -1674,12 +1983,101 @@ impl SemanticSchema {
         self.calendars.get(usize::from(id.0))
     }
 
+    /// Returns the lowered [`CalendarPlan`] bound to term `id`, if any.
+    #[inline]
+    #[must_use]
+    pub fn term_calendar(&self, id: NodeId) -> Option<&CalendarPlan> {
+        self.semantic_term(id)
+            .and_then(|t| t.framing.calendar_plan_id)
+            .and_then(|cal_id| self.calendar(cal_id))
+    }
+
+    /// Resolves a pooled [`TextFormatPlan`] referenced by [`TextFormatPlanId`].
+    #[inline]
+    #[must_use]
+    pub fn text_format(&self, id: TextFormatPlanId) -> Option<&TextFormatPlan> {
+        self.text_formats.get(id.as_usize())
+    }
+
+    /// Returns the lowered [`TextFormatPlan`] bound to term `id`, if non-default.
+    #[inline]
+    #[must_use]
+    pub fn term_text_format(&self, id: NodeId) -> Option<&TextFormatPlan> {
+        self.semantic_term(id)
+            .and_then(|t| t.framing.text_format_id)
+            .and_then(|tf_id| self.text_format(tf_id))
+    }
+
+    /// Resolves a pooled [`BinaryFormatPlan`] referenced by [`BinaryFormatPlanId`].
+    #[inline]
+    #[must_use]
+    pub fn binary_format(&self, id: BinaryFormatPlanId) -> Option<&BinaryFormatPlan> {
+        self.binary_formats.get(id.as_usize())
+    }
+
+    /// Returns the lowered [`BinaryFormatPlan`] bound to term `id`, if non-default.
+    #[inline]
+    #[must_use]
+    pub fn term_binary_format(&self, id: NodeId) -> Option<&BinaryFormatPlan> {
+        self.semantic_term(id)
+            .and_then(|t| t.framing.binary_format_id)
+            .and_then(|bf_id| self.binary_format(bf_id))
+    }
+
+    /// Resolves a pooled [`FramingExtrasPlan`] referenced by [`FramingExtrasId`].
+    #[inline]
+    #[must_use]
+    pub fn framing_extras(&self, id: FramingExtrasId) -> Option<&FramingExtrasPlan> {
+        self.framing_extras.get(id.as_usize())
+    }
+
+    /// Returns the lowered [`FramingExtrasPlan`] bound to term `id`, if non-default.
+    #[inline]
+    #[must_use]
+    pub fn term_framing_extras(&self, id: NodeId) -> Option<&FramingExtrasPlan> {
+        self.semantic_term(id)
+            .and_then(|t| t.framing.framing_extras_id)
+            .and_then(|fe_id| self.framing_extras(fe_id))
+    }
+
     /// Returns the static declared character [`EncodingKind`] for `id` (defaults to `UTF-8`).
     #[inline]
     #[must_use]
     pub fn term_encoding(&self, id: NodeId) -> &EncodingKind {
         self.semantic_term(id)
             .map_or(&DEFAULT_UTF8_ENCODING, |t| self.encoding(t.framing.encoding_id))
+    }
+
+    /// Resolves an interned [`EscapeSchemeId`] from this schema's escape scheme pool.
+    #[inline]
+    #[must_use]
+    pub fn escape_scheme(&self, id: EscapeSchemeId) -> Option<&CompiledEscapeScheme> {
+        self.escape_schemes.get(id.0 as usize)
+    }
+
+    /// Returns the lowered [`CompiledEscapeScheme`] bound to term `id`, if any.
+    #[inline]
+    #[must_use]
+    pub fn term_escape_scheme(&self, id: NodeId) -> Option<&CompiledEscapeScheme> {
+        self.semantic_term(id)
+            .and_then(|t| t.framing.escape_scheme_id)
+            .and_then(|es_id| self.escape_scheme(es_id))
+    }
+
+    /// Resolves an interned [`NilPlanId`] from this schema's nil plan pool.
+    #[inline]
+    #[must_use]
+    pub fn nil_plan(&self, id: NilPlanId) -> Option<&NilPlan> {
+        self.nil_plans.get(id.0 as usize)
+    }
+
+    /// Returns the lowered [`NilPlan`] bound to term `id`, if any.
+    #[inline]
+    #[must_use]
+    pub fn term_nil_plan(&self, id: NodeId) -> Option<&NilPlan> {
+        self.semantic_term(id)
+            .and_then(|t| t.framing.nil_plan_id)
+            .and_then(|np_id| self.nil_plan(np_id))
     }
 
     /// Resolves an interned [`NamespaceEnvId`] into its `(prefix, uri)` slice.
@@ -1699,15 +2097,17 @@ impl SemanticSchema {
             .map_or(&[], |t| self.namespaces(t.ns_env_id))
     }
 
-    /// Formats the [`QName`](crate::types::QName) of term `id` using its explicit prefix or a
-    /// matching prefix from its interned SIR namespace environment.
+    /// Formats an arbitrary element [`QName`](crate::types::QName) using its explicit prefix or
+    /// a matching prefix from `term`'s interned SIR namespace environment.
     #[must_use]
-    pub fn format_term_qname(&self, id: NodeId) -> Option<alloc::string::String> {
-        let term = self.semantic_term(id)?;
-        let name = &term.name;
+    pub fn format_element_qname(
+        &self,
+        term: &SemanticTerm,
+        name: &crate::types::QName,
+    ) -> alloc::string::String {
         if let Some(ref p) = name.prefix {
             if !p.is_empty() {
-                return Some(alloc::format!("{}:{}", p, name.local_name));
+                return alloc::format!("{}:{}", p, name.local_name);
             }
         }
         if let Some(ref ns) = name.namespace {
@@ -1716,10 +2116,52 @@ impl SemanticSchema {
                 .iter()
                 .find(|(p, u)| !p.is_empty() && u.as_str() == ns.as_str())
             {
-                return Some(alloc::format!("{}:{}", pfx, name.local_name));
+                return alloc::format!("{}:{}", pfx, name.local_name);
             }
         }
-        Some(name.local_name.clone())
+        name.local_name.clone()
+    }
+
+    /// Formats the [`QName`](crate::types::QName) of term `id` using its explicit prefix or a
+    /// matching prefix from its interned SIR namespace environment.
+    #[must_use]
+    pub fn format_term_qname(&self, id: NodeId) -> Option<alloc::string::String> {
+        let term = self.semantic_term(id)?;
+        Some(self.format_element_qname(term, &term.name))
+    }
+
+    #[inline]
+    fn lookup_prop_ns_override(
+        &self,
+        term_id: NodeId,
+        pk: &PropertyKeyName,
+    ) -> Option<&[(alloc::string::String, alloc::string::String)]> {
+        if self.prop_ns_overrides.is_empty() {
+            return None;
+        }
+        let start = self
+            .prop_ns_overrides
+            .partition_point(|(nid, _, _)| nid.0 < term_id.0);
+        self.prop_ns_overrides
+            .get(start..)
+            .unwrap_or(&[])
+            .iter()
+            .take_while(|(nid, _, _)| *nid == term_id)
+            .find(|(_, key, _)| key == pk)
+            .map(|(_, _, env_id)| self.namespaces(*env_id))
+    }
+
+    /// Returns per-property lexical namespace bindings if the property originated in a different scope.
+    #[inline]
+    #[must_use]
+    pub fn term_prop_namespaces(
+        &self,
+        term_id: NodeId,
+        key: impl Into<PropertyKeyName>,
+    ) -> &[(alloc::string::String, alloc::string::String)] {
+        let pk = key.into();
+        self.lookup_prop_ns_override(term_id, &pk)
+            .unwrap_or_else(|| self.term_namespaces(term_id))
     }
 
     /// Returns the effective in-scope namespace slice `(prefix, uri)` for expression `origin`
@@ -1736,24 +2178,56 @@ impl SemanticSchema {
                 .as_deref()
                 .unwrap_or_else(|| self.term_namespaces(term_id));
         }
-        if !self.prop_ns_overrides.is_empty() {
-            if let Some(pk) = origin.property_key_name() {
-                let start = self
-                    .prop_ns_overrides
-                    .partition_point(|(nid, _, _)| nid.0 < term_id.0);
-                if let Some((_, _, env_id)) = self
-                    .prop_ns_overrides
-                    .get(start..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .take_while(|(nid, _, _)| *nid == term_id)
-                    .find(|(_, key, _)| *key == pk)
-                {
-                    return self.namespaces(*env_id);
-                }
+        if let Some(pk) = origin.property_key_name() {
+            if let Some(over) = self.lookup_prop_ns_override(term_id, &pk) {
+                return over;
             }
         }
         self.term_namespaces(term_id)
+    }
+
+    /// Evaluates lowered facets (or `stringAsXml`) against `val` and pushes formatted validation
+    /// errors into `out`. Returns the number of diagnostics dropped if `out` could not grow.
+    pub fn push_facet_validation_errors(
+        &self,
+        term: &SemanticTerm,
+        val: &crate::infoset::DfdlValue,
+        elem_name: &crate::types::QName,
+        byte_pos: Option<usize>,
+        out: &mut Vec<DFDLError>,
+    ) -> usize {
+        let qname = self.format_element_qname(term, elem_name);
+        let string_as_xml = term.validation().is_some_and(|v| v.string_as_xml);
+        super::validation::push_facet_validation_errors_with(
+            &qname,
+            string_as_xml,
+            term.facets(),
+            val,
+            byte_pos,
+            out,
+        )
+    }
+
+    /// Validates `val` against lowered `xs:element/@fixed` and pushes a `Validation` error
+    /// into `out` on mismatch. Returns `false` if the diagnostic could not be appended.
+    pub fn push_fixed_value_validation_error(
+        &self,
+        term: &SemanticTerm,
+        val: &crate::infoset::DfdlValue,
+        st: DfdlSimpleType,
+        elem_name: &crate::types::QName,
+        byte_pos: Option<usize>,
+        out: &mut Vec<DFDLError>,
+    ) -> bool {
+        let qname = self.format_element_qname(term, elem_name);
+        super::validation::push_fixed_value_validation_error_with(
+            &qname,
+            term.fixed_value(),
+            val,
+            st,
+            byte_pos,
+            out,
+        )
     }
 
     /// Finds a semantic element term by traversing an [`InfosetPath`](crate::types::InfosetPath)
@@ -1818,18 +2292,19 @@ impl SemanticSchema {
         stack.last().copied()
     }
 
-    /// Counts distinct underlying `Arc<ResolvedProperties>` allocations retained by this schema.
+    /// Counts total deduplicated entries stored across all SIR format and framing pools
+    /// (`encodings`, `escape_schemes`, `nil_plans`, `calendars`, `text_formats`,
+    /// `binary_formats`, and `framing_extras`).
     #[must_use]
-    pub fn unique_cold_props_arcs(&self) -> usize {
-        let mut ptrs: Vec<usize> = self
-            .cold_props
-            .iter()
-            .flatten()
-            .map(|a| alloc::sync::Arc::as_ptr(a) as usize)
-            .collect();
-        ptrs.sort_unstable();
-        ptrs.dedup();
-        ptrs.len()
+    pub fn unique_format_pool_entries(&self) -> usize {
+        self.encodings
+            .len()
+            .saturating_add(self.escape_schemes.len())
+            .saturating_add(self.nil_plans.len())
+            .saturating_add(self.calendars.len())
+            .saturating_add(self.text_formats.len())
+            .saturating_add(self.binary_formats.len())
+            .saturating_add(self.framing_extras.len())
     }
 
     /// Test-only helper stripping an entire [`SemanticTerm`] slot to verify fail-fast `InternalInvariant`.

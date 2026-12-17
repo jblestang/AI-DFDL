@@ -10,7 +10,8 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
 use crate::io::bitstream::BitReader;
 use crate::io::traits::ByteSource;
-use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::SemanticTerm;
+use crate::schema::types::EscapeKind;
 use crate::util::{try_extend_from_slice, try_push};
 
 use super::super::ParserEngine;
@@ -38,8 +39,8 @@ pub(super) struct SubByteDecodeOpts<'a> {
 pub(super) struct SubByteEscapedDelimReq<'a> {
     pub(super) cb: usize,
     pub(super) sub_byte_encoding: &'a crate::encoding::EncodingKind,
-    pub(super) scheme: &'a crate::schema::ir::CompiledEscapeScheme,
-    pub(super) props: &'a ResolvedProperties,
+    pub(super) scheme: &'a crate::schema::semantic::CompiledEscapeScheme,
+    pub(super) term: &'a SemanticTerm,
     pub(super) pad_decoded: &'a str,
     pub(super) pad_raw_byte: Option<u8>,
     pub(super) trim_leading: bool,
@@ -53,8 +54,8 @@ pub(super) struct SubByteEscapedDelimReq<'a> {
 
 /// Request parameters for reading byte-aligned delimited text with an escape scheme.
 pub(super) struct ByteEscapedDelimReq<'a> {
-    pub(super) scheme: &'a crate::schema::ir::CompiledEscapeScheme,
-    pub(super) props: &'a ResolvedProperties,
+    pub(super) scheme: &'a crate::schema::semantic::CompiledEscapeScheme,
+    pub(super) term: &'a SemanticTerm,
     pub(super) pad_decoded: &'a str,
     pub(super) pad_raw_byte: Option<u8>,
     pub(super) trim_leading: bool,
@@ -72,8 +73,8 @@ pub(super) struct ByteEscapedDelimReq<'a> {
 
 /// Request parameters for unescaping a bounded payload string.
 pub(super) struct BoundedUnescapeReq<'a> {
-    pub(super) scheme: &'a crate::schema::ir::CompiledEscapeScheme,
-    pub(super) props: &'a ResolvedProperties,
+    pub(super) scheme: &'a crate::schema::semantic::CompiledEscapeScheme,
+    pub(super) term: &'a SemanticTerm,
     pub(super) pad_decoded: &'a str,
     pub(super) trim_leading: bool,
     pub(super) trim_trailing: bool,
@@ -86,7 +87,7 @@ pub(super) struct EscapeCharTextOpts<'a> {
     pub(super) ec: Option<&'a str>,
     pub(super) eec: Option<&'a str>,
     pub(super) extra_escaped: &'a [char],
-    pub(super) policy: crate::schema::ir::EscapeCharacterPolicy,
+    pub(super) policy: crate::schema::types::EscapeCharacterPolicy,
     pub(super) delimiters: &'a [EscapeDelimSpec],
     pub(super) pad_decoded: &'a str,
     pub(super) trim_leading: bool,
@@ -163,23 +164,21 @@ pub(super) struct EscapeDelimSpec {
 impl<'a> ParserEngine<'a> {
     fn eval_escape_char_prop_at(
         &mut self,
-        scheme: &crate::schema::ir::CompiledEscapeScheme,
+        scheme: &crate::schema::semantic::CompiledEscapeScheme,
         is_escape_escape: bool,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<Option<String>> {
-        let (raw_opt, precompiled_ast, key, allow_empty) = if is_escape_escape {
+        let (raw_opt, key, allow_empty) = if is_escape_escape {
             (
                 scheme.escape_escape_character.as_ref(),
-                scheme.escape_escape_character_ast.as_deref(),
                 "escapeEscapeCharacter",
                 true,
             )
         } else {
             (
                 scheme.escape_character.as_ref(),
-                scheme.escape_character_ast.as_deref(),
                 "escapeCharacter",
                 false,
             )
@@ -194,20 +193,12 @@ impl<'a> ParserEngine<'a> {
             };
             return Ok((!allow_empty || !lit.is_empty()).then(|| String::from(lit)));
         }
-        let evaluated = if let Some(ast) = precompiled_ast {
-            self.evaluate_ast_at(
-                ast,
-                builder,
-                elem_name,
-                Some(props.binding_namespaces(key)),
-            )?
+        let origin = crate::schema::semantic::ExprOrigin::DynamicProperty(key);
+        let ns = self.schema.term_origin_namespaces(term.id, origin);
+        let evaluated = if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+            self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?
         } else {
-            self.evaluate_property_str_at_with_namespaces(
-                raw,
-                builder,
-                elem_name,
-                Some(&props.in_scope_namespaces),
-            )?
+            self.evaluate_property_str_at_with_namespaces(raw, builder, elem_name, Some(ns))?
         };
         crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
             key,
@@ -277,7 +268,7 @@ impl<'a> ParserEngine<'a> {
         let cb = req.cb;
         let sub_byte_encoding = req.sub_byte_encoding;
         let scheme = req.scheme;
-        let props = req.props;
+        let term = req.term;
         let pad_decoded = req.pad_decoded;
         let pad_raw_byte = req.pad_raw_byte;
         let trim_leading = req.trim_leading;
@@ -287,8 +278,8 @@ impl<'a> ParserEngine<'a> {
         let elem_name = req.elem_name;
         let sep_str = req.sep_str;
         let term_str = req.term_str;
-        let ec = self.eval_escape_char_prop_at(scheme, false, props, builder, elem_name)?;
-        let eec = self.eval_escape_char_prop_at(scheme, true, props, builder, elem_name)?;
+        let ec = self.eval_escape_char_prop_at(scheme, false, term, builder, elem_name)?;
+        let eec = self.eval_escape_char_prop_at(scheme, true, term, builder, elem_name)?;
         let bs = scheme.escape_block_start.as_deref();
         let be = scheme.escape_block_end.as_deref();
 
@@ -350,7 +341,7 @@ impl<'a> ParserEngine<'a> {
         };
 
         match scheme.escape_kind {
-            crate::schema::ir::EscapeKind::EscapeBlock => {
+            crate::schema::types::EscapeKind::EscapeBlock => {
                 let bs_str = bs.unwrap_or("");
                 let be_str = be.unwrap_or("");
                 let mut is_block = !bs_str.is_empty() && peek_sub_str(self, bs_str);
@@ -496,13 +487,13 @@ impl<'a> ParserEngine<'a> {
                         out.push(decode_sub_byte_with_policy(
                             code,
                             sub_byte_encoding,
-                            props.encoding_error_policy_error,
+                            term.framing.encoding_error_policy_error,
                         )?);
                     }
                     return Ok(true);
                 }
             }
-            crate::schema::ir::EscapeKind::EscapeCharacter => {
+            EscapeKind::EscapeCharacter => {
                 let ec_str = ec.as_deref().unwrap_or("");
                 let delims = self.collect_escape_delimiters(sep_str, term_str);
                 validate_escape_delim_conflicts(ec.as_deref(), eec.as_deref(), &delims, sub_byte_encoding)?;
@@ -535,7 +526,7 @@ impl<'a> ParserEngine<'a> {
                             continue;
                         }
                         if scheme.escape_character_policy
-                            == crate::schema::ir::EscapeCharacterPolicy::Delimiters
+                            == crate::schema::types::EscapeCharacterPolicy::Delimiters
                         {
                             if let Some(delim_bits) =
                                 self.peek_active_delim_bits(sep_str, term_str)
@@ -599,7 +590,7 @@ impl<'a> ParserEngine<'a> {
                         trim_leading,
                         trim_trailing,
                         simple_type,
-                        encoding_error_policy_error: props.encoding_error_policy_error,
+                        encoding_error_policy_error: term.framing.encoding_error_policy_error,
                     },
                 )?;
                 let eff_pad = if raw_trimmed { "" } else { pad_decoded };
@@ -640,7 +631,7 @@ impl<'a> ParserEngine<'a> {
                 trim_leading,
                 trim_trailing,
                 simple_type,
-                encoding_error_policy_error: props.encoding_error_policy_error,
+                encoding_error_policy_error: term.framing.encoding_error_policy_error,
             },
         )?;
         *out = decoded_s;
@@ -654,7 +645,7 @@ impl<'a> ParserEngine<'a> {
         bytes: &mut Vec<u8>,
     ) -> DFDLResult<ByteDelimitedEscapeResult> {
         let scheme = req.scheme;
-        let props = req.props;
+        let term = req.term;
         let pad_decoded = req.pad_decoded;
         let pad_raw_byte = req.pad_raw_byte;
         let trim_leading = req.trim_leading;
@@ -694,10 +685,10 @@ impl<'a> ParserEngine<'a> {
             Ok(())
         };
 
-        let ec_str_opt = self.eval_escape_char_prop_at(scheme, false, props, builder, elem_name)?;
-        let eec_str_opt = self.eval_escape_char_prop_at(scheme, true, props, builder, elem_name)?;
+        let ec_str_opt = self.eval_escape_char_prop_at(scheme, false, term, builder, elem_name)?;
+        let eec_str_opt = self.eval_escape_char_prop_at(scheme, true, term, builder, elem_name)?;
         let (ec_bytes_opt, eec_bytes_opt, bs_bytes_opt, be_bytes_opt, extra_escaped_bytes) = {
-            let eff_enc = self.eff_encoding_ref(props);
+            let eff_enc = self.eff_encoding_ref_sir(term);
             let encode_if_mappable = |s: &str| -> Option<Vec<u8>> {
                 if crate::encoding::traits::Encoding::find_unmappable_char(eff_enc, s).is_some() {
                     None
@@ -721,13 +712,13 @@ impl<'a> ParserEngine<'a> {
             )
         };
 
-        let all_delimiters = if scheme.escape_kind == crate::schema::ir::EscapeKind::EscapeCharacter {
+        let all_delimiters = if scheme.escape_kind == EscapeKind::EscapeCharacter {
             let delims = self.collect_escape_delimiters(sep_str, term_str);
             validate_escape_delim_conflicts(
                 ec_str_opt.as_deref(),
                 eec_str_opt.as_deref(),
                 &delims,
-                self.eff_encoding_ref(props),
+                self.eff_encoding_ref_sir(term),
             )?;
             delims
         } else {
@@ -737,14 +728,14 @@ impl<'a> ParserEngine<'a> {
         let pad_bytes = if let Some(rb) = pad_raw_byte {
             alloc::vec![rb]
         } else {
-            crate::encoding::encode_text_string(pad_decoded, self.eff_encoding_ref(props))
+            crate::encoding::encode_text_string(pad_decoded, self.eff_encoding_ref_sir(term))
         };
 
         let mut already_trimmed = false;
         let mut escape_char_state: Option<(Option<String>, Option<String>, Vec<EscapeDelimSpec>)> =
             None;
         match scheme.escape_kind {
-            crate::schema::ir::EscapeKind::EscapeBlock => {
+            crate::schema::types::EscapeKind::EscapeBlock => {
                 let bs_bytes = bs_bytes_opt.as_deref().unwrap_or(&[]);
                 let be_bytes = be_bytes_opt.as_deref().unwrap_or(&[]);
                 let mut is_block = !bs_bytes.is_empty() && peek_bytes(self.reader, bs_bytes);
@@ -931,7 +922,7 @@ impl<'a> ParserEngine<'a> {
                     }
                 }
             }
-            crate::schema::ir::EscapeKind::EscapeCharacter => {
+            crate::schema::types::EscapeKind::EscapeCharacter => {
                 let ec_bytes = ec_bytes_opt.as_deref().unwrap_or(&[]);
                 let eec_bytes_opt = eec_bytes_opt.as_deref();
                 let mut ec_stop_table = if unit_bytes == 1 {
@@ -1010,7 +1001,7 @@ impl<'a> ParserEngine<'a> {
                         }
 
                         if scheme.escape_character_policy
-                            == crate::schema::ir::EscapeCharacterPolicy::Delimiters
+                            == crate::schema::types::EscapeCharacterPolicy::Delimiters
                         {
                             if let Some(delim_bits) = self.peek_active_delim_bits(sep_str, term_str) {
                                 let delim_bytes = delim_bits / 8;
@@ -1113,19 +1104,19 @@ impl<'a> ParserEngine<'a> {
         req: &BoundedUnescapeReq<'_>,
     ) -> DFDLResult<(String, bool)> {
         let scheme = req.scheme;
-        let props = req.props;
+        let term = req.term;
         let pad_decoded = req.pad_decoded;
         let trim_leading = req.trim_leading;
         let trim_trailing = req.trim_trailing;
         let builder = req.builder;
         let elem_name = req.elem_name;
-        let ec = self.eval_escape_char_prop_at(scheme, false, props, builder, elem_name)?;
-        let eec = self.eval_escape_char_prop_at(scheme, true, props, builder, elem_name)?;
+        let ec = self.eval_escape_char_prop_at(scheme, false, term, builder, elem_name)?;
+        let eec = self.eval_escape_char_prop_at(scheme, true, term, builder, elem_name)?;
         let bs = scheme.escape_block_start.as_deref();
         let be = scheme.escape_block_end.as_deref();
 
         match scheme.escape_kind {
-            crate::schema::ir::EscapeKind::EscapeBlock => {
+            EscapeKind::EscapeBlock => {
                 let bs_str = bs.unwrap_or("");
                 let be_str = be.unwrap_or("");
                 if bs_str.is_empty() {
@@ -1264,10 +1255,10 @@ impl<'a> ParserEngine<'a> {
                 }
                 Ok((out, true))
             }
-            crate::schema::ir::EscapeKind::EscapeCharacter => {
+            EscapeKind::EscapeCharacter => {
                 // DFDL §13.2.1: Bounded elements are not delimited by in-scope delimiters, so only
                 // ec/eec/extraEscapedCharacters apply (no terminating delimiter unescaping).
-                let eff_enc = self.eff_encoding(props);
+                let eff_enc = self.eff_encoding_sir(term);
                 Ok((
                     unescape_escape_character_text(
                         raw,
@@ -1349,7 +1340,7 @@ pub(super) fn unescape_escape_character_text(raw: &str, opts: &EscapeCharTextOpt
                     rest = after_extra;
                     continue;
                 }
-                if policy == crate::schema::ir::EscapeCharacterPolicy::Delimiters {
+                if policy == crate::schema::types::EscapeCharacterPolicy::Delimiters {
                     let max_delim = delimiters
                         .iter()
                         .filter_map(|d| {

@@ -1178,7 +1178,8 @@ mod tests {
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&schema, &mut writer);
         let val = DfdlValue::Int(-1);
-        let res_unparse = unparser.unparse_text_value(&val, &props);
+        let root_term = schema.semantic().semantic_term(root_id).unwrap();
+        let res_unparse = unparser.unparse_text_value_for_type_with_trunc(&val, root_term, None, true);
         assert!(res_unparse.is_err());
         assert!(alloc::format!("{}", res_unparse.unwrap_err()).contains("Unable to unparse negative value"));
     }
@@ -1427,10 +1428,6 @@ mod tests {
         let sink = VecByteSink::new();
         let mut writer = BitWriter::new(sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let unparser = UnparserEngine::new(&schema, &mut writer);
-        assert_eq!(
-            unparser.require_framing_plan(root_id).unwrap_err().kind,
-            crate::error::DFDLErrorKind::InternalInvariant
-        );
         assert_eq!(
             unparser.require_validation_plan(root_id).unwrap_err().kind,
             crate::error::DFDLErrorKind::InternalInvariant

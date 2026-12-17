@@ -10,15 +10,19 @@ use super::super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::InfosetBuilder;
 use crate::io::traits::ByteOrder;
-use crate::schema::ir::{PrefixLengthDescriptor, ResolvedProperties};
+use crate::schema::semantic::{PrefixLengthDescriptor, SemanticTerm};
+use crate::schema::types::{
+    AlignmentKind, BinaryNumberRep, LengthUnits, TextJustification, TextNumberCheckPolicy,
+    TextPadKind, TextTrimKind, Utf16Width,
+};
 use crate::util::try_push;
 
 pub(super) struct PrefixLengthReadReq<'a> {
     pub(super) desc: &'a PrefixLengthDescriptor,
-    pub(super) props: &'a ResolvedProperties,
+    pub(super) term: &'a SemanticTerm,
     pub(super) elem_name: Option<&'a str>,
     pub(super) include_prefix_len: bool,
-    pub(super) parent_units: crate::schema::ir::LengthUnits,
+    pub(super) parent_units: LengthUnits,
     pub(super) parent_encoding: &'a crate::encoding::EncodingKind,
     pub(super) builder: &'a InfosetBuilder,
 }
@@ -67,7 +71,7 @@ impl<'a> ParserEngine<'a> {
         req: &PrefixLengthReadReq<'_>,
     ) -> DFDLResult<(usize, usize, Option<usize>)> {
         let desc = req.desc;
-        let props = req.props;
+        let term = req.term;
         let elem_name = req.elem_name;
         let include_prefix_len = req.include_prefix_len;
         let parent_units = req.parent_units;
@@ -77,14 +81,16 @@ impl<'a> ParserEngine<'a> {
         let eff_enc = desc
             .encoding
             .as_ref()
-            .unwrap_or_else(|| self.eff_encoding_ref(props))
+            .unwrap_or_else(|| self.eff_encoding_ref_sir(term))
             .clone();
-        let eff_bo = desc.byte_order.unwrap_or_else(|| self.eff_byte_order(props));
+        let eff_bo = desc
+            .byte_order
+            .unwrap_or_else(|| self.eff_byte_order_sir(term));
         let (bits, nested_consumed_bits, nested_consumed_chars) =
             if let Some(ref nested) = desc.nested {
                 let nested_req = PrefixLengthReadReq {
                     desc: nested,
-                    props,
+                    term,
                     elem_name,
                     include_prefix_len: desc.prefix_includes_prefix_length,
                     parent_units: desc.length_units,
@@ -93,9 +99,9 @@ impl<'a> ParserEngine<'a> {
                 };
                 let (n_val, n_consumed, n_chars) = self.read_prefix_length_desc(&nested_req)?;
                 let outer_bits = match desc.length_units {
-                    crate::schema::ir::LengthUnits::Bits => n_val,
-                    crate::schema::ir::LengthUnits::Bytes => n_val.saturating_mul(8),
-                    crate::schema::ir::LengthUnits::Characters => n_val
+                    LengthUnits::Bits => n_val,
+                    LengthUnits::Bytes => n_val.saturating_mul(8),
+                    LengthUnits::Characters => n_val
                         .saturating_mul(crate::encoding::encoding_char_width_bits(&eff_enc)),
                 };
                 (outer_bits, n_consumed, n_chars)
@@ -103,7 +109,7 @@ impl<'a> ParserEngine<'a> {
                 (desc.prefix_bits_for_encoding(&eff_enc), 0, Some(0))
             };
 
-        if is_text && props.alignment_kind == crate::schema::ir::AlignmentKind::Automatic {
+        if is_text && term.framing.alignment_kind == AlignmentKind::Automatic {
             self.align_mandatory_text(&eff_enc)?;
         }
         let prev_bit_order = self.reader.bit_order();
@@ -120,9 +126,9 @@ impl<'a> ParserEngine<'a> {
         let outer_start_bit = self.reader.position().0;
         let mut outer_consumed_chars: Option<usize> = None;
         let len = if is_text {
-            self.read_text_prefix_length(desc, props, &eff_enc, bits, &mut outer_consumed_chars)
+            self.read_text_prefix_length(desc, term, &eff_enc, bits, &mut outer_consumed_chars)
         } else {
-            self.read_binary_prefix_length(desc, props, eff_bo, bits)
+            self.read_binary_prefix_length(desc, term, eff_bo, bits)
         }
         .inspect_err(|_| {
             if switched_bit_order && self.alignment_bit_position().is_multiple_of(8) {
@@ -165,7 +171,7 @@ impl<'a> ParserEngine<'a> {
             adjust_prefix_includes_length(
                 len,
                 desc,
-                props,
+                term.framing.utf16_width,
                 parent_units,
                 parent_encoding,
                 total_consumed_bits,
@@ -180,13 +186,13 @@ impl<'a> ParserEngine<'a> {
     fn read_text_prefix_length(
         &mut self,
         desc: &PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         eff_enc: &crate::encoding::EncodingKind,
         bits: usize,
         outer_consumed_chars: &mut Option<usize>,
     ) -> DFDLResult<usize> {
         let pad_char = desc.pad_char;
-        if props.alignment_kind == crate::schema::ir::AlignmentKind::Manual {
+        if term.framing.alignment_kind == AlignmentKind::Manual {
             self.check_mandatory_alignment(eff_enc)?;
         }
         if self.reader.available_bits() < bits {
@@ -207,7 +213,7 @@ impl<'a> ParserEngine<'a> {
                     let code = self.reader.read_bits(cb)?;
                     if let Some(ch) = crate::encoding::decode_sub_byte_char_strict(code, eff_enc) {
                         out.push(ch);
-                    } else if props.encoding_error_policy_error {
+                    } else if term.framing.encoding_error_policy_error {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::Parse,
                             "Parse Error: Malformed character data in prefixed length under encodingErrorPolicy='error'",
@@ -226,14 +232,14 @@ impl<'a> ParserEngine<'a> {
             }
             sub_res?
         } else {
-            let is_utf8_chars = desc.length_units == crate::schema::ir::LengthUnits::Characters
+            let is_utf8_chars = desc.length_units == LengthUnits::Characters
                 && *eff_enc == crate::encoding::EncodingKind::Utf8;
-            let is_utf16_var_chars = desc.length_units == crate::schema::ir::LengthUnits::Characters
+            let is_utf16_var_chars = desc.length_units == LengthUnits::Characters
                 && matches!(
                     eff_enc,
                     crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
                 )
-                && props.utf16_width() == crate::schema::ir::Utf16Width::Variable;
+                && term.framing.utf16_width == Utf16Width::Variable;
             let mut bytes = Vec::new();
             if is_utf8_chars {
                 let target_chars = bits / 8;
@@ -293,7 +299,7 @@ impl<'a> ParserEngine<'a> {
                         eff_enc,
                         crate::encoding::EncodingKind::Utf16Be
                             | crate::encoding::EncodingKind::Utf16Le
-                    ) && props.utf16_width() == crate::schema::ir::Utf16Width::Variable);
+                    ) && term.framing.utf16_width == Utf16Width::Variable);
                 if eff_var_enc && rem_bits == 0 {
                     *outer_consumed_chars = crate::encoding::decode_text_bytes(&bytes, eff_enc)
                         .ok()
@@ -302,8 +308,12 @@ impl<'a> ParserEngine<'a> {
             }
             let decode_slice: &[u8] = if let Some(fb) = desc
                 .fill_byte
-                .or_else(|| props.fill_byte_defined.then_some(props.fill_byte))
-                .filter(|_| desc.text_pad_kind == Some(crate::schema::ir::TextPadKind::None))
+                .or_else(|| {
+                    term.framing
+                        .fill_byte_defined
+                        .then_some(term.framing.fill_byte)
+                })
+                .filter(|_| desc.text_pad_kind == Some(TextPadKind::None))
             {
                 let unit_bytes = crate::encoding::encoding_unit_bits(eff_enc)
                     .div_ceil(8)
@@ -334,7 +344,7 @@ impl<'a> ParserEngine<'a> {
                     &alloc::format!("Parse Error: Invalid prefixed length encoding: {}", e),
                 )
             })?;
-            if props.encoding_error_policy_error
+            if term.framing.encoding_error_policy_error
                 && crate::encoding::has_malformed_input(decode_slice, eff_enc)
             {
                 return Err(DFDLError::new_static(
@@ -344,18 +354,17 @@ impl<'a> ParserEngine<'a> {
             }
             decoded
         };
-        let trimmed = if desc.text_pad_kind == Some(crate::schema::ir::TextPadKind::None) {
+        let trimmed = if desc.text_pad_kind == Some(TextPadKind::None) {
             s.as_str()
         } else {
             let pad_c = pad_char.unwrap_or(' ');
             let just = desc
                 .text_number_justification
-                .unwrap_or(crate::schema::ir::TextJustification::Right);
+                .unwrap_or(TextJustification::Right);
             let t = match just {
-                crate::schema::ir::TextJustification::Left => s.trim_end_matches(pad_c),
-                crate::schema::ir::TextJustification::Center => s.trim_matches(pad_c),
-                crate::schema::ir::TextJustification::Right
-                | crate::schema::ir::TextJustification::None => s.trim_start_matches(pad_c),
+                TextJustification::Left => s.trim_end_matches(pad_c),
+                TextJustification::Center => s.trim_matches(pad_c),
+                TextJustification::Right | TextJustification::None => s.trim_start_matches(pad_c),
             };
             if t.is_empty() && pad_c == '0' && !s.is_empty() && s.chars().all(|c| c == '0') {
                 "0"
@@ -363,6 +372,9 @@ impl<'a> ParserEngine<'a> {
                 t
             }
         };
+        let check_policy = term
+            .text_format(self.schema)
+            .map_or_else(Default::default, |tf| tf.text_number_check_policy);
         let radix = desc.text_standard_base.unwrap_or(10);
         let parsed_v: Option<i64> = if radix == 10 {
             if let Some(ref pat) = desc.text_number_pattern {
@@ -372,14 +384,11 @@ impl<'a> ParserEngine<'a> {
                     ".",
                     ",",
                     None,
-                    crate::schema::ir::TextTrimKind::None,
+                    TextTrimKind::None,
                     None,
-                    props.ignore_case,
+                    term.framing.ignore_case,
                 );
-                if strict_v.is_some()
-                    || props.text_number_check_policy
-                        == crate::schema::ir::TextNumberCheckPolicy::Strict
-                {
+                if strict_v.is_some() || check_policy == TextNumberCheckPolicy::Strict {
                     strict_v
                 } else {
                     crate::kernel::parser::numbers::normalize_text_number_with_opts(
@@ -388,10 +397,10 @@ impl<'a> ParserEngine<'a> {
                         ".",
                         ",",
                         None,
-                        crate::schema::ir::TextTrimKind::None,
+                        TextTrimKind::None,
                         false,
                         None,
-                        props.ignore_case,
+                        term.framing.ignore_case,
                     )
                     .and_then(|(is_neg, norm)| {
                         let int_str = if let Some((ni, nf)) = norm.split_once('.') {
@@ -454,18 +463,19 @@ impl<'a> ParserEngine<'a> {
     fn read_binary_prefix_length(
         &mut self,
         desc: &PrefixLengthDescriptor,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         eff_bo: ByteOrder,
         bits: usize,
     ) -> DFDLResult<usize> {
         match desc.binary_number_rep {
-            crate::schema::ir::BinaryNumberRep::Packed => {
+            BinaryNumberRep::Packed => {
                 let bytes = self.read_exact_prefix_nibble_bytes(bits, 8, 0x00)?;
                 let v = crate::util::decode_packed_decimal_with_signs(
                     &bytes,
-                    desc.binary_packed_sign_codes
-                        .as_deref()
-                        .or_else(|| props.binary_packed_sign_codes()),
+                    desc.binary_packed_sign_codes.as_deref().or_else(|| {
+                        term.binary_format(self.schema)
+                            .and_then(|b| b.binary_packed_sign_codes.as_deref())
+                    }),
                 )?;
                 if v < 0 {
                     let msg = alloc::format!(
@@ -482,7 +492,7 @@ impl<'a> ParserEngine<'a> {
                     )
                 })
             }
-            crate::schema::ir::BinaryNumberRep::Bcd => {
+            crate::schema::types::BinaryNumberRep::Bcd => {
                 let bytes = self.read_exact_prefix_nibble_bytes(bits, 4, 0x00)?;
                 let mut acc: usize = 0;
                 for b in bytes {
@@ -505,7 +515,7 @@ impl<'a> ParserEngine<'a> {
                 }
                 Ok(acc)
             }
-            crate::schema::ir::BinaryNumberRep::Ibm4690Packed => {
+            crate::schema::types::BinaryNumberRep::Ibm4690Packed => {
                 let bytes = self.read_exact_prefix_nibble_bytes(bits, 4, 0x0F)?;
                 let v = crate::util::decode_ibm4690_packed(&bytes)?;
                 if v < 0 {
@@ -523,7 +533,7 @@ impl<'a> ParserEngine<'a> {
                     )
                 })
             }
-            crate::schema::ir::BinaryNumberRep::Binary => {
+            crate::schema::types::BinaryNumberRep::Binary => {
                 if self.reader.available_bits() < bits {
                     return Err(self.reader.insufficient_bits_err(bits));
                 }
@@ -633,15 +643,15 @@ impl<'a> ParserEngine<'a> {
 fn adjust_prefix_includes_length(
     len: usize,
     desc: &PrefixLengthDescriptor,
-    props: &ResolvedProperties,
-    parent_units: crate::schema::ir::LengthUnits,
+    utf16_width: Utf16Width,
+    parent_units: LengthUnits,
     parent_encoding: &crate::encoding::EncodingKind,
     total_consumed_bits: usize,
     total_consumed_chars: Option<usize>,
 ) -> DFDLResult<usize> {
     let prefix_units = match parent_units {
-        crate::schema::ir::LengthUnits::Bits => total_consumed_bits,
-        crate::schema::ir::LengthUnits::Bytes => {
+        LengthUnits::Bits => total_consumed_bits,
+        LengthUnits::Bytes => {
             if !total_consumed_bits.is_multiple_of(8) {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
@@ -653,12 +663,12 @@ fn adjust_prefix_includes_length(
             }
             total_consumed_bits / 8
         }
-        crate::schema::ir::LengthUnits::Characters => {
+        LengthUnits::Characters => {
             let parent_is_var_chars = *parent_encoding == crate::encoding::EncodingKind::Utf8
                 || (matches!(
                     parent_encoding,
                     crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
-                ) && props.utf16_width() == crate::schema::ir::Utf16Width::Variable);
+                ) && utf16_width == Utf16Width::Variable);
             if parent_is_var_chars {
                 if let Some(ch_count) = total_consumed_chars {
                     ch_count

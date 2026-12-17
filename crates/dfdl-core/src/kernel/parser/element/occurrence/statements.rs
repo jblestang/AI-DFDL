@@ -8,7 +8,6 @@ use super::OccurrenceFrameState;
 use crate::error::{DFDLError, DFDLResult};
 use crate::infoset::InfosetBuilder;
 use crate::kernel::parser::ParserEngine;
-use crate::schema::ir::ResolvedProperties;
 use crate::schema::semantic::SemanticTerm;
 use crate::schema::types::{Representation, TestKind};
 
@@ -18,7 +17,6 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_element_pattern_statements(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &mut InfosetBuilder,
     ) -> DFDLResult<()> {
         let has_pattern_stmt = self.require_statement_plan(term.id)?.has_pattern_statements();
@@ -26,27 +24,28 @@ impl<'a> ParserEngine<'a> {
             return Ok(());
         }
         let prev_overrides = core::mem::take(&mut self.dynamic_overrides);
-        let saved_delim_enc = if self.delim_encoding != props.encoding
-            || props.encoding_prop.is_expression()
-            || props.unsignaled_utf_bits() != 0
+        let term_enc = self.schema.encoding(term.framing.encoding_id);
+        let saved_delim_enc = if self.delim_encoding != *term_enc
+            || term.framing.has_dynamic_encoding
+            || term.framing.unsignaled_utf_bits != 0
         {
             Some(core::mem::replace(
                 &mut self.delim_encoding,
-                props.encoding.clone(),
+                term_enc.clone(),
             ))
         } else {
             None
         };
-        let saved_delim_case = if self.delim_ignore_case != props.ignore_case {
+        let saved_delim_case = if self.delim_ignore_case != term.framing.ignore_case {
             Some(core::mem::replace(
                 &mut self.delim_ignore_case,
-                props.ignore_case,
+                term.framing.ignore_case,
             ))
         } else {
             None
         };
         let res = (|| -> DFDLResult<()> {
-            let reads_byte_order = props.representation == Representation::Binary
+            let reads_byte_order = term.framing.representation == Representation::Binary
                 && term.simple_type().is_some_and(|st| {
                     !matches!(
                         st,
@@ -54,8 +53,8 @@ impl<'a> ParserEngine<'a> {
                             | crate::infoset::DfdlSimpleType::String
                     )
                 });
-            self.evaluate_dynamic_bo_enc(
-                props,
+            self.evaluate_dynamic_bo_enc_sir(
+                term,
                 builder,
                 Some(&term.name.local_name),
                 reads_byte_order,
@@ -63,13 +62,16 @@ impl<'a> ParserEngine<'a> {
             if let Some(ref dyn_enc) = self.dynamic_overrides.encoding {
                 self.delim_encoding = dyn_enc.clone();
             }
-            if props.discriminator.is_some()
-                && props.discriminator_test_kind == TestKind::Pattern
+            if term
+                .statements
+                .discriminator
+                .as_deref()
+                .is_some_and(|d| d.test_kind == TestKind::Pattern)
             {
-                self.evaluate_discriminator(term, props, Some(&term.name.local_name), builder)?;
+                self.evaluate_discriminator(term, Some(&term.name.local_name), builder)?;
             }
-            if !props.asserts.is_empty() {
-                self.evaluate_pattern_asserts(term, props, Some(&term.name.local_name), builder)?;
+            if term.statements.has_pattern_asserts {
+                self.evaluate_pattern_asserts(term, Some(&term.name.local_name), builder)?;
             }
             Ok(())
         })();
@@ -87,16 +89,18 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn run_on_error_expr_discriminator(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         elem_name: Option<&str>,
         orig_err: &DFDLError,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
         if !orig_err.is_fatal()
-            && props.discriminator.is_some()
-            && props.discriminator_test_kind != TestKind::Pattern
+            && term
+                .statements
+                .discriminator
+                .as_deref()
+                .is_some_and(|d| d.test_kind != TestKind::Pattern)
         {
-            if let Err(disc_err) = self.evaluate_discriminator(term, props, elem_name, builder) {
+            if let Err(disc_err) = self.evaluate_discriminator(term, elem_name, builder) {
                 if disc_err.is_fatal() {
                     return Err(disc_err);
                 }
@@ -110,20 +114,22 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn run_post_occurrence_statements(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &mut InfosetBuilder,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<()> {
         let matched_stop_value = &mut state.matched_stop_value;
         let check_stop_value = state.check_stop_value;
         if check_stop_value {
-            if let Some(raw_stop) = props.occurs_stop_value() {
+            if let Some(raw_stop) = term
+                .framing_extras(self.schema)
+                .and_then(|fe| fe.occurs_stop_value.as_deref())
+            {
                 if builder.last_child_element().is_some_and(|last| {
                     crate::kernel::parser::element::stop_value_matches(
                         raw_stop,
                         last,
                         term.simple_type(),
-                        props,
+                        term,
                     )
                 }) {
                     *matched_stop_value = true;
@@ -131,17 +137,13 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
-        if !props.set_variables_compiled.is_empty() {
+        if term.statements.has_set_variables {
             if let Err(sv_err) =
                 self.execute_set_variables(term, builder, Some(&term.name.local_name))
             {
-                if !sv_err.is_fatal()
-                    && props.discriminator.is_some()
-                    && props.discriminator_test_kind != TestKind::Pattern
-                {
+                if !sv_err.is_fatal() && term.statements.has_expr_discriminator {
                     if let Err(disc_err) = self.evaluate_discriminator(
                         term,
-                        props,
                         Some(&term.name.local_name),
                         builder,
                     ) {
@@ -154,11 +156,11 @@ impl<'a> ParserEngine<'a> {
             }
         }
         // DFDL §9.5.1: Expression discriminators must run before expression asserts.
-        if props.discriminator.is_some() && props.discriminator_test_kind != TestKind::Pattern {
-            self.evaluate_discriminator(term, props, Some(&term.name.local_name), builder)?;
+        if term.statements.has_expr_discriminator {
+            self.evaluate_discriminator(term, Some(&term.name.local_name), builder)?;
         }
-        if !props.asserts.is_empty() {
-            self.evaluate_asserts(term, props, Some(&term.name.local_name), builder)?;
+        if term.statements.has_expr_asserts {
+            self.evaluate_asserts(term, Some(&term.name.local_name), builder)?;
         }
         Ok(())
     }

@@ -8,49 +8,37 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::events::InfosetEvent;
 use crate::infoset::InfosetBuilder;
 use crate::kernel::parser::element::coercion::{
-    coerce_and_validate_ivc_value, validate_expression_result_coercion,
+    coerce_and_validate_ivc_value_with_positive, validate_expression_result_coercion,
 };
 use crate::kernel::parser::{ParserEngine, ValidationMode};
-use crate::schema::ir::ResolvedProperties;
-use crate::schema::semantic::{SemanticTerm, SemanticTermKind};
-use crate::schema::types::{DfdlProp, TestKind};
+use crate::schema::semantic::{ExprOrigin, SemanticTerm, SemanticTermKind};
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates `dfdl:inputValueCalc` when configured on `term`, returning `Ok(true)` if handled.
     pub(super) fn try_parse_ivc(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         builder: &mut InfosetBuilder,
         is_hidden: bool,
     ) -> DFDLResult<bool> {
-        let ivc_ast_opt = if let Some(ref ivc_prop) = props.input_value_calc_prop {
-            if let Some(sir_ast) = self
-                .schema
-                .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::InputValueCalc)
-            {
-                Some(alloc::borrow::Cow::Borrowed(sir_ast))
-            } else {
-                match ivc_prop {
-                    DfdlProp::Constant(c) => {
-                        let trimmed = c.trim();
-                        let ast = crate::expr::parse_expr(trimmed).map_err(|e| {
-                            if e.kind == DFDLErrorKind::SchemaDefinition {
-                                e
-                            } else {
-                                DFDLError::new(
-                                    DFDLErrorKind::SchemaDefinition,
-                                    &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
-                                )
-                            }
-                        })?;
-                        Some(alloc::borrow::Cow::Owned(ast))
-                    }
-                    DfdlProp::Expression(expr) => {
-                        Some(alloc::borrow::Cow::Borrowed(&expr.ast))
-                    }
+        let extras = term.framing_extras(self.schema);
+        let ivc_ast_opt = if let Some(sir_ast) =
+            self.schema.term_expr_ast(term.id, ExprOrigin::InputValueCalc)
+        {
+            Some(alloc::borrow::Cow::Borrowed(sir_ast))
+        } else if let Some(raw_ivc) = extras.and_then(|e| e.input_value_calc_raw.as_deref()) {
+            let trimmed = raw_ivc.trim();
+            let ast = crate::expr::parse_expr(trimmed).map_err(|e| {
+                if e.kind == DFDLErrorKind::SchemaDefinition {
+                    e
+                } else {
+                    DFDLError::new(
+                        DFDLErrorKind::SchemaDefinition,
+                        &alloc::format!("Schema Definition Error: Invalid expression '{}': Unable to parse expression: {}", trimmed, e),
+                    )
                 }
-            }
+            })?;
+            Some(alloc::borrow::Cow::Owned(ast))
         } else {
             None
         };
@@ -115,7 +103,13 @@ impl<'a> ParserEngine<'a> {
                         if !self.allow_expression_result_coercion {
                             validate_expression_result_coercion(&raw_val, simple_type)?;
                         }
-                        coerce_and_validate_ivc_value(&raw_val, simple_type, props)?
+                        let is_pos_int =
+                            term.facets().is_some_and(|f| f.min_exclusive.as_deref() == Some("0"));
+                        coerce_and_validate_ivc_value_with_positive(
+                            &raw_val,
+                            simple_type,
+                            is_pos_int,
+                        )?
                     }
                     SemanticTermKind::ComplexElement { .. } => {
                         return Err(DFDLError::new_static(
@@ -130,7 +124,8 @@ impl<'a> ParserEngine<'a> {
                     let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
                     let check_fixed = vplan.has_fixed_constraint;
                     if check_facets {
-                        let dropped = props.push_facet_validation_errors(
+                        let dropped = self.schema.push_facet_validation_errors(
+                            term,
                             &value,
                             &term.name,
                             None,
@@ -141,7 +136,8 @@ impl<'a> ParserEngine<'a> {
                     }
                     if check_fixed {
                         if let Some(st) = term.simple_type() {
-                            if !props.push_fixed_value_validation_error(
+                            if !self.schema.push_fixed_value_validation_error(
+                                term,
                                 &value,
                                 st,
                                 &term.name,
@@ -161,18 +157,15 @@ impl<'a> ParserEngine<'a> {
                     },
                     is_hidden,
                 )?;
-                if !props.set_variables_compiled.is_empty() {
+                if term.statements.has_set_variables {
                     self.execute_set_variables(term, builder, Some(&term.name.local_name))?;
                 }
                 Ok(())
             })();
             if let Err(ref orig_err) = ivc_res {
-                if !orig_err.is_fatal()
-                    && props.discriminator.is_some()
-                    && props.discriminator_test_kind != TestKind::Pattern
-                {
+                if !orig_err.is_fatal() && term.statements.has_expr_discriminator {
                     if let Err(disc_err) =
-                        self.evaluate_discriminator(term, props, Some(&term.name.local_name), builder)
+                        self.evaluate_discriminator(term, Some(&term.name.local_name), builder)
                     {
                         if disc_err.is_fatal() {
                             return Err(disc_err);
@@ -182,11 +175,11 @@ impl<'a> ParserEngine<'a> {
             }
             ivc_res?;
             // DFDL §9.5.1: Expression discriminators must execute before expression asserts.
-            if props.discriminator.is_some() && props.discriminator_test_kind != TestKind::Pattern {
-                self.evaluate_discriminator(term, props, Some(&term.name.local_name), builder)?;
+            if term.statements.has_expr_discriminator {
+                self.evaluate_discriminator(term, Some(&term.name.local_name), builder)?;
             }
-            if !props.asserts.is_empty() {
-                self.evaluate_asserts(term, props, Some(&term.name.local_name), builder)?;
+            if term.statements.has_expr_asserts {
+                self.evaluate_asserts(term, Some(&term.name.local_name), builder)?;
             }
             return Ok(true);
         }

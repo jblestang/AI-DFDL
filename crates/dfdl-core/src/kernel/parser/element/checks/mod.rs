@@ -15,41 +15,20 @@ use super::super::ParserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
 use crate::io::traits::ByteOrder;
-use crate::schema::ir::{Representation, ResolvedProperties};
+use crate::schema::semantic::{ExprOrigin, SemanticTerm};
+use crate::schema::types::{BinaryCalendarRep, LengthKind, LengthUnits, Representation, TextNumberRep};
 
 impl<'a> ParserEngine<'a> {
-    /// Parses a simple scalar value without a precomputed term plan (used in standalone unit tests).
-    #[cfg(test)]
-    pub(crate) fn parse_simple_value_with_content_start(
-        &mut self,
-        simple_type: DfdlSimpleType,
-        elem_name: Option<&str>,
-        props: &ResolvedProperties,
-        builder: &InfosetBuilder,
-    ) -> DFDLResult<(DfdlValue, usize)> {
-        let plan =
-            crate::schema::semantic::PhysicalCodecPlan::from_wire_simple_type(simple_type, props);
-        self.parse_simple_value_with_resolved_plan(
-            &plan,
-            None,
-            simple_type,
-            elem_name,
-            props,
-            builder,
-        )
-    }
-
     /// Parses a simple scalar value using the authoritative precomputed
-    /// [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan) for `term_id`.
+    /// [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan) for `term`.
     pub(crate) fn parse_simple_value_with_plan(
         &mut self,
-        term_id: crate::schema::ir::NodeId,
+        term: &SemanticTerm,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
     ) -> DFDLResult<(DfdlValue, usize)> {
-        let Some(codec) = self.schema.codec_plan(term_id) else {
+        let Some(codec) = self.schema.codec_plan(term.id) else {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::InternalInvariant,
                 "Internal Semantic IR invariant violation: missing PhysicalCodecPlan for simple element",
@@ -63,10 +42,9 @@ impl<'a> ParserEngine<'a> {
         };
         self.parse_simple_value_with_resolved_plan(
             plan,
-            Some(term_id),
+            term,
             simple_type,
             elem_name,
-            props,
             builder,
         )
     }
@@ -75,10 +53,9 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn parse_simple_value_with_resolved_plan(
         &mut self,
         plan: &crate::schema::semantic::PhysicalCodecPlan,
-        term_id: Option<crate::schema::ir::NodeId>,
+        term: &SemanticTerm,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
     ) -> DFDLResult<(DfdlValue, usize)> {
         let wire_plan = match plan {
@@ -89,20 +66,15 @@ impl<'a> ParserEngine<'a> {
         };
         let needs_dynamic_overrides = !self.dynamic_overrides.is_empty()
             || (simple_type == DfdlSimpleType::Boolean
-                && props.representation == Representation::Text)
-            || term_id
-                .and_then(|id| self.schema.term_analysis(id))
-                .map_or_else(
-                    || crate::schema::semantic::analysis::has_simple_dynamic_override_props(props),
-                    |a| {
-                        a.local_effects.contains(
-                            crate::schema::semantic::EffectFlags::HAS_SIMPLE_DYNAMIC_OVERRIDES,
-                        )
-                    },
-                );
+                && term.framing.representation == Representation::Text)
+            || self.schema.term_analysis(term.id).is_some_and(|a| {
+                a.local_effects.contains(
+                    crate::schema::semantic::EffectFlags::HAS_SIMPLE_DYNAMIC_OVERRIDES,
+                )
+            });
         let prev_overrides_opt = if needs_dynamic_overrides {
             let overrides =
-                self.resolve_simple_dynamic_overrides(simple_type, elem_name, props, builder)?;
+                self.resolve_simple_dynamic_overrides(term, simple_type, elem_name, builder)?;
             let prev = core::mem::take(&mut self.dynamic_overrides);
             self.dynamic_overrides = overrides;
             Some(prev)
@@ -113,19 +85,17 @@ impl<'a> ParserEngine<'a> {
         let mut content_start_bit = self.reader.position().0;
         let val_res = (|| {
             let dynamic_len =
-                self.evaluate_length_property_for_term_rep(term_id, props, elem_name, builder, rep)?;
-            if props.length_kind == crate::schema::ir::LengthKind::Prefixed
+                self.evaluate_length_property_for_term_rep(term, elem_name, builder, rep)?;
+            let extras = term.framing_extras(self.schema);
+            if term.framing.length_kind == LengthKind::Prefixed
                 && rep == Representation::Text
-                && props.rep_type().is_none()
-                && props.rep_simple_type().is_none()
+                && extras.is_none_or(|e| e.rep_type.is_none() && e.rep_simple_type.is_none())
             {
-                let enc = self.eff_encoding(props);
-                self.enforce_mandatory_text_alignment(&enc, props.alignment_kind)?;
+                let enc = self.eff_encoding_sir(term);
+                self.enforce_mandatory_text_alignment(&enc, term.framing.alignment_kind)?;
             }
-            if props.length_kind == crate::schema::ir::LengthKind::Pattern
-                && rep == Representation::Binary
-            {
-                let eff_enc = self.eff_encoding_ref(props);
+            if term.framing.length_kind == LengthKind::Pattern && rep == Representation::Binary {
+                let eff_enc = self.eff_encoding_ref_sir(term);
                 let is_iso8859_hex = simple_type == DfdlSimpleType::HexBinary
                     && matches!(eff_enc, crate::encoding::EncodingKind::Iso8859_1);
                 if !is_iso8859_hex {
@@ -142,7 +112,7 @@ impl<'a> ParserEngine<'a> {
                 Representation::Binary => {
                     // Attach element name context to runtime binary Schema Definition Errors
                     // (e.g. dynamic bit-length bounds violations) so schema authors can locate the element.
-                    self.parse_binary_value_with_plan(wire_plan, simple_type, props, dynamic_len)
+                    self.parse_binary_value_with_plan(wire_plan, simple_type, term, dynamic_len)
                         .map_err(|err| match elem_name {
                             Some(name)
                                 if err.kind == DFDLErrorKind::SchemaDefinition
@@ -157,7 +127,7 @@ impl<'a> ParserEngine<'a> {
                 Representation::Text => self.parse_text_value_with_plan(
                     wire_plan,
                     simple_type,
-                    props,
+                    term,
                     dynamic_len,
                     builder,
                     elem_name,
@@ -172,7 +142,7 @@ impl<'a> ParserEngine<'a> {
             crate::schema::semantic::PhysicalCodecPlan::TextString { string_as_xml, .. } => {
                 *string_as_xml
             }
-            _ => props.string_as_xml,
+            _ => term.validation().is_some_and(|v| v.string_as_xml),
         };
         if check_xml {
             if let DfdlValue::String(ref s) = val {
@@ -184,9 +154,9 @@ impl<'a> ParserEngine<'a> {
 
     fn resolve_simple_dynamic_overrides(
         &mut self,
+        term: &SemanticTerm,
         simple_type: DfdlSimpleType,
         elem_name: Option<&str>,
-        props: &ResolvedProperties,
         builder: &InfosetBuilder,
     ) -> DFDLResult<super::super::DynamicPropOverrides> {
         let mut overrides = super::super::DynamicPropOverrides {
@@ -194,15 +164,14 @@ impl<'a> ParserEngine<'a> {
             encoding: self.dynamic_overrides.encoding.clone(),
             ..Default::default()
         };
-        let needs_encoding = props.encoding_prop.is_expression() || props.unsignaled_utf_bits() != 0;
+        let enc_origin = ExprOrigin::DynamicProperty("encoding");
+        let enc_ast = self.schema.term_expr_ast(term.id, enc_origin);
+        let unsignaled = term.framing.unsignaled_utf_bits;
+        let needs_encoding = enc_ast.is_some() || unsignaled != 0;
         let dyn_encoding_opt = if needs_encoding && overrides.encoding.is_none() {
-            if let Some(ast) = props.encoding_prop.expr_ast() {
-                Some(self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces(crate::expr::PropertyKey::Encoding)),
-                )?)
+            if let Some(ast) = enc_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, enc_origin);
+                Some(self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?)
             } else {
                 None
             }
@@ -212,62 +181,61 @@ impl<'a> ParserEngine<'a> {
         let is_unsignaled_dyn = dyn_encoding_opt
             .as_deref()
             .is_some_and(|e| crate::encoding::EncodingKind::unsignaled_utf_bits(e) != 0);
-        let needs_byte_order = (props.representation == crate::schema::ir::Representation::Binary
+        let bo_origin = ExprOrigin::DynamicProperty("byteOrder");
+        let bo_ast = self.schema.term_expr_ast(term.id, bo_origin);
+        let needs_byte_order = (term.framing.representation == Representation::Binary
             && !matches!(simple_type, DfdlSimpleType::HexBinary | DfdlSimpleType::String)
-            || props.unsignaled_utf_bits() != 0
+            || unsignaled != 0
             || is_unsignaled_dyn
-            || props.prefixed_inherits_byte_order())
-            && props.byte_order_prop.is_expression();
-        let needs_bool_true = simple_type == DfdlSimpleType::Boolean
-            && props
-                .text_boolean_true_rep_prop()
-                .is_some_and(|p| p.is_expression());
-        let needs_bool_false = simple_type == DfdlSimpleType::Boolean
-            && props
-                .text_boolean_false_rep_prop()
-                .is_some_and(|p| p.is_expression());
-        let needs_exp_rep = props.representation == Representation::Text
-            && props.text_number_rep == crate::schema::ir::TextNumberRep::Standard
-            && props.text_standard_base == 10
+            || term.prefixed_inherits_byte_order(self.schema))
+            && bo_ast.is_some();
+        let tf = term.text_format(self.schema);
+        let bt_origin = ExprOrigin::DynamicProperty("textBooleanTrueRep");
+        let bt_ast = self.schema.term_expr_ast(term.id, bt_origin);
+        let needs_bool_true = simple_type == DfdlSimpleType::Boolean && bt_ast.is_some();
+        let bf_origin = ExprOrigin::DynamicProperty("textBooleanFalseRep");
+        let bf_ast = self.schema.term_expr_ast(term.id, bf_origin);
+        let needs_bool_false = simple_type == DfdlSimpleType::Boolean && bf_ast.is_some();
+        let exp_origin = ExprOrigin::DynamicProperty("textStandardExponentRep");
+        let exp_ast = self.schema.term_expr_ast(term.id, exp_origin);
+        let needs_exp_rep = term.framing.representation == Representation::Text
+            && tf.is_some_and(|t| {
+                t.text_number_rep == TextNumberRep::Standard && t.text_standard_base == 10
+            })
             && matches!(simple_type, DfdlSimpleType::Float | DfdlSimpleType::Double)
-            && props
-                .text_standard_exponent_rep_prop()
-                .is_some_and(|p| p.is_expression());
-        let is_packed_cal = props.representation == Representation::Binary
+            && exp_ast.is_some();
+        let cal = term.calendar_plan(self.schema);
+        let is_packed_cal = term.framing.representation == Representation::Binary
             && matches!(
                 simple_type,
                 DfdlSimpleType::DateTime | DfdlSimpleType::Date | DfdlSimpleType::Time
             )
             && matches!(
-                props.binary_calendar_rep(),
-                crate::schema::ir::BinaryCalendarRep::Packed
-                    | crate::schema::ir::BinaryCalendarRep::Bcd
-                    | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                cal.map(|c| c.binary_rep),
+                Some(
+                    BinaryCalendarRep::Packed
+                        | BinaryCalendarRep::Bcd
+                        | BinaryCalendarRep::Ibm4690Packed
+                )
             );
-        let needs_bin_cal_lang = is_packed_cal
-            && props
-                .calendar_language_prop()
-                .is_some_and(|p| p.is_expression());
-        let needs_bin_cal_tz = is_packed_cal
-            && props
-                .calendar_time_zone_prop()
-                .is_some_and(|p| p.is_expression());
-        let needs_binary_float_rep = props.representation == Representation::Binary
+        let cal_lang_origin = ExprOrigin::DynamicProperty("calendarLanguage");
+        let cal_lang_ast = self.schema.term_expr_ast(term.id, cal_lang_origin);
+        let needs_bin_cal_lang = is_packed_cal && cal_lang_ast.is_some();
+        let cal_tz_origin = ExprOrigin::DynamicProperty("calendarTimeZone");
+        let cal_tz_ast = self.schema.term_expr_ast(term.id, cal_tz_origin);
+        let needs_bin_cal_tz = is_packed_cal && cal_tz_ast.is_some();
+        let bfr_origin = ExprOrigin::DynamicProperty("binaryFloatRep");
+        let bfr_ast = self.schema.term_expr_ast(term.id, bfr_origin);
+        let needs_binary_float_rep = term.framing.representation == Representation::Binary
             && matches!(simple_type, DfdlSimpleType::Float | DfdlSimpleType::Double)
-            && props
-                .binary_float_rep_prop()
-                .is_some_and(|p| p.is_expression());
+            && bfr_ast.is_some();
 
         if needs_byte_order && overrides.byte_order.is_none() {
-            if let Some(ast) = props.byte_order_prop.expr_ast() {
-                let bo = self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces(crate::expr::PropertyKey::ByteOrder)),
-                )?;
+            if let Some(ast) = bo_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, bo_origin);
+                let bo = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 let parsed_bo = crate::expr::properties::parse_byte_order(&bo)?;
-                if props.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
+                if term.framing.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
                     && parsed_bo == ByteOrder::BigEndian
                 {
                     return Err(DFDLError::new_static(
@@ -279,7 +247,7 @@ impl<'a> ParserEngine<'a> {
             }
         }
         if needs_encoding && overrides.encoding.is_none() {
-            let bo = overrides.byte_order.unwrap_or(props.byte_order);
+            let bo = overrides.byte_order.unwrap_or(term.framing.byte_order);
             if let Some(dyn_encoding) = dyn_encoding_opt {
                 let parsed_kind =
                     crate::encoding::EncodingKind::parse_name_with_byte_order(&dyn_encoding, bo);
@@ -298,74 +266,59 @@ impl<'a> ParserEngine<'a> {
                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                 }
                 overrides.encoding = Some(parsed_kind);
-            } else if props.unsignaled_utf_bits() != 0 {
-                overrides.encoding = Some(match (props.unsignaled_utf_bits(), bo) {
+            } else if unsignaled != 0 {
+                let static_enc = self.schema.encoding(term.framing.encoding_id);
+                overrides.encoding = Some(match (unsignaled, bo) {
                     (16, ByteOrder::LittleEndian) => crate::encoding::EncodingKind::Utf16Le,
                     (16, ByteOrder::BigEndian) => crate::encoding::EncodingKind::Utf16Be,
                     (32, ByteOrder::LittleEndian) => crate::encoding::EncodingKind::Utf32Le,
                     (32, ByteOrder::BigEndian) => crate::encoding::EncodingKind::Utf32Be,
-                    _ => props.encoding.clone(),
+                    _ => static_enc.clone(),
                 });
             }
         }
         if needs_bool_true {
-            if let Some(ast) = props
-                .text_boolean_true_rep_prop()
-                .and_then(|prop| prop.expr_ast())
-            {
-                let s = self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces("textBooleanTrueRep")),
-                )?;
+            if let Some(ast) = bt_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, bt_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 overrides.text_boolean_true_rep = Some(s);
             }
         }
         if needs_bool_false {
-            if let Some(ast) = props
-                .text_boolean_false_rep_prop()
-                .and_then(|prop| prop.expr_ast())
-            {
-                let s = self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces("textBooleanFalseRep")),
-                )?;
+            if let Some(ast) = bf_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, bf_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 overrides.text_boolean_false_rep = Some(s);
             }
         }
-        if simple_type == DfdlSimpleType::Boolean && props.representation == Representation::Text {
+        if simple_type == DfdlSimpleType::Boolean && term.framing.representation == Representation::Text {
             let tr = overrides
                 .text_boolean_true_rep
                 .as_deref()
-                .or_else(|| props.text_boolean_true_rep_str());
+                .or_else(|| tf.and_then(|t| t.text_boolean_true_rep.as_deref()));
             let fr = overrides
                 .text_boolean_false_rep
                 .as_deref()
-                .or_else(|| props.text_boolean_false_rep_str());
-            let enc = overrides.encoding.as_ref().unwrap_or(&props.encoding);
+                .or_else(|| tf.and_then(|t| t.text_boolean_false_rep.as_deref()));
+            let enc = overrides
+                .encoding
+                .as_ref()
+                .unwrap_or_else(|| self.schema.encoding(term.framing.encoding_id));
             let _ = crate::expr::properties::entities::validate_and_decode_text_boolean_reps(
                 tr,
                 fr,
-                props.ignore_case,
-                crate::expr::properties::entities::text_boolean_requires_equal_length(props),
-                props.length_units == crate::schema::ir::LengthUnits::Characters,
+                term.framing.ignore_case,
+                crate::expr::properties::entities::text_boolean_requires_equal_length_from_framing(
+                    &term.framing,
+                ),
+                term.framing.length_units == LengthUnits::Characters,
                 enc,
             )?;
         }
         if needs_exp_rep {
-            if let Some(ast) = props
-                .text_standard_exponent_rep_prop()
-                .and_then(|prop| prop.expr_ast())
-            {
-                let s = self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces("textStandardExponentRep")),
-                )?;
+            if let Some(ast) = exp_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, exp_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 let decoded = crate::expr::properties::entities::decode_and_validate_runtime_number_prop(
                     "textStandardExponentRep",
                     &s,
@@ -375,46 +328,25 @@ impl<'a> ParserEngine<'a> {
             }
         }
         if needs_bin_cal_lang {
-            if let Some(ast) = props
-                .calendar_language_prop()
-                .and_then(|prop| prop.expr_ast())
-            {
-                let s = self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces("calendarLanguage")),
-                )?;
+            if let Some(ast) = cal_lang_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, cal_lang_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 crate::kernel::parser::calendar::validate_calendar_language_syntax(&s)?;
                 overrides.calendar_language = Some(s);
             }
         }
         if needs_bin_cal_tz {
-            if let Some(ast) = props
-                .calendar_time_zone_prop()
-                .and_then(|prop| prop.expr_ast())
-            {
-                let s = self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces("calendarTimeZone")),
-                )?;
+            if let Some(ast) = cal_tz_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, cal_tz_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 crate::kernel::parser::calendar::validate_calendar_time_zone(&s)?;
                 overrides.calendar_time_zone = Some(s);
             }
         }
         if needs_binary_float_rep {
-            if let Some(ast) = props
-                .binary_float_rep_prop()
-                .and_then(|prop| prop.expr_ast())
-            {
-                let s = self.evaluate_ast_at(
-                    ast,
-                    builder,
-                    elem_name,
-                    Some(props.binding_namespaces("binaryFloatRep")),
-                )?;
+            if let Some(ast) = bfr_ast {
+                let ns = self.schema.term_origin_namespaces(term.id, bfr_origin);
+                let s = self.evaluate_ast_at(ast, builder, elem_name, Some(ns))?;
                 overrides.binary_float_rep = Some(crate::expr::properties::parse_binary_float_rep(&s)?);
             }
         }

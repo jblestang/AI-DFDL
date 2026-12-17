@@ -70,10 +70,10 @@ fn decode_ebcdic_zoned_digit(ch: char) -> DFDLResult<(char, Option<bool>)> {
 
 pub(crate) fn decode_zoned_overpunch_digit(
     ch: char,
-    style: crate::schema::ir::TextZonedSignStyle,
+    style: crate::schema::types::TextZonedSignStyle,
     is_ebcdic: bool,
 ) -> DFDLResult<(char, Option<bool>)> {
-    use crate::schema::ir::TextZonedSignStyle;
+    use crate::schema::types::TextZonedSignStyle;
     if is_ebcdic {
         return decode_ebcdic_zoned_digit(ch);
     }
@@ -142,13 +142,13 @@ pub(crate) fn decode_zoned_overpunch_digit(
 
 /// Validates that a `textNumberPattern` for `textNumberRep="zoned"` uses only `+`, `0-9`, `V`, or `P` (§13.6.2).
 fn validate_zoned_pattern_tokens(pat: &str) -> DFDLResult<()> {
-    crate::schema::ir::validate_zoned_pattern(pat)
+    crate::schema::semantic::validate_zoned_pattern(pat)
 }
 
 /// Validates encoding compatibility for `dfdl:textNumberRep="zoned"` per DFDL §13.6.2.
 pub(crate) fn validate_zoned_encoding(
     enc: &crate::encoding::EncodingKind,
-    style: crate::schema::ir::TextZonedSignStyle,
+    style: crate::schema::types::TextZonedSignStyle,
 ) -> DFDLResult<()> {
     if enc.is_sub_byte()
         || matches!(
@@ -168,7 +168,7 @@ pub(crate) fn validate_zoned_encoding(
         ));
     }
     if *enc != crate::encoding::EncodingKind::Ebcdic
-        && style == crate::schema::ir::TextZonedSignStyle::AsciiTandemModified
+        && style == crate::schema::types::TextZonedSignStyle::AsciiTandemModified
         && matches!(
             enc,
             crate::encoding::EncodingKind::Utf8
@@ -225,10 +225,10 @@ fn diagnose_invalid_zoned_pattern(pat: &str) -> DFDLError {
 pub(crate) fn parse_zoned_number(
     input: &str,
     pattern_opt: Option<&str>,
-    style: crate::schema::ir::TextZonedSignStyle,
+    style: crate::schema::types::TextZonedSignStyle,
     is_ebcdic: bool,
     decimal_signed: bool,
-    check_policy: crate::schema::ir::TextNumberCheckPolicy,
+    check_policy: crate::schema::types::TextNumberCheckPolicy,
 ) -> DFDLResult<String> {
     parse_zoned_number_with_compiled(
         input,
@@ -241,17 +241,17 @@ pub(crate) fn parse_zoned_number(
     )
 }
 
-/// Decodes a zoned numeric text representation reusing a schema-compiled [`crate::schema::ir::CompiledNumberPattern`] when available.
+/// Decodes a zoned numeric text representation reusing a schema-compiled [`crate::schema::semantic::CompiledNumberPattern`] when available.
 pub(crate) fn parse_zoned_number_with_compiled(
     input: &str,
-    compiled_opt: Option<&crate::schema::ir::CompiledNumberPattern>,
+    compiled_opt: Option<&crate::schema::semantic::CompiledNumberPattern>,
     pattern_opt: Option<&str>,
-    style: crate::schema::ir::TextZonedSignStyle,
+    style: crate::schema::types::TextZonedSignStyle,
     is_ebcdic: bool,
     decimal_signed: bool,
-    check_policy: crate::schema::ir::TextNumberCheckPolicy,
+    check_policy: crate::schema::types::TextNumberCheckPolicy,
 ) -> DFDLResult<String> {
-    use crate::schema::ir::{CompiledNumberPattern, CompiledZonedPattern};
+    use crate::schema::semantic::{CompiledNumberPattern, CompiledZonedPattern};
 
     let owned_compiled;
     let compiled_pat: Option<&CompiledNumberPattern>;
@@ -334,7 +334,7 @@ pub(crate) fn parse_zoned_number_with_compiled(
     }
     if saw_overpunch_sign
         && !decimal_signed
-        && check_policy == crate::schema::ir::TextNumberCheckPolicy::Strict
+        && check_policy == crate::schema::types::TextNumberCheckPolicy::Strict
     {
         return Err(DFDLError::new_static(
             DFDLErrorKind::Parse,
@@ -343,8 +343,8 @@ pub(crate) fn parse_zoned_number_with_compiled(
     }
     if !saw_overpunch_sign
         && decimal_signed
-        && check_policy == crate::schema::ir::TextNumberCheckPolicy::Strict
-        && (is_ebcdic || style == crate::schema::ir::TextZonedSignStyle::AsciiTranslatedEbcdic)
+        && check_policy == crate::schema::types::TextNumberCheckPolicy::Strict
+        && (is_ebcdic || style == crate::schema::types::TextZonedSignStyle::AsciiTranslatedEbcdic)
     {
         return Err(DFDLError::new_static(
             DFDLErrorKind::Parse,
@@ -374,10 +374,10 @@ pub(crate) fn parse_zoned_number_with_compiled(
 pub(crate) fn encode_zoned_overpunch_digit(
     digit: char,
     is_negative: bool,
-    style: crate::schema::ir::TextZonedSignStyle,
+    style: crate::schema::types::TextZonedSignStyle,
     is_ebcdic: bool,
 ) -> char {
-    use crate::schema::ir::TextZonedSignStyle;
+    use crate::schema::types::TextZonedSignStyle;
     let d_val = digit.to_digit(10).unwrap_or(0);
     if is_ebcdic || style == TextZonedSignStyle::AsciiTranslatedEbcdic {
         if is_negative {
@@ -435,7 +435,7 @@ pub(crate) fn encode_zoned_overpunch_digit(
 pub(crate) fn encode_zoned_number(
     val: &crate::infoset::DfdlValue,
     pattern_opt: Option<&str>,
-    style: crate::schema::ir::TextZonedSignStyle,
+    style: crate::schema::types::TextZonedSignStyle,
     is_ebcdic: bool,
     decimal_signed: bool,
     rounding: crate::kernel::shared::rounding::NumberRounding<'_>,
@@ -443,18 +443,18 @@ pub(crate) fn encode_zoned_number(
     encode_zoned_number_with_compiled(val, None, pattern_opt, style, is_ebcdic, decimal_signed, rounding)
 }
 
-/// Encodes a numeric `DfdlValue` into zoned decimal text reusing a schema-compiled [`crate::schema::ir::CompiledNumberPattern`].
+/// Encodes a numeric `DfdlValue` into zoned decimal text reusing a schema-compiled [`crate::schema::semantic::CompiledNumberPattern`].
 pub(crate) fn encode_zoned_number_with_compiled(
     val: &crate::infoset::DfdlValue,
-    compiled_opt: Option<&crate::schema::ir::CompiledNumberPattern>,
+    compiled_opt: Option<&crate::schema::semantic::CompiledNumberPattern>,
     pattern_opt: Option<&str>,
-    style: crate::schema::ir::TextZonedSignStyle,
+    style: crate::schema::types::TextZonedSignStyle,
     is_ebcdic: bool,
     decimal_signed: bool,
     rounding: crate::kernel::shared::rounding::NumberRounding<'_>,
 ) -> DFDLResult<String> {
     use crate::kernel::shared::rounding::{round_fraction, round_to_increment};
-    use crate::schema::ir::CompiledZonedPattern;
+    use crate::schema::semantic::CompiledZonedPattern;
 
     let owned_zoned;
     let default_zoned = CompiledZonedPattern::default_plus_zero();
@@ -628,7 +628,7 @@ pub(crate) fn encode_zoned_number_with_compiled(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::ir::TextZonedSignStyle;
+    use crate::schema::types::TextZonedSignStyle;
 
     #[test]
     fn test_ascii_ca_realia_modified_trailing_space_negative_zero() {
@@ -638,7 +638,7 @@ mod tests {
             TextZonedSignStyle::AsciiCaRealiaModified,
             false,
             true,
-            crate::schema::ir::TextNumberCheckPolicy::Strict,
+            crate::schema::types::TextNumberCheckPolicy::Strict,
         );
         assert_eq!(parsed.ok().as_deref(), Some("-1234567890"));
     }
@@ -673,7 +673,7 @@ mod tests {
                 TextZonedSignStyle::AsciiStandard,
                 false,
                 true,
-                crate::schema::ir::TextNumberCheckPolicy::Strict,
+                crate::schema::types::TextNumberCheckPolicy::Strict,
             );
             assert_eq!(reparsed.ok().as_deref(), Some("-0000009.99"));
         }

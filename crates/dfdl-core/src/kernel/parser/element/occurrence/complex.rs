@@ -11,7 +11,6 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::events::InfosetEvent;
 use crate::infoset::InfosetBuilder;
 use crate::kernel::parser::ParserEngine;
-use crate::schema::ir::ResolvedProperties;
 use crate::schema::semantic::SemanticTerm;
 use crate::schema::types::{LengthKind, LengthUnits, NodeId, Utf16Width};
 use crate::util::try_push;
@@ -21,32 +20,30 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn parse_complex_occurrence(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         child_id: NodeId,
         builder: &mut InfosetBuilder,
         state: &mut OccurrenceFrameState,
     ) -> DFDLResult<()> {
         let inner_res = (|| -> DFDLResult<()> {
         let complex_len = self.evaluate_length_property_for_term(
-            term.id,
-            props,
+            term,
             Some(&term.name.local_name),
             builder,
         )?;
         let enc_len_cp = self.enclosing_complex_elements.len();
-        let complex_len_units = if props.length_kind == LengthKind::EndOfParent
-            || (props.length_kind == LengthKind::Pattern
-                && self.eff_encoding_char_bits(props).is_some())
+        let complex_len_units = if term.framing.length_kind == LengthKind::EndOfParent
+            || (term.framing.length_kind == LengthKind::Pattern
+                && self.eff_encoding_char_bits_sir(term).is_some())
         {
             LengthUnits::Bits
         } else {
-            props.length_units
+            term.framing.length_units
         };
         if let Some(l) = complex_len {
             let mut enc_path = builder.try_current_path()?;
             enc_path.try_push(&term.name.local_name)?;
             let enc_str = crate::expr::eval::navigation::strip_path_namespaces(&enc_path);
-            let eff_enc = self.eff_encoding(props);
+            let eff_enc = self.eff_encoding_sir(term);
             let _ = try_push(
                 &mut self.enclosing_complex_elements,
                 (
@@ -59,7 +56,7 @@ impl<'a> ParserEngine<'a> {
         }
         let run_complex = (|| -> DFDLResult<()> {
         let start_bit = self.reader.position().0;
-        let expected_bits = match (props.length_kind, complex_len) {
+        let expected_bits = match (term.framing.length_kind, complex_len) {
             (
                 LengthKind::Explicit
                 | LengthKind::Prefixed
@@ -76,7 +73,7 @@ impl<'a> ParserEngine<'a> {
                     // by scanning characters in the specified encoding until the specified
                     // number of characters is reached."
                     LengthUnits::Characters => {
-                        let eff_enc = self.eff_encoding(props);
+                        let eff_enc = self.eff_encoding_sir(term);
                         if eff_enc == crate::encoding::EncodingKind::Utf8 {
                             // Scan `l` UTF-8 characters to compute the exact bit width.
                             let cp = self.reader.checkpoint();
@@ -96,7 +93,7 @@ impl<'a> ParserEngine<'a> {
                                     "Insufficient data for complex element character length",
                                 ));
                             }
-                            if props.encoding_error_policy_error
+                            if term.framing.encoding_error_policy_error
                                 && crate::encoding::has_malformed_input(&dummy, &eff_enc)
                             {
                                 return Err(DFDLError::new_static(
@@ -109,7 +106,7 @@ impl<'a> ParserEngine<'a> {
                             eff_enc,
                             crate::encoding::EncodingKind::Utf16Be
                                 | crate::encoding::EncodingKind::Utf16Le
-                        ) && props.utf16_width() == Utf16Width::Variable
+                        ) && term.framing.utf16_width == Utf16Width::Variable
                         {
                             let cp = self.reader.checkpoint();
                             let is_be = eff_enc == crate::encoding::EncodingKind::Utf16Be;
@@ -120,7 +117,7 @@ impl<'a> ParserEngine<'a> {
                                 let mut got = 0usize;
                                 for slot in &mut pair {
                                     if self.reader.available_bits() < 8 {
-                                        if got > 0 && !props.encoding_error_policy_error {
+                                        if got > 0 && !term.framing.encoding_error_policy_error {
                                             break;
                                         }
                                         ok = false;
@@ -185,7 +182,7 @@ impl<'a> ParserEngine<'a> {
                                     "Insufficient data for complex element character length",
                                 ));
                             }
-                            if props.encoding_error_policy_error
+                            if term.framing.encoding_error_policy_error
                                 && crate::encoding::has_malformed_input(&scanned, &eff_enc)
                             {
                                 return Err(DFDLError::new_static(
@@ -221,39 +218,32 @@ impl<'a> ParserEngine<'a> {
             state.is_hidden,
         )?;
         state.complex_elem_open = true;
-        let eval_term = if expected_bits.is_none() {
-            if let Some(ref term_prop) = props.terminator_prop {
-                if term_prop.as_constant().is_some_and(String::is_empty) {
-                    None
-                } else {
-                    let evaluated = self.evaluate_delim_prop_at(
-                        term_prop,
-                        "terminator",
-                        builder,
-                        None,
-                        Some(&props.in_scope_namespaces),
-                    )?;
-                    if props.length_kind == LengthKind::Delimited
-                        && evaluated
-                            .split_whitespace()
-                            .any(Self::delim_token_matches_empty)
-                    {
-                        if evaluated.split_whitespace().any(|t| t == "%ES;") {
-                            return Err(DFDLError::new_static(
-                                DFDLErrorKind::SchemaDefinition,
-                                "Schema Definition Error: dfdl:terminator cannot contain %ES; when dfdl:lengthKind=\"delimited\" (ES entity cannot appear on its own)",
-                            ));
-                        }
+        let extras = term.framing_extras(self.schema);
+        let static_term_raw = extras.and_then(|fe| fe.terminator_raw.as_deref());
+        let eval_term = if expected_bits.is_none() && !term.framing.terminator.is_none() {
+            if let Some(evaluated) =
+                self.evaluate_delim_sir_at(term, "terminator", static_term_raw, builder, None)?
+            {
+                if term.framing.length_kind == LengthKind::Delimited
+                    && evaluated
+                        .split_whitespace()
+                        .any(Self::delim_token_matches_empty)
+                {
+                    if evaluated.split_whitespace().any(|t| t == "%ES;") {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::SchemaDefinition,
-                            "Schema Definition Error: dfdl:terminator cannot match empty string when dfdl:lengthKind=\"delimited\" (%WSP*; can match empty string)",
+                            "Schema Definition Error: dfdl:terminator cannot contain %ES; when dfdl:lengthKind=\"delimited\" (ES entity cannot appear on its own)",
                         ));
                     }
-                    if evaluated.is_empty() {
-                        None
-                    } else {
-                        Some(evaluated)
-                    }
+                    return Err(DFDLError::new_static(
+                        DFDLErrorKind::SchemaDefinition,
+                        "Schema Definition Error: dfdl:terminator cannot match empty string when dfdl:lengthKind=\"delimited\" (%WSP*; can match empty string)",
+                    ));
+                }
+                if evaluated.is_empty() {
+                    None
+                } else {
+                    Some(evaluated)
                 }
             } else {
                 None
@@ -264,22 +254,20 @@ impl<'a> ParserEngine<'a> {
         let pushed_complex_term = expected_bits.is_none() && eval_term.is_some();
         if pushed_complex_term {
             if let Some(ref t) = eval_term {
-                let eff_enc = self.eff_encoding(props);
+                let eff_enc = self.eff_encoding_sir(term);
                 self.push_in_scope_terminator_and_delimiter(
                     t.clone(),
-                    props.ignore_case,
+                    term.framing.ignore_case,
                     eff_enc,
                 );
             }
         }
             let avail_at_start = self.reader.available_bits();
             let limit_bit = expected_bits.map(|exp_bits| start_bit.saturating_add(exp_bits));
-            let has_own_term = props
-                .terminator_prop
-                .as_ref()
-                .is_some_and(|p| !p.as_constant().is_some_and(String::is_empty));
+            let has_own_term = !term.framing.terminator.is_none();
             let child_res = self.with_bounded_scope(builder, limit_bit, has_own_term, |this, builder| {
-                if let Some(ref esc) = props.escape_scheme {
+                if let Some(esc) = term.escape_scheme(this.schema) {
+                    let ns_slice = this.schema.namespaces(term.ns_env_id);
                     for raw in [&esc.escape_character, &esc.escape_escape_character]
                         .into_iter()
                         .flatten()
@@ -305,10 +293,9 @@ impl<'a> ParserEngine<'a> {
                                 if let Ok((resolved_qn, has_explicit)) =
                                     crate::expr::eval::resolve_var_qname_in_scope(
                                         &raw_qn,
-                                        &props.in_scope_namespaces,
+                                        ns_slice,
                                     )
                                 {
-                                    let ns_clone = props.in_scope_namespaces.clone();
                                     let schema_ref = this.schema;
                                     let found = this
                                         .variable_map_mut()
@@ -316,7 +303,7 @@ impl<'a> ParserEngine<'a> {
                                     if !found && !has_explicit && raw_qn.prefix.is_none() {
                                         if let Some(tns) =
                                             crate::expr::eval::schema_target_namespace(
-                                                &ns_clone,
+                                                ns_slice,
                                                 Some(schema_ref),
                                             )
                                         {
@@ -346,7 +333,7 @@ impl<'a> ParserEngine<'a> {
                     let current_bit = self.reader.position().0;
                     let target_bit = start_bit.saturating_add(exp_bits);
                     if current_bit < target_bit {
-                        self.ensure_bit_order(props.bit_order)?;
+                        self.ensure_bit_order(term.framing.bit_order)?;
                         let to_skip = target_bit.saturating_sub(current_bit);
                         if self.reader.skip_bits(to_skip).is_err() {
                             let avail = self.reader.available_bits();
@@ -398,7 +385,7 @@ impl<'a> ParserEngine<'a> {
                         e
                     }
                 } else {
-                    let qname = props.format_element_qname(&term.name);
+                    let qname = self.schema.format_element_qname(term, &term.name);
                     let wrapped = e
                         .wrap_message(alloc::format!(
                             "Parse Error: Failed to populate {}: {}{}",

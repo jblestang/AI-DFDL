@@ -11,9 +11,9 @@ use crate::infoset::tree::{InfosetDocument, InfosetElement};
 use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::sink::VecByteSink;
-use crate::schema::semantic::{SemanticSchema, SemanticTerm, SemanticTermKind};
+use crate::schema::semantic::{ExprOrigin, SemanticSchema, SemanticTerm, SemanticTermKind};
 use crate::schema::types::{
-    DfdlProp, LengthKind, LengthUnits, NilKind, NodeId, Representation, TextPadKind, Utf16Width,
+    LengthKind, LengthUnits, NilKind, NodeId, Representation, Utf16Width,
 };
 
 /// Evaluation context for content/value length measurement during parsing and unparsing.
@@ -288,23 +288,25 @@ pub(crate) fn collect_enclosing_group_chain(
     found
 }
 
-/// Evaluates and pushes delimiter tokens from `delim_prop` onto `unparser.active_delimiters`.
+/// Evaluates and pushes delimiter tokens for `prop_name` on `term` onto `unparser.active_delimiters`.
 fn push_measurement_delim_tokens(
     unparser: &mut UnparserEngine<'_>,
-    prop_name: &str,
-    delim_prop: Option<&DfdlProp<alloc::string::String>>,
-    props: &crate::schema::ir::ResolvedProperties,
+    prop_name: &'static str,
+    raw_opt: Option<&str>,
+    term: &SemanticTerm,
     allow_defer: bool,
 ) -> DFDLResult<()> {
-    let Some(prop) = delim_prop else {
+    let Some(raw) = raw_opt else {
         return Ok(());
     };
-    let raw = prop.as_str();
     if raw.is_empty() {
         return Ok(());
     }
-    let is_dyn = prop.is_expression();
-    match unparser.extract_delimiter_tokens(prop_name, raw, props) {
+    let is_dyn = unparser
+        .schema
+        .term_expr_ast(term.id, ExprOrigin::DynamicProperty(prop_name))
+        .is_some();
+    match unparser.extract_delimiter_tokens(prop_name, raw, term) {
         Ok(tokens) => {
             unparser
                 .active_delimiters
@@ -322,7 +324,6 @@ fn seed_measurement_active_delimiters<'a>(
     schema: &'a SemanticSchema,
     path: &crate::types::InfosetPath,
     term: &'a SemanticTerm,
-    term_props: &'a crate::schema::ir::ResolvedProperties,
 ) -> DFDLResult<()> {
     let is_complex = term.complex_child_id().is_some();
     if is_complex
@@ -359,7 +360,6 @@ fn seed_measurement_active_delimiters<'a>(
             .get(idx.saturating_add(1))
             .map(|(_, t)| t.id)
             .unwrap_or(term.id);
-        let anc_props = schema.cold_format_props_or_err(anc_term.id)?;
         unparser.base_path = anc_path.clone();
         unparser.current_path = anc_path.clone();
         unparser.current_term_id = Some(anc_term.id);
@@ -376,8 +376,10 @@ fn seed_measurement_active_delimiters<'a>(
             push_measurement_delim_tokens(
                 unparser,
                 "terminator",
-                anc_props.terminator_prop.as_ref(),
-                anc_props,
+                anc_term
+                    .framing_extras(schema)
+                    .and_then(|fe| fe.terminator_raw.as_deref()),
+                anc_term,
                 true,
             )?;
         }
@@ -394,9 +396,9 @@ fn seed_measurement_active_delimiters<'a>(
                 ) {
                     for &g_id in chain.iter().rev() {
                         if let Some(g_term) = schema.semantic_term(g_id) {
-                            let g_props = schema.cold_format_props_or_err(g_id)?;
+                            let g_fe = g_term.framing_extras(schema);
                             if matches!(g_term.kind, SemanticTermKind::Choice(_))
-                                && g_props.choice_length_kind == LengthKind::Explicit
+                                && g_fe.is_some_and(|fe| fe.choice_length_kind == LengthKind::Explicit)
                             {
                                 unparser.active_delimiters.clear();
                                 continue;
@@ -409,15 +411,15 @@ fn seed_measurement_active_delimiters<'a>(
                             push_measurement_delim_tokens(
                                 unparser,
                                 "separator",
-                                g_props.separator_prop.as_ref(),
-                                g_props,
-                               true,
+                                g_fe.and_then(|fe| fe.separator_raw.as_deref()),
+                                g_term,
+                                true,
                             )?;
                             push_measurement_delim_tokens(
                                 unparser,
                                 "terminator",
-                                g_props.terminator_prop.as_ref(),
-                                g_props,
+                                g_fe.and_then(|fe| fe.terminator_raw.as_deref()),
+                                g_term,
                                 true,
                             )?;
                         }
@@ -439,8 +441,9 @@ fn seed_measurement_active_delimiters<'a>(
     push_measurement_delim_tokens(
         unparser,
         "terminator",
-        term_props.terminator_prop.as_ref(),
-        term_props,
+        term.framing_extras(schema)
+            .and_then(|fe| fe.terminator_raw.as_deref()),
+        term,
         is_complex,
     )?;
     Ok(())
@@ -481,13 +484,11 @@ fn measure_element_content_core(
                 "Term not found for measurement",
             )
         })?;
-    let term_props = schema.cold_format_props_or_err(term.id)?;
-
     let sink = VecByteSink::new();
     let mut writer = BitWriter::with_bit_offset(
         sink,
         term.framing.bit_order,
-        term_props.byte_order,
+        term.framing.byte_order,
         start_bit_offset,
     );
     let mut unparser = UnparserEngine::new(schema, &mut writer);
@@ -528,7 +529,7 @@ fn measure_element_content_core(
         unparser.base_path = path.clone();
     }
     unparser.current_path = path.clone();
-    seed_measurement_active_delimiters(&mut unparser, schema, path, term, term_props)?;
+    seed_measurement_active_delimiters(&mut unparser, schema, path, term)?;
 
     let body_res: DFDLResult<crate::encoding::EncodingKind> = (|| {
         match &term.kind {
@@ -540,10 +541,10 @@ fn measure_element_content_core(
                         | crate::infoset::DfdlSimpleType::String
                 );
                 let reads_byte_order =
-                    term_props.representation == Representation::Binary && is_simple_non_hex;
-                unparser.evaluate_unparse_dynamic_bo_enc(term_props, reads_byte_order)?;
-                let enc = unparser.eff_encoding(term_props);
-                let ovc_fallback_val = if term_props.output_value_calc_prop.is_some() {
+                    term.framing.representation == Representation::Binary && is_simple_non_hex;
+                unparser.evaluate_unparse_dynamic_bo_enc(term, reads_byte_order)?;
+                let enc = unparser.eff_encoding(term);
+                let ovc_fallback_val = if unparser.has_ovc(term) {
                     let mut meas_ctx = crate::expr::eval::context::ExprContext::new(doc, path, &[]);
                     meas_ctx.schema = Some(schema);
                     meas_ctx.is_parsing = false;
@@ -579,20 +580,16 @@ fn measure_element_content_core(
                 // P1-42 / P1-32 / P1-24: For dfdl:valueLength on text (or xs:string under inherited binary,
                 // or hexBinary) elements (!include_element_unused), omit explicit padding while preserving
                 // string truncation when enabled (§13.7, §23.5.3.1).
-                let mut val_props_opt = None;
+                unparser.measure_strip = super::MeasureStrip::None;
                 if !include_element_unused
-                    && (term_props.representation == Representation::Text
+                    && (term.framing.representation == Representation::Text
                         || st == crate::infoset::DfdlSimpleType::String)
                 {
-                    let mut stripped = term_props.clone();
-                    stripped.text_pad_kind = TextPadKind::None;
-                    stripped.length_kind = LengthKind::Delimited;
-                    stripped.length = None;
-                    stripped.length_prop = None;
+                    let mut keep_len = false;
                     if st == crate::infoset::DfdlSimpleType::String
-                        && term_props.truncate_specified_length_string
+                        && term.framing.truncate_specified_length_string
                         && matches!(
-                            term_props.length_kind,
+                            term.framing.length_kind,
                             LengthKind::Explicit | LengthKind::Implicit
                         )
                     {
@@ -604,14 +601,14 @@ fn measure_element_content_core(
                             },
                         };
                         if let Some(s) = trunc_str {
-                            let target_len = if term_props.length_kind == LengthKind::Explicit {
-                                unparser.resolve_explicit_length(term_props)?
+                            let target_len = if term.framing.length_kind == LengthKind::Explicit {
+                                unparser.resolve_explicit_length(term)?
                             } else {
-                                term_props.implicit_string_length()
+                                term.implicit_string_length()
                             };
                             if let Some(tl) = target_len {
-                                let esc_s = if let Some(ref scheme) = term_props.escape_scheme {
-                                    let eff_enc = unparser.eff_encoding(term_props);
+                                let esc_s = if let Some(scheme) = term.escape_scheme(schema) {
+                                    let eff_enc = unparser.eff_encoding(term);
                                     alloc::borrow::Cow::Owned(
                                         unparser.apply_escape_scheme_with_delims(
                                             s,
@@ -623,8 +620,8 @@ fn measure_element_content_core(
                                 } else {
                                     alloc::borrow::Cow::Borrowed(s.as_str())
                                 };
-                                let eff_enc_ref = unparser.eff_encoding_ref(term_props);
-                                let cur_len = match term_props.length_units {
+                                let eff_enc_ref = unparser.eff_encoding_ref(term);
+                                let cur_len = match term.framing.length_units {
                                     LengthUnits::Bits => {
                                         if let Some(cb) = eff_enc_ref.char_bits() {
                                             esc_s.chars().count().saturating_mul(cb)
@@ -643,7 +640,7 @@ fn measure_element_content_core(
                                             eff_enc_ref,
                                             crate::encoding::EncodingKind::Utf16Be
                                                 | crate::encoding::EncodingKind::Utf16Le
-                                        ) && term_props.utf16_width() == Utf16Width::Fixed
+                                        ) && term.framing.utf16_width == Utf16Width::Fixed
                                         {
                                             esc_s.encode_utf16().count()
                                         } else {
@@ -652,28 +649,17 @@ fn measure_element_content_core(
                                     }
                                 };
                                 if cur_len > tl {
-                                    stripped.length_kind = term_props.length_kind;
-                                    stripped.length = term_props.length;
-                                    stripped.length_prop = term_props.length_prop.clone();
+                                    keep_len = true;
                                 }
                             }
                         }
                     }
-                    val_props_opt = Some(stripped);
+                    unparser.measure_strip = super::MeasureStrip::Text { keep_len };
                 } else if !include_element_unused
                     && st == crate::infoset::DfdlSimpleType::HexBinary
                 {
-                    let mut stripped = term_props.clone();
-                    if stripped.length_kind == LengthKind::Explicit {
-                        stripped.length_kind = LengthKind::Implicit;
-                        stripped.length = None;
-                        stripped.length_prop = None;
-                    }
-                    stripped.facets.min_length = None;
-                    stripped.facets.length = None;
-                    val_props_opt = Some(stripped);
+                    unparser.measure_strip = super::MeasureStrip::HexBinary;
                 }
-                let eff_props = val_props_opt.as_ref().unwrap_or(term_props);
                 let wire_codec_plan = schema.codec_plan(term.id).map(|p| match p {
                     crate::schema::semantic::PhysicalCodecPlan::RepType { wire_plan, .. } => {
                         wire_plan.as_ref()
@@ -688,18 +674,22 @@ fn measure_element_content_core(
                     unparser.unparse_simple_payload_with_plan(
                         wire_codec_plan,
                         &coerced,
-                        eff_props,
+                        term,
                         Some(st),
                         true,
                     )?;
                 } else if matches!(elem.state, ElementState::Nil) {
-                    if let Some(nil_val) = term_props.nil_value_str() {
-                        let nil_props = if term_props.nil_kind == NilKind::LiteralCharacter {
-                            term_props
-                        } else {
-                            eff_props
-                        };
-                        unparser.unparse_nil_payload_for_term(Some(term), nil_val, nil_props)?;
+                    if let Some(nil_val) = term.nil_plan(schema).and_then(|n| n.nil_value.as_deref()) {
+                        let is_lit_char = term
+                            .nil_plan(schema)
+                            .is_some_and(|n| n.nil_kind == NilKind::LiteralCharacter);
+                        let prev_strip = unparser.measure_strip;
+                        if is_lit_char {
+                            unparser.measure_strip = super::MeasureStrip::None;
+                        }
+                        let nil_res = unparser.unparse_nil_payload_for_term(term, nil_val);
+                        unparser.measure_strip = prev_strip;
+                        nil_res?;
                     } else {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::Unparse,
@@ -714,7 +704,7 @@ fn measure_element_content_core(
                             unparser.unparse_simple_payload_with_plan(
                                 wire_codec_plan,
                                 &coerced,
-                                eff_props,
+                                term,
                                 Some(st),
                                 true,
                             )?;
@@ -722,7 +712,7 @@ fn measure_element_content_core(
                             unparser.unparse_simple_payload_with_plan(
                                 wire_codec_plan,
                                 &DfdlValue::String(alloc::string::String::new()),
-                                eff_props,
+                                term,
                                 Some(st),
                                 true,
                             )?;
@@ -730,7 +720,7 @@ fn measure_element_content_core(
                             unparser.unparse_simple_payload_with_plan(
                                 wire_codec_plan,
                                 &DfdlValue::HexBinary(alloc::vec::Vec::new()),
-                                eff_props,
+                                term,
                                 Some(st),
                                 true,
                             )?;
@@ -739,7 +729,7 @@ fn measure_element_content_core(
                         unparser.unparse_simple_payload_with_plan(
                             wire_codec_plan,
                             &DfdlValue::String(alloc::string::String::new()),
-                            eff_props,
+                            term,
                             Some(st),
                             true,
                         )?;
@@ -747,7 +737,7 @@ fn measure_element_content_core(
                         unparser.unparse_simple_payload_with_plan(
                             wire_codec_plan,
                             &DfdlValue::HexBinary(alloc::vec::Vec::new()),
-                            eff_props,
+                            term,
                             Some(st),
                             true,
                         )?;
@@ -756,33 +746,31 @@ fn measure_element_content_core(
                         unparser.unparse_simple_payload_with_plan(
                             wire_codec_plan,
                             &coerced,
-                            eff_props,
+                            term,
                             Some(st),
                             true,
                         )?;
                     }
                 }
+                unparser.measure_strip = super::MeasureStrip::None;
                 Ok(enc)
             }
             SemanticTermKind::ComplexElement { child_id, .. } => {
-                unparser.evaluate_unparse_dynamic_bo_enc(term_props, false)?;
-                let enc = unparser.eff_encoding(term_props);
+                unparser.evaluate_unparse_dynamic_bo_enc(term, false)?;
+                let enc = unparser.eff_encoding(term);
                 if matches!(elem.state, ElementState::Nil) {
-                    if let Some(nil_val) = term_props.nil_value_str() {
-                        let mut stripped_nil_props;
-                        let nil_props = if !include_element_unused
-                            && term_props.nil_kind == NilKind::LiteralValue
+                    if let Some(nil_val) = term.nil_plan(schema).and_then(|n| n.nil_value.as_deref()) {
+                        let prev_strip = unparser.measure_strip;
+                        if !include_element_unused
+                            && term
+                                .nil_plan(schema)
+                                .is_some_and(|n| n.nil_kind == NilKind::LiteralValue)
                         {
-                            stripped_nil_props = term_props.clone();
-                            stripped_nil_props.text_pad_kind = TextPadKind::None;
-                            stripped_nil_props.length_kind = LengthKind::Delimited;
-                            stripped_nil_props.length = None;
-                            stripped_nil_props.length_prop = None;
-                            &stripped_nil_props
-                        } else {
-                            term_props
-                        };
-                        unparser.unparse_nil_payload_for_term(Some(term), nil_val, nil_props)?;
+                            unparser.measure_strip = super::MeasureStrip::Text { keep_len: false };
+                        }
+                        let nil_res = unparser.unparse_nil_payload_for_term(term, nil_val);
+                        unparser.measure_strip = prev_strip;
+                        nil_res?;
                     } else {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::Unparse,
@@ -791,13 +779,13 @@ fn measure_element_content_core(
                     }
                 } else {
                     unparser.unparse_term(*child_id, elem)?;
-                    if include_element_unused && term_props.length_kind == LengthKind::Explicit {
-                        if let Some(l) = unparser.resolve_explicit_length(term_props)? {
-                            let explicit_bits = match term_props.length_units {
+                    if include_element_unused && term.framing.length_kind == LengthKind::Explicit {
+                        if let Some(l) = unparser.resolve_explicit_length(term)? {
+                            let explicit_bits = match term.framing.length_units {
                                 LengthUnits::Bits => l,
                                 LengthUnits::Bytes => l.saturating_mul(8),
                                 LengthUnits::Characters => {
-                                    let eff_enc_ref = unparser.eff_encoding_ref(term_props);
+                                    let eff_enc_ref = unparser.eff_encoding_ref(term);
                                     l.saturating_mul(crate::encoding::encoding_char_width_bits(
                                         eff_enc_ref,
                                     ))
@@ -807,7 +795,7 @@ fn measure_element_content_core(
                                 unparser.writer.position().0.saturating_sub(start_bit_offset);
                             if written < explicit_bits {
                                 let pad_bits = explicit_bits.saturating_sub(written);
-                                let fill = unparser.eff_fill_byte_value(term_props)?;
+                                let fill = unparser.eff_fill_byte_value(term)?;
                                 super::framing::write_fill_padding(
                                     unparser.writer,
                                     fill,
@@ -819,7 +807,7 @@ fn measure_element_content_core(
                 }
                 Ok(enc)
             }
-            _ => Ok(term_props.encoding.clone()),
+            _ => Ok(schema.encoding(term.framing.encoding_id).clone()),
         }
     })();
     if has_nvi {
@@ -848,7 +836,7 @@ fn measure_element_content_core(
         } else {
             let mut out = alloc::vec::Vec::with_capacity(out_byte_len);
             let is_lsbf =
-                term_props.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst;
+                term.framing.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst;
             let shift_rest = 8usize.saturating_sub(pad);
             for i in 0..out_byte_len {
                 let b0 = all_bytes.get(i).copied().unwrap_or(0);
@@ -876,7 +864,7 @@ fn measure_element_content_core(
     } else {
         alloc::vec::Vec::new()
     };
-    Ok((measured, bytes, eff_enc, term_props.utf16_width()))
+    Ok((measured, bytes, eff_enc, term.framing.utf16_width))
 }
 
 /// Measures the exact content/value length in bits of `elem` according to schema (§17, §18.5.3).
@@ -967,7 +955,7 @@ pub(crate) fn measure_element_content_chars_ex(req: &MeasurementRequest<'_>) -> 
     if matches!(
         eff_enc,
         crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
-    ) && utf16_width == crate::schema::ir::Utf16Width::Fixed
+    ) && utf16_width == crate::schema::types::Utf16Width::Fixed
     {
         return Ok(bytes.len() / 2);
     }

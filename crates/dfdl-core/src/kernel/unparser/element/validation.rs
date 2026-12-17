@@ -6,16 +6,67 @@ extern crate alloc;
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::DfdlValue;
+#[cfg(test)]
 use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{CompiledNumberPattern, SemanticSchema, SemanticTerm};
+use crate::schema::types::{
+    BinaryNumberRep, LengthKind, LengthUnits, Representation, TextNumberRep,
+    TextNumberRoundingMode,
+};
 
+/// Validates `textNumberRoundingMode="roundUnnecessary"` using SIR [`TextFormatPlan`] fields.
+pub(crate) fn validate_text_number_rounding_sir(
+    schema: &SemanticSchema,
+    term: &SemanticTerm,
+    val: &DfdlValue,
+) -> DFDLResult<()> {
+    let Some(tf) = term.text_format(schema) else {
+        return Ok(());
+    };
+    validate_text_number_rounding_core(
+        val,
+        tf.text_number_rounding_explicit,
+        tf.text_number_rounding_mode,
+        tf.text_standard_base,
+        tf.text_number_rep,
+        tf.text_number_pattern.as_deref(),
+        tf.compiled_number_pattern.as_ref(),
+        tf.text_number_rounding_increment.as_deref(),
+    )
+}
 
-pub(crate) fn validate_text_number_rounding(val: &DfdlValue, props: &ResolvedProperties) -> DFDLResult<()> {
+#[cfg(test)]
+pub(crate) fn validate_text_number_rounding(
+    val: &DfdlValue,
+    props: &ResolvedProperties,
+) -> DFDLResult<()> {
+    validate_text_number_rounding_core(
+        val,
+        props.text_number_rounding_explicit(),
+        props.text_number_rounding_mode(),
+        props.text_standard_base,
+        props.text_number_rep,
+        props.text_number_pattern(),
+        props.compiled_number_pattern(),
+        props.text_number_rounding_increment(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_text_number_rounding_core(
+    val: &DfdlValue,
+    rounding_explicit: bool,
+    rounding_mode: TextNumberRoundingMode,
+    text_standard_base: u32,
+    text_number_rep: TextNumberRep,
+    pat_opt: Option<&str>,
+    compiled_pat_opt: Option<&CompiledNumberPattern>,
+    rounding_increment_opt: Option<&str>,
+) -> DFDLResult<()> {
     // DFDL §13.6.3 / T2-P1-4: textNumberRoundingMode applies only when textNumberRounding="explicit".
-    if !props.text_number_rounding_explicit()
-        || props.text_number_rounding_mode()
-            != crate::schema::ir::TextNumberRoundingMode::RoundUnnecessary
-        || (props.text_standard_base != 10
-            && props.text_number_rep != crate::schema::ir::TextNumberRep::Zoned)
+    if !rounding_explicit
+        || rounding_mode != TextNumberRoundingMode::RoundUnnecessary
+        || (text_standard_base != 10 && text_number_rep != TextNumberRep::Zoned)
     {
         return Ok(());
     }
@@ -41,10 +92,9 @@ pub(crate) fn validate_text_number_rounding(val: &DfdlValue, props: &ResolvedPro
         .or_else(|| expanded.trim().strip_prefix('+'))
         .unwrap_or(expanded.trim());
 
-    let pat_opt = props.text_number_pattern();
     let compiled_pat_cow = crate::kernel::shared::numbers::resolve_compiled_pattern(
         pat_opt,
-        props.compiled_number_pattern(),
+        compiled_pat_opt,
     );
     let compiled_pat_opt = compiled_pat_cow.as_deref();
     let scale_pow10 = compiled_pat_opt.map_or(0, |c| c.scale_pow10);
@@ -57,7 +107,7 @@ pub(crate) fn validate_text_number_rounding(val: &DfdlValue, props: &ResolvedPro
     let trimmed_frac = frac_part.trim_end_matches('0');
 
     let body_opt = compiled_pat_opt.map(|c| c.positive.body.as_str());
-    if let Some(inc) = props.text_number_rounding_increment() {
+    if let Some(inc) = rounding_increment_opt {
         let (check_i, check_f) = if let Some(e_idx) =
             body_opt.filter(|b| !b.contains('@')).and_then(|b| b.find('E'))
         {
@@ -130,7 +180,7 @@ pub(crate) fn validate_text_number_rounding(val: &DfdlValue, props: &ResolvedPro
             &check_i,
             &check_f,
             inc,
-            crate::schema::ir::TextNumberRoundingMode::RoundHalfEven,
+            crate::schema::types::TextNumberRoundingMode::RoundHalfEven,
             is_neg,
         ) {
             let ri_norm = ri.trim_start_matches('0');
@@ -151,7 +201,7 @@ pub(crate) fn validate_text_number_rounding(val: &DfdlValue, props: &ResolvedPro
     let (pat, body) = match (pat_opt, body_opt) {
         (Some(pat), Some(body)) => (pat, body),
         _ => {
-            if props.text_number_rep == crate::schema::ir::TextNumberRep::Zoned
+            if text_number_rep == TextNumberRep::Zoned
                 && !trimmed_frac.is_empty()
             {
                 let msg = alloc::format!(
@@ -263,14 +313,91 @@ pub(crate) fn validate_text_number_rounding(val: &DfdlValue, props: &ResolvedPro
     Ok(())
 }
 
+/// Validates an unparsed scalar value against its schema type, length, and facet constraints
+/// using lowered SIR plans.
+pub(crate) fn validate_unparse_value_sir(
+    val: &DfdlValue,
+    st: &crate::infoset::DfdlSimpleType,
+    schema: &SemanticSchema,
+    term: &SemanticTerm,
+    max_hex_binary_length_in_bytes: Option<usize>,
+) -> DFDLResult<()> {
+    let bf = term.binary_format(schema);
+    let tf = term.text_format(schema);
+    let binary_number_rep = bf.map_or(BinaryNumberRep::Binary, |b| b.binary_number_rep);
+    let binary_decimal_virtual_point = bf.map_or(0, |b| b.binary_decimal_virtual_point);
+    let text_number_rep = tf.map_or(TextNumberRep::Standard, |t| t.text_number_rep);
+    let text_standard_base = tf.map_or(10, |t| t.text_standard_base);
+    let decimal_signed = bf
+        .map(|b| b.decimal_signed)
+        .or_else(|| tf.map(|t| t.decimal_signed))
+        .unwrap_or(true);
+    let is_blob = term.framing_extras(schema).is_some_and(|fe| fe.is_blob);
+    let has_ovc = term
+        .framing_extras(schema)
+        .is_some_and(|fe| fe.output_value_calc_raw.is_some());
+    validate_unparse_value_core(
+        val,
+        st,
+        max_hex_binary_length_in_bytes,
+        term.framing.representation,
+        binary_number_rep,
+        text_number_rep,
+        decimal_signed,
+        binary_decimal_virtual_point,
+        text_standard_base,
+        term.framing.length_kind,
+        term.framing.explicit_length,
+        term.framing.length_units,
+        is_blob,
+        has_ovc,
+    )
+}
+
+#[cfg(test)]
 pub(crate) fn validate_unparse_value(
     val: &DfdlValue,
     st: &crate::infoset::DfdlSimpleType,
     props: &ResolvedProperties,
     max_hex_binary_length_in_bytes: Option<usize>,
 ) -> DFDLResult<()> {
-    if props.representation == crate::schema::ir::Representation::Binary
-        && props.binary_number_rep == crate::schema::ir::BinaryNumberRep::Bcd
+    validate_unparse_value_core(
+        val,
+        st,
+        max_hex_binary_length_in_bytes,
+        props.representation,
+        props.binary_number_rep,
+        props.text_number_rep,
+        props.decimal_signed,
+        props.binary_decimal_virtual_point,
+        props.text_standard_base,
+        props.length_kind,
+        props.length,
+        props.length_units,
+        props.is_blob(),
+        props.output_value_calc_prop.is_some(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_unparse_value_core(
+    val: &DfdlValue,
+    st: &crate::infoset::DfdlSimpleType,
+    max_hex_binary_length_in_bytes: Option<usize>,
+    representation: Representation,
+    binary_number_rep: BinaryNumberRep,
+    text_number_rep: TextNumberRep,
+    decimal_signed: bool,
+    binary_decimal_virtual_point: i32,
+    text_standard_base: u32,
+    length_kind: LengthKind,
+    explicit_length: Option<usize>,
+    length_units: LengthUnits,
+    is_blob: bool,
+    has_output_value_calc: bool,
+) -> DFDLResult<()> {
+    if representation == Representation::Binary
+        && binary_number_rep == BinaryNumberRep::Bcd
         && crate::util::is_binary_number_type(*st)
         && val.is_negative()
     {
@@ -285,17 +412,15 @@ pub(crate) fn validate_unparse_value(
     }
 
     if *st == crate::infoset::DfdlSimpleType::Decimal
-        && (props.representation == crate::schema::ir::Representation::Binary
-            || props.text_number_rep == crate::schema::ir::TextNumberRep::Zoned)
-        && !props.decimal_signed
+        && (representation == Representation::Binary || text_number_rep == TextNumberRep::Zoned)
+        && !decimal_signed
         && val.is_negative()
     {
-        let rep_msg = if props.representation == crate::schema::ir::Representation::Text {
+        let rep_msg = if representation == Representation::Text {
             "Text negative decimalSigned no"
         } else {
-            match props.binary_number_rep {
-                crate::schema::ir::BinaryNumberRep::Packed
-                | crate::schema::ir::BinaryNumberRep::Ibm4690Packed => {
+            match binary_number_rep {
+                BinaryNumberRep::Packed | BinaryNumberRep::Ibm4690Packed => {
                     "Packed binary negative decimalSigned no"
                 }
                 _ => "Binary negative decimalSigned no",
@@ -316,9 +441,9 @@ pub(crate) fn validate_unparse_value(
         ));
     }
 
-    if props.representation == crate::schema::ir::Representation::Text
-        && props.text_standard_base != 10
-        && props.text_number_rep != crate::schema::ir::TextNumberRep::Zoned
+    if representation == Representation::Text
+        && text_standard_base != 10
+        && text_number_rep != TextNumberRep::Zoned
     {
         if matches!(
             st,
@@ -328,7 +453,7 @@ pub(crate) fn validate_unparse_value(
         ) {
             let msg = alloc::format!(
                 "Schema Definition Error: dfdl:textStandardBase=\"{}\" is only supported for integer types, not {}",
-                props.text_standard_base,
+                text_standard_base,
                 st.xsd_name()
             );
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -352,7 +477,7 @@ pub(crate) fn validate_unparse_value(
                         DFDLErrorKind::Unparse,
                         &alloc::format!(
                             "Unparse Error: Value {} is out of range for type xs:nonNegativeInteger when textStandardBase=\"{}\"",
-                            val, props.text_standard_base
+                            val, text_standard_base
                         ),
                     ));
                 }
@@ -361,7 +486,7 @@ pub(crate) fn validate_unparse_value(
                     &alloc::format!(
                         "Unparse Error: Unable to unparse negative value {} when textStandardBase=\"{}\"",
                         val,
-                        props.text_standard_base
+                        text_standard_base
                     ),
                 ));
             }
@@ -385,7 +510,7 @@ pub(crate) fn validate_unparse_value(
                     DFDLErrorKind::Unparse,
                     &alloc::format!(
                         "Unparse Error: Value {} is not a valid integer for textStandardBase=\"{}\"",
-                        val, props.text_standard_base
+                        val, text_standard_base
                     ),
                 ));
             }
@@ -410,7 +535,18 @@ pub(crate) fn validate_unparse_value(
         | (crate::infoset::DfdlSimpleType::Float, DfdlValue::Float(_))
         | (crate::infoset::DfdlSimpleType::Double, DfdlValue::Double(_))
         | (crate::infoset::DfdlSimpleType::String, DfdlValue::String(_)) => {
-            check_explicit_binary_int_bit_bounds(val, st, props)?;
+            check_explicit_binary_int_bit_bounds_core(
+                val,
+                st,
+                representation,
+                binary_number_rep,
+                length_kind,
+                explicit_length,
+                length_units,
+                decimal_signed,
+                binary_decimal_virtual_point,
+                has_output_value_calc,
+            )?;
             return Ok(());
         }
         _ => {}
@@ -774,7 +910,7 @@ pub(crate) fn validate_unparse_value(
         crate::infoset::DfdlSimpleType::HexBinary => {
             if let DfdlValue::String(ref s) = val {
                 let clean = s.trim();
-                if props.is_blob() {
+                if is_blob {
                     if clean.chars().any(|c| c.is_whitespace() || c == '\'') {
                         return Err(DFDLError::new(
                             DFDLErrorKind::Unparse,
@@ -842,19 +978,18 @@ pub(crate) fn validate_unparse_value(
                         ));
                     }
                 }
-                if props.length_kind == crate::schema::ir::LengthKind::Explicit {
-                    if let Some(exp_len) = props.length {
-                        let exp_bits = match props.length_units {
-                            crate::schema::ir::LengthUnits::Bits => exp_len,
-                            crate::schema::ir::LengthUnits::Bytes
-                            | crate::schema::ir::LengthUnits::Characters => {
+                if length_kind == LengthKind::Explicit {
+                    if let Some(exp_len) = explicit_length {
+                        let exp_bits = match length_units {
+                            LengthUnits::Bits => exp_len,
+                            LengthUnits::Bytes | LengthUnits::Characters => {
                                 exp_len.saturating_mul(8)
                             }
                         };
                         let data_bytes = clean.len() / 2;
                         let max_bytes = exp_bits.div_ceil(8);
                         if data_bytes > max_bytes {
-                            let label = if props.is_blob() {
+                            let label = if is_blob {
                                 "Blob length"
                             } else {
                                 "xs:hexBinary calculated length"
@@ -881,18 +1016,17 @@ pub(crate) fn validate_unparse_value(
                         ));
                     }
                 }
-                if props.length_kind == crate::schema::ir::LengthKind::Explicit {
-                    if let Some(exp_len) = props.length {
-                        let exp_bits = match props.length_units {
-                            crate::schema::ir::LengthUnits::Bits => exp_len,
-                            crate::schema::ir::LengthUnits::Bytes
-                            | crate::schema::ir::LengthUnits::Characters => {
+                if length_kind == LengthKind::Explicit {
+                    if let Some(exp_len) = explicit_length {
+                        let exp_bits = match length_units {
+                            LengthUnits::Bits => exp_len,
+                            LengthUnits::Bytes | LengthUnits::Characters => {
                                 exp_len.saturating_mul(8)
                             }
                         };
                         let max_bytes = exp_bits.div_ceil(8);
                         if b.len() > max_bytes {
-                            let label = if props.is_blob() {
+                            let label = if is_blob {
                                 "Blob length"
                             } else {
                                 "xs:hexBinary calculated length"
@@ -1043,40 +1177,57 @@ pub(crate) fn validate_unparse_value(
         _ => {}
     }
 
-    check_explicit_binary_int_bit_bounds(val, st, props)?;
+    check_explicit_binary_int_bit_bounds_core(
+        val,
+        st,
+        representation,
+        binary_number_rep,
+        length_kind,
+        explicit_length,
+        length_units,
+        decimal_signed,
+        binary_decimal_virtual_point,
+        has_output_value_calc,
+    )?;
     Ok(())
 }
 
 /// Verifies explicit binary integer bit-width bounds (both signed and unsigned)
 /// when `representation="binary"`, `binaryNumberRep="binary"`, and `lengthKind="explicit"`.
-fn check_explicit_binary_int_bit_bounds(
+#[allow(clippy::too_many_arguments)]
+fn check_explicit_binary_int_bit_bounds_core(
     val: &DfdlValue,
     st: &crate::infoset::DfdlSimpleType,
-    props: &ResolvedProperties,
+    representation: Representation,
+    binary_number_rep: BinaryNumberRep,
+    length_kind: LengthKind,
+    explicit_length: Option<usize>,
+    length_units: LengthUnits,
+    decimal_signed: bool,
+    binary_decimal_virtual_point: i32,
+    has_output_value_calc: bool,
 ) -> DFDLResult<()> {
-    if props.representation != crate::schema::ir::Representation::Binary
-        || props.binary_number_rep != crate::schema::ir::BinaryNumberRep::Binary
-        || props.length_kind != crate::schema::ir::LengthKind::Explicit
+    if representation != Representation::Binary
+        || binary_number_rep != BinaryNumberRep::Binary
+        || length_kind != LengthKind::Explicit
     {
         return Ok(());
     }
-    let Some(explicit_len) = props.length else {
+    let Some(explicit_len) = explicit_length else {
         return Ok(());
     };
-    let bits = match props.length_units {
-        crate::schema::ir::LengthUnits::Bits => explicit_len,
-        crate::schema::ir::LengthUnits::Bytes | crate::schema::ir::LengthUnits::Characters => {
-            explicit_len.saturating_mul(8)
-        }
+    let bits = match length_units {
+        LengthUnits::Bits => explicit_len,
+        LengthUnits::Bytes | LengthUnits::Characters => explicit_len.saturating_mul(8),
     };
     if bits == 0 || bits >= 64 {
         return Ok(());
     }
-    let eff_signed = crate::util::effective_binary_signed(*st, props.decimal_signed);
+    let eff_signed = crate::util::effective_binary_signed(*st, decimal_signed);
     let scaled_i128_opt = if *st == crate::infoset::DfdlSimpleType::Decimal {
         if let DfdlValue::Decimal(s) = val {
             let (is_neg, scaled_digits) =
-                crate::util::scale_decimal_string_exact(s, props.binary_decimal_virtual_point)?;
+                crate::util::scale_decimal_string_exact(s, binary_decimal_virtual_point)?;
             let abs_u128 = scaled_digits.parse::<u128>().map_err(|_| {
                 DFDLError::new(
                     DFDLErrorKind::Unparse,
@@ -1136,7 +1287,7 @@ fn check_explicit_binary_int_bit_bounds(
         let min_val = 0_i128.saturating_sub(half);
         // Signed two's-complement N-bit range is [-2^(N-1), 2^(N-1) - 1], except for OVC
         // elements where DFDL allows unsigned bit-pattern values (e.g., 255 in 8-bit xs:int).
-        let max_val = if props.output_value_calc_prop.is_some() {
+        let max_val = if has_output_value_calc {
             1_i128
                 .checked_shl(bits as u32)
                 .unwrap_or(i128::MAX)

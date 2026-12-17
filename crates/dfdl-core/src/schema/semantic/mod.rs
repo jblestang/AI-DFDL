@@ -2,28 +2,25 @@
 //! and execution backends (`ParserEngine`, `UnparserEngine`, `PortableValidator`, `dfdl-jit`).
 //!
 //! Computes backend-agnostic static term analyses ([`TermAnalysis`]), shared physical codec
-//! plans ([`PhysicalCodecPlan`]), DFDL §12 framing plans ([`FramingPlan`]), precompiled
-//! `xs:choice` dispatch plans ([`ChoicePlan`]), normalized `GroupRef` metadata
-//! ([`ResolvedGroupRef`]), unified expression plans & `ExprId` inventory ([`TermExprPlan`],
-//! [`CompiledExprEntry`], [`SuspensionPlan`]), validation/statement plans ([`CompiledValidationPlan`],
-//! [`StatementPlan`]), and §14.2/§16 sequence & occurrence plans ([`SequencePlan`],
-//! [`OccurrencePlan`]) once during schema lowering (`SemanticSchema`).
+//! plans ([`PhysicalCodecPlan`]), DFDL §12 framing plans ([`FramingPlan`]), interned text/binary/
+//! calendar/nil/escape/framing-extras format pools ([`TextFormatPlan`], [`BinaryFormatPlan`],
+//! [`CalendarPlan`], [`NilPlan`], [`FramingExtrasPlan`]), precompiled `xs:choice` dispatch plans
+//! ([`ChoicePlan`]), normalized `GroupRef` metadata ([`ResolvedGroupRef`]), unified expression
+//! plans & `ExprId` inventory ([`TermExprPlan`], [`CompiledExprEntry`], [`SuspensionPlan`]),
+//! validation/statement plans ([`CompiledValidationPlan`], [`StatementPlan`]), and §14.2/§16
+//! sequence & occurrence plans ([`SequencePlan`], [`OccurrencePlan`]) once during schema
+//! lowering (`SemanticSchema`).
 //!
 //! # Authority Boundary: SIR vs. HIR (`ResolvedProperties`)
 //!
-//! - **Pure SIR backends:** `PortableValidator` and `dfdl-jit` consume exclusively lowered SIR
-//!   structures without consulting HIR [`ResolvedProperties`](crate::schema::ir::ResolvedProperties).
-//! - **Authoritative SIR operands in `ParserEngine` / `UnparserEngine`:** `TermAnalysis`
-//!   (`constant_content_and_value_bits`, `has_representation`, `requires_representation`,
-//!   `has_required_zero_repr_work`), `PhysicalCodecPlan`, `FramingPlan`, `StatementPlan`,
-//!   `ChoicePlan` parse/unparse dispatch, `ResolvedGroupRef`, `SequencePlan` / `OccurrencePlan` /
-//!   [`separator_obligation`], `CompiledValidationPlan`, `TermExprPlan` direct O(1) `ExprId` &
-//!   `VarSlot` handles, and `SuspensionPlan`.
-//! - **Cold/detailed DFDL formatting retained on `ResolvedProperties`:** Detailed formatting
-//!   sub-configuration consumed only by the general interpreter's specialized paths (text number
-//!   patterns, ICU calendar epochs/patterns, escape schemes, `nilValue` delimiter/literal
-//!   details, text padding/trimming tuning, and full facet error messages) remains on
-//!   `ResolvedProperties` rather than being redundantly mirrored into SIR.
+//! - **Pure SIR execution (zero HIR fallback):** `ParserEngine`, `UnparserEngine`,
+//!   `PortableValidator`, `dfdl-jit`, and non-test expression evaluation operate exclusively on
+//!   lowered [`SemanticSchema`] / [`SemanticTerm`] / SIR pools without retaining or consulting
+//!   HIR [`ResolvedProperties`](crate::schema::ir::ResolvedProperties).
+//! - **Runtime descriptor/pattern types:** Compiled value descriptors and pattern/delimiter
+//!   utilities (`CompiledEscapeScheme`, `PrefixLengthDescriptor`, `CompiledNumberPattern`,
+//!   `CompiledCalendarPattern`, `InScopeDelimiter`, `DelimToken`, etc.) are re-exported here so
+//!   runtime engines depend only on `crate::schema::types` and `crate::schema::semantic`.
 
 pub mod analysis;
 pub mod calendar;
@@ -31,11 +28,21 @@ pub mod capability;
 pub mod choice;
 pub mod codec;
 pub mod expr_plan;
+pub mod format;
 pub mod framing;
 pub mod group_ref;
 pub mod lowering;
+mod property_lookup;
 pub mod sequence;
 pub mod validation;
+
+pub use crate::schema::ir::{
+    is_simple_ascii_delimiter, parse_single_delim_tokens, split_delimiter_alternatives,
+    validate_zoned_pattern, CalendarPatternToken, CompiledCalendarPattern, CompiledDelimToken,
+    CompiledDelimiter, CompiledEscapeScheme, CompiledNumberPattern, CompiledZonedPattern,
+    DelimToken, InScopeDelimiter, NumberBodyKind, PatternPadPos, PrefixLengthDescriptor,
+};
+pub(crate) use crate::schema::ir::compute_dual_grouping_sizes;
 
 #[cfg(test)]
 #[allow(
@@ -61,7 +68,13 @@ pub use expr_plan::{
     BoundExprOp, CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOrigin,
     PathDependencyKind, ResolvedPathRef, StaticExprType, SuspensionPlan, TermExprPlan, VarSlot,
 };
-pub use framing::{ContentBoundary, DelimiterKind, EncodingId, FramingPlan};
+pub use framing::{
+    ContentBoundary, DelimiterKind, EncodingId, EscapeSchemeId, FramingPlan, NilPlan, NilPlanId,
+};
+pub use format::{
+    BinaryFormatPlan, BinaryFormatPlanId, FramingExtrasId, FramingExtrasPlan, TextFormatPlan,
+    TextFormatPlanId,
+};
 pub use group_ref::ResolvedGroupRef;
 pub use lowering::{
     NamespaceEnvId, RuntimeTunables, SemanticSchema, SemanticTerm, SemanticTermKind,
@@ -74,6 +87,6 @@ pub use sequence::{
     SequencePlan,
 };
 pub use validation::{
-    CompiledValidationPlan, LoweredValidationConstraints, LoweredVarStmt, StatementPlan,
-    ValidationCheckKind, ValidationIssue, ValidationSeverity,
+    CompiledValidationPlan, LoweredAssert, LoweredDiscriminator, LoweredValidationConstraints,
+    LoweredVarStmt, StatementPlan, ValidationCheckKind, ValidationIssue, ValidationSeverity,
 };

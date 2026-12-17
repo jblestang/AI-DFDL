@@ -10,7 +10,6 @@ use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::events::InfosetEvent;
 use crate::infoset::{DfdlSimpleType, DfdlValue, InfosetBuilder};
 use crate::kernel::parser::{ParserEngine, ValidationMode};
-use crate::schema::ir::ResolvedProperties;
 use crate::schema::semantic::SemanticTerm;
 use crate::schema::types::{EmptyElementParsePolicy, EmptyValueDelimiterPolicy, LengthKind};
 
@@ -19,7 +18,6 @@ impl<'a> ParserEngine<'a> {
     pub(super) fn parse_simple_occurrence(
         &mut self,
         term: &SemanticTerm,
-        props: &ResolvedProperties,
         st: DfdlSimpleType,
         builder: &mut InfosetBuilder,
         simple_term: Option<&String>,
@@ -27,10 +25,10 @@ impl<'a> ParserEngine<'a> {
     ) -> DFDLResult<()> {
         let evdp = state.evdp;
         if let Some(ref t) = simple_term {
-            let eff_enc = self.eff_encoding(props);
+            let eff_enc = self.eff_encoding_sir(term);
             self.push_in_scope_terminator_and_delimiter(
                 t.to_string(),
-                props.ignore_case,
+                term.framing.ignore_case,
                 eff_enc,
             );
         }
@@ -45,10 +43,9 @@ impl<'a> ParserEngine<'a> {
             let rep_st = rep_simple_type.unwrap_or(st);
             let (wire_res, content_start_bit) = self.parse_simple_value_with_resolved_plan(
                 wire_plan,
-                Some(term.id),
+                term,
                 rep_st,
                 Some(elem_local_name),
-                props,
                 builder,
             )?;
             let wire_i64 = match &wire_res {
@@ -62,14 +59,14 @@ impl<'a> ParserEngine<'a> {
                 DfdlValue::Long(l) => Some(*l),
                 _ => None,
             };
+            let facets = term.facets();
             let mapped: DFDLResult<DfdlValue> = if let Some(num) = wire_i64 {
-                if !props.facets.rep_values_numeric.is_empty() {
-                    if let Ok(idx) = props
-                        .facets
+                if let Some(rep_num) = facets.filter(|f| !f.rep_values_numeric.is_empty()) {
+                    if let Ok(idx) = rep_num
                         .rep_values_numeric
                         .binary_search_by_key(&num, |(n, _)| *n)
                     {
-                        if let Some((_, enum_val)) = props.facets.rep_values_numeric.get(idx) {
+                        if let Some((_, enum_val)) = rep_num.rep_values_numeric.get(idx) {
                             Ok(DfdlValue::String(enum_val.clone()))
                         } else {
                             Err(DFDLError::new_static(
@@ -80,8 +77,7 @@ impl<'a> ParserEngine<'a> {
                     } else {
                         let mut stack_buf = [0u8; 40];
                         let wire_str = crate::util::format_i64_stack(num, &mut stack_buf);
-                        if let Some((enum_str, _)) = props
-                            .facets
+                        if let Some((enum_str, _)) = rep_num
                             .rep_values
                             .iter()
                             .find(|(_, r)| r.as_str() == wire_str)
@@ -98,10 +94,9 @@ impl<'a> ParserEngine<'a> {
                 } else {
                     let mut stack_buf = [0u8; 40];
                     let wire_str = crate::util::format_i64_stack(num, &mut stack_buf);
-                    if let Some((enum_str, _)) = props
-                        .facets
-                        .rep_values
-                        .iter()
+                    if let Some((enum_str, _)) = facets
+                        .into_iter()
+                        .flat_map(|f| f.rep_values.iter())
                         .find(|(_, r)| r.as_str() == wire_str)
                     {
                         Ok(DfdlValue::String(enum_str.clone()))
@@ -120,19 +115,17 @@ impl<'a> ParserEngine<'a> {
                     _ => "",
                 };
                 if !wire_str.is_empty() {
-                    if let Some((enum_str, _)) = props
-                        .facets
-                        .rep_values
-                        .iter()
+                    if let Some((enum_str, _)) = facets
+                        .into_iter()
+                        .flat_map(|f| f.rep_values.iter())
                         .find(|(_, r)| r.as_str() == wire_str)
                     {
                         Ok(DfdlValue::String(enum_str.clone()))
                     } else {
                         let wire_formatted = alloc::format!("{}", wire_res);
-                        if let Some((enum_str, _)) = props
-                            .facets
-                            .rep_values
-                            .iter()
+                        if let Some((enum_str, _)) = facets
+                            .into_iter()
+                            .flat_map(|f| f.rep_values.iter())
                             .find(|(_, r)| r == &wire_formatted)
                         {
                             Ok(DfdlValue::String(enum_str.clone()))
@@ -146,10 +139,9 @@ impl<'a> ParserEngine<'a> {
                     }
                 } else {
                     let wire_formatted = alloc::format!("{}", wire_res);
-                    if let Some((enum_str, _)) = props
-                        .facets
-                        .rep_values
-                        .iter()
+                    if let Some((enum_str, _)) = facets
+                        .into_iter()
+                        .flat_map(|f| f.rep_values.iter())
                         .find(|(_, r)| r == &wire_formatted)
                     {
                         Ok(DfdlValue::String(enum_str.clone()))
@@ -165,10 +157,9 @@ impl<'a> ParserEngine<'a> {
             mapped.map(|v| (v, content_start_bit))
         } else {
             self.parse_simple_value_with_plan(
-                term.id,
+                term,
                 st,
                 Some(elem_local_name),
-                props,
                 builder,
             )
         };
@@ -190,10 +181,14 @@ impl<'a> ParserEngine<'a> {
             && simple_term.is_some_and(|t| {
                 !Self::is_empty_only_delimiter(t) && self.peek_literal_delimiter(t)
             });
+        let extras = term.framing_extras(self.schema);
         let stop_allows_es = state.check_stop_value
             && crate::kernel::parser::element::stop_value_allows_es(
-                props.occurs_stop_value(),
+                extras.and_then(|fe| fe.occurs_stop_value.as_deref()),
             );
+        let use_nil_for_default = extras.is_some_and(|fe| fe.use_nil_for_default);
+        let eepp = term.framing.empty_element_parse_policy;
+        let fixed_val = term.fixed_value();
         let known_to_exist = (!state.is_occurrence_pou && !state.check_stop_value)
             || pou_discriminated
             || state.matched_physical_initiator
@@ -215,7 +210,7 @@ impl<'a> ParserEngine<'a> {
                 let is_empty_rep = content_empty_zero && !normal_zero_len_with_init;
                 if is_empty_rep
                     && !stop_allows_es
-                    && props.empty_element_parse_policy == EmptyElementParsePolicy::TreatAsAbsent
+                    && eepp == EmptyElementParsePolicy::TreatAsAbsent
                     && (matches!(v, DfdlValue::String(ref s) if s.is_empty())
                         || matches!(v, DfdlValue::HexBinary(ref b) if b.is_empty()))
                 {
@@ -232,24 +227,20 @@ impl<'a> ParserEngine<'a> {
                 } else if is_empty_rep
                     && known_to_exist
                     && term.is_nillable()
-                    && props.use_nil_for_default()
+                    && use_nil_for_default
                     && !stop_allows_es
-                    && props.empty_element_parse_policy != EmptyElementParsePolicy::TreatAsAbsent
+                    && eepp != EmptyElementParsePolicy::TreatAsAbsent
                 {
                     state.used_empty_rep = true;
                     SimpleParsed::Nil
                 } else if is_empty_rep
                     && known_to_exist
-                    && (term.default_value().is_some() || props.fixed_value().is_some())
+                    && (term.default_value().is_some() || fixed_val.is_some())
                     && !stop_allows_es
-                    && props.empty_element_parse_policy != EmptyElementParsePolicy::TreatAsAbsent
+                    && eepp != EmptyElementParsePolicy::TreatAsAbsent
                 {
                     state.used_empty_rep = true;
-                    match term
-                        .default_value()
-                        .cloned()
-                        .or_else(|| props.fixed_value().cloned())
-                    {
+                    match term.default_value().cloned().or_else(|| fixed_val.cloned()) {
                         Some(def_v) => SimpleParsed::Value(def_v, content_start_bit),
                         None => SimpleParsed::Nil,
                     }
@@ -265,58 +256,51 @@ impl<'a> ParserEngine<'a> {
                 if empty_eligible
                     && known_to_exist
                     && term.is_nillable()
-                    && props.use_nil_for_default()
+                    && use_nil_for_default
                     && !stop_allows_es
-                    && props.empty_element_parse_policy != EmptyElementParsePolicy::TreatAsAbsent
+                    && eepp != EmptyElementParsePolicy::TreatAsAbsent
                 {
                     state.used_empty_rep = true;
                     SimpleParsed::Nil
                 } else if empty_eligible
                     && known_to_exist
-                    && (term.default_value().is_some() || props.fixed_value().is_some())
+                    && (term.default_value().is_some() || fixed_val.is_some())
                     && !stop_allows_es
-                    && props.empty_element_parse_policy != EmptyElementParsePolicy::TreatAsAbsent
+                    && eepp != EmptyElementParsePolicy::TreatAsAbsent
                 {
                     state.used_empty_rep = true;
-                    match term
-                        .default_value()
-                        .cloned()
-                        .or_else(|| props.fixed_value().cloned())
-                    {
+                    match term.default_value().cloned().or_else(|| fixed_val.cloned()) {
                         Some(def_v) => SimpleParsed::Value(def_v, pre_simple_pos),
                         None => SimpleParsed::Nil,
                     }
                 } else {
-                    if e.kind == DFDLErrorKind::Parse && props.length_kind == LengthKind::Delimited
+                    if e.kind == DFDLErrorKind::Parse
+                        && term.framing.length_kind == LengthKind::Delimited
+                        && !term.framing.terminator.is_none()
                     {
-                        if let Some(ref term_prop) = props.terminator_prop {
-                            if !term_prop.as_constant().is_some_and(String::is_empty) {
-                                if let Ok(term_str) = self.evaluate_prop_at(
-                                    term_prop,
-                                    builder,
-                                    Some(&term.name.local_name),
-                                    Some(self.schema.term_origin_namespaces(
-                                        term.id,
-                                        crate::schema::semantic::ExprOrigin::DynamicProperty("terminator"),
-                                    )),
-                                ) {
-                                    if !term_str.is_empty()
-                                        && !self.peek_literal_delimiter(&term_str)
-                                        && self.peek_any_in_scope_delimiter()
-                                    {
-                                        let msg = alloc::format!(
-                                            "Parse Error: Terminator '{}' not found (stopped at enclosing Separator before '{}'; {})",
-                                            term_str,
-                                            term.name.local_name,
-                                            e
-                                        );
-                                        return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
-                                    }
-                                }
+                        let static_term = extras.and_then(|fe| fe.terminator_raw.as_deref());
+                        if let Ok(Some(term_str)) = self.eval_sir_string_prop_opt(
+                            term,
+                            "terminator",
+                            static_term,
+                            builder,
+                            Some(&term.name.local_name),
+                        ) {
+                            if !term_str.is_empty()
+                                && !self.peek_literal_delimiter(&term_str)
+                                && self.peek_any_in_scope_delimiter()
+                            {
+                                let msg = alloc::format!(
+                                    "Parse Error: Terminator '{}' not found (stopped at enclosing Separator before '{}'; {})",
+                                    term_str,
+                                    term.name.local_name,
+                                    e
+                                );
+                                return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
                             }
                         }
                     }
-                    let qname = props.format_element_qname(&term.name);
+                    let qname = self.schema.format_element_qname(term, &term.name);
                     let err = if e.kind == DFDLErrorKind::Parse && !e.has_schema_context() {
                         let msg = alloc::format!("{} (Schema context: {})", e.message.as_str(), qname);
                         e.wrap_message(msg).with_schema_context()
@@ -336,7 +320,8 @@ impl<'a> ParserEngine<'a> {
                     if check_facets || check_fixed {
                         let byte_pos = self.reader.position().0 / 8;
                         if check_facets {
-                            let dropped = props.push_facet_validation_errors(
+                            let dropped = self.schema.push_facet_validation_errors(
+                                term,
                                 &value,
                                 &term.name,
                                 Some(byte_pos),
@@ -346,7 +331,8 @@ impl<'a> ParserEngine<'a> {
                                 self.validation_errors_dropped.saturating_add(dropped);
                         }
                         if check_fixed
-                            && !props.push_fixed_value_validation_error(
+                            && !self.schema.push_fixed_value_validation_error(
+                                term,
                                 &value,
                                 st,
                                 &term.name,

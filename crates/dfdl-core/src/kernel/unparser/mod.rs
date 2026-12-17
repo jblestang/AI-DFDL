@@ -14,7 +14,7 @@ pub(crate) mod measure;
 mod prefix;
 pub mod suspensions;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 extern crate alloc;
 use alloc::string::String;
@@ -27,17 +27,20 @@ use crate::infoset::value::DfdlValue;
 use crate::io::bitstream::BitWriter;
 use crate::io::traits::ByteSink;
 use crate::io::VecByteSink;
-use crate::schema::semantic::{ChoicePlan, SemanticSchema, SemanticTerm, SemanticTermKind, SequencePlan};
+use crate::schema::semantic::{
+    ChoicePlan, ExprOrigin, FramingPlan, SemanticSchema, SemanticTerm, SemanticTermKind,
+    SequencePlan,
+};
 use crate::schema::types::{
-    AlignmentKind, DfdlProp, EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind,
+    AlignmentKind, EmptyValueDelimiterPolicy, EscapeKind, GenerateEscapeBlock, LengthKind,
     LengthUnits, NilValueDelimiterPolicy, NodeId, OccursCountKind, ParseUnparsePolicy,
     Representation, TextPadKind, Utf16Width,
 };
 
 pub use element::measure_element_content_bits;
 pub use framing::decode_unparse_delimiter;
-pub(crate) use framing::{fill_byte_value, write_fill_padding};
-use element::validate_unparse_value;
+pub(crate) use framing::{fill_byte_value_sir, write_fill_padding};
+use element::validate_unparse_value_sir;
 
 /// Returns `true` when an unparsed simple element has effective `Text` representation
 /// (`xs:string`, or `Representation::Text` for non-`xs:hexBinary` types).
@@ -45,11 +48,11 @@ use element::validate_unparse_value;
 pub(super) fn is_effective_text_simple(
     val: &DfdlValue,
     simple_type: Option<crate::infoset::DfdlSimpleType>,
-    props: &crate::schema::ir::ResolvedProperties,
+    term: &SemanticTerm,
 ) -> bool {
     simple_type == Some(crate::infoset::DfdlSimpleType::String)
         || matches!(val, DfdlValue::String(_))
-        || (props.representation == crate::schema::ir::Representation::Text
+        || (term.framing.representation == Representation::Text
             && !matches!(val, DfdlValue::HexBinary(_))
             && simple_type != Some(crate::infoset::DfdlSimpleType::HexBinary))
 }
@@ -68,12 +71,28 @@ pub(super) fn is_nested_prefix_alignment_probe_err(err: &DFDLError) -> bool {
 }
 
 /// Sparse per-element runtime property overrides evaluated from DFDL expressions,
-/// avoiding cloning an entire [`crate::schema::ir::ResolvedProperties`] struct on dynamic unparsed elements.
+/// avoiding cloning per-element format metadata on dynamic unparsed elements.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DynamicUnparseOverrides {
     pub(crate) encoding: Option<crate::encoding::EncodingKind>,
     pub(crate) byte_order: Option<crate::io::traits::ByteOrder>,
     pub(crate) fill_byte: Option<u8>,
+}
+
+/// Measurement-time constraint suppression mode for `dfdl:valueLength` (§18.5.3),
+/// replacing full `ResolvedProperties` clones inside `measure.rs`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MeasureStrip {
+    /// Normal unparsing or `include_element_unused = true` measurement: use schema properties verbatim.
+    #[default]
+    None,
+    /// Omit `textPadKind="padChar"` (and `lengthKind="explicit"` unless `keep_len` is `true` for pre-truncated strings).
+    Text {
+        /// Preserve explicit/implicit length when string truncation applies (`cur_len > tl`).
+        keep_len: bool,
+    },
+    /// For `xs:hexBinary` under `dfdl:valueLength`: treat `Explicit` as `Implicit` with `length`/`minLength` facets cleared.
+    HexBinary,
 }
 
 /// Lightweight path frame stored on [`UnparserEngine::path_stack`].
@@ -130,6 +149,8 @@ pub struct UnparserEngine<'a> {
     pub(crate) fused_sequence_hits: usize,
     /// Number of sequence entries handled by general execution instead of a fused plan.
     pub(crate) fused_sequence_fallbacks: usize,
+    /// Active measurement-time property suppression for `dfdl:valueLength`.
+    pub(crate) measure_strip: MeasureStrip,
 }
 
 /// Borrows the schema term's namespace URI when it matches the infoset element's namespace,
@@ -224,6 +245,7 @@ impl<'a> UnparserEngine<'a> {
             force_general_exec: false,
             fused_sequence_hits: 0,
             fused_sequence_fallbacks: 0,
+            measure_strip: MeasureStrip::None,
         }
     }
 
@@ -392,55 +414,147 @@ impl<'a> UnparserEngine<'a> {
         &self.warnings
     }
 
-    /// Returns the authoritative borrowed [`ResolvedProperties`](crate::schema::ir::ResolvedProperties)
-    /// for `id` from cold formatting storage or fails with `SchemaDefinition`.
+    /// Effective `lengthKind` for `term`, applying any measurement-time constraint strip.
     #[inline]
-    pub(crate) fn term_props(
-        &self,
-        id: NodeId,
-    ) -> DFDLResult<&'a crate::schema::ir::ResolvedProperties> {
-        self.schema.cold_format_props_or_err(id)
+    pub(crate) fn eff_length_kind(&self, term: &SemanticTerm) -> LengthKind {
+        match self.measure_strip {
+            MeasureStrip::None | MeasureStrip::Text { keep_len: true } => term.framing.length_kind,
+            MeasureStrip::Text { keep_len: false } => LengthKind::Delimited,
+            MeasureStrip::HexBinary => {
+                if term.framing.length_kind == LengthKind::Explicit {
+                    LengthKind::Implicit
+                } else {
+                    term.framing.length_kind
+                }
+            }
+        }
+    }
+
+    /// Effective `textPadKind` for `term`, applying any measurement-time constraint strip.
+    #[inline]
+    pub(crate) fn eff_text_pad_kind(&self, term: &SemanticTerm) -> TextPadKind {
+        match self.measure_strip {
+            MeasureStrip::Text { .. } => TextPadKind::None,
+            MeasureStrip::None | MeasureStrip::HexBinary => term.framing.text_pad_kind,
+        }
+    }
+
+    /// Effective static `length` constant for `term`, applying any measurement-time strip.
+    #[inline]
+    pub(crate) fn eff_explicit_length_const(&self, term: &SemanticTerm) -> Option<usize> {
+        match self.measure_strip {
+            MeasureStrip::Text { keep_len: false } | MeasureStrip::HexBinary => None,
+            MeasureStrip::None | MeasureStrip::Text { keep_len: true } => term
+                .framing
+                .explicit_length
+                .or_else(|| {
+                    term.framing_extras(self.schema)
+                        .and_then(|fe| fe.length_prop_constant)
+                }),
+        }
+    }
+
+    /// Effective `xs:minLength` facet for `term`, honoring [`MeasureStrip::HexBinary`].
+    #[inline]
+    pub(crate) fn eff_facets_min_length(&self, term: &SemanticTerm) -> Option<usize> {
+        match self.measure_strip {
+            MeasureStrip::HexBinary => None,
+            _ => term.facets().and_then(|f| f.min_length),
+        }
+    }
+
+    /// Effective `xs:length` facet for `term`, honoring [`MeasureStrip::HexBinary`].
+    #[inline]
+    pub(crate) fn eff_facets_length(&self, term: &SemanticTerm) -> Option<usize> {
+        match self.measure_strip {
+            MeasureStrip::HexBinary => None,
+            _ => term.facets().and_then(|f| f.length),
+        }
+    }
+
+    /// Effective `xs:maxLength` facet for `term`.
+    #[inline]
+    pub(crate) fn eff_facets_max_length(&self, term: &SemanticTerm) -> Option<usize> {
+        term.facets().and_then(|f| f.max_length)
+    }
+
+    /// Returns `true` when `term` declares `dfdl:outputValueCalc`.
+    #[inline]
+    pub(crate) fn has_ovc(&self, term: &SemanticTerm) -> bool {
+        term.framing_extras(self.schema)
+            .is_some_and(|fe| fe.output_value_calc_raw.is_some())
+    }
+
+    /// Returns `true` when `term` declares `dfdl:inputValueCalc`.
+    #[inline]
+    pub(crate) fn has_ivc(&self, term: &SemanticTerm) -> bool {
+        term.framing_extras(self.schema)
+            .is_some_and(|fe| fe.input_value_calc_raw.is_some())
+    }
+
+    /// Evaluates a dynamic DFDL string property from SIR [`ExprOrigin::DynamicProperty`] if present,
+    /// otherwise borrows `static_val` without allocation.
+    pub(crate) fn eval_sir_string_prop_opt<'p>(
+        &mut self,
+        term: &SemanticTerm,
+        prop_name: &'static str,
+        static_val: Option<&'p str>,
+    ) -> DFDLResult<Option<alloc::borrow::Cow<'p, str>>> {
+        let origin = ExprOrigin::DynamicProperty(prop_name);
+        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+            let schema = self.schema;
+            let mut ctx = self.try_make_expr_context()?;
+            ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
+            let val = crate::expr::eval_expr(ast, &mut ctx)?;
+            return Ok(Some(alloc::borrow::Cow::Owned(value_into_string(val))));
+        }
+        Ok(static_val.map(alloc::borrow::Cow::Borrowed))
     }
 
     /// Returns `true` when an element's serialized bit width is strictly independent of its scalar value.
     fn has_value_independent_bit_width(
+        &self,
         term: &SemanticTerm,
         eff_enc: &crate::encoding::EncodingKind,
-        props: &crate::schema::ir::ResolvedProperties,
     ) -> bool {
-        if props.length_kind == LengthKind::Explicit && props.length.is_some() {
-            if props.length_units == LengthUnits::Characters {
+        if self.eff_length_kind(term) == LengthKind::Explicit
+            && self.eff_explicit_length_const(term).is_some()
+        {
+            if term.framing.length_units == LengthUnits::Characters {
                 let is_var_width = *eff_enc == crate::encoding::EncodingKind::Utf8
                     || (matches!(
                         eff_enc,
                         crate::encoding::EncodingKind::Utf16Be
                             | crate::encoding::EncodingKind::Utf16Le
-                    ) && props.utf16_width() == Utf16Width::Variable);
+                    ) && term.framing.utf16_width == Utf16Width::Variable);
                 if is_var_width {
                     return false;
                 }
             }
             if let Some(st) = term.simple_type() {
                 if st == crate::infoset::DfdlSimpleType::HexBinary
-                    && props.length_units == LengthUnits::Characters
+                    && term.framing.length_units == LengthUnits::Characters
                 {
                     return false;
                 }
-                if props.representation == Representation::Text
+                if term.framing.representation == Representation::Text
                     && (matches!(
                         st,
                         crate::infoset::DfdlSimpleType::Date
                             | crate::infoset::DfdlSimpleType::Time
                             | crate::infoset::DfdlSimpleType::DateTime
-                    ) || props.text_number_pattern().is_some())
+                    ) || term
+                        .text_format(self.schema)
+                        .and_then(|tf| tf.text_number_pattern.as_deref())
+                        .is_some())
                 {
                     return false;
                 }
             }
             return true;
         }
-        if props.length_kind == LengthKind::Implicit
-            && props.representation == Representation::Binary
+        if self.eff_length_kind(term) == LengthKind::Implicit
+            && term.framing.representation == Representation::Binary
         {
             if let Some(st) = term.simple_type() {
                 return matches!(
@@ -464,42 +578,47 @@ impl<'a> UnparserEngine<'a> {
 
     /// Borrowed effective character encoding for the active unparsed term, applying any dynamic override without cloning.
     #[inline]
-    pub(crate) fn eff_encoding_ref<'r>(
-        &'r self,
-        props: &'r crate::schema::ir::ResolvedProperties,
-    ) -> &'r crate::encoding::EncodingKind {
-        self.dynamic_overrides.encoding.as_ref().unwrap_or(&props.encoding)
+    pub(crate) fn eff_encoding_ref<'r>(&'r self, term: &SemanticTerm) -> &'r crate::encoding::EncodingKind {
+        self.dynamic_overrides
+            .encoding
+            .as_ref()
+            .unwrap_or_else(|| self.schema.encoding(term.framing.encoding_id))
     }
 
     /// Effective character encoding for the active unparsed term, applying any dynamic override.
     #[inline]
-    pub(crate) fn eff_encoding(&self, props: &crate::schema::ir::ResolvedProperties) -> crate::encoding::EncodingKind {
-        self.eff_encoding_ref(props).clone()
+    pub(crate) fn eff_encoding(&self, term: &SemanticTerm) -> crate::encoding::EncodingKind {
+        self.eff_encoding_ref(term).clone()
     }
 
     /// Effective sub-byte character bit width for the active unparsed term.
     #[inline]
-    pub(crate) fn eff_encoding_char_bits(&self, props: &crate::schema::ir::ResolvedProperties) -> Option<usize> {
+    pub(crate) fn eff_encoding_char_bits(&self, term: &SemanticTerm) -> Option<usize> {
         match self.dynamic_overrides.encoding {
             Some(ref enc) => enc.char_bits(),
-            None => props.encoding_char_bits,
+            None => term.framing.encoding_char_bits.map(usize::from),
         }
     }
 
     /// Effective byte order for the active unparsed term, applying any dynamic override.
     #[inline]
-    pub(crate) fn eff_byte_order(&self, props: &crate::schema::ir::ResolvedProperties) -> crate::io::traits::ByteOrder {
-        self.dynamic_overrides.byte_order.unwrap_or(props.byte_order)
+    pub(crate) fn eff_byte_order(&self, term: &SemanticTerm) -> crate::io::traits::ByteOrder {
+        self.dynamic_overrides
+            .byte_order
+            .unwrap_or(term.framing.byte_order)
     }
 
     /// Evaluates dynamic `byteOrder`, `encoding` (including unsignaled UTF-16/UTF-32), and runtime `fillByte` re-encoding (§11.1, §11.3, §12.1).
     pub(crate) fn evaluate_unparse_dynamic_bo_enc(
         &mut self,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
         reads_byte_order: bool,
     ) -> DFDLResult<()> {
-        let dyn_encoding_opt = if let Some(ast) = props.encoding_prop.expr_ast() {
+        let enc_origin = ExprOrigin::DynamicProperty("encoding");
+        let schema = self.schema;
+        let dyn_encoding_opt = if let Some(ast) = schema.term_expr_ast(term.id, enc_origin) {
             let mut ctx = self.try_make_expr_context()?;
+            ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, enc_origin);
             let val = crate::expr::eval_expr(ast, &mut ctx)?;
             Some(value_into_string(val))
         } else {
@@ -508,17 +627,21 @@ impl<'a> UnparserEngine<'a> {
         let is_unsignaled_dyn = dyn_encoding_opt
             .as_deref()
             .is_some_and(|dyn_encoding| crate::encoding::EncodingKind::unsignaled_utf_bits(dyn_encoding) != 0);
-        let should_eval_bo = props.byte_order_prop.is_expression()
+        let bo_origin = ExprOrigin::DynamicProperty("byteOrder");
+        let bo_ast = schema.term_expr_ast(term.id, bo_origin);
+        let unsignaled_bits = term.framing.unsignaled_utf_bits;
+        let should_eval_bo = bo_ast.is_some()
             && (reads_byte_order
-                || props.unsignaled_utf_bits() != 0
+                || unsignaled_bits != 0
                 || is_unsignaled_dyn
-                || props.prefixed_inherits_byte_order());
+                || term.prefixed_inherits_byte_order(schema));
         if should_eval_bo {
-            if let Some(ast) = props.byte_order_prop.expr_ast() {
+            if let Some(ast) = bo_ast {
                 let mut ctx = self.try_make_expr_context()?;
+                ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, bo_origin);
                 let val = crate::expr::eval_expr(ast, &mut ctx)?;
                 let bo = crate::expr::properties::parse_byte_order(&alloc::format!("{}", val))?;
-                if props.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
+                if term.framing.bit_order == crate::io::traits::BitOrder::LeastSignificantBitFirst
                     && bo == crate::io::traits::ByteOrder::BigEndian
                 {
                     return Err(DFDLError::new_static(
@@ -529,7 +652,7 @@ impl<'a> UnparserEngine<'a> {
                 self.dynamic_overrides.byte_order = Some(bo);
             }
         }
-        let eff_bo = self.eff_byte_order(props);
+        let eff_bo = self.eff_byte_order(term);
         if let Some(dyn_encoding) = dyn_encoding_opt {
             let parsed_kind =
                 crate::encoding::EncodingKind::parse_name_with_byte_order(&dyn_encoding, eff_bo);
@@ -547,7 +670,10 @@ impl<'a> UnparserEngine<'a> {
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
             }
-            if let Some(fb) = props.fill_byte_raw() {
+            if let Some(fb) = term
+                .framing_extras(self.schema)
+                .and_then(|fe| fe.fill_byte_raw.as_deref())
+            {
                 let is_raw = fb.starts_with("%#r") && fb.ends_with(';') && fb.matches(';').count() == 1;
                 if !is_raw {
                     let decoded = crate::expr::properties::entities::decode_dfdl_character_entities(fb);
@@ -574,8 +700,8 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
             self.dynamic_overrides.encoding = Some(parsed_kind);
-        } else if props.unsignaled_utf_bits() != 0 {
-            let resolved = match (props.unsignaled_utf_bits(), eff_bo) {
+        } else if unsignaled_bits != 0 {
+            let resolved = match (unsignaled_bits, eff_bo) {
                 (16, crate::io::traits::ByteOrder::LittleEndian) => {
                     crate::encoding::EncodingKind::Utf16Le
                 }
@@ -588,7 +714,7 @@ impl<'a> UnparserEngine<'a> {
                 (32, crate::io::traits::ByteOrder::BigEndian) => {
                     crate::encoding::EncodingKind::Utf32Be
                 }
-                _ => props.encoding.clone(),
+                _ => self.schema.encoding(term.framing.encoding_id).clone(),
             };
             self.dynamic_overrides.encoding = Some(resolved);
         }
@@ -596,14 +722,11 @@ impl<'a> UnparserEngine<'a> {
     }
 
     #[inline]
-    pub(crate) fn eff_fill_byte_value(
-        &self,
-        props: &crate::schema::ir::ResolvedProperties,
-    ) -> DFDLResult<u64> {
+    pub(crate) fn eff_fill_byte_value(&self, term: &SemanticTerm) -> DFDLResult<u64> {
         if let Some(b) = self.dynamic_overrides.fill_byte {
             Ok(u64::from(b))
         } else {
-            fill_byte_value(props)
+            fill_byte_value_sir(self.schema, term)
         }
     }
 
@@ -782,7 +905,6 @@ impl<'a> UnparserEngine<'a> {
                 "Term NodeId missing from compiled schema graph",
             )
         })?;
-        let props = self.term_props(term_id)?;
         self.current_term_id = Some(term_id);
 
         let term_ns = self.schema.term_namespaces(term_id);
@@ -799,7 +921,7 @@ impl<'a> UnparserEngine<'a> {
             self.execute_new_variable_instances(term)?;
         }
 
-        let framing = self.require_framing_plan(term_id)?;
+        let framing = &term.framing;
 
         let outer_res: DFDLResult<()> = (|| {
             let outer_saved_bit_order = self.writer.bit_order();
@@ -807,17 +929,20 @@ impl<'a> UnparserEngine<'a> {
                 if term.statements.has_set_variables {
                     self.execute_set_variables(term)?;
                 }
-                self.evaluate_unparse_dynamic_bo_enc(props, false)?;
+                self.evaluate_unparse_dynamic_bo_enc(term, false)?;
                 if framing.bit_order != outer_saved_bit_order
                     && self.writer.position().0.checked_rem(8) == Some(0)
                 {
                     self.writer.set_bit_order(framing.bit_order);
                 }
-                self.apply_left_framing(&framing, props)?;
-                if let Some(init) = props.initiator_str() {
-                    if !self.resolve_delimiter_string(init, props)?.is_empty() {
-                        self.align_for_delimiter(props)?;
-                        self.write_evaluated_delimiter(init, props)?;
+                self.apply_left_framing(framing, term)?;
+                if let Some(init) = term
+                    .framing_extras(self.schema)
+                    .and_then(|fe| fe.initiator_raw.as_deref())
+                {
+                    if !self.resolve_delimiter_string(init, term)?.is_empty() {
+                        self.align_for_delimiter(term)?;
+                        self.write_evaluated_delimiter(init, term)?;
                     }
                 }
             }
@@ -825,25 +950,28 @@ impl<'a> UnparserEngine<'a> {
             let res = match &term.kind {
                 SemanticTermKind::SimpleElement { .. }
                 | SemanticTermKind::ComplexElement { .. } => {
-                    self.unparse_element_term_fallback(term, props, term_id, parent_elem)
+                    self.unparse_element_term_fallback(term, term_id, parent_elem)
                 }
                 SemanticTermKind::Sequence(seq) => {
-                    if let Some(layer_name) = props.layer() {
-                        self.unparse_layered_sequence_term(term, props, seq, parent_elem, layer_name)
+                    if let Some(layer_name) = term
+                        .framing_extras(self.schema)
+                        .and_then(|fe| fe.layer.as_deref())
+                    {
+                        self.unparse_layered_sequence_term(term, seq, parent_elem, layer_name)
                     } else {
                         self.unparse_sequence_body(term, seq, parent_elem)
                     }
                 }
                 SemanticTermKind::Choice(choice) => {
-                    self.unparse_choice_term(term, props, choice, parent_elem)
+                    self.unparse_choice_term(term, choice, parent_elem)
                 }
                 SemanticTermKind::GroupRef(gref) => {
-                    self.unparse_group_ref_term(props, gref.immediate_target, parent_elem)
+                    self.unparse_group_ref_term(term, gref.immediate_target, parent_elem)
                 }
             };
 
             if res.is_ok() && !is_element {
-                self.apply_right_framing(&framing, props, true, outer_saved_bit_order)?;
+                self.apply_right_framing(framing, term, true, outer_saved_bit_order)?;
             }
             res
         })();
@@ -855,18 +983,14 @@ impl<'a> UnparserEngine<'a> {
         outer_res
     }
 
-    fn apply_left_framing(
-        &mut self,
-        framing: &crate::schema::semantic::FramingPlan,
-        props: &crate::schema::ir::ResolvedProperties,
-    ) -> DFDLResult<()> {
+    fn apply_left_framing(&mut self, framing: &FramingPlan, term: &SemanticTerm) -> DFDLResult<()> {
         if framing.leading_skip_bits > 0 {
-            let fill = self.eff_fill_byte_value(props)?;
+            let fill = self.eff_fill_byte_value(term)?;
             write_fill_padding(self.writer, fill, framing.leading_skip_bits)?;
         }
         let pad = framing.alignment_pad_bits(self.writer.position().0);
         if pad > 0 {
-            let fill = self.eff_fill_byte_value(props)?;
+            let fill = self.eff_fill_byte_value(term)?;
             write_fill_padding(self.writer, fill, pad)?;
         }
         self.ensure_bit_order(framing.bit_order)
@@ -874,23 +998,26 @@ impl<'a> UnparserEngine<'a> {
 
     fn apply_right_framing(
         &mut self,
-        framing: &crate::schema::semantic::FramingPlan,
-        props: &crate::schema::ir::ResolvedProperties,
+        framing: &FramingPlan,
+        term: &SemanticTerm,
         emit_terminator: bool,
         saved_bit_order: crate::io::traits::BitOrder,
     ) -> DFDLResult<()> {
         if emit_terminator && !framing.terminator.is_none() {
-            if let Some(term_str) = props.terminator_str() {
-                if !self.resolve_delimiter_string(term_str, props)?.is_empty() {
-                    self.align_for_delimiter(props)?;
+            if let Some(term_str) = term
+                .framing_extras(self.schema)
+                .and_then(|fe| fe.terminator_raw.as_deref())
+            {
+                if !self.resolve_delimiter_string(term_str, term)?.is_empty() {
+                    self.align_for_delimiter(term)?;
                     self.ensure_bit_order(framing.bit_order)?;
-                    self.write_evaluated_delimiter(term_str, props)?;
+                    self.write_evaluated_delimiter(term_str, term)?;
                 }
             }
         }
         if framing.trailing_skip_bits > 0 {
             self.ensure_bit_order(framing.bit_order)?;
-            let fill = self.eff_fill_byte_value(props)?;
+            let fill = self.eff_fill_byte_value(term)?;
             write_fill_padding(self.writer, fill, framing.trailing_skip_bits)?;
         }
         if self.writer.bit_order() != saved_bit_order
@@ -927,18 +1054,21 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_element_term_fallback(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         term_id: NodeId,
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
+        let fe_opt = term.framing_extras(self.schema);
+        let occurs_count_kind = fe_opt.map(|f| f.occurs_count_kind).unwrap_or_default();
+        let use_nil_for_default = fe_opt.is_some_and(|f| f.use_nil_for_default);
+        let has_ivc = self.has_ivc(term);
+        let has_ovc = self.has_ovc(term);
+
         let max_occurs = term.max_occurs();
         let min_occurs = term.min_occurs();
         let is_nillable = term.is_nillable();
         let is_simple = term.simple_type().is_some();
-        let is_stop_value = props.occurs_count_kind == OccursCountKind::StopValue;
-        let cap_for_branch = if props.occurs_count_kind == OccursCountKind::Parsed
-            && max_occurs == Some(1)
-        {
+        let is_stop_value = occurs_count_kind == OccursCountKind::StopValue;
+        let cap_for_branch = if occurs_count_kind == OccursCountKind::Parsed && max_occurs == Some(1) {
             Some(1)
         } else {
             None
@@ -952,21 +1082,18 @@ impl<'a> UnparserEngine<'a> {
         let eff_default = term.effective_default_value();
 
         if children_count == 0 {
-            if props.input_value_calc_prop.is_some() {
+            if has_ivc {
                 // DFDL §17.1: Absent inputValueCalc elements produce no physical representation.
                 return Ok(());
             }
-            if props.is_hidden {
-                let emit_count = if props.output_value_calc_prop.is_some() {
+            if term.framing.is_hidden {
+                let emit_count = if has_ovc {
                     min_occurs.max(1)
                 } else {
                     min_occurs
                 };
                 for occ in 0..emit_count {
-                    let dummy_elem = if is_nillable
-                        && props.output_value_calc_prop.is_none()
-                        && props.use_nil_for_default()
-                    {
+                    let dummy_elem = if is_nillable && !has_ovc && use_nil_for_default {
                         InfosetElement::simple(term.name.clone(), ElementState::Nil)
                             .with_hidden(true)
                     } else if let Some(def_val) = eff_default {
@@ -975,7 +1102,7 @@ impl<'a> UnparserEngine<'a> {
                             ElementState::Value(def_val.clone()),
                         )
                         .with_hidden(true)
-                    } else if props.output_value_calc_prop.is_none() && is_simple {
+                    } else if !has_ovc && is_simple {
                         let msg = alloc::format!(
                             "Unparse Error: Required hidden simple element '{}' has no default value, outputValueCalc, or nillable useNilForDefault",
                             term.name.local_name
@@ -985,13 +1112,13 @@ impl<'a> UnparserEngine<'a> {
                         InfosetElement::complex(term.name.clone()).with_hidden(true)
                     };
                     if let ElementState::Value(ref def_val) = dummy_elem.state {
-                        if props.output_value_calc_prop.is_none() {
+                        if !has_ovc {
                             self.record_synth_hidden_value(&term.name, occ, is_array, def_val)?;
                         }
                     }
                     self.unparse_indexed_element_occ(term_id, &dummy_elem, occ, is_array)?;
                 }
-            } else if props.output_value_calc_prop.is_some() {
+            } else if has_ovc {
                 for occ in 0..min_occurs {
                     let dummy_elem = if let Some(def_val) = eff_default {
                         InfosetElement::simple(
@@ -1007,22 +1134,16 @@ impl<'a> UnparserEngine<'a> {
                 self.push_occurs_underflow_validation(term, 0);
                 self.emit_direct_stop_value(term_id)?;
             } else if min_occurs > 0
-                && !matches!(
-                    props.occurs_count_kind,
-                    OccursCountKind::Parsed | OccursCountKind::Expression
-                )
+                && !matches!(occurs_count_kind, OccursCountKind::Parsed | OccursCountKind::Expression)
                 && is_nillable
-                && props.use_nil_for_default()
+                && use_nil_for_default
             {
                 let dummy_nil = InfosetElement::simple(term.name.clone(), ElementState::Nil);
                 for occ in 0..min_occurs {
                     self.unparse_indexed_element_occ(term_id, &dummy_nil, occ, is_array)?;
                 }
             } else if min_occurs > 0
-                && !matches!(
-                    props.occurs_count_kind,
-                    OccursCountKind::Parsed | OccursCountKind::Expression
-                )
+                && !matches!(occurs_count_kind, OccursCountKind::Parsed | OccursCountKind::Expression)
                 && eff_default.is_some()
             {
                 if let Some(def_val) = eff_default {
@@ -1035,10 +1156,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
             } else if min_occurs > 0
-                && !matches!(
-                    props.occurs_count_kind,
-                    OccursCountKind::Parsed | OccursCountKind::Expression
-                )
+                && !matches!(occurs_count_kind, OccursCountKind::Parsed | OccursCountKind::Expression)
                 && self.element_can_default_complex(term)
             {
                 let dummy_complex = InfosetElement::complex(term.name.clone());
@@ -1046,8 +1164,8 @@ impl<'a> UnparserEngine<'a> {
                     self.unparse_indexed_element_occ(term_id, &dummy_complex, occ, is_array)?;
                 }
             } else if min_occurs > 0
-                && (eff_default.is_none() || props.occurs_count_kind == OccursCountKind::Expression)
-                && props.occurs_count_kind != OccursCountKind::Parsed
+                && (eff_default.is_none() || occurs_count_kind == OccursCountKind::Expression)
+                && occurs_count_kind != OccursCountKind::Parsed
             {
                 let needed = min_occurs.saturating_sub(children_count);
                 if let Some(child_node) = parent_elem.children.get(self.child_cursor) {
@@ -1073,20 +1191,19 @@ impl<'a> UnparserEngine<'a> {
                         parent_elem.name.clark_notation()
                     ),
                 ));
-            } else if props.occurs_count_kind == OccursCountKind::Parsed && min_occurs > 0 {
+            } else if occurs_count_kind == OccursCountKind::Parsed && min_occurs > 0 {
                 self.push_occurs_underflow_validation(term, 0);
             }
             return Ok(());
         }
 
-        let can_use_nil_default = is_nillable && props.use_nil_for_default();
+        let can_use_nil_default = is_nillable && use_nil_for_default;
         let can_default_complex = self.element_can_default_complex(term);
-        let has_ovc = props.output_value_calc_prop.is_some();
         if !matches!(
-            props.occurs_count_kind,
+            occurs_count_kind,
             OccursCountKind::Parsed | OccursCountKind::StopValue
         ) {
-            let is_expr_ock = props.occurs_count_kind == OccursCountKind::Expression;
+            let is_expr_ock = occurs_count_kind == OccursCountKind::Expression;
             if !is_expr_ock
                 && children_count < min_occurs
                 && eff_default.is_none()
@@ -1136,7 +1253,7 @@ impl<'a> UnparserEngine<'a> {
         }
         if children_count < min_occurs
             && !matches!(
-                props.occurs_count_kind,
+                occurs_count_kind,
                 OccursCountKind::Parsed | OccursCountKind::StopValue | OccursCountKind::Expression
             )
         {
@@ -1216,7 +1333,6 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_layered_sequence_term(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         seq: &SequencePlan,
         parent_elem: &InfosetElement,
         layer_name: &str,
@@ -1228,7 +1344,7 @@ impl<'a> UnparserEngine<'a> {
             ));
         };
         let sink = VecByteSink::new();
-        let eff_bo = self.eff_byte_order(props);
+        let eff_bo = self.eff_byte_order(term);
         let mut sub_writer =
             crate::io::bitstream::BitWriter::new(sink, self.writer.bit_order(), eff_bo);
         let mut sub_unparser = UnparserEngine::new(self.schema, &mut sub_writer);
@@ -1254,6 +1370,7 @@ impl<'a> UnparserEngine<'a> {
         sub_unparser.debug_trace = self.debug_trace;
         sub_unparser.function_registry = self.function_registry;
         sub_unparser.layer_registry = self.layer_registry;
+        sub_unparser.measure_strip = self.measure_strip;
 
         sub_unparser.unparse_sequence_body(term, seq, parent_elem)?;
 
@@ -1287,14 +1404,14 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_choice_term(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         choice: &ChoicePlan,
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
-        let framing = self.require_framing_plan(term.id)?;
+        let framing = &term.framing;
+        let fe_opt = term.framing_extras(self.schema);
 
         if choice.has_constant_dispatch_key() {
-            if let Some(ref cdk) = props.choice_dispatch_key {
+            if let Some(cdk) = fe_opt.and_then(|fe| fe.choice_dispatch_key.as_deref()) {
                 let w = alloc::format!(
                     "Schema Definition Warning: DFDL property was ignored: choiceDispatchKey=\"{}\"",
                     cdk
@@ -1369,27 +1486,23 @@ impl<'a> UnparserEngine<'a> {
             ));
         };
 
+        let choice_len_kind = fe_opt.map_or(LengthKind::Implicit, |fe| fe.choice_length_kind);
         let start_pos = self.writer.position().0;
         if let Some(chosen_branch) = chosen_branch_opt {
-            let saved_explicit_delims =
-                if props.choice_length_kind == LengthKind::Explicit {
-                    Some(core::mem::take(&mut self.active_delimiters))
-                } else {
-                    None
-                };
+            let saved_explicit_delims = if choice_len_kind == LengthKind::Explicit {
+                Some(core::mem::take(&mut self.active_delimiters))
+            } else {
+                None
+            };
             let saved_delims_len = self.active_delimiters.len();
-            if props.choice_length_kind != LengthKind::Explicit {
-                if let Some(term_str) = props.terminator_str() {
+            if choice_len_kind != LengthKind::Explicit {
+                if let Some(term_str) = fe_opt.and_then(|fe| fe.terminator_raw.as_deref()) {
                     if !term_str.is_empty() {
-                        let is_dyn = props
-                            .terminator_prop
-                            .as_ref()
-                            .is_some_and(DfdlProp::is_expression);
-                        match self.extract_delimiter_tokens(
-                            "terminator",
-                            term_str,
-                            props,
-                        ) {
+                        let is_dyn = self
+                            .schema
+                            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("terminator"))
+                            .is_some();
+                        match self.extract_delimiter_tokens("terminator", term_str, term) {
                             Ok(term_tokens) => {
                                 self.active_delimiters
                                     .extend(term_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
@@ -1416,7 +1529,7 @@ impl<'a> UnparserEngine<'a> {
             if bits_written < target_bits {
                 self.ensure_bit_order(framing.bit_order)?;
                 let pad_bits = target_bits.saturating_sub(bits_written);
-                let fill = self.eff_fill_byte_value(props)?;
+                let fill = self.eff_fill_byte_value(term)?;
                 write_fill_padding(self.writer, fill, pad_bits)?;
             } else if bits_written > target_bits {
                 return Err(DFDLError::new(
@@ -1433,18 +1546,21 @@ impl<'a> UnparserEngine<'a> {
 
     fn unparse_group_ref_term(
         &mut self,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
         target_id: NodeId,
         parent_elem: &InfosetElement,
     ) -> DFDLResult<()> {
         let saved_delims_len = self.active_delimiters.len();
-        if let Some(term_str) = props.terminator_str() {
+        if let Some(term_str) = term
+            .framing_extras(self.schema)
+            .and_then(|fe| fe.terminator_raw.as_deref())
+        {
             if !term_str.is_empty() {
-                let is_dyn = props
-                    .terminator_prop
-                    .as_ref()
-                    .is_some_and(DfdlProp::is_expression);
-                match self.extract_delimiter_tokens("terminator", term_str, props) {
+                let is_dyn = self
+                    .schema
+                    .term_expr_ast(term.id, ExprOrigin::DynamicProperty("terminator"))
+                    .is_some();
+                match self.extract_delimiter_tokens("terminator", term_str, term) {
                     Ok(term_tokens) => {
                         self.active_delimiters
                             .extend(term_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
@@ -1460,21 +1576,6 @@ impl<'a> UnparserEngine<'a> {
         let g_res = self.unparse_term(target_id, parent_elem);
         self.active_delimiters.truncate(saved_delims_len);
         g_res
-    }
-
-    /// Returns the authoritative precomputed SIR [`FramingPlan`](crate::schema::semantic::FramingPlan)
-    /// for `id` or fails with `InternalInvariant`.
-    #[inline]
-    pub(crate) fn require_framing_plan(
-        &self,
-        id: NodeId,
-    ) -> DFDLResult<crate::schema::semantic::FramingPlan> {
-        self.schema.framing_plan(id).copied().ok_or_else(|| {
-            DFDLError::new_static(
-                DFDLErrorKind::InternalInvariant,
-                "Internal Semantic IR invariant violation: missing FramingPlan for term",
-            )
-        })
     }
 
     /// Returns the authoritative precomputed SIR [`CompiledValidationPlan`](crate::schema::semantic::CompiledValidationPlan)
@@ -1497,7 +1598,6 @@ impl<'a> UnparserEngine<'a> {
     pub(crate) fn validate_unparse_facets_and_fixed(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         val: &DfdlValue,
         elem_name: &crate::types::QName,
         require_no_rep_type: bool,
@@ -1513,14 +1613,20 @@ impl<'a> UnparserEngine<'a> {
         let check_fixed = vplan.has_fixed_constraint;
         let rep_ok = !require_no_rep_type || !has_rep;
         if rep_ok && check_facets {
-            let dropped =
-                props.push_facet_validation_errors(val, elem_name, None, &mut self.validation_errors);
+            let dropped = self.schema.push_facet_validation_errors(
+                term,
+                val,
+                elem_name,
+                None,
+                &mut self.validation_errors,
+            );
             self.validation_errors_dropped =
                 self.validation_errors_dropped.saturating_add(dropped);
         }
         if check_fixed {
             if let Some(st) = term.simple_type() {
-                if !props.push_fixed_value_validation_error(
+                if !self.schema.push_fixed_value_validation_error(
+                    term,
                     val,
                     st,
                     elem_name,
@@ -1535,7 +1641,6 @@ impl<'a> UnparserEngine<'a> {
         Ok(())
     }
 
-    /// Counts the length of a serialized prefixed payload in `props.length_units`, honoring
     /// Validates that the writer is on a byte boundary before switching `dfdl:bitOrder` to `target` (§11.3, §11.4).
     pub(crate) fn ensure_bit_order(
         &mut self,
@@ -1559,16 +1664,16 @@ impl<'a> UnparserEngine<'a> {
         initial_pad_bits: usize,
         init_bo: crate::io::traits::BitOrder,
         src_bit_order: crate::io::traits::BitOrder,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
     ) -> usize {
         if payload_bits == 0 {
             return 0;
         }
-        match props.length_units {
+        match term.framing.length_units {
             LengthUnits::Bits => payload_bits,
             LengthUnits::Bytes => payload_bits.div_ceil(8),
             LengthUnits::Characters => {
-                if let Some(cb) = self.eff_encoding_char_bits(props) {
+                if let Some(cb) = self.eff_encoding_char_bits(term) {
                     payload_bits.checked_div(cb).unwrap_or(0)
                 } else {
                     let whole_bytes = payload_bits / 8;
@@ -1605,11 +1710,11 @@ impl<'a> UnparserEngine<'a> {
                             alloc::borrow::Cow::Borrowed(payload_bytes)
                         }
                     };
-                    let eff_enc = self.eff_encoding_ref(props);
+                    let eff_enc = self.eff_encoding_ref(term);
                     match eff_enc {
                         crate::encoding::EncodingKind::Utf16Be
                         | crate::encoding::EncodingKind::Utf16Le => {
-                            if props.utf16_width() == Utf16Width::Variable {
+                            if term.framing.utf16_width == Utf16Width::Variable {
                                 crate::encoding::decode_text_bytes(&aligned, eff_enc).map_or_else(
                                     |_| aligned.len().checked_div(2).unwrap_or(0),
                                     |s| s.chars().count(),
@@ -1670,7 +1775,6 @@ impl<'a> UnparserEngine<'a> {
                 "Term NodeId missing from compiled schema graph",
             )
         })?;
-        let props = self.term_props(term_id)?;
         self.current_term_id = Some(term_id);
 
         let term_ns = self.schema.term_namespaces(term_id);
@@ -1678,7 +1782,7 @@ impl<'a> UnparserEngine<'a> {
             self.current_namespaces = term_ns;
         }
 
-        if props.parse_unparse_policy == ParseUnparsePolicy::ParseOnly {
+        if term.framing.parse_unparse_policy == ParseUnparsePolicy::ParseOnly {
             let msg = alloc::format!(
                 "Schema Definition Error: Cannot unparse element '{}' without unparse support (dfdlx:parseUnparsePolicy is 'parseOnly')",
                 term.name.local_name
@@ -1713,21 +1817,27 @@ impl<'a> UnparserEngine<'a> {
             std::eprintln!("[UNP_START] elem={}, is_hidden={}, bit_pos={}", term.name.local_name, elem.is_hidden, _curr_pos);
         }
         let saved_delims_len = self.active_delimiters.len();
+        let has_ivc = self.has_ivc(term);
+        let has_ovc = self.has_ovc(term);
+        let fe_opt = term.framing_extras(self.schema);
+        let nil_delim_policy = term
+            .nil_plan(self.schema)
+            .map_or(NilValueDelimiterPolicy::None, |n| n.nil_value_delimiter_policy);
 
         let res = (|| {
-            if props.input_value_calc_prop.is_some() {
-                return self.unparse_ivc_element(term, props, elem);
+            if has_ivc {
+                return self.unparse_ivc_element(term, elem);
             }
-            self.prepare_element_framing_and_delims(term, props, elem)?;
+            self.prepare_element_framing_and_delims(term, elem)?;
 
-            let framing = self.require_framing_plan(term_id)?;
+            let framing = &term.framing;
             let saved_elem_bit_order = self.writer.bit_order();
             if framing.bit_order != saved_elem_bit_order
                 && self.writer.position().0.checked_rem(8) == Some(0)
             {
                 self.writer.set_bit_order(framing.bit_order);
             }
-            self.apply_left_framing(&framing, props)?;
+            self.apply_left_framing(framing, term)?;
 
             if term.is_element() {
                 if elem.nil_attribute.is_some() && !term.is_nillable() {
@@ -1746,14 +1856,14 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
 
-            let ovc_resolved = self.resolve_element_ovc(term, props, elem)?;
+            let ovc_resolved = self.resolve_element_ovc(term, elem)?;
             let is_nil = ovc_resolved.is_none()
                 && (matches!(elem.state, ElementState::Nil) || elem.nil_attribute == Some(true));
             let is_empty_rep =
-                !is_nil && self.is_empty_element_content_unparse(term, props, elem, ovc_resolved.as_ref())?;
+                !is_nil && self.is_empty_element_content_unparse(term, elem, ovc_resolved.as_ref())?;
             let emit_initiator = if is_nil {
                 matches!(
-                    props.nil_value_delimiter_policy,
+                    nil_delim_policy,
                     NilValueDelimiterPolicy::Initiator | NilValueDelimiterPolicy::Both
                 )
             } else if is_empty_rep {
@@ -1765,10 +1875,10 @@ impl<'a> UnparserEngine<'a> {
                 true
             };
             if emit_initiator {
-                if let Some(init) = props.initiator_str() {
-                    if !self.resolve_delimiter_string(init, props)?.is_empty() {
-                        self.align_for_delimiter(props)?;
-                        self.write_evaluated_delimiter(init, props)?;
+                if let Some(init) = fe_opt.and_then(|fe| fe.initiator_raw.as_deref()) {
+                    if !self.resolve_delimiter_string(init, term)?.is_empty() {
+                        self.align_for_delimiter(term)?;
+                        self.write_evaluated_delimiter(init, term)?;
                     }
                 }
             }
@@ -1778,19 +1888,19 @@ impl<'a> UnparserEngine<'a> {
             }
 
             if let Some((val, is_measurement_placeholder)) = ovc_resolved {
-                self.unparse_ovc_element_content(term, props, elem, val, is_measurement_placeholder)?;
+                self.unparse_ovc_element_content(term, elem, val, is_measurement_placeholder)?;
             } else if is_nil {
-                self.unparse_nilled_element_content(term, props, elem)?;
+                self.unparse_nilled_element_content(term, elem)?;
             } else {
                 match &elem.state {
                     ElementState::Value(val) => {
-                        self.unparse_valued_element_content(term, props, elem, val)?;
+                        self.unparse_valued_element_content(term, elem, val)?;
                     }
                     ElementState::NoValue | ElementState::Absent => {
-                        self.unparse_empty_or_default_element_content(term, props, elem, false)?;
+                        self.unparse_empty_or_default_element_content(term, elem, false)?;
                     }
                     ElementState::Empty => {
-                        self.unparse_empty_or_default_element_content(term, props, elem, true)?;
+                        self.unparse_empty_or_default_element_content(term, elem, true)?;
                     }
                     ElementState::Nil => {}
                 }
@@ -1798,7 +1908,7 @@ impl<'a> UnparserEngine<'a> {
 
             let emit_terminator = if is_nil {
                 matches!(
-                    props.nil_value_delimiter_policy,
+                    nil_delim_policy,
                     NilValueDelimiterPolicy::Terminator | NilValueDelimiterPolicy::Both
                 )
             } else if is_empty_rep {
@@ -1809,9 +1919,9 @@ impl<'a> UnparserEngine<'a> {
             } else {
                 true
             };
-            self.apply_right_framing(&framing, props, emit_terminator, saved_elem_bit_order)?;
+            self.apply_right_framing(framing, term, emit_terminator, saved_elem_bit_order)?;
 
-            if props.output_value_calc_prop.is_none()
+            if !has_ovc
                 && !self.suppress_stop_value_side_effects
                 && term.statements.has_set_variables
             {
@@ -1835,7 +1945,6 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_ivc_element(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem: &InfosetElement,
     ) -> DFDLResult<()> {
         if term.is_element() {
@@ -1873,16 +1982,17 @@ impl<'a> UnparserEngine<'a> {
                         ElementState::Nil => None,
                     };
                     if let Some(ref val) = ivc_val_opt {
-                        let coerced = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
+                        let coerced = crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                             val,
                             st,
-                            props,
+                            term.is_positive_integer(),
                         )
                         .unwrap_or_else(|_| val.clone());
-                        validate_unparse_value(
+                        validate_unparse_value_sir(
                             &coerced,
                             st,
-                            props,
+                            self.schema,
+                            term,
                             self.schema.max_hex_binary_length_in_bytes(),
                         )?;
                     }
@@ -1898,10 +2008,9 @@ impl<'a> UnparserEngine<'a> {
     fn prepare_element_framing_and_delims(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         _elem: &InfosetElement,
     ) -> DFDLResult<()> {
-        let reads_byte_order = props.representation == Representation::Binary
+        let reads_byte_order = term.framing.representation == Representation::Binary
             && term.simple_type().is_some_and(|st| {
                 !matches!(
                     st,
@@ -1909,23 +2018,24 @@ impl<'a> UnparserEngine<'a> {
                         | crate::infoset::DfdlSimpleType::String
                 )
             });
-        self.evaluate_unparse_dynamic_bo_enc(props, reads_byte_order)?;
+        self.evaluate_unparse_dynamic_bo_enc(term, reads_byte_order)?;
 
         let is_complex = term.complex_child_id().is_some();
+        let eff_len_kind = self.eff_length_kind(term);
         if is_complex
-            && matches!(props.length_kind, LengthKind::Explicit | LengthKind::Prefixed)
-            && props.length_units == LengthUnits::Characters
+            && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
+            && term.framing.length_units == LengthUnits::Characters
         {
-            let eff_enc = self.eff_encoding_ref(props);
+            let eff_enc = self.eff_encoding_ref(term);
             let is_var = crate::encoding::is_variable_width_encoding(eff_enc)
-                || (props.utf16_width() == Utf16Width::Variable
+                || (term.framing.utf16_width == Utf16Width::Variable
                     && matches!(
                         eff_enc,
                         crate::encoding::EncodingKind::Utf16Be
                             | crate::encoding::EncodingKind::Utf16Le
                     ));
             if is_var {
-                let kind_str = match props.length_kind {
+                let kind_str = match eff_len_kind {
                     LengthKind::Explicit => "lengthKind 'explicit'",
                     _ => "lengthKind 'prefixed'",
                 };
@@ -1937,15 +2047,17 @@ impl<'a> UnparserEngine<'a> {
             }
         }
 
-        if let Some(term_str) = props.terminator_str() {
+        if let Some(term_str) = term
+            .framing_extras(self.schema)
+            .and_then(|fe| fe.terminator_raw.as_deref())
+        {
             if !term_str.is_empty() {
-                let is_dyn = props
-                    .terminator_prop
-                    .as_ref()
-                    .is_some_and(DfdlProp::is_expression);
-                let can_defer_dyn =
-                    is_dyn && (is_complex || props.output_value_calc_prop.is_some());
-                match self.extract_delimiter_tokens("terminator", term_str, props) {
+                let is_dyn = self
+                    .schema
+                    .term_expr_ast(term.id, ExprOrigin::DynamicProperty("terminator"))
+                    .is_some();
+                let can_defer_dyn = is_dyn && (is_complex || self.has_ovc(term));
+                match self.extract_delimiter_tokens("terminator", term_str, term) {
                     Ok(term_tokens) => {
                         self.active_delimiters
                             .extend(term_tokens.into_iter().map(|(tok, ic)| (tok, ic, is_dyn)));
@@ -1961,21 +2073,21 @@ impl<'a> UnparserEngine<'a> {
             && term.framing.length_kind == LengthKind::Delimited
             && !self.active_delimiters.is_empty()
         {
-            if let Some(ref scheme) = props.escape_scheme {
+            if let Some(scheme) = term.escape_scheme(self.schema) {
                 if scheme.escape_kind == EscapeKind::EscapeCharacter {
                     self.check_escape_delim_conflict(
                         scheme.escape_character.as_deref(),
                         scheme.escape_character_ast.as_deref(),
                         "escapeCharacter",
                         false,
-                        props,
+                        term,
                     )?;
                     self.check_escape_delim_conflict(
                         scheme.escape_escape_character.as_deref(),
                         scheme.escape_escape_character_ast.as_deref(),
                         "escapeEscapeCharacter",
                         true,
-                        props,
+                        term,
                     )?;
                 }
             }
@@ -1989,13 +2101,13 @@ impl<'a> UnparserEngine<'a> {
         precompiled_ast: Option<&crate::expr::ExprAst>,
         prop_key: &str,
         allow_empty: bool,
-        props: &crate::schema::ir::ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<()> {
         let Some(raw) = prop_raw else {
             return Ok(());
         };
         let ch_str = self.eval_escape_char_prop(raw, precompiled_ast, prop_key, allow_empty)?;
-        let eff_enc = self.eff_encoding(props);
+        let eff_enc = self.eff_encoding(term);
         if let Some(ch) = ch_str.chars().next() {
             let is_dyn = crate::expr::is_expression(raw);
             for (delim, ic, delim_is_dynamic) in &self.active_delimiters {
@@ -2026,43 +2138,36 @@ impl<'a> UnparserEngine<'a> {
     fn resolve_element_ovc(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem: &InfosetElement,
     ) -> DFDLResult<Option<(DfdlValue, bool)>> {
-        let Some(ref ovc_prop) = props.output_value_calc_prop else {
+        let Some(ovc_raw) = term
+            .framing_extras(self.schema)
+            .and_then(|fe| fe.output_value_calc_raw.as_deref())
+        else {
             return Ok(None);
         };
         let mut is_measurement_placeholder = false;
-        let sir_ast = self
-            .schema
-            .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::OutputValueCalc);
+        let schema = self.schema;
+        let sir_ast = schema.term_expr_ast(term.id, ExprOrigin::OutputValueCalc);
         let mut ctx = self.try_make_expr_context()?;
+        ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
         let eval_res = if let Some(sir_ast) = sir_ast {
             crate::expr::eval_expr(sir_ast, &mut ctx)
         } else {
-            match ovc_prop {
-                DfdlProp::Constant(c) => {
-                    let inner = match crate::expr::PropertySyntax::parse(c) {
-                        crate::expr::PropertySyntax::Expression(body) => body,
-                        crate::expr::PropertySyntax::UnterminatedExpression(u) => {
-                            return Err(crate::expr::PropertySyntax::unterminated_error(u));
-                        }
-                        crate::expr::PropertySyntax::Literal(lit) => lit.trim(),
-                    };
-                    crate::expr::parse_expr(inner).and_then(|ast| crate::expr::eval_expr(&ast, &mut ctx))
+            let inner = match crate::expr::PropertySyntax::parse(ovc_raw) {
+                crate::expr::PropertySyntax::Expression(body) => body,
+                crate::expr::PropertySyntax::UnterminatedExpression(u) => {
+                    return Err(crate::expr::PropertySyntax::unterminated_error(u));
                 }
-                DfdlProp::Expression(expr) => {
-                    crate::expr::eval_expr(&expr.ast, &mut ctx)
-                }
-            }
+                crate::expr::PropertySyntax::Literal(lit) => lit.trim(),
+            };
+            crate::expr::parse_expr(inner).and_then(|ast| crate::expr::eval_expr(&ast, &mut ctx))
         };
         let raw_val = match eval_res {
             Ok(v) => v,
             Err(err) => {
-                let eff_enc = self.eff_encoding(props);
-                if self.measuring_length
-                    && Self::has_value_independent_bit_width(term, &eff_enc, props)
-                {
+                let eff_enc = self.eff_encoding(term);
+                if self.measuring_length && self.has_value_independent_bit_width(term, &eff_enc) {
                     is_measurement_placeholder = true;
                     match &term.kind {
                         SemanticTermKind::SimpleElement { simple_type, .. } => {
@@ -2084,8 +2189,10 @@ impl<'a> UnparserEngine<'a> {
         let coerced_val = if is_measurement_placeholder {
             raw_val
         } else if let Some(ref st) = term.simple_type() {
-            let coerced = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
-                &raw_val, st, props,
+            let coerced = crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
+                &raw_val,
+                st,
+                term.is_positive_integer(),
             )
             .map_err(|e| {
                 if e.kind == DFDLErrorKind::SchemaDefinition {
@@ -2098,10 +2205,11 @@ impl<'a> UnparserEngine<'a> {
                     e.with_kind_and_message(DFDLErrorKind::Unparse, msg)
                 }
             })?;
-            validate_unparse_value(
+            validate_unparse_value_sir(
                 &coerced,
                 st,
-                props,
+                self.schema,
+                term,
                 self.schema.max_hex_binary_length_in_bytes(),
             )
             .map_err(|e| {
@@ -2123,7 +2231,6 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_ovc_element_content(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem: &InfosetElement,
         val: DfdlValue,
         is_measurement_placeholder: bool,
@@ -2134,15 +2241,14 @@ impl<'a> UnparserEngine<'a> {
             if !self.suppress_stop_value_side_effects {
                 self.execute_set_variables_after_ovc(term)?;
             }
-            self.validate_unparse_facets_and_fixed(term, props, &val, &elem.name, false)?;
+            self.validate_unparse_facets_and_fixed(term, &val, &elem.name, false)?;
         }
-        self.unparse_simple_value_for_term(term.id, &val, props, term.simple_type())
+        self.unparse_simple_value_for_term(term, &val, term.simple_type())
     }
 
     fn unparse_nilled_element_content(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem: &InfosetElement,
     ) -> DFDLResult<()> {
         if matches!(&elem.state, ElementState::Value(_)) || !elem.children.is_empty() {
@@ -2158,19 +2264,18 @@ impl<'a> UnparserEngine<'a> {
             );
             return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
         }
-        let term_opt = term.is_element().then_some(term);
-        if let Some(nil_val) = props.nil_value_str() {
-            if props.length_kind == LengthKind::Prefixed {
-                let eff_rep = crate::kernel::shared::coercion::effective_nil_representation_simple(
+        if let Some(nil_val) = term.nil_plan(self.schema).and_then(|n| n.nil_value.as_deref()) {
+            if self.eff_length_kind(term) == LengthKind::Prefixed {
+                let eff_rep = crate::kernel::shared::coercion::effective_nil_representation_term(
                     term.simple_type(),
-                    props,
+                    term.framing.representation,
                 );
                 let is_eff_text = eff_rep == Representation::Text;
-                self.unparse_with_prefix_length(props, is_eff_text, |sub| {
-                    sub.unparse_nil_payload_for_term(term_opt, nil_val, props)
+                self.unparse_with_prefix_length(term, is_eff_text, |sub| {
+                    sub.unparse_nil_payload_for_term(term, nil_val)
                 })
             } else {
-                self.unparse_nil_payload_for_term(term_opt, nil_val, props)
+                self.unparse_nil_payload_for_term(term, nil_val)
             }
         } else {
             Err(DFDLError::new_static(
@@ -2183,14 +2288,16 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_valued_element_content(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem: &InfosetElement,
         val: &DfdlValue,
     ) -> DFDLResult<()> {
         let coerced;
+        let positive_int = term.is_positive_integer();
         let val_ref = if let Some(ref st) = term.simple_type() {
-            coerced = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
-                val, st, props,
+            coerced = crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
+                val,
+                st,
+                positive_int,
             )
             .or_else(|err| {
                 if *st == crate::infoset::DfdlSimpleType::Decimal {
@@ -2198,10 +2305,10 @@ impl<'a> UnparserEngine<'a> {
                         if raw.contains(['e', 'E']) {
                             let expanded =
                                 crate::kernel::shared::rounding::expand_exponent(raw.trim());
-                            return crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
+                            return crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                                 &DfdlValue::String(expanded),
                                 st,
-                                props,
+                                positive_int,
                             );
                         }
                     }
@@ -2209,10 +2316,11 @@ impl<'a> UnparserEngine<'a> {
                 Err(err)
             })
             .unwrap_or_else(|_| val.clone());
-            validate_unparse_value(
+            validate_unparse_value_sir(
                 &coerced,
                 st,
-                props,
+                self.schema,
+                term,
                 self.schema.max_hex_binary_length_in_bytes(),
             )
             .map_err(|e| {
@@ -2242,13 +2350,17 @@ impl<'a> UnparserEngine<'a> {
             wire_plan,
         }) = self.schema.codec_plan(term.id)
         {
-            self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, false)?;
+            self.validate_unparse_facets_and_fixed(term, val_ref, &elem.name, false)?;
             let val_str = match val_ref {
                 DfdlValue::String(s) => s.as_str(),
                 _ => "",
             };
+            let rep_values = term
+                .facets()
+                .map(|f| f.rep_values.as_slice())
+                .unwrap_or(&[]);
             let found_rep = if !val_str.is_empty() {
-                props.facets.rep_values.iter().find(|(k, _)| k.as_str() == val_str)
+                rep_values.iter().find(|(k, _)| k.as_str() == val_str)
             } else {
                 None
             };
@@ -2257,9 +2369,7 @@ impl<'a> UnparserEngine<'a> {
                 rs.as_str()
             } else {
                 let val_formatted = alloc::format!("{}", val_ref);
-                if let Some((_, rs)) =
-                    props.facets.rep_values.iter().find(|(k, _)| k == &val_formatted)
-                {
+                if let Some((_, rs)) = rep_values.iter().find(|(k, _)| k == &val_formatted) {
                     rep_str_owned = rs.clone();
                     rep_str_owned.as_str()
                 } else {
@@ -2269,24 +2379,24 @@ impl<'a> UnparserEngine<'a> {
                 }
             };
             let rep_st = rep_simple_type.unwrap_or(*logical_type);
-            let rep_val = crate::kernel::shared::coercion::coerce_and_validate_ivc_value(
+            let rep_val = crate::kernel::shared::coercion::coerce_and_validate_ivc_value_with_positive(
                 &DfdlValue::String(String::from(rep_str)),
                 &rep_st,
-                props,
+                positive_int,
             )
             .unwrap_or_else(|_| DfdlValue::String(String::from(rep_str)));
             return self.unparse_simple_value_with_resolved_plan(
                 Some(wire_plan.as_ref()),
                 &rep_val,
-                props,
+                term,
                 Some(rep_st),
             );
         }
 
-        self.validate_unparse_facets_and_fixed(term, props, val_ref, &elem.name, true)?;
-        self.unparse_simple_value_for_term(term.id, val_ref, props, term.simple_type()).map_err(|e| {
+        self.validate_unparse_facets_and_fixed(term, val_ref, &elem.name, true)?;
+        self.unparse_simple_value_for_term(term, val_ref, term.simple_type()).map_err(|e| {
             if !e.has_schema_context() {
-                let qname = props.format_element_qname(&elem.name);
+                let qname = self.schema.format_element_qname(term, &elem.name);
                 let loc_ctx = self.schema.source_name().map_or_else(
                     String::new,
                     |s| alloc::format!(" Location in {}", s),
@@ -2307,7 +2417,6 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_empty_or_default_element_content(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem: &InfosetElement,
         is_empty_state: bool,
     ) -> DFDLResult<()> {
@@ -2315,7 +2424,7 @@ impl<'a> UnparserEngine<'a> {
             return Ok(());
         }
         if let Some(child_id) = term.complex_child_id() {
-            return self.unparse_complex_element_content(term, props, child_id, elem);
+            return self.unparse_complex_element_content(term, child_id, elem);
         }
         let eff_default = term.effective_default_value();
         let st_opt = term.simple_type();
@@ -2357,15 +2466,16 @@ impl<'a> UnparserEngine<'a> {
             return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
         };
         if let Some(ref st) = st_opt {
-            validate_unparse_value(
+            validate_unparse_value_sir(
                 val,
                 st,
-                props,
+                self.schema,
+                term,
                 self.schema.max_hex_binary_length_in_bytes(),
             )?;
         }
-        self.validate_unparse_facets_and_fixed(term, props, val, &elem.name, false)?;
-        self.unparse_simple_value_for_term(term.id, val, props, st_opt)
+        self.validate_unparse_facets_and_fixed(term, val, &elem.name, false)?;
+        self.unparse_simple_value_for_term(term, val, st_opt)
     }
 
     /// Serializes a complex element's model-group content, handling `lengthKind="prefixed"` and
@@ -2373,16 +2483,16 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_complex_element_content(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         child_id: NodeId,
         elem: &InfosetElement,
     ) -> DFDLResult<()> {
-        if props.length_kind == LengthKind::Prefixed {
+        let eff_len_kind = self.eff_length_kind(term);
+        if eff_len_kind == LengthKind::Prefixed {
             let exact_bits = self
                 .schema
                 .term_analysis(term.id)
                 .and_then(crate::schema::semantic::TermAnalysis::constant_content_and_value_bits);
-            return self.unparse_with_prefix_length_exact(props, false, exact_bits, |sub| {
+            return self.unparse_with_prefix_length_exact(term, false, exact_bits, |sub| {
                 sub.unparse_term(child_id, elem)?;
                 if let Some(unconsumed) = elem.children.get(sub.child_cursor) {
                     let unconsumed_name = match unconsumed {
@@ -2404,13 +2514,13 @@ impl<'a> UnparserEngine<'a> {
             // - If content length > explicit length, it is an Unparse Error.
             // - If content length < explicit length, the remaining bits are
             //   filled with fillByte before any right framing (terminator/trailingSkip).
-            let explicit_bits = if props.length_kind == LengthKind::Explicit {
-                if let Some(l) = self.resolve_explicit_length(props)? {
-                    let bits = match props.length_units {
+            let explicit_bits = if eff_len_kind == LengthKind::Explicit {
+                if let Some(l) = self.resolve_explicit_length(term)? {
+                    let bits = match term.framing.length_units {
                         LengthUnits::Bits => l,
                         LengthUnits::Bytes => l.saturating_mul(8),
                         LengthUnits::Characters => {
-                            let eff_enc = self.eff_encoding_ref(props);
+                            let eff_enc = self.eff_encoding_ref(term);
                             l.saturating_mul(crate::encoding::encoding_char_width_bits(eff_enc))
                         }
                     };
@@ -2424,7 +2534,7 @@ impl<'a> UnparserEngine<'a> {
 
             let content_start_bit = self.writer.position().0;
             let saved_bounded_delims = if matches!(
-                props.length_kind,
+                eff_len_kind,
                 LengthKind::Explicit | LengthKind::Pattern
             ) {
                 Some(core::mem::take(&mut self.active_delimiters))
@@ -2465,9 +2575,9 @@ impl<'a> UnparserEngine<'a> {
                     return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
                 }
                 if consumed_bits < target_bits {
-                    self.ensure_bit_order(props.bit_order)?;
+                    self.ensure_bit_order(term.framing.bit_order)?;
                     let pad_bits = target_bits.saturating_sub(consumed_bits);
-                    let fill = self.eff_fill_byte_value(props)?;
+                    let fill = self.eff_fill_byte_value(term)?;
                     write_fill_padding(self.writer, fill, pad_bits)?;
                 }
             }
@@ -2476,19 +2586,16 @@ impl<'a> UnparserEngine<'a> {
     }
 
     /// Emits Mandatory Text Alignment fill bits before a non-empty delimiter per DFDL §12.1.2.
-    pub(crate) fn align_for_delimiter(
-        &mut self,
-        props: &crate::schema::ir::ResolvedProperties,
-    ) -> DFDLResult<()> {
-        let eff_enc = self.eff_encoding_ref(props);
+    pub(crate) fn align_for_delimiter(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
+        let eff_enc = self.eff_encoding_ref(term);
         let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(eff_enc);
         if mta_bits > 1 {
             let current_pos = self.writer.position().0;
             let rem = current_pos.checked_rem(mta_bits).unwrap_or(0);
             if rem > 0 {
-                if props.alignment_kind == AlignmentKind::Automatic {
+                if term.framing.alignment_kind == AlignmentKind::Automatic {
                     let pad = mta_bits.saturating_sub(rem);
-                    let fill = self.eff_fill_byte_value(props)?;
+                    let fill = self.eff_fill_byte_value(term)?;
                     write_fill_padding(self.writer, fill, pad)?;
                 } else {
                     return Err(DFDLError::new(
@@ -2505,74 +2612,72 @@ impl<'a> UnparserEngine<'a> {
         Ok(())
     }
 
-    /// Returns `true` if `term` always emits padding or fill bytes when unparsing its content.
-    pub(crate) fn element_will_pad_unparse(
+    /// SIR-native check determining whether `term` always emits padding or fill bytes when unparsing.
+    pub(crate) fn element_will_pad_unparse_sir(
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
-    ) -> bool {
-        Self::element_will_pad_unparse_with_len(term, props, props.length)
-    }
-
-    /// Variant of [`Self::element_will_pad_unparse`] that uses a runtime-resolved `explicit_len`.
-    pub(crate) fn element_will_pad_unparse_with_len(
-        term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         explicit_len: Option<usize>,
     ) -> bool {
+        let f = &term.framing;
+        let facets = term
+            .validation()
+            .and_then(|v| v.constraints.as_deref())
+            .and_then(|c| c.facets.as_ref());
+        let min_length = facets.and_then(|x| x.min_length);
+        let max_length = facets.and_then(|x| x.max_length);
+        let length_facet = facets.and_then(|x| x.length);
         match term.simple_type() {
             Some(crate::infoset::DfdlSimpleType::HexBinary) => {
                 (matches!(
-                    props.length_kind,
+                    f.length_kind,
                     LengthKind::Delimited
                         | LengthKind::Prefixed
                         | LengthKind::Pattern
                         | LengthKind::EndOfParent
-                ) && props
-                    .facets
-                    .min_length
-                    .or(props.facets.length)
-                    .is_some_and(|l| l > 0))
-                    || (props.length_kind == LengthKind::Implicit
-                        && props
-                            .facets
-                            .length
-                            .or(props.facets.max_length)
-                            .or(props.facets.min_length)
+                ) && min_length.or(length_facet).is_some_and(|l| l > 0))
+                    || (f.length_kind == LengthKind::Implicit
+                        && length_facet
+                            .or(max_length)
+                            .or(min_length)
                             .is_some_and(|l| l > 0))
-                    || (props.length_kind == LengthKind::Explicit
-                        && explicit_len.or(props.length).is_some_and(|l| l > 0))
+                    || (f.length_kind == LengthKind::Explicit
+                        && explicit_len.or(f.explicit_length).is_some_and(|l| l > 0))
             }
             Some(crate::infoset::DfdlSimpleType::String) => {
-                let min_len = props.facets.min_length.or(props.facets.length).unwrap_or(0);
+                let min_len = min_length.or(length_facet).unwrap_or(0);
+                let implicit_str_len = if f.length_kind == LengthKind::Implicit {
+                    max_length.or(length_facet)
+                } else {
+                    None
+                };
                 (min_len > 0
-                    && props.text_pad_kind == TextPadKind::PadChar
+                    && f.text_pad_kind == TextPadKind::PadChar
                     && matches!(
-                        props.length_kind,
+                        f.length_kind,
                         LengthKind::Delimited
                             | LengthKind::Prefixed
                             | LengthKind::Pattern
                             | LengthKind::EndOfParent
                     ))
-                    || (props.length_kind == LengthKind::Implicit
-                        && props.implicit_string_length().is_some_and(|l| l > 0)
-                        && (props.text_pad_kind == TextPadKind::PadChar || props.fill_byte_defined))
-                    || (props.length_kind == LengthKind::Explicit
-                        && explicit_len.or(props.length).is_some_and(|l| l > 0)
-                        && (props.text_pad_kind == TextPadKind::PadChar || props.fill_byte_defined))
+                    || (f.length_kind == LengthKind::Implicit
+                        && implicit_str_len.is_some_and(|l| l > 0)
+                        && (f.text_pad_kind == TextPadKind::PadChar || f.fill_byte_defined))
+                    || (f.length_kind == LengthKind::Explicit
+                        && explicit_len.or(f.explicit_length).is_some_and(|l| l > 0)
+                        && (f.text_pad_kind == TextPadKind::PadChar || f.fill_byte_defined))
             }
             _ => {
-                (props.text_output_min_length > 0
-                    && props.text_pad_kind == TextPadKind::PadChar
+                (f.text_output_min_length > 0
+                    && f.text_pad_kind == TextPadKind::PadChar
                     && matches!(
-                        props.length_kind,
+                        f.length_kind,
                         LengthKind::Delimited
                             | LengthKind::Prefixed
                             | LengthKind::Pattern
                             | LengthKind::EndOfParent
                     ))
-                    || (props.length_kind == LengthKind::Explicit
-                        && explicit_len.or(props.length).is_some_and(|l| l > 0)
-                        && (props.text_pad_kind == TextPadKind::PadChar || props.fill_byte_defined))
+                    || (f.length_kind == LengthKind::Explicit
+                        && explicit_len.or(f.explicit_length).is_some_and(|l| l > 0)
+                        && (f.text_pad_kind == TextPadKind::PadChar || f.fill_byte_defined))
             }
         }
     }
@@ -2582,7 +2687,6 @@ impl<'a> UnparserEngine<'a> {
     fn is_empty_element_content_unparse(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem: &InfosetElement,
         ovc_resolved: Option<&(DfdlValue, bool)>,
     ) -> DFDLResult<bool> {
@@ -2600,23 +2704,23 @@ impl<'a> UnparserEngine<'a> {
         }
         let is_string_escape_block_always = term.simple_type()
             == Some(crate::infoset::DfdlSimpleType::String)
-            && props.escape_scheme.as_ref().is_some_and(|es| {
+            && term.escape_scheme(self.schema).is_some_and(|es| {
                 es.escape_kind == EscapeKind::EscapeBlock
                     && es.generate_escape_block == GenerateEscapeBlock::Always
             });
         if is_string_escape_block_always {
             return Ok(false);
         }
-        let explicit_len = if props.length_kind == LengthKind::Explicit
+        let explicit_len = if self.eff_length_kind(term) == LengthKind::Explicit
             && (is_hex_binary
-                || props.text_pad_kind == TextPadKind::PadChar
-                || props.fill_byte_defined)
+                || self.eff_text_pad_kind(term) == TextPadKind::PadChar
+                || term.framing.fill_byte_defined)
         {
-            self.resolve_explicit_length(props)?
+            self.resolve_explicit_length(term)?
         } else {
-            props.length
+            self.eff_explicit_length_const(term)
         };
-        if Self::element_will_pad_unparse_with_len(term, props, explicit_len) {
+        if Self::element_will_pad_unparse_sir(term, explicit_len) {
             return Ok(false);
         }
         if let Some((ovc_val, _)) = ovc_resolved {

@@ -9,7 +9,10 @@ use super::super::UnparserEngine;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::value::DfdlValue;
 use crate::io::traits::{BitOrder, ByteOrder};
-use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::{ExprOrigin, SemanticTerm};
+use crate::schema::types::{
+    BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep, LengthKind, LengthUnits,
+};
 
 /// Returns `true` when an already-coerced scalar value fits cleanly inside a fixed `bits` binary slot
 /// without triggering range-overflow or 1-bit signed integer errors.
@@ -125,42 +128,24 @@ fn check_signed_range(
 }
 
 impl<'a> UnparserEngine<'a> {
-    #[cfg(test)]
-    pub(crate) fn unparse_binary_value(
-        &mut self,
-        val: &DfdlValue,
-        props: &ResolvedProperties,
-    ) -> DFDLResult<()> {
-        self.unparse_binary_value_with_plan(None, val, props, None)
-    }
-
     fn resolve_binary_float_rep(
         &mut self,
-        props: &ResolvedProperties,
-    ) -> DFDLResult<crate::schema::ir::BinaryFloatRep> {
-        if let Some(crate::schema::ir::DfdlProp::Expression(expr)) = props.binary_float_rep_prop() {
+        term: &SemanticTerm,
+    ) -> DFDLResult<BinaryFloatRep> {
+        let origin = ExprOrigin::DynamicProperty("binaryFloatRep");
+        if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
+            let schema = self.schema;
             let mut ctx = self.try_make_expr_context()?;
-            ctx.in_scope_namespaces = &props.in_scope_namespaces;
-            let val = crate::expr::eval_expr(&expr.ast, &mut ctx)?;
+            ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
+            let val = crate::expr::eval_expr(ast, &mut ctx)?;
             let s = alloc::format!("{}", val);
             crate::expr::properties::parse_binary_float_rep(&s)
         } else {
-            Ok(props.binary_float_rep())
+            Ok(term
+                .binary_format(self.schema)
+                .map(|b| b.binary_float_rep)
+                .unwrap_or_default())
         }
-    }
-
-    /// Test-only helper classifying binary representation from `(val, props, simple_type)` without a SIR plan.
-    #[cfg(test)]
-    pub(crate) fn unparse_binary_value_for_type(
-        &mut self,
-        val: &DfdlValue,
-        props: &ResolvedProperties,
-        simple_type: Option<crate::infoset::DfdlSimpleType>,
-    ) -> DFDLResult<()> {
-        let owned = simple_type.map(|st| {
-            crate::schema::semantic::PhysicalCodecPlan::from_binary_simple_type(st, props)
-        });
-        self.unparse_binary_value_with_plan(owned.as_ref(), val, props, simple_type)
     }
 
     /// Validates constraints and dispatches binary unparsing guided by [`PhysicalCodecPlan`](crate::schema::semantic::PhysicalCodecPlan)
@@ -169,21 +154,24 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         precomputed_plan: Option<&crate::schema::semantic::PhysicalCodecPlan>,
         val: &DfdlValue,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         simple_type: Option<crate::infoset::DfdlSimpleType>,
     ) -> DFDLResult<()> {
         use crate::schema::semantic::PhysicalCodecPlan;
 
+        let bf_opt = term.binary_format(self.schema);
+        let decimal_signed = bf_opt.is_none_or(|b| b.decimal_signed);
+        let virtual_point = bf_opt.map_or(0, |b| b.binary_decimal_virtual_point);
+        let eff_len_kind = self.eff_length_kind(term);
+
         let is_string_type = simple_type == Some(crate::infoset::DfdlSimpleType::String)
             || (simple_type.is_none() && matches!(val, DfdlValue::String(_)));
-        let requested_bits_opt = self.resolve_explicit_length(props)?.map(|len| match props.length_units {
-            crate::schema::ir::LengthUnits::Bits => len,
-            crate::schema::ir::LengthUnits::Bytes | crate::schema::ir::LengthUnits::Characters => {
-                len.saturating_mul(8)
-            }
+        let requested_bits_opt = self.resolve_explicit_length(term)?.map(|len| match term.framing.length_units {
+            LengthUnits::Bits => len,
+            LengthUnits::Bytes | LengthUnits::Characters => len.saturating_mul(8),
         });
         let eff_signed = match simple_type {
-            Some(st) => crate::util::effective_binary_signed(st, props.decimal_signed),
+            Some(st) => crate::util::effective_binary_signed(st, decimal_signed),
             None => match val {
                 DfdlValue::UnsignedByte(_)
                 | DfdlValue::UnsignedShort(_)
@@ -193,17 +181,15 @@ impl<'a> UnparserEngine<'a> {
                 | DfdlValue::Short(_)
                 | DfdlValue::Int(_)
                 | DfdlValue::Long(_) => true,
-                _ => props.decimal_signed,
+                _ => decimal_signed,
             },
         };
         let eff_vp = match simple_type {
-            Some(st) => {
-                crate::util::effective_virtual_point(st, props.binary_decimal_virtual_point)
-            }
-            None => props.binary_decimal_virtual_point,
+            Some(st) => crate::util::effective_virtual_point(st, virtual_point),
+            None => virtual_point,
         };
-        let runtime_or_prefixed_len = props.length_kind == crate::schema::ir::LengthKind::Prefixed
-            || props.length_prop.as_ref().is_some_and(|p| p.is_expression());
+        let runtime_or_prefixed_len = eff_len_kind == LengthKind::Prefixed
+            || self.schema.term_expr_ast(term.id, ExprOrigin::Length).is_some();
         let rt_len_err_kind = if runtime_or_prefixed_len {
             DFDLErrorKind::Unparse
         } else {
@@ -217,7 +203,7 @@ impl<'a> UnparserEngine<'a> {
 
         self.validate_binary_value_constraints(
             val,
-            props,
+            term,
             simple_type,
             is_string_type,
             requested_bits_opt,
@@ -233,7 +219,7 @@ impl<'a> UnparserEngine<'a> {
             ) {
                 let _ = self.try_unparse_binary_nibble_packed(
                     val,
-                    props,
+                    term,
                     requested_bits_opt,
                     eff_vp,
                     eff_signed,
@@ -254,7 +240,7 @@ impl<'a> UnparserEngine<'a> {
                 | DfdlValue::Decimal(_)
         ) && self.try_unparse_binary_nibble_packed(
             val,
-            props,
+            term,
             requested_bits_opt,
             eff_vp,
             eff_signed,
@@ -263,10 +249,10 @@ impl<'a> UnparserEngine<'a> {
             return Ok(());
         }
 
-        let eff_byte_order = self.eff_byte_order(props);
+        let eff_byte_order = self.eff_byte_order(term);
         let needs_byte_swap = crate::kernel::shared::binary_scalar::needs_byte_swap_unparse(
             eff_byte_order,
-            props.bit_order,
+            term.framing.bit_order,
         );
 
         match val {
@@ -310,7 +296,7 @@ impl<'a> UnparserEngine<'a> {
                 .write_bits(*v as u64, requested_bits_opt.unwrap_or(8)),
             DfdlValue::Boolean(b) => self.unparse_binary_boolean(
                 *b,
-                props,
+                term,
                 requested_bits_opt.unwrap_or(32),
                 needs_byte_swap,
                 rt_len_err_kind,
@@ -318,7 +304,7 @@ impl<'a> UnparserEngine<'a> {
             ),
             DfdlValue::Float(f) => self.unparse_binary_float32(
                 *f,
-                props,
+                term,
                 requested_bits_opt,
                 needs_byte_swap,
                 rt_len_err_kind,
@@ -326,21 +312,21 @@ impl<'a> UnparserEngine<'a> {
             ),
             DfdlValue::Double(d) => self.unparse_binary_float64(
                 *d,
-                props,
+                term,
                 requested_bits_opt,
                 needs_byte_swap,
                 rt_len_err_kind,
                 rt_len_prefix,
             ),
             DfdlValue::HexBinary(b) => {
-                self.unparse_binary_hex_binary(b, props, requested_bits_opt)
+                self.unparse_binary_hex_binary(b, term, requested_bits_opt)
             }
             DfdlValue::String(s) => {
                 self.unparse_binary_string(s, requested_bits_opt, needs_byte_swap)
             }
             DfdlValue::Decimal(s) => self.unparse_binary_decimal(
                 s,
-                props,
+                term,
                 requested_bits_opt,
                 eff_vp,
                 eff_signed,
@@ -348,7 +334,7 @@ impl<'a> UnparserEngine<'a> {
                 needs_byte_swap,
             ),
             DfdlValue::DateTime(s) | DfdlValue::Date(s) | DfdlValue::Time(s) => {
-                self.unparse_binary_calendar_val(val, s, props)
+                self.unparse_binary_calendar_val(val, s, term)
             }
         }
     }
@@ -357,7 +343,7 @@ impl<'a> UnparserEngine<'a> {
     fn validate_binary_value_constraints(
         &self,
         val: &DfdlValue,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         simple_type: Option<crate::infoset::DfdlSimpleType>,
         is_string_type: bool,
         requested_bits_opt: Option<usize>,
@@ -365,12 +351,13 @@ impl<'a> UnparserEngine<'a> {
         rt_len_err_kind: DFDLErrorKind,
         rt_len_prefix: &str,
     ) -> DFDLResult<()> {
+        let eff_len_kind = self.eff_length_kind(term);
+        let bin_num_rep = term
+            .binary_format(self.schema)
+            .map_or(BinaryNumberRep::Binary, |b| b.binary_number_rep);
         if !is_string_type
-            && props.length_units == crate::schema::ir::LengthUnits::Characters
-            && matches!(
-                props.length_kind,
-                crate::schema::ir::LengthKind::Explicit | crate::schema::ir::LengthKind::Prefixed
-            )
+            && term.framing.length_units == LengthUnits::Characters
+            && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
         {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
@@ -378,8 +365,8 @@ impl<'a> UnparserEngine<'a> {
             ));
         }
         if matches!(
-            props.length_kind,
-            crate::schema::ir::LengthKind::Delimited | crate::schema::ir::LengthKind::EndOfParent
+            eff_len_kind,
+            LengthKind::Delimited | LengthKind::EndOfParent
         ) {
             let is_bin_num = simple_type.is_some_and(crate::util::is_binary_number_type)
                 || matches!(
@@ -397,11 +384,10 @@ impl<'a> UnparserEngine<'a> {
             let disallow = matches!(
                 val,
                 DfdlValue::Float(_) | DfdlValue::Double(_) | DfdlValue::Boolean(_)
-            ) || (is_bin_num
-                && props.binary_number_rep == crate::schema::ir::BinaryNumberRep::Binary);
+            ) || (is_bin_num && bin_num_rep == BinaryNumberRep::Binary);
             if disallow {
-                let lk_name = match props.length_kind {
-                    crate::schema::ir::LengthKind::Delimited => "delimited",
+                let lk_name = match eff_len_kind {
+                    LengthKind::Delimited => "delimited",
                     _ => "endOfParent",
                 };
                 return Err(DFDLError::new(
@@ -413,7 +399,7 @@ impl<'a> UnparserEngine<'a> {
                 ));
             }
         }
-        if props.length_kind == crate::schema::ir::LengthKind::Pattern
+        if eff_len_kind == LengthKind::Pattern
             && !is_string_type
             && !matches!(val, DfdlValue::HexBinary(_))
             && simple_type != Some(crate::infoset::DfdlSimpleType::HexBinary)
@@ -423,7 +409,7 @@ impl<'a> UnparserEngine<'a> {
                 "Schema Definition Error: lengthKind=\"pattern\" is not allowed for non-string/hexBinary binary representation",
             ));
         }
-        if props.binary_number_rep == crate::schema::ir::BinaryNumberRep::Binary {
+        if bin_num_rep == BinaryNumberRep::Binary {
             if let Some(bits) = requested_bits_opt {
                 let is_unsigned_int = !eff_signed
                     && matches!(
@@ -480,11 +466,14 @@ impl<'a> UnparserEngine<'a> {
 
                 // TDML parity (P0-13 preserved): outputValueCalc2.tdml::ovcIgnoreOVCElem and
                 // ovcAllowMissingOVCElem require signed OVC bit-fields to accept unsigned fit range.
+                let has_ovc = term
+                    .framing_extras(self.schema)
+                    .is_some_and(|fe| fe.output_value_calc_raw.is_some());
                 check_binary_int_fits_bits(
                     val,
                     bits,
                     !self.schema.disallow_signed_integer_length_1bit(),
-                    props.output_value_calc_prop.is_some(),
+                    has_ovc,
                 )?;
             }
         }
@@ -508,28 +497,27 @@ impl<'a> UnparserEngine<'a> {
     fn try_unparse_binary_nibble_packed(
         &mut self,
         val: &DfdlValue,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         requested_bits_opt: Option<usize>,
         eff_vp: i32,
         eff_signed: bool,
         rt_len_err_kind: DFDLErrorKind,
     ) -> DFDLResult<bool> {
-        let rep = props.binary_number_rep;
+        let bf_opt = term.binary_format(self.schema);
+        let rep = bf_opt.map_or(BinaryNumberRep::Binary, |b| b.binary_number_rep);
         let rep_name = match rep {
-            crate::schema::ir::BinaryNumberRep::Packed => "packed",
-            crate::schema::ir::BinaryNumberRep::Ibm4690Packed => "ibm4690Packed",
-            crate::schema::ir::BinaryNumberRep::Bcd => "bcd",
+            BinaryNumberRep::Packed => "packed",
+            BinaryNumberRep::Ibm4690Packed => "ibm4690Packed",
+            BinaryNumberRep::Bcd => "bcd",
             _ => return Ok(false),
         };
         let scale_label = match rep {
-            crate::schema::ir::BinaryNumberRep::Packed => "packed decimal",
-            crate::schema::ir::BinaryNumberRep::Ibm4690Packed => "ibm4690 packed decimal",
+            BinaryNumberRep::Packed => "packed decimal",
+            BinaryNumberRep::Ibm4690Packed => "ibm4690 packed decimal",
             _ => "bcd",
         };
         let (is_neg, digits) = val_to_scaled_decimal_parts(val, eff_vp, scale_label)?;
-        if props.length_kind == crate::schema::ir::LengthKind::Implicit
-            && requested_bits_opt.is_none()
-        {
+        if self.eff_length_kind(term) == LengthKind::Implicit && requested_bits_opt.is_none() {
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
                 &alloc::format!(
@@ -539,11 +527,11 @@ impl<'a> UnparserEngine<'a> {
             ));
         }
         match rep {
-            crate::schema::ir::BinaryNumberRep::Packed => {
+            BinaryNumberRep::Packed => {
                 let bytes = crate::util::encode_packed_decimal_with_signs(
                     &digits,
                     is_neg,
-                    props.binary_packed_sign_codes(),
+                    bf_opt.and_then(|b| b.binary_packed_sign_codes.as_deref()),
                     eff_signed,
                 )?;
                 self.write_nibble_packed_bytes(
@@ -556,7 +544,7 @@ impl<'a> UnparserEngine<'a> {
                     rt_len_err_kind,
                 )?;
             }
-            crate::schema::ir::BinaryNumberRep::Ibm4690Packed => {
+            BinaryNumberRep::Ibm4690Packed => {
                 if is_neg && digits != "0" && !eff_signed {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Unparse,
@@ -574,7 +562,7 @@ impl<'a> UnparserEngine<'a> {
                     rt_len_err_kind,
                 )?;
             }
-            crate::schema::ir::BinaryNumberRep::Bcd => {
+            BinaryNumberRep::Bcd => {
                 if is_neg && digits != "0" {
                     return Err(DFDLError::new(
                         DFDLErrorKind::Unparse,
@@ -604,7 +592,7 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_binary_boolean(
         &mut self,
         b: bool,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         bits: usize,
         needs_byte_swap: bool,
         rt_len_err_kind: DFDLErrorKind,
@@ -619,12 +607,17 @@ impl<'a> UnparserEngine<'a> {
                 ),
             ));
         }
+        let bf_opt = term.binary_format(self.schema);
         let true_rep = crate::kernel::shared::binary_scalar::validate_binary_boolean_rep(
-            props.binary_boolean_true_rep(),
+            bf_opt
+                .map(|bf| bf.binary_boolean_true_rep)
+                .unwrap_or(crate::schema::types::BinaryBooleanRep::NotSpecified),
             bits,
         )?;
         let false_rep = crate::kernel::shared::binary_scalar::validate_binary_boolean_rep(
-            props.binary_boolean_false_rep(),
+            bf_opt
+                .map(|bf| bf.binary_boolean_false_rep)
+                .unwrap_or(crate::schema::types::BinaryBooleanRep::NotSpecified),
             bits,
         )?;
         if let (Some(t), Some(f)) = (true_rep, false_rep) {
@@ -644,7 +637,7 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_binary_float32(
         &mut self,
         f: f32,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         requested_bits_opt: Option<usize>,
         needs_byte_swap: bool,
         rt_len_err_kind: DFDLErrorKind,
@@ -659,13 +652,13 @@ impl<'a> UnparserEngine<'a> {
                 return Err(DFDLError::new(rt_len_err_kind, &msg));
             }
         }
-        let bfr = self.resolve_binary_float_rep(props)?;
+        let bfr = self.resolve_binary_float_rep(term)?;
         let bits = match bfr {
-            crate::schema::ir::BinaryFloatRep::Ibm390Hex => {
+            BinaryFloatRep::Ibm390Hex => {
                 let raw = crate::util::encode_ibm390_f32(f)?;
                 if needs_byte_swap { raw.swap_bytes() } else { raw }
             }
-            crate::schema::ir::BinaryFloatRep::Ieee => {
+            BinaryFloatRep::Ieee => {
                 crate::kernel::shared::binary_scalar::encode_ieee_float32_bits(f, needs_byte_swap)
             }
         };
@@ -675,7 +668,7 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_binary_float64(
         &mut self,
         d: f64,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         requested_bits_opt: Option<usize>,
         needs_byte_swap: bool,
         rt_len_err_kind: DFDLErrorKind,
@@ -690,13 +683,13 @@ impl<'a> UnparserEngine<'a> {
                 return Err(DFDLError::new(rt_len_err_kind, &msg));
             }
         }
-        let bfr = self.resolve_binary_float_rep(props)?;
+        let bfr = self.resolve_binary_float_rep(term)?;
         let bits = match bfr {
-            crate::schema::ir::BinaryFloatRep::Ibm390Hex => {
+            BinaryFloatRep::Ibm390Hex => {
                 let raw = crate::util::encode_ibm390_f64(d)?;
                 if needs_byte_swap { raw.swap_bytes() } else { raw }
             }
-            crate::schema::ir::BinaryFloatRep::Ieee => {
+            BinaryFloatRep::Ieee => {
                 crate::kernel::shared::binary_scalar::encode_ieee_float64_bits(d, needs_byte_swap)
             }
         };
@@ -706,12 +699,11 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_binary_hex_binary(
         &mut self,
         b: &[u8],
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         requested_bits_opt: Option<usize>,
     ) -> DFDLResult<()> {
-        if props.length_kind == crate::schema::ir::LengthKind::Explicit
-            && props.length_units == crate::schema::ir::LengthUnits::Bits
-        {
+        let eff_len_kind = self.eff_length_kind(term);
+        if eff_len_kind == LengthKind::Explicit && term.framing.length_units == LengthUnits::Bits {
             if let Some(target_bits) = requested_bits_opt {
                 let max_bytes = target_bits.div_ceil(8);
                 if b.len() > max_bytes {
@@ -726,7 +718,7 @@ impl<'a> UnparserEngine<'a> {
                 let rem_bits = target_bits.checked_rem(8).unwrap_or(0);
                 let need_fill = b.len() < full_bytes || (rem_bits > 0 && b.len() <= full_bytes);
                 let fill = if need_fill {
-                    self.eff_fill_byte_value(props)?
+                    self.eff_fill_byte_value(term)?
                 } else {
                     0
                 };
@@ -737,7 +729,7 @@ impl<'a> UnparserEngine<'a> {
                 if rem_bits > 0 {
                     if let Some(&tail_byte) = b.get(full_bytes) {
                         let unused_bits_nonzero =
-                            if props.bit_order == BitOrder::MostSignificantBitFirst {
+                            if term.framing.bit_order == BitOrder::MostSignificantBitFirst {
                                 let unused_mask = 1u8
                                     .checked_shl(8u32.saturating_sub(rem_bits as u32))
                                     .unwrap_or(0)
@@ -758,7 +750,7 @@ impl<'a> UnparserEngine<'a> {
                         }
                     }
                     let raw_tail = b.get(full_bytes).copied().unwrap_or(fill as u8);
-                    let tail_bits = if props.bit_order == BitOrder::MostSignificantBitFirst {
+                    let tail_bits = if term.framing.bit_order == BitOrder::MostSignificantBitFirst {
                         let shift = 8usize.saturating_sub(rem_bits);
                         u64::from(raw_tail >> shift)
                     } else {
@@ -773,56 +765,52 @@ impl<'a> UnparserEngine<'a> {
                 return Ok(());
             }
         }
-        if props.length_units == crate::schema::ir::LengthUnits::Characters
-            && matches!(
-                props.length_kind,
-                crate::schema::ir::LengthKind::Explicit | crate::schema::ir::LengthKind::Prefixed
-            )
+        if term.framing.length_units == LengthUnits::Characters
+            && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
         {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: lengthUnits 'characters' is not allowed for xs:hexBinary",
             ));
         }
-        let (max_target, pad_target) =
-            if props.length_kind == crate::schema::ir::LengthKind::Explicit {
-                let resolved = self.resolve_explicit_length(props)?.map(|target_len| {
-                    match props.length_units {
-                        crate::schema::ir::LengthUnits::Bits => target_len.div_ceil(8),
-                        _ => target_len,
-                    }
-                });
-                (resolved, resolved)
-            } else if props.length_kind == crate::schema::ir::LengthKind::Implicit {
-                let max_t = props.facets.length.or(props.facets.max_length);
-                if max_t.is_none() {
-                    return Err(DFDLError::new_static(
-                        DFDLErrorKind::SchemaDefinition,
-                        "Schema Definition Error: xs:hexBinary with lengthKind='implicit' requires xs:length or xs:maxLength facet",
-                    ));
+        let (max_target, pad_target) = if eff_len_kind == LengthKind::Explicit {
+            let resolved = self.resolve_explicit_length(term)?.map(|target_len| {
+                match term.framing.length_units {
+                    LengthUnits::Bits => target_len.div_ceil(8),
+                    _ => target_len,
                 }
-                let pad_t = max_t.or(props.facets.min_length);
-                (max_t, pad_t)
-            } else if matches!(
-                props.length_kind,
-                crate::schema::ir::LengthKind::Delimited
-                    | crate::schema::ir::LengthKind::Prefixed
-                    | crate::schema::ir::LengthKind::Pattern
-                    | crate::schema::ir::LengthKind::EndOfParent
-            ) {
-                (None, props.facets.min_length.or(props.facets.length))
-            } else {
-                (None, None)
-            };
+            });
+            (resolved, resolved)
+        } else if eff_len_kind == LengthKind::Implicit {
+            let max_t = self
+                .eff_facets_length(term)
+                .or_else(|| self.eff_facets_max_length(term));
+            if max_t.is_none() {
+                return Err(DFDLError::new_static(
+                    DFDLErrorKind::SchemaDefinition,
+                    "Schema Definition Error: xs:hexBinary with lengthKind='implicit' requires xs:length or xs:maxLength facet",
+                ));
+            }
+            let pad_t = max_t.or_else(|| self.eff_facets_min_length(term));
+            (max_t, pad_t)
+        } else if matches!(
+            eff_len_kind,
+            LengthKind::Delimited | LengthKind::Prefixed | LengthKind::Pattern | LengthKind::EndOfParent
+        ) {
+            (
+                None,
+                self.eff_facets_min_length(term)
+                    .or_else(|| self.eff_facets_length(term)),
+            )
+        } else {
+            (None, None)
+        };
         if let Some(max_t) = max_target {
             if b.len() > max_t {
                 let actual_bits = b.len().saturating_mul(8);
-                let target_bits = match (props.length_kind, props.length_units) {
-                    (
-                        crate::schema::ir::LengthKind::Explicit,
-                        crate::schema::ir::LengthUnits::Bits,
-                    ) => self
-                        .resolve_explicit_length(props)?
+                let target_bits = match (eff_len_kind, term.framing.length_units) {
+                    (LengthKind::Explicit, LengthUnits::Bits) => self
+                        .resolve_explicit_length(term)?
                         .unwrap_or(max_t.saturating_mul(8)),
                     _ => max_t.saturating_mul(8),
                 };
@@ -838,7 +826,7 @@ impl<'a> UnparserEngine<'a> {
         }
         if let Some(pad_t) = pad_target {
             if b.len() < pad_t {
-                let fill = self.eff_fill_byte_value(props)?;
+                let fill = self.eff_fill_byte_value(term)?;
                 for _ in 0..(pad_t.saturating_sub(b.len())) {
                     self.writer.write_bits(fill, 8)?;
                 }
@@ -890,23 +878,22 @@ impl<'a> UnparserEngine<'a> {
     fn unparse_binary_decimal(
         &mut self,
         s: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
         requested_bits_opt: Option<usize>,
         eff_vp: i32,
         eff_signed: bool,
         eff_byte_order: ByteOrder,
         needs_byte_swap: bool,
     ) -> DFDLResult<()> {
-        if props.length_kind == crate::schema::ir::LengthKind::Implicit
-            && requested_bits_opt.is_none()
-        {
+        let eff_len_kind = self.eff_length_kind(term);
+        if eff_len_kind == LengthKind::Implicit && requested_bits_opt.is_none() {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: lengthKind=\"implicit\" is not supported for binary xs:decimal/xs:integer",
             ));
         }
         let is_prefixed_unbounded =
-            props.length_kind == crate::schema::ir::LengthKind::Prefixed && requested_bits_opt.is_none();
+            eff_len_kind == LengthKind::Prefixed && requested_bits_opt.is_none();
         let target_bits = requested_bits_opt.unwrap_or(32);
         let (is_neg, scaled_digits) = crate::util::scale_decimal_string_exact(s, eff_vp)?;
         let is_large_or_exact = target_bits > 64
@@ -1046,32 +1033,14 @@ impl<'a> UnparserEngine<'a> {
         self.write_ordered_binary_int(raw_u64, target_bits, needs_byte_swap)
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn unparse_binary_calendar(
-        &mut self,
-        s_val: &str,
-        props: &ResolvedProperties,
-    ) -> DFDLResult<()> {
-        let inferred = if s_val.contains('T') {
-            DfdlValue::DateTime(alloc::string::String::from(s_val))
-        } else if s_val.contains(':') {
-            DfdlValue::Time(alloc::string::String::from(s_val))
-        } else {
-            DfdlValue::Date(alloc::string::String::from(s_val))
-        };
-        self.unparse_binary_calendar_val(&inferred, s_val, props)
-    }
-
     fn eval_calendar_prop_opt(
         &mut self,
-        prop: Option<&crate::schema::ir::DfdlProp<alloc::string::String>>,
-        ns: &[(alloc::string::String, alloc::string::String)],
+        term: &SemanticTerm,
+        prop_name: &'static str,
+        static_val: Option<&str>,
     ) -> DFDLResult<Option<alloc::string::String>> {
-        prop.map(|p| {
-            self.eval_runtime_dfdl_prop(p, ns)
-                .map(alloc::borrow::Cow::into_owned)
-        })
-        .transpose()
+        self.eval_sir_string_prop_opt(term, prop_name, static_val)
+            .map(|o| o.map(alloc::borrow::Cow::into_owned))
     }
 
     fn write_calendar_nibbles(
@@ -1172,29 +1141,29 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         val: &DfdlValue,
         s_val: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<CalendarDigits> {
-        if props.calendar_pattern_kind_explicit()
-            && props.calendar_pattern_str().is_none_or(str::is_empty)
-        {
+        let cal_opt = term.calendar_plan(self.schema);
+        let pat_raw = cal_opt.and_then(|c| c.pattern_raw.as_deref());
+        if cal_opt.is_some_and(|c| c.pattern_kind_explicit) && pat_raw.is_none_or(str::is_empty) {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: dfdl:calendarPattern must be specified when calendarPatternKind is 'explicit'",
             ));
         }
-        let cal_rep = props.binary_calendar_rep();
-        if let Some(p) = props.calendar_pattern_str() {
+        let cal_rep = cal_opt.map(|c| c.binary_rep).unwrap_or_default();
+        if let Some(p) = pat_raw {
             if !p.is_empty()
                 && matches!(
                     cal_rep,
-                    crate::schema::ir::BinaryCalendarRep::Packed
-                        | crate::schema::ir::BinaryCalendarRep::Bcd
-                        | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                    BinaryCalendarRep::Packed
+                        | BinaryCalendarRep::Bcd
+                        | BinaryCalendarRep::Ibm4690Packed
                 )
             {
                 let rep_name = match cal_rep {
-                    crate::schema::ir::BinaryCalendarRep::Packed => "packed",
-                    crate::schema::ir::BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
+                    BinaryCalendarRep::Packed => "packed",
+                    BinaryCalendarRep::Ibm4690Packed => "ibm4690Packed",
                     _ => "bcd",
                 };
                 let cal_st = match val {
@@ -1204,7 +1173,10 @@ impl<'a> UnparserEngine<'a> {
                 };
                 // Reuse the compile-time CompiledCalendarPattern when present to avoid
                 // re-parsing the pattern through Pest on every binary calendar field.
-                if let Some(compiled) = props.compiled_calendar_pattern().filter(|c| c.raw == p) {
+                if let Some(compiled) = cal_opt
+                    .and_then(|c| c.compiled_pattern.as_ref())
+                    .filter(|c| c.raw == p)
+                {
                     compiled.validate_binary_tokens(cal_st, rep_name)?;
                     compiled.validate_for_type(cal_st)?;
                 } else {
@@ -1217,13 +1189,14 @@ impl<'a> UnparserEngine<'a> {
             DfdlValue::Time(_) => "HHmmss",
             _ => "yyyyMMddHHmmss",
         };
-        let pat = match props.calendar_pattern_str() {
+        let pat = match pat_raw {
             Some(p) if !p.is_empty() => p,
             _ => implicit_pat,
         };
         let lang_ref = self.eval_calendar_prop_opt(
-            props.calendar_language_prop(),
-            &props.in_scope_namespaces,
+            term,
+            "calendarLanguage",
+            cal_opt.and_then(|c| c.language.as_deref()),
         )?;
         if let Some(ref lang) = lang_ref {
             if lang != "en" {
@@ -1231,8 +1204,9 @@ impl<'a> UnparserEngine<'a> {
             }
         }
         let tz_ref = self.eval_calendar_prop_opt(
-            props.calendar_time_zone_prop(),
-            &props.in_scope_namespaces,
+            term,
+            "calendarTimeZone",
+            cal_opt.and_then(|c| c.time_zone_raw.as_deref()),
         )?;
         // Fast-path: When effective pattern is standard "HHmmss" or "hhmmss" with no non-UTC timezone override,
         // extract the 6 digits of unzoned "HH:MM:SS" directly into stack storage without heap allocation.
@@ -1286,19 +1260,18 @@ impl<'a> UnparserEngine<'a> {
                 ]));
             }
         }
-        let compiled_pat = props
-            .calendar_pattern_str()
+        let compiled_pat = pat_raw
             .filter(|p| !p.is_empty())
-            .and_then(|_| props.compiled_calendar_pattern());
+            .and_then(|_| cal_opt.and_then(|c| c.compiled_pattern.as_ref()));
         let formatted = crate::kernel::shared::calendar::format_calendar_with_compiled_opts(
             s_val,
             pat,
             compiled_pat,
             lang_ref.as_deref(),
             tz_ref.as_deref(),
-            props.calendar_first_day_of_week(),
-            props.calendar_days_in_first_week(),
-            props.calendar_observe_dst(),
+            cal_opt.map(|c| c.first_day_of_week).unwrap_or_default(),
+            cal_opt.map_or(1, |c| c.days_in_first_week),
+            cal_opt.is_none_or(|c| c.observe_dst),
         )?;
         if formatted.is_empty() || !formatted.bytes().all(|b| b.is_ascii_digit()) {
             return Err(DFDLError::new(
@@ -1316,23 +1289,22 @@ impl<'a> UnparserEngine<'a> {
         &mut self,
         val: &DfdlValue,
         s_val: &str,
-        props: &ResolvedProperties,
+        term: &SemanticTerm,
     ) -> DFDLResult<()> {
-        if props.length_units == crate::schema::ir::LengthUnits::Characters
-            && matches!(
-                props.length_kind,
-                crate::schema::ir::LengthKind::Explicit | crate::schema::ir::LengthKind::Prefixed
-            )
+        let eff_len_kind = self.eff_length_kind(term);
+        if term.framing.length_units == LengthUnits::Characters
+            && matches!(eff_len_kind, LengthKind::Explicit | LengthKind::Prefixed)
         {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: dfdl:lengthUnits=\"characters\" is not allowed for binary calendar",
             ));
         }
-        let cal_rep = props.binary_calendar_rep();
-        let explicit_len_opt = self.resolve_explicit_length(props)?;
-        let runtime_or_prefixed_len = props.length_kind == crate::schema::ir::LengthKind::Prefixed
-            || props.length_prop.as_ref().is_some_and(|p| p.is_expression());
+        let cal_opt = term.calendar_plan(self.schema);
+        let cal_rep = cal_opt.map(|c| c.binary_rep).unwrap_or_default();
+        let explicit_len_opt = self.resolve_explicit_length(term)?;
+        let runtime_or_prefixed_len = eff_len_kind == LengthKind::Prefixed
+            || self.schema.term_expr_ast(term.id, ExprOrigin::Length).is_some();
         let rt_len_err_kind = if runtime_or_prefixed_len {
             DFDLErrorKind::Unparse
         } else {
@@ -1343,7 +1315,7 @@ impl<'a> UnparserEngine<'a> {
         } else {
             "Schema Definition Error"
         };
-        if props.length_kind == crate::schema::ir::LengthKind::Pattern {
+        if eff_len_kind == LengthKind::Pattern {
             return Err(DFDLError::new_static(
                 DFDLErrorKind::SchemaDefinition,
                 "Schema Definition Error: lengthKind=\"pattern\" is not allowed for binary calendar",
@@ -1351,11 +1323,9 @@ impl<'a> UnparserEngine<'a> {
         }
         if matches!(
             cal_rep,
-            crate::schema::ir::BinaryCalendarRep::Packed
-                | crate::schema::ir::BinaryCalendarRep::Bcd
-                | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+            BinaryCalendarRep::Packed | BinaryCalendarRep::Bcd | BinaryCalendarRep::Ibm4690Packed
         ) {
-            if !props.calendar_pattern_kind_explicit() {
+            if !cal_opt.is_some_and(|c| c.pattern_kind_explicit) {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
@@ -1364,9 +1334,7 @@ impl<'a> UnparserEngine<'a> {
                     ),
                 ));
             }
-            if props.length_kind == crate::schema::ir::LengthKind::Implicit
-                && explicit_len_opt.is_none()
-            {
+            if eff_len_kind == LengthKind::Implicit && explicit_len_opt.is_none() {
                 return Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
@@ -1379,9 +1347,9 @@ impl<'a> UnparserEngine<'a> {
         let requested_nibbles = if let Some(len) = explicit_len_opt {
             if matches!(
                 cal_rep,
-                crate::schema::ir::BinaryCalendarRep::Packed
-                    | crate::schema::ir::BinaryCalendarRep::Bcd
-                    | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed
+                BinaryCalendarRep::Packed
+                    | BinaryCalendarRep::Bcd
+                    | BinaryCalendarRep::Ibm4690Packed
             ) {
                 if len == 0 {
                     return Err(DFDLError::new(
@@ -1392,9 +1360,9 @@ impl<'a> UnparserEngine<'a> {
                         ),
                     ));
                 }
-                match props.length_units {
-                    crate::schema::ir::LengthUnits::Bits => {
-                        if cal_rep == crate::schema::ir::BinaryCalendarRep::Packed && len < 8 {
+                match term.framing.length_units {
+                    LengthUnits::Bits => {
+                        if cal_rep == BinaryCalendarRep::Packed && len < 8 {
                             return Err(DFDLError::new(
                                 rt_len_err_kind,
                                 &alloc::format!(
@@ -1424,12 +1392,10 @@ impl<'a> UnparserEngine<'a> {
         };
 
         match cal_rep {
-            crate::schema::ir::BinaryCalendarRep::Bcd
-            | crate::schema::ir::BinaryCalendarRep::Ibm4690Packed => {
-                let digits_buf = self.collect_binary_calendar_digits(val, s_val, props)?;
+            BinaryCalendarRep::Bcd | BinaryCalendarRep::Ibm4690Packed => {
+                let digits_buf = self.collect_binary_calendar_digits(val, s_val, term)?;
                 let digits = digits_buf.as_slice();
-                let is_ibm4690 =
-                    cal_rep == crate::schema::ir::BinaryCalendarRep::Ibm4690Packed;
+                let is_ibm4690 = cal_rep == BinaryCalendarRep::Ibm4690Packed;
                 let pad_nibble: u8 = if is_ibm4690 { 0x0F } else { 0x00 };
                 let pad_count = if let Some(req_nibs) = requested_nibbles {
                     if digits.len() > req_nibs {
@@ -1450,11 +1416,14 @@ impl<'a> UnparserEngine<'a> {
                 };
                 self.write_calendar_nibbles(pad_count, pad_nibble, digits)
             }
-            crate::schema::ir::BinaryCalendarRep::Packed => {
+            BinaryCalendarRep::Packed => {
+                let sign_codes = term
+                    .binary_format(self.schema)
+                    .and_then(|b| b.binary_packed_sign_codes.as_deref());
                 let (p_nib, _n_nib, _u_nib, z_nib) =
-                    crate::util::parse_packed_sign_codes(props.binary_packed_sign_codes())?
+                    crate::util::parse_packed_sign_codes(sign_codes)?
                         .unwrap_or((0x0C, 0x0D, 0x0F, 0x0C));
-                let mut raw_digits = self.collect_binary_calendar_digits(val, s_val, props)?;
+                let mut raw_digits = self.collect_binary_calendar_digits(val, s_val, term)?;
                 let sign_nibble = if raw_digits.as_slice().iter().all(|&d| d == 0) {
                     z_nib
                 } else {
@@ -1495,10 +1464,8 @@ impl<'a> UnparserEngine<'a> {
                 };
                 self.write_calendar_nibbles(pad_count, 0x00, digits)
             }
-            crate::schema::ir::BinaryCalendarRep::BinarySeconds
-            | crate::schema::ir::BinaryCalendarRep::BinaryMilliseconds => {
-                let is_sec =
-                    cal_rep == crate::schema::ir::BinaryCalendarRep::BinarySeconds;
+            BinaryCalendarRep::BinarySeconds | BinaryCalendarRep::BinaryMilliseconds => {
+                let is_sec = cal_rep == BinaryCalendarRep::BinarySeconds;
                 if !matches!(val, DfdlValue::DateTime(_)) {
                     return Err(DFDLError::new(
                         DFDLErrorKind::SchemaDefinition,
@@ -1509,14 +1476,12 @@ impl<'a> UnparserEngine<'a> {
                     ));
                 }
                 if matches!(
-                    props.length_kind,
-                    crate::schema::ir::LengthKind::Delimited
-                        | crate::schema::ir::LengthKind::EndOfParent
-                        | crate::schema::ir::LengthKind::Pattern
+                    eff_len_kind,
+                    LengthKind::Delimited | LengthKind::EndOfParent | LengthKind::Pattern
                 ) {
-                    let lk_name = match props.length_kind {
-                        crate::schema::ir::LengthKind::Delimited => "delimited",
-                        crate::schema::ir::LengthKind::EndOfParent => "endOfParent",
+                    let lk_name = match eff_len_kind {
+                        LengthKind::Delimited => "delimited",
+                        LengthKind::EndOfParent => "endOfParent",
                         _ => "pattern",
                     };
                     return Err(DFDLError::new(
@@ -1529,8 +1494,8 @@ impl<'a> UnparserEngine<'a> {
                 }
                 let expected_bits = if is_sec { 32usize } else { 64usize };
                 if let Some(len) = explicit_len_opt {
-                    let bits = match props.length_units {
-                        crate::schema::ir::LengthUnits::Bits => len,
+                    let bits = match term.framing.length_units {
+                        LengthUnits::Bits => len,
                         _ => len.saturating_mul(8),
                     };
                     if bits != expected_bits {
@@ -1544,8 +1509,8 @@ impl<'a> UnparserEngine<'a> {
                     }
                 }
                 let byte_len = if is_sec { 4usize } else { 8usize };
-                let epoch_str = props
-                    .binary_calendar_epoch()
+                let epoch_str = cal_opt
+                    .and_then(|c| c.binary_epoch.as_deref())
                     .unwrap_or("1970-01-01T00:00:00+00:00");
                 let (epoch_wall_ms, epoch_tz) =
                     crate::kernel::shared::calendar::parse_xs_date_time_wall_ms(epoch_str)
@@ -1628,7 +1593,7 @@ impl<'a> UnparserEngine<'a> {
                 } else {
                     diff_ms
                 };
-                let eff_bo = self.eff_byte_order(props);
+                let eff_bo = self.eff_byte_order(term);
                 let is_be = eff_bo == ByteOrder::BigEndian;
                 let mut stack_buf = [0u8; 8];
                 let out_len = byte_len.min(8);

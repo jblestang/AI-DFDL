@@ -8,10 +8,8 @@ use alloc::vec::Vec;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::state::ElementState;
 use crate::infoset::tree::{InfosetElement, InfosetNode};
-use crate::schema::semantic::EffectFlags;
-use crate::schema::types::{
-    DfdlProp, OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy,
-};
+use crate::schema::semantic::{DelimiterKind, EffectFlags};
+use crate::schema::types::{OccursCountKind, SeparatorPosition, SeparatorSuppressionPolicy};
 
 use super::{
     is_suspendable_ovc_error, ReplayMode, SequenceUnparseArgs, TailCaptureOrigin,
@@ -187,11 +185,7 @@ impl<'a> UnparserEngine<'a> {
             seq_in_array_context: _,
             sep_is_evaluated: _,
         } = *eval_ctx;
-        let sep_is_dyn = self
-            .term_props(term.id)?
-            .separator_prop
-            .as_ref()
-            .is_some_and(DfdlProp::is_expression);
+        let sep_is_dyn = matches!(term.framing.separator, DelimiterKind::Dynamic);
         if run_child_loop {
             while let Some(InfosetNode::Element(ref child_elem)) =
                 parent_elem.children.get(self.child_cursor)
@@ -353,8 +347,8 @@ out_segs,);
                 continue;
             }
             if let Some(sep) = sep_opt {
-                if sep_pos == crate::schema::ir::SeparatorPosition::Prefix
-                    || (sep_pos == crate::schema::ir::SeparatorPosition::Infix
+                if sep_pos == crate::schema::types::SeparatorPosition::Prefix
+                    || (sep_pos == crate::schema::types::SeparatorPosition::Infix
                         && *total_element_count > 0)
                 {
                     let skipped = if self.skip_next_leading_sep {

@@ -20,14 +20,14 @@ use super::locale::{
     match_day_period, match_era_name, match_month_name, match_quarter_wide, match_weekday_name,
 };
 use super::tz::MULTI_WORD_TZ_ALIASES;
-use crate::schema::ir::{CalendarPatternToken, CompiledCalendarPattern};
+use crate::schema::semantic::{CalendarPatternToken, CompiledCalendarPattern};
 
 #[cfg(test)]
 pub(crate) fn match_day_of_week(s: &str) -> Option<(u32, usize)> {
     match_weekday_name(s, None, 3)
 }
 
-/// Contextual calendar options supplied by `ResolvedProperties`.
+/// Contextual calendar options supplied by [`CalendarPlan`](crate::schema::semantic::CalendarPlan).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CalendarParseOpts<'a> {
     pub default_tz: Option<&'a str>,
@@ -35,7 +35,7 @@ pub(crate) struct CalendarParseOpts<'a> {
     pub century_start: u8,
     pub calendar_language: Option<&'a str>,
     pub calendar_observe_dst: bool,
-    pub trim_kind: crate::schema::ir::TextTrimKind,
+    pub trim_kind: crate::schema::types::TextTrimKind,
 }
 
 impl Default for CalendarParseOpts<'_> {
@@ -46,21 +46,21 @@ impl Default for CalendarParseOpts<'_> {
             century_start: 53,
             calendar_language: None,
             calendar_observe_dst: true,
-            trim_kind: crate::schema::ir::TextTrimKind::PadChar,
+            trim_kind: crate::schema::types::TextTrimKind::PadChar,
         }
     }
 }
 
 #[inline]
-fn first_day_to_iso(first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek) -> i64 {
+fn first_day_to_iso(first_day_of_week: crate::schema::types::CalendarFirstDayOfWeek) -> i64 {
     match first_day_of_week {
-        crate::schema::ir::CalendarFirstDayOfWeek::Monday => 1,
-        crate::schema::ir::CalendarFirstDayOfWeek::Tuesday => 2,
-        crate::schema::ir::CalendarFirstDayOfWeek::Wednesday => 3,
-        crate::schema::ir::CalendarFirstDayOfWeek::Thursday => 4,
-        crate::schema::ir::CalendarFirstDayOfWeek::Friday => 5,
-        crate::schema::ir::CalendarFirstDayOfWeek::Saturday => 6,
-        crate::schema::ir::CalendarFirstDayOfWeek::Sunday => 7,
+        crate::schema::types::CalendarFirstDayOfWeek::Monday => 1,
+        crate::schema::types::CalendarFirstDayOfWeek::Tuesday => 2,
+        crate::schema::types::CalendarFirstDayOfWeek::Wednesday => 3,
+        crate::schema::types::CalendarFirstDayOfWeek::Thursday => 4,
+        crate::schema::types::CalendarFirstDayOfWeek::Friday => 5,
+        crate::schema::types::CalendarFirstDayOfWeek::Saturday => 6,
+        crate::schema::types::CalendarFirstDayOfWeek::Sunday => 7,
     }
 }
 
@@ -79,8 +79,8 @@ pub(crate) fn parse_calendar_with_pattern(
     text: &str,
     pattern: &str,
     simple_type: DfdlSimpleType,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
-    first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
+    first_day_of_week: crate::schema::types::CalendarFirstDayOfWeek,
 ) -> Option<String> {
     parse_calendar_with_pattern_opts(
         text,
@@ -98,8 +98,8 @@ pub(crate) fn parse_calendar_with_pattern_opts(
     text: &str,
     pattern: &str,
     simple_type: DfdlSimpleType,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
-    first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
+    first_day_of_week: crate::schema::types::CalendarFirstDayOfWeek,
     opts: CalendarParseOpts<'_>,
 ) -> Option<String> {
     let compiled = CompiledCalendarPattern::parse_lenient(pattern);
@@ -118,8 +118,8 @@ pub(crate) fn parse_calendar_with_compiled_opts(
     mut text: &str,
     compiled: &CompiledCalendarPattern,
     simple_type: DfdlSimpleType,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
-    first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
+    first_day_of_week: crate::schema::types::CalendarFirstDayOfWeek,
     opts: CalendarParseOpts<'_>,
 ) -> Option<String> {
     let mut year: Option<i32> = None;
@@ -148,8 +148,8 @@ pub(crate) fn parse_calendar_with_compiled_opts(
     let mut has_era_token = false;
     let mut tz_str = String::new();
     let mut tz_raw_token: Option<&str> = None;
-    let strict_no_trim = check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
-        && opts.trim_kind == crate::schema::ir::TextTrimKind::None;
+    let strict_no_trim = check_policy == crate::schema::types::CalendarCheckPolicy::Strict
+        && opts.trim_kind == crate::schema::types::TextTrimKind::None;
     let target_locale = opts.calendar_language;
 
     let tokens = compiled.tokens.as_slice();
@@ -165,7 +165,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             CalendarPatternToken::LiteralChar(ch) => {
                 if let Some(stripped) = text.strip_prefix(*ch) {
                     text = stripped;
-                } else if ch.is_whitespace() && check_policy == crate::schema::ir::CalendarCheckPolicy::Lax {
+                } else if ch.is_whitespace() && check_policy == crate::schema::types::CalendarCheckPolicy::Lax {
                     text = text.trim_start();
                 } else {
                     return None;
@@ -230,7 +230,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
                     }
                     let (part, rest) = text.split_at_checked(num_len)?;
                     let dow_raw = part.parse::<u32>().ok()?;
-                    if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+                    if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                         && !(1..=7).contains(&dow_raw)
                     {
                         return None;
@@ -307,7 +307,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
                 }
                 let (part, rest) = text.split_at_checked(num_len)?;
                 let doy: u32 = part.parse().ok()?;
-                if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+                if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                     && !(1..=366).contains(&doy)
                 {
                     return None;
@@ -328,7 +328,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
                     let q_bytes = q_tok.as_bytes();
                     let q_first = q_bytes.first().copied()?;
                     let q_second = q_bytes.get(1).copied()?;
-                    let valid_q = if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+                    let valid_q = if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
                         q_first == b'Q'
                     } else {
                         q_first == b'Q' || q_first == b'q'
@@ -419,25 +419,25 @@ pub(crate) fn parse_calendar_with_compiled_opts(
                 ampm_after_hour = false;
                 match *hour_char {
                     'H' => {
-                        if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && h_val > 23 {
+                        if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && h_val > 23 {
                             return None;
                         }
                         hour = Some(h_val);
                     }
                     'k' => {
-                        if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && !(0..=24).contains(&h_val) {
+                        if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && !(0..=24).contains(&h_val) {
                             return None;
                         }
                         hour = Some(if h_val == 24 { 0 } else { h_val });
                     }
                     'K' => {
-                        if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && h_val > 11 {
+                        if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && h_val > 11 {
                             return None;
                         }
                         hour = Some(h_val);
                     }
                     'h' => {
-                        if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && !(1..=12).contains(&h_val) {
+                        if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && !(1..=12).contains(&h_val) {
                             return None;
                         }
                         hour = Some(h_val);
@@ -551,7 +551,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
                     if let Some(stripped) = text.strip_prefix(*ch) {
                         text = stripped;
                     } else if ch.is_whitespace()
-                        && check_policy == crate::schema::ir::CalendarCheckPolicy::Lax
+                        && check_policy == crate::schema::types::CalendarCheckPolicy::Lax
                     {
                         text = text.trim_start();
                     } else {
@@ -564,7 +564,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
 
     let parsed_year_explicit = year.is_some() || ext_year.is_some();
     if has_era_token
-        && check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+        && check_policy == crate::schema::types::CalendarCheckPolicy::Strict
         && (year.is_some_and(|yv| yv <= 0) || week_year.is_some_and(|wy| wy <= 0))
     {
         return None;
@@ -579,13 +579,13 @@ pub(crate) fn parse_calendar_with_compiled_opts(
     };
     if let Some(uv) = ext_year {
         if has_era_token
-            && check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+            && check_policy == crate::schema::types::CalendarCheckPolicy::Strict
             && ((is_bc && uv > 0) || (!is_bc && uv <= 0))
         {
             return None;
         }
         if let Some(ey) = era_year {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && ey != uv {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && ey != uv {
                 return None;
             }
         }
@@ -598,7 +598,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             return None;
         }
         if let Some(pm) = month {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                 && (1..=12).contains(&pm)
                 && pm.saturating_sub(1).checked_div(3).unwrap_or(0).saturating_add(1) != q
             {
@@ -613,21 +613,21 @@ pub(crate) fn parse_calendar_with_compiled_opts(
         let (jy, jm, jday) = days_to_ymd(jd_days);
         let jy_i32 = i32::try_from(jy).ok()?;
         if parsed_year_explicit {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && y != jy_i32 {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && y != jy_i32 {
                 return None;
             }
         } else {
             y = jy_i32;
         }
         if let Some(pm) = month {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && pm != jm as u32 {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && pm != jm as u32 {
                 return None;
             }
         } else {
             month = Some(jm as u32);
         }
         if let Some(pd) = day {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && pd != jday as u32 {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && pd != jday as u32 {
                 return None;
             }
         } else {
@@ -640,7 +640,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
     let days_first_wk = i64::from(opts.days_in_first_week.clamp(1, 7));
 
     if let (Some(pd), Some(doy)) = (day, day_of_year) {
-        if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+        if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
             let max_doy = if is_leap_year(i64::from(y)) { 366 } else { 365 };
             if !(1..=max_doy).contains(&doy) {
                 return None;
@@ -665,14 +665,14 @@ pub(crate) fn parse_calendar_with_compiled_opts(
     if day.is_none() {
         if let Some(doy) = day_of_year {
             let max_doy = if is_leap_year(i64::from(y)) { 366 } else { 365 };
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                 && !(1..=max_doy).contains(&doy)
             {
                 return None;
             }
             let total_days = checked_ymd_to_days(i64::from(y), 1, i64::from(doy))?;
             let (dy, dm, dd) = days_to_ymd(total_days);
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
                 if let Some(pm) = month {
                     if pm != dm as u32 {
                         return None;
@@ -683,7 +683,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             month = Some(dm as u32);
             day = Some(dd as u32);
         } else if let Some(wk) = week_of_year {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && !(1..=53).contains(&wk)
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && !(1..=53).contains(&wk)
             {
                 return None;
             }
@@ -696,7 +696,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             } else {
                 jan1.checked_sub(offset)?.checked_add(7)?
             };
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && wk == 53 {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && wk == 53 {
                 let next_jan1 = checked_ymd_to_days(i64::from(anchor_y).saturating_add(1), 1, 1)?;
                 let next_dow = next_jan1.rem_euclid(7).saturating_add(1);
                 let next_off = next_dow.saturating_sub(fdow_iso).rem_euclid(7);
@@ -714,7 +714,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
                 .checked_add(i64::from(wk).saturating_sub(1).checked_mul(7)?)?
                 .checked_add(dow_delta)?;
             let (wy, wm, wd) = days_to_ymd(target_days);
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
                 if week_year.is_some() && parsed_year_explicit && i64::from(y) != wy {
                     return None;
                 }
@@ -728,7 +728,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             month = Some(wm as u32);
             day = Some(wd as u32);
         } else if let Some(wk) = week_of_month {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && wk > 6 {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && wk > 6 {
                 return None;
             }
             let m_val = month
@@ -742,7 +742,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             } else {
                 m1.checked_sub(offset)?.checked_add(7)?
             };
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                 && wk == 0
                 && week1_start <= m1
             {
@@ -753,7 +753,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
                 .checked_add(i64::from(wk).saturating_sub(1).checked_mul(7)?)?
                 .checked_add(dow_delta)?;
             let (wy, wm, wd) = days_to_ymd(target_days);
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && wm != m_val {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && wm != m_val {
                 if target_dow.is_some() || wk != 1 {
                     return None;
                 }
@@ -763,7 +763,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             month = Some(wm as u32);
             day = Some(wd as u32);
         } else if let Some(ordinal) = dow_in_month {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                 && !(1..=5).contains(&ordinal)
             {
                 return None;
@@ -775,14 +775,14 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             let m1_dow = m1.rem_euclid(7).saturating_add(1);
             let first_match = 1i64.saturating_add(tdow_iso.saturating_sub(m1_dow).rem_euclid(7));
             let day_num = first_match.saturating_add(i64::from(ordinal).saturating_sub(1).saturating_mul(7));
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                 && day_num > days_in_month(i64::from(y), m_val)
             {
                 return None;
             }
             let target_days = checked_ymd_to_days(i64::from(y), m_val, day_num)?;
             let (wy, wm, wd) = days_to_ymd(target_days);
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
                 if let Some(pm) = month {
                     if pm != wm as u32 {
                         return None;
@@ -810,7 +810,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
     // Defer quarter validation/synthesis until after g/D/w have resolved `month`.
     if let Some(q) = quarter {
         if let Some(rm) = month {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                 && (1..=12).contains(&rm)
                 && rm.saturating_sub(1).checked_div(3).unwrap_or(0).saturating_add(1) != q
             {
@@ -866,7 +866,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
     }
 
     if let Some(a_ms) = ms_in_day {
-        if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && a_ms >= 86_400_000 {
+        if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && a_ms >= 86_400_000 {
             return None;
         }
         let ah = a_ms.checked_div(3_600_000).unwrap_or(0);
@@ -877,30 +877,30 @@ pub(crate) fn parse_calendar_with_compiled_opts(
         let ams = rem_m.checked_rem(1_000).unwrap_or(0);
         if hour.is_none() {
             if has_ampm
-                && check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+                && check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                 && (ah >= 12) != is_pm
             {
                 return None;
             }
             hour = Some(ah);
-        } else if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && hour != Some(ah) {
+        } else if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && hour != Some(ah) {
             return None;
         }
         if minute.is_none() {
             minute = Some(amin);
-        } else if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && minute != Some(amin) {
+        } else if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && minute != Some(amin) {
             return None;
         }
         if second.is_none() {
             second = Some(asec);
-        } else if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && second != Some(asec) {
+        } else if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && second != Some(asec) {
             return None;
         }
         if !has_frac_sec {
             if ams > 0 {
                 frac_str = alloc::format!(".{:03}000", ams);
             }
-        } else if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+        } else if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
             let f_ms = if frac_str.is_empty() {
                 0
             } else {
@@ -932,7 +932,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
     let min = minute.unwrap_or(0);
     let sec = second.unwrap_or(0);
 
-    let (res_y, res_m, res_d, res_h, res_min, res_sec) = if check_policy == crate::schema::ir::CalendarCheckPolicy::Lax {
+    let (res_y, res_m, res_d, res_h, res_min, res_sec) = if check_policy == crate::schema::types::CalendarCheckPolicy::Lax {
         let extra_min = sec.checked_div(60).unwrap_or(0);
         let s_norm = sec.checked_rem(60).unwrap_or(0);
 
@@ -974,7 +974,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
         (y, m, d, h, min, sec)
     };
 
-    if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+    if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
         let week1_start = |yr: i64| -> Option<i64> {
             let jan1 = checked_ymd_to_days(yr, 1, 1)?;
             let jan1_dow = jan1.rem_euclid(7).saturating_add(1);
@@ -1045,7 +1045,7 @@ pub(crate) fn parse_calendar_with_compiled_opts(
             res_min,
             res_sec,
             opts.calendar_observe_dst,
-            check_policy == crate::schema::ir::CalendarCheckPolicy::Strict,
+            check_policy == crate::schema::types::CalendarCheckPolicy::Strict,
         ),
         DfdlSimpleType::Date => (
             i64::from(res_y),
@@ -1106,14 +1106,14 @@ pub(crate) fn parse_calendar_with_compiled_opts(
 
 fn normalize_numeric_tz(
     tz: &str,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
 ) -> Option<String> {
     let t = tz.trim();
     if t.is_empty() {
         return Some(String::new());
     }
     if t == "-00:00" || t == "-0000" || t == "-00" {
-        return if check_policy == crate::schema::ir::CalendarCheckPolicy::Lax {
+        return if check_policy == crate::schema::types::CalendarCheckPolicy::Lax {
             Some(String::from("+00:00"))
         } else {
             None
@@ -1162,7 +1162,7 @@ fn normalize_numeric_tz(
 
 pub(crate) fn normalize_calendar_tz(
     tz: &str,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
 ) -> Option<String> {
     normalize_calendar_tz_for_date(tz, 2020, 1, 1, false, check_policy)
 }
@@ -1179,7 +1179,7 @@ pub(crate) fn normalize_calendar_tz_for_date_at_hms(
     second: u32,
     observe_dst: bool,
     reject_gap: bool,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
 ) -> Option<String> {
     let t = tz.trim();
     if t.is_empty() {
@@ -1232,7 +1232,7 @@ pub(crate) fn normalize_calendar_tz_for_date_at(
     day: i64,
     hour: u32,
     observe_dst: bool,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
 ) -> Option<String> {
     normalize_calendar_tz_for_date_at_hms(
         tz,
@@ -1254,7 +1254,7 @@ pub(crate) fn normalize_calendar_tz_for_date(
     month: usize,
     day: i64,
     observe_dst: bool,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
 ) -> Option<String> {
     normalize_calendar_tz_for_date_at(tz, year, month, day, 12, observe_dst, check_policy)
 }
@@ -1415,12 +1415,12 @@ fn is_valid_offset_shape(cand: &str) -> bool {
 fn consume_calendar_tz_prefix(
     text: &str,
     at_pat_end: bool,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
     tz_ch: char,
     tz_count: usize,
     allow_ws: bool,
 ) -> Option<(String, usize)> {
-    let strict = check_policy == crate::schema::ir::CalendarCheckPolicy::Strict;
+    let strict = check_policy == crate::schema::types::CalendarCheckPolicy::Strict;
     let lead_ws = if allow_ws {
         text.len().saturating_sub(text.trim_start().len())
     } else {
@@ -1527,13 +1527,13 @@ fn consume_calendar_tz_prefix(
 
 pub(crate) fn normalize_timezone_suffix(
     tz: &str,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
 ) -> Option<String> {
     let t = tz.trim();
     if t.is_empty() {
         return Some(String::new());
     }
-    if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+    if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
         if tz.starts_with(char::is_whitespace) {
             return None;
         }
@@ -1576,10 +1576,10 @@ pub(crate) fn parse_calendar_from_text(
     s: &str,
     pattern_opt: Option<&str>,
     pad_char: Option<&str>,
-    trim_kind: crate::schema::ir::TextTrimKind,
+    trim_kind: crate::schema::types::TextTrimKind,
     simple_type: DfdlSimpleType,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
-    first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
+    first_day_of_week: crate::schema::types::CalendarFirstDayOfWeek,
 ) -> DFDLResult<String> {
     parse_calendar_from_text_with_opts(
         s,
@@ -1598,10 +1598,10 @@ pub(crate) fn parse_calendar_from_text_with_opts(
     s: &str,
     pattern_opt: Option<&str>,
     pad_char: Option<&str>,
-    trim_kind: crate::schema::ir::TextTrimKind,
+    trim_kind: crate::schema::types::TextTrimKind,
     simple_type: DfdlSimpleType,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
-    first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
+    first_day_of_week: crate::schema::types::CalendarFirstDayOfWeek,
     opts: CalendarParseOpts<'_>,
 ) -> DFDLResult<String> {
     parse_calendar_from_text_with_compiled_opts(
@@ -1623,18 +1623,18 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
     pattern_opt: Option<&str>,
     compiled_pattern_opt: Option<&CompiledCalendarPattern>,
     pad_char: Option<&str>,
-    trim_kind: crate::schema::ir::TextTrimKind,
+    trim_kind: crate::schema::types::TextTrimKind,
     simple_type: DfdlSimpleType,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
-    first_day_of_week: crate::schema::ir::CalendarFirstDayOfWeek,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
+    first_day_of_week: crate::schema::types::CalendarFirstDayOfWeek,
     opts: CalendarParseOpts<'_>,
 ) -> DFDLResult<String> {
     use alloc::string::ToString;
 
     let mut opts = opts;
     opts.trim_kind = trim_kind;
-    let strict_no_trim = trim_kind == crate::schema::ir::TextTrimKind::None
-        && check_policy == crate::schema::ir::CalendarCheckPolicy::Strict;
+    let strict_no_trim = trim_kind == crate::schema::types::TextTrimKind::None
+        && check_policy == crate::schema::types::CalendarCheckPolicy::Strict;
     let compiled_cow = match (pattern_opt.filter(|p| !p.is_empty()), compiled_pattern_opt) {
         (Some(pat), Some(c)) if c.raw == pat => {
             c.validate_for_type(simple_type)?;
@@ -1650,14 +1650,14 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
         .as_deref()
         .is_some_and(|c| c.starts_with_literal_whitespace);
     let mut clean = s;
-    if trim_kind != crate::schema::ir::TextTrimKind::None {
+    if trim_kind != crate::schema::types::TextTrimKind::None {
         if let Some(pad) = pad_char {
             if !pad.is_empty() {
                 clean = match trim_kind {
-                    crate::schema::ir::TextTrimKind::Head => {
+                    crate::schema::types::TextTrimKind::Head => {
                         clean.trim_start_matches(|c: char| pad.contains(c))
                     }
-                    crate::schema::ir::TextTrimKind::Tail => {
+                    crate::schema::types::TextTrimKind::Tail => {
                         clean.trim_end_matches(|c: char| pad.contains(c))
                     }
                     _ => clean.trim_matches(|c: char| pad.contains(c)),
@@ -1665,8 +1665,8 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
             }
         }
     }
-    if check_policy == crate::schema::ir::CalendarCheckPolicy::Lax
-        && !(trim_kind == crate::schema::ir::TextTrimKind::None && starts_with_ws_lit)
+    if check_policy == crate::schema::types::CalendarCheckPolicy::Lax
+        && !(trim_kind == crate::schema::types::TextTrimKind::None && starts_with_ws_lit)
     {
         clean = clean.trim();
     }
@@ -1811,7 +1811,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 .unwrap_or(day_and_tz.len());
             let day_str = day_and_tz.get(..day_end).unwrap_or("");
             let tz_part = day_and_tz.get(day_end..).unwrap_or("");
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
                 && (m_str.len() != 2
                     || day_str.len() != 2
                     || (year_str.len() > 4 && year_str.starts_with('0'))
@@ -1847,7 +1847,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
             let m_norm = m as usize;
             let d_norm = i64::from(d);
             let is_valid = (1..=12).contains(&m) && (1..=days_in_month(i64::from(y_val), m_norm)).contains(&d_norm);
-            if !is_valid && check_policy != crate::schema::ir::CalendarCheckPolicy::Lax {
+            if !is_valid && check_policy != crate::schema::types::CalendarCheckPolicy::Lax {
                 return Err(DFDLError::new(
                     DFDLErrorKind::Parse,
                     &alloc::format!("Parse Error: Unable to parse xs:date from text: '{}' (date value not in valid range)", s),
@@ -1884,7 +1884,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                     &alloc::format!("Parse Error: Unable to parse xs:dateTime from text: '{}'", s),
                 ));
             }
-            let (date_str, time_str) = if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict {
+            let (date_str, time_str) = if check_policy == crate::schema::types::CalendarCheckPolicy::Strict {
                 clean.split_once('T')
             } else {
                 clean.split_once('T').or_else(|| clean.split_once(' '))
@@ -1920,13 +1920,13 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                 century_start: opts.century_start,
                 calendar_language: opts.calendar_language,
                 calendar_observe_dst: opts.calendar_observe_dst,
-                trim_kind: crate::schema::ir::TextTrimKind::None,
+                trim_kind: crate::schema::types::TextTrimKind::None,
             };
             let date_parsed = parse_calendar_from_text_with_opts(
                 date_str,
                 None,
                 None,
-                crate::schema::ir::TextTrimKind::None,
+                crate::schema::types::TextTrimKind::None,
                 DfdlSimpleType::Date,
                 check_policy,
                 first_day_of_week,
@@ -1990,7 +1990,7 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
                     dt_min,
                     dt_sec,
                     opts.calendar_observe_dst,
-                    check_policy == crate::schema::ir::CalendarCheckPolicy::Strict,
+                    check_policy == crate::schema::types::CalendarCheckPolicy::Strict,
                 )?
             } else {
                 String::new()
@@ -2014,11 +2014,11 @@ pub(crate) fn parse_calendar_from_text_with_compiled_opts(
 fn parse_implicit_time_with_rollover(
     clean: &str,
     orig: &str,
-    check_policy: crate::schema::ir::CalendarCheckPolicy,
+    check_policy: crate::schema::types::CalendarCheckPolicy,
     opts: CalendarParseOpts<'_>,
 ) -> DFDLResult<(String, u32, bool)> {
     if (clean.ends_with("-00:00") || clean.ends_with("-0000") || clean.ends_with("-00"))
-        && check_policy != crate::schema::ir::CalendarCheckPolicy::Lax
+        && check_policy != crate::schema::types::CalendarCheckPolicy::Lax
     {
         return Err(DFDLError::new(
             DFDLErrorKind::Parse,
@@ -2038,8 +2038,8 @@ fn parse_implicit_time_with_rollover(
         .unwrap_or(clean.len());
     let time_no_tz = &clean[..split_pos];
     let tz_suffix = &clean[split_pos..];
-    let strict_no_trim = check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
-        && opts.trim_kind == crate::schema::ir::TextTrimKind::None;
+    let strict_no_trim = check_policy == crate::schema::types::CalendarCheckPolicy::Strict
+        && opts.trim_kind == crate::schema::types::TextTrimKind::None;
     if strict_no_trim
         && !tz_suffix.is_empty()
         && (tz_suffix.trim().is_empty() || tz_suffix.ends_with(char::is_whitespace))
@@ -2059,7 +2059,7 @@ fn parse_implicit_time_with_rollover(
     let time_parts: Vec<&str> = time_no_tz.split(':').collect();
     if time_parts.len() < 2
         || time_parts.len() > 3
-        || (check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+        || (check_policy == crate::schema::types::CalendarCheckPolicy::Strict
             && time_parts.len() != 3)
     {
         return Err(DFDLError::new(
@@ -2069,7 +2069,7 @@ fn parse_implicit_time_with_rollover(
     }
     let h_str = time_parts.first().copied().unwrap_or("");
     let m_str = time_parts.get(1).copied().unwrap_or("");
-    if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+    if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
         && (h_str.len() != 2 || m_str.len() != 2)
     {
         return Err(DFDLError::new(
@@ -2090,7 +2090,7 @@ fn parse_implicit_time_with_rollover(
     let (s_res, frac_str) = if time_parts.len() >= 3 {
         let sec_part = time_parts.get(2).copied().unwrap_or("0");
         if let Some((s_sec, frac)) = sec_part.split_once('.') {
-            if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict && s_sec.len() != 2 {
+            if check_policy == crate::schema::types::CalendarCheckPolicy::Strict && s_sec.len() != 2 {
                 (None, String::new())
             } else if !frac.is_empty()
                 && frac.bytes().all(|b| b.is_ascii_digit())
@@ -2106,7 +2106,7 @@ fn parse_implicit_time_with_rollover(
             } else {
                 (None, String::new())
             }
-        } else if check_policy == crate::schema::ir::CalendarCheckPolicy::Strict
+        } else if check_policy == crate::schema::types::CalendarCheckPolicy::Strict
             && sec_part.len() != 2
         {
             (None, String::new())
@@ -2136,7 +2136,7 @@ fn parse_implicit_time_with_rollover(
         ));
     }
     if h > 23 || min > 59 || sec > 59 {
-        if check_policy == crate::schema::ir::CalendarCheckPolicy::Lax {
+        if check_policy == crate::schema::types::CalendarCheckPolicy::Lax {
             let extra_min = sec.checked_div(60).unwrap_or(0);
             let s_norm = sec.checked_rem(60).unwrap_or(0);
             let total_min = min.saturating_add(extra_min);

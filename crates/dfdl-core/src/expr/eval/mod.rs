@@ -84,16 +84,16 @@ fn normalize_fn_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<Infose
 #[inline]
 fn bits_to_requested_units(
     bit_len: usize,
-    req_units: crate::schema::ir::LengthUnits,
+    req_units: crate::schema::types::LengthUnits,
     unit_bits: usize,
     round_up_bytes: bool,
 ) -> i64 {
     match req_units {
-        crate::schema::ir::LengthUnits::Bits => bit_len as i64,
-        crate::schema::ir::LengthUnits::Characters => {
+        crate::schema::types::LengthUnits::Bits => bit_len as i64,
+        crate::schema::types::LengthUnits::Characters => {
             (bit_len.checked_div(unit_bits.max(1)).unwrap_or(0)) as i64
         }
-        crate::schema::ir::LengthUnits::Bytes => {
+        crate::schema::types::LengthUnits::Bytes => {
             if round_up_bytes {
                 bit_len.div_ceil(8) as i64
             } else {
@@ -916,26 +916,6 @@ fn eval_expr_fn_call<'a>(
     }
     ctx.depth = ctx.depth.saturating_sub(1);
     eval_fn_call_with_resolved(name, ns, resolved_uri, active_registry, &evaled_args, ctx)
-}
-
-/// Evaluates a pre-parsed `DfdlProp<String>` without double-parsing escaped `{{` constants.
-pub(crate) fn eval_dfdl_prop_str(
-    prop: &crate::schema::ir::DfdlProp<String>,
-    ctx: Option<&ExprContext>,
-    current_path: &InfosetPath,
-) -> Option<String> {
-    match prop {
-        crate::schema::ir::DfdlProp::Constant(s) => Some(s.clone()),
-        crate::schema::ir::DfdlProp::Expression(expr) => {
-            let c = ctx?;
-            if c.depth >= MAX_EVAL_DEPTH {
-                return None;
-            }
-            let mut sub_ctx = c.derive_for_path(current_path);
-            let val = crate::expr::eval_expr(&expr.ast, &mut sub_ctx).ok()?;
-            Some(alloc::format!("{}", val))
-        }
-    }
 }
 
 pub(crate) fn eval_prop_str_with_ctx(

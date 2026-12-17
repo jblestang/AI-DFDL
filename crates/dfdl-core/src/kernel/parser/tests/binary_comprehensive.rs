@@ -1009,13 +1009,14 @@ use super::*;
             ParserEngine::new(&schema, &mut r).parse_binary_value(st, p, len)
         };
         let unparse_bin = |val: &DfdlValue, st: DfdlSimpleType, p: &ResolvedProperties| -> DFDLResult<Vec<u8>> {
+            let (s, rid) = crate::kernel::unparser::tests::build_test_term_schema(p.clone(), st, false);
             let mut w = crate::io::bitstream::BitWriter::new(
                 crate::io::VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            let mut u = UnparserEngine::new(&schema, &mut w);
-            u.unparse_binary_value_for_type(val, p, Some(st))?;
+            let mut u = UnparserEngine::new(&s, &mut w);
+            u.unparse_binary_value_with_plan(s.semantic().codec_plan(rid), val, s.semantic().semantic_term(rid).unwrap(), Some(st))?;
             w.flush()?;
             Ok(w.into_sink().into_vec())
         };
@@ -1107,7 +1108,8 @@ use super::*;
         p_odd.length_units = LengthUnits::Bits;
         p_odd.calendar_mut().calendar_pattern_prop = Some(DfdlProp::Constant("yyMMdd".into()));
         let mut w_odd = crate::io::bitstream::BitWriter::new(crate::io::VecByteSink::new(), BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
-        UnparserEngine::new(&schema, &mut w_odd).unparse_binary_value_for_type(&DfdlValue::Date("2023-05-15".into()), &p_odd, Some(DfdlSimpleType::Date)).unwrap();
+        let (sch_odd, rid_odd) = crate::kernel::unparser::tests::build_test_term_schema(p_odd.clone(), DfdlSimpleType::Date, false);
+        UnparserEngine::new(&sch_odd, &mut w_odd).unparse_binary_value_with_plan(sch_odd.semantic().codec_plan(rid_odd), &DfdlValue::Date("2023-05-15".into()), sch_odd.semantic().semantic_term(rid_odd).unwrap(), Some(DfdlSimpleType::Date)).unwrap();
         assert_eq!(w_odd.position().0, 28);
         w_odd.write_bits(0, 4).unwrap();
         w_odd.flush().unwrap();
@@ -1305,13 +1307,14 @@ use super::*;
             ParserEngine::new(&schema, &mut r).parse_binary_value(st, p, len)
         };
         let unparse_bin = |val: &DfdlValue, st: DfdlSimpleType, p: &ResolvedProperties| -> DFDLResult<Vec<u8>> {
+            let (s, rid) = crate::kernel::unparser::tests::build_test_term_schema(p.clone(), st, false);
             let mut w = crate::io::bitstream::BitWriter::new(
                 crate::io::VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            let mut u = UnparserEngine::new(&schema, &mut w);
-            u.unparse_binary_value_for_type(val, p, Some(st))?;
+            let mut u = UnparserEngine::new(&s, &mut w);
+            u.unparse_binary_value_with_plan(s.semantic().codec_plan(rid), val, s.semantic().semantic_term(rid).unwrap(), Some(st))?;
             w.flush()?;
             Ok(w.into_sink().into_vec())
         };
@@ -1464,13 +1467,14 @@ use super::*;
             ParserEngine::new(&schema, &mut r).parse_binary_value(st, p, len)
         };
         let unparse_bin = |val: &DfdlValue, st: DfdlSimpleType, p: &ResolvedProperties| -> DFDLResult<Vec<u8>> {
+            let (s, rid) = crate::kernel::unparser::tests::build_test_term_schema(p.clone(), st, false);
             let mut w = crate::io::bitstream::BitWriter::new(
                 crate::io::VecByteSink::new(),
                 BitOrder::MostSignificantBitFirst,
                 ByteOrder::BigEndian,
             );
-            let mut u = UnparserEngine::new(&schema, &mut w);
-            u.unparse_binary_value_for_type(val, p, Some(st))?;
+            let mut u = UnparserEngine::new(&s, &mut w);
+            u.unparse_binary_value_with_plan(s.semantic().codec_plan(rid), val, s.semantic().semantic_term(rid).unwrap(), Some(st))?;
             w.flush()?;
             Ok(w.into_sink().into_vec())
         };

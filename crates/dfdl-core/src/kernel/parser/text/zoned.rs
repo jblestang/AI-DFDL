@@ -4,13 +4,14 @@
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{DfdlSimpleType, DfdlValue};
-use crate::schema::ir::ResolvedProperties;
+use crate::schema::semantic::TextFormatPlan;
+use crate::schema::types::TextNumberCheckPolicy;
 
 pub(super) fn parse_zoned_text_scalar(
     simple_type: DfdlSimpleType,
     val_str: &str,
     pattern_opt: Option<&str>,
-    props: &ResolvedProperties,
+    text_fmt: Option<&TextFormatPlan>,
     eff_enc: &crate::encoding::EncodingKind,
 ) -> DFDLResult<DfdlValue> {
     if matches!(simple_type, DfdlSimpleType::Float | DfdlSimpleType::Double) {
@@ -22,11 +23,12 @@ pub(super) fn parse_zoned_text_scalar(
             ),
         ));
     }
-    crate::kernel::parser::numbers::validate_zoned_encoding(eff_enc, props.text_zoned_sign_style())?;
-    let effective_signed = crate::util::effective_binary_signed(simple_type, props.decimal_signed);
-    if !effective_signed
-        && props.text_number_check_policy == crate::schema::ir::TextNumberCheckPolicy::Lax
-    {
+    let sign_style = text_fmt.map_or_else(Default::default, |tf| tf.text_zoned_sign_style);
+    crate::kernel::parser::numbers::validate_zoned_encoding(eff_enc, sign_style)?;
+    let decimal_signed = text_fmt.is_none_or(|tf| tf.decimal_signed);
+    let effective_signed = crate::util::effective_binary_signed(simple_type, decimal_signed);
+    let check_policy = text_fmt.map_or_else(Default::default, |tf| tf.text_number_check_policy);
+    if !effective_signed && check_policy == TextNumberCheckPolicy::Lax {
         if let Some(pat) = pattern_opt {
             if !pat.starts_with('+') && !pat.ends_with('+') {
                 return Err(DFDLError::new_static(
@@ -37,14 +39,15 @@ pub(super) fn parse_zoned_text_scalar(
         }
     }
     let is_ebcdic = *eff_enc == crate::encoding::EncodingKind::Ebcdic;
+    let compiled_pat = text_fmt.and_then(|tf| tf.compiled_number_pattern.as_ref());
     let zoned_str = crate::kernel::parser::numbers::parse_zoned_number_with_compiled(
         val_str,
-        props.compiled_number_pattern(),
+        compiled_pat,
         pattern_opt,
-        props.text_zoned_sign_style(),
+        sign_style,
         is_ebcdic,
         effective_signed,
-        props.text_number_check_policy,
+        check_policy,
     )
     .map_err(|e| {
         if e.kind == DFDLErrorKind::SchemaDefinition {

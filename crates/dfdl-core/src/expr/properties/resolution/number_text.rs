@@ -406,28 +406,59 @@ pub(crate) fn validate_text_standard_distinctness(
     Ok(())
 }
 
-/// Validates runtime distinctness for standard text numbers when any separator or
+/// SIR variant validating runtime distinctness for standard text numbers when any separator or
 /// exponent property is a dynamic DFDL expression (§13.6).
-pub(crate) fn validate_runtime_text_standard_distinctness(
-    props: &crate::schema::ir::ResolvedProperties,
+pub(crate) fn validate_runtime_text_standard_distinctness_for_term(
+    schema: &crate::schema::semantic::SemanticSchema,
+    term: &crate::schema::semantic::SemanticTerm,
     dec_sep: Option<(&str, bool)>,
     grp_sep: Option<(&str, bool)>,
     exp_rep: Option<&str>,
 ) -> DFDLResult<()> {
-    let has_dyn = props
-        .text_standard_decimal_separator_prop()
-        .is_some_and(DfdlProp::is_expression)
-        || props
-            .text_standard_grouping_separator_prop()
-            .is_some_and(DfdlProp::is_expression)
-        || props
-            .text_standard_exponent_rep_prop()
-            .is_some_and(DfdlProp::is_expression);
-    if !has_dyn || props.text_number_rep != TextNumberRep::Standard {
+    use crate::schema::semantic::ExprOrigin;
+    let Some(tf) = term.text_format(schema) else {
+        return Ok(());
+    };
+    let has_dyn = schema
+        .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardDecimalSeparator"))
+        .is_some()
+        || schema
+            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardGroupingSeparator"))
+            .is_some()
+        || schema
+            .term_expr_ast(term.id, ExprOrigin::DynamicProperty("textStandardExponentRep"))
+            .is_some();
+    validate_runtime_text_standard_distinctness_core(
+        has_dyn,
+        tf.text_number_rep,
+        tf.text_standard_zero_rep.as_deref(),
+        tf.text_standard_exponent_rep.is_some(),
+        tf.text_standard_nan_rep.as_deref(),
+        tf.text_standard_infinity_rep.as_deref(),
+        term.framing.ignore_case,
+        dec_sep,
+        grp_sep,
+        exp_rep,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_runtime_text_standard_distinctness_core(
+    has_dyn: bool,
+    text_number_rep: TextNumberRep,
+    text_standard_zero_rep: Option<&str>,
+    exp_is_explicit: bool,
+    text_standard_nan_rep: Option<&str>,
+    text_standard_infinity_rep: Option<&str>,
+    ignore_case: bool,
+    dec_sep: Option<(&str, bool)>,
+    grp_sep: Option<(&str, bool)>,
+    exp_rep: Option<&str>,
+) -> DFDLResult<()> {
+    if !has_dyn || text_number_rep != TextNumberRep::Standard {
         return Ok(());
     }
-    let zero_reps: alloc::vec::Vec<String> = props
-        .text_standard_zero_rep()
+    let zero_reps: alloc::vec::Vec<String> = text_standard_zero_rep
         .map(|r| {
             r.split_whitespace()
                 .map(decode_dfdl_character_entities)
@@ -435,15 +466,14 @@ pub(crate) fn validate_runtime_text_standard_distinctness(
                 .collect()
         })
         .unwrap_or_default();
-    let exp_is_explicit = props.text_standard_exponent_rep_prop().is_some();
     let eff_exp = exp_rep.unwrap_or("E");
     validate_text_standard_distinctness(
         dec_sep,
         grp_sep,
         Some((eff_exp, exp_is_explicit)),
-        props.text_standard_nan_rep(),
-        props.text_standard_infinity_rep(),
+        text_standard_nan_rep,
+        text_standard_infinity_rep,
         &zero_reps,
-        props.ignore_case,
+        ignore_case,
     )
 }

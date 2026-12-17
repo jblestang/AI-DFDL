@@ -320,20 +320,20 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_pattern_asserts(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        if props.asserts.is_empty() {
+        let asserts = term.statements.asserts.as_deref().unwrap_or(&[]);
+        if asserts.is_empty() {
             return Ok(());
         }
-        for (assert_idx, assert_item) in props.asserts.iter().enumerate() {
+        for (assert_idx, assert_item) in asserts.iter().enumerate() {
             if assert_item.test_kind != TestKind::Pattern {
                 continue;
             }
             let pat = assert_item.test_expr.as_str();
-            let enc_for_pattern = self.eff_encoding(props);
-            let err_policy = props.encoding_error_policy_error;
+            let enc_for_pattern = self.eff_encoding_sir(term);
+            let err_policy = term.framing.encoding_error_policy_error;
             let msg_ast = self.schema.term_expr_ast(
                 term.id,
                 crate::schema::semantic::ExprOrigin::AssertMessage(assert_idx),
@@ -402,25 +402,19 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_discriminator(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        if let Some(ref disc_expr) = props.discriminator {
+        if let Some(disc) = term.statements.discriminator.as_deref() {
+            let disc_expr = &disc.raw;
             // Pattern discriminators match against the input data stream (reader), not the XML infoset.
             // Only expression discriminators with path navigation require building the active document.
             let dynamic_ast;
-            let ast_opt = if props.discriminator_test_kind == TestKind::Expression {
-                if let Some(a) = props
-                    .discriminator_ast
-                    .as_deref()
-                    .or_else(|| {
-                        self.schema.term_expr_ast(
-                            term.id,
-                            crate::schema::semantic::ExprOrigin::Discriminator,
-                        )
-                    })
-                {
+            let ast_opt = if disc.test_kind == TestKind::Expression {
+                if let Some(a) = self.schema.term_expr_ast(
+                    term.id,
+                    crate::schema::semantic::ExprOrigin::Discriminator,
+                ) {
                     Some(a)
                 } else if !disc_expr.trim().is_empty() {
                     dynamic_ast = crate::expr::parse_expr(disc_expr)?;
@@ -438,12 +432,12 @@ impl<'a> ParserEngine<'a> {
                 crate::types::InfosetPath::root()
             };
             let mut eval_cause: Option<String> = None;
-            let is_true = match props.discriminator_test_kind {
+            let is_true = match disc.test_kind {
                 TestKind::Expression => {
                     if let Some(ast) = ast_opt {
                         let allow_coercion = self.allow_expression_result_coercion;
-                        let collect_diag_on_fail = props.discriminator_message.is_some()
-                            || self.pou_stack.is_empty();
+                        let collect_diag_on_fail =
+                            disc.message.is_some() || self.pou_stack.is_empty();
                         let force_general =
                             self.force_general_exec || self.is_general_expr_eval_forced();
                         let disc_entry = self.schema.term_expr_entry(
@@ -558,26 +552,26 @@ impl<'a> ParserEngine<'a> {
                     if disc_pat.is_empty() {
                         false
                     } else if disc_pat == "." || disc_pat == "^." {
-                        let enc_for_pattern = self.eff_encoding(props);
+                        let enc_for_pattern = self.eff_encoding_sir(term);
                         self.peek_first_pattern_char(
                             &enc_for_pattern,
-                            props.encoding_error_policy_error,
+                            term.framing.encoding_error_policy_error,
                         )?
                         .is_some_and(|c| !matches!(c, '\n' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'))
                     } else {
                         // DFDL §7.4: testKind="pattern" matches strictly against the input bitstream.
-                        let enc_for_pattern = self.eff_encoding(props);
-                        if let Some(ref re) = props.discriminator_regex {
+                        let enc_for_pattern = self.eff_encoding_sir(term);
+                        if let Some(ref re) = disc.regex {
                             self.evaluate_pattern_match(
                                 re,
                                 &enc_for_pattern,
-                                props.encoding_error_policy_error,
+                                term.framing.encoding_error_policy_error,
                             )?
                         } else if let Ok(re) = crate::pattern::DfdlRegex::new(disc_pat) {
                             self.evaluate_pattern_match(
                                 &re,
                                 &enc_for_pattern,
-                                props.encoding_error_policy_error,
+                                term.framing.encoding_error_policy_error,
                             )?
                         } else {
                             false
@@ -587,7 +581,7 @@ impl<'a> ParserEngine<'a> {
             };
 
             if !is_true {
-                if props.discriminator_message.is_none()
+                if disc.message.is_none()
                     && eval_cause.is_none()
                     && !self.pou_stack.is_empty()
                 {
@@ -596,7 +590,7 @@ impl<'a> ParserEngine<'a> {
                         "Parse Error: Assertion failed: Discriminator failed (expression evaluated to false)",
                     ));
                 }
-                let raw_msg = if let Some(ref m_str) = props.discriminator_message {
+                let raw_msg = if let Some(ref m_str) = disc.message {
                     let msg_ast = self.schema.term_expr_ast(
                         term.id,
                         crate::schema::semantic::ExprOrigin::DiscriminatorMessage,
@@ -625,23 +619,23 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn evaluate_asserts(
         &mut self,
         term: &SemanticTerm,
-        props: &crate::schema::ir::ResolvedProperties,
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        if props.asserts.is_empty() {
+        let asserts = term.statements.asserts.as_deref().unwrap_or(&[]);
+        if asserts.is_empty() {
             return Ok(());
         }
-        for (assert_idx, assert_item) in props.asserts.iter().enumerate() {
+        for (assert_idx, assert_item) in asserts.iter().enumerate() {
             if assert_item.test_kind == TestKind::Pattern {
                 continue;
             }
 
             let dynamic_ast;
-            let ast = match assert_item.test_ast.as_ref().or_else(|| {
-                self.schema
-                    .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::Assert(assert_idx))
-            }) {
+            let ast = match self
+                .schema
+                .term_expr_ast(term.id, crate::schema::semantic::ExprOrigin::Assert(assert_idx))
+            {
                 Some(a) => a,
                 None => {
                     dynamic_ast = crate::expr::parse_expr(&assert_item.test_expr)?;

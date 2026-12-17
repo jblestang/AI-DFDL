@@ -8,6 +8,7 @@
 )]
 
 use super::*;
+use crate::infoset::DfdlSimpleType;
 use crate::schema::ir::CompiledSchema;
 #[allow(unused_imports)]
 use alloc::boxed::Box;
@@ -240,8 +241,14 @@ fn test_wave_pu12_domain1_unparser() {
         ..Default::default()
     };
     {
-        let mut eng = UnparserEngine::new(&sch2, &mut w_bits_txt);
-        eng.write_prefix_length(5, &txt12_props).unwrap();
+        let (s_txt12, rid_txt12) = crate::kernel::unparser::tests::build_test_term_schema(
+            txt12_props.clone(),
+            DfdlSimpleType::String,
+            false,
+        );
+        let mut eng = UnparserEngine::new(&s_txt12, &mut w_bits_txt);
+        eng.write_prefix_length(5, s_txt12.semantic().semantic_term(rid_txt12).unwrap())
+            .unwrap();
         assert_eq!(eng.writer.position().0, 12);
         eng.writer.write_bits(0xF, 4).unwrap();
     }
@@ -251,13 +258,20 @@ fn test_wave_pu12_domain1_unparser() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    assert_eq!(
-        UnparserEngine::new(&sch2, &mut w_bits_ovf)
-            .write_prefix_length(12, &txt12_props)
-            .unwrap_err()
-            .kind,
-        DFDLErrorKind::Unparse
-    );
+    {
+        let (s_txt12, rid_txt12) = crate::kernel::unparser::tests::build_test_term_schema(
+            txt12_props,
+            DfdlSimpleType::String,
+            false,
+        );
+        assert_eq!(
+            UnparserEngine::new(&s_txt12, &mut w_bits_ovf)
+                .write_prefix_length(12, s_txt12.semantic().semantic_term(rid_txt12).unwrap())
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::Unparse
+        );
+    }
 
     for (rep, expected_bytes) in [
         (BinaryNumberRep::Packed, alloc::vec![0x05, 0xFF]),
@@ -282,8 +296,14 @@ fn test_wave_pu12_domain1_unparser() {
             ..Default::default()
         };
         {
-            let mut eng = UnparserEngine::new(&sch2, &mut w_nib);
-            eng.write_prefix_length(5, &nib_props).unwrap();
+            let (s_nib, rid_nib) = crate::kernel::unparser::tests::build_test_term_schema(
+                nib_props,
+                DfdlSimpleType::String,
+                false,
+            );
+            let mut eng = UnparserEngine::new(&s_nib, &mut w_nib);
+            eng.write_prefix_length(5, s_nib.semantic().semantic_term(rid_nib).unwrap())
+                .unwrap();
             assert_eq!(eng.writer.position().0, 12);
             eng.writer.write_bits(0xF, 4).unwrap();
         }
@@ -449,13 +469,20 @@ fn test_wave_pu12_domain1_unparser() {
         })),
         ..Default::default()
     };
-    assert_eq!(
-        UnparserEngine::new(&sch2, &mut w5_bo)
-            .write_prefix_length(5, &nested_bo_props)
-            .unwrap_err()
-            .kind,
-        DFDLErrorKind::SchemaDefinition
-    );
+    {
+        let (s_nbo, rid_nbo) = crate::kernel::unparser::tests::build_test_term_schema(
+            nested_bo_props,
+            DfdlSimpleType::String,
+            false,
+        );
+        assert_eq!(
+            UnparserEngine::new(&s_nbo, &mut w5_bo)
+                .write_prefix_length(5, s_nbo.semantic().semantic_term(rid_nbo).unwrap())
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+    }
 
     // P1-5b: binary-outer + text-inner nested prefix.
     let bin_outer_props = ResolvedProperties {
@@ -482,9 +509,16 @@ fn test_wave_pu12_domain1_unparser() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    UnparserEngine::new(&sch2, &mut w5_bo2)
-        .write_prefix_length(5, &bin_outer_props)
-        .unwrap();
+    {
+        let (s_bo2, rid_bo2) = crate::kernel::unparser::tests::build_test_term_schema(
+            bin_outer_props,
+            DfdlSimpleType::String,
+            false,
+        );
+        UnparserEngine::new(&s_bo2, &mut w5_bo2)
+            .write_prefix_length(5, s_bo2.semantic().semantic_term(rid_bo2).unwrap())
+            .unwrap();
+    }
     assert_eq!(w5_bo2.into_sink().into_vec(), alloc::vec![b'2', 0x00, 0x05]);
 
     // P1-5c: complex element with nested text prefix carrying alignment shift triggers replay.
@@ -623,13 +657,20 @@ fn test_wave_pu12_domain1_unparser() {
         })),
         ..Default::default()
     };
-    assert_eq!(
-        UnparserEngine::new(&sch2, &mut w_p21)
-            .write_prefix_length(2, &p21_yes)
-            .unwrap_err()
-            .kind,
-        DFDLErrorKind::SchemaDefinition
-    );
+    {
+        let (s_p21_yes, rid_p21_yes) = crate::kernel::unparser::tests::build_test_term_schema(
+            p21_yes.clone(),
+            DfdlSimpleType::String,
+            false,
+        );
+        assert_eq!(
+            UnparserEngine::new(&s_p21_yes, &mut w_p21)
+                .write_prefix_length(2, s_p21_yes.semantic().semantic_term(rid_p21_yes).unwrap())
+                .unwrap_err()
+                .kind,
+            DFDLErrorKind::SchemaDefinition
+        );
+    }
     let p21_no = ResolvedProperties {
         prefix_includes_prefix_length: false,
         ..p21_yes
@@ -639,9 +680,16 @@ fn test_wave_pu12_domain1_unparser() {
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    UnparserEngine::new(&sch2, &mut w_p21_no)
-        .write_prefix_length(2, &p21_no)
-        .unwrap();
+    {
+        let (s_p21_no, rid_p21_no) = crate::kernel::unparser::tests::build_test_term_schema(
+            p21_no,
+            DfdlSimpleType::String,
+            false,
+        );
+        UnparserEngine::new(&s_p21_no, &mut w_p21_no)
+            .write_prefix_length(2, s_p21_no.semantic().semantic_term(rid_p21_no).unwrap())
+            .unwrap();
+    }
     assert_eq!(w_p21_no.into_sink().into_vec(), alloc::vec![0x02]);
 
     // P2-2: unparse_bounded_nil_bytes enforces encodingErrorPolicy="error" on pad_char.
