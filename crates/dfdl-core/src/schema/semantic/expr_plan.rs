@@ -135,6 +135,99 @@ pub struct ResolvedPathRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);
 
+/// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s [`TermExprPlan`] pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TermExprPlanId(pub u32);
+
+impl TermExprPlanId {
+    /// Zero-based pool slot index.
+    #[inline]
+    #[must_use]
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s deduplicated [`SuspensionPlan`] pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SuspensionPlanId(pub u32);
+
+impl SuspensionPlanId {
+    /// Zero-based pool slot index.
+    #[inline]
+    #[must_use]
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Unified SIR property value that is either a static constant lowered at schema compile time
+/// or a dynamic expression bound to an [`ExprId`] handle in [`SemanticSchema::expr_inventory`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuntimeValue<T> {
+    /// Static constant property value.
+    Static(T),
+    /// Runtime-evaluated expression referencing [`ExprId`] in [`SemanticSchema`](super::lowering::SemanticSchema)
+    /// (`None` only when lowered standalone outside a [`SemanticSchema`]).
+    Dynamic(Option<ExprId>),
+}
+
+impl<T> RuntimeValue<T> {
+    /// Returns `true` when this value is a static constant.
+    #[inline]
+    #[must_use]
+    pub const fn is_static(&self) -> bool {
+        matches!(self, Self::Static(_))
+    }
+
+    /// Returns `true` when this value must be evaluated dynamically at runtime.
+    #[inline]
+    #[must_use]
+    pub const fn is_dynamic(&self) -> bool {
+        matches!(self, Self::Dynamic(_))
+    }
+
+    /// Returns a reference to the static constant value, or `None` when dynamic.
+    #[inline]
+    #[must_use]
+    pub const fn static_ref(&self) -> Option<&T> {
+        match self {
+            Self::Static(v) => Some(v),
+            Self::Dynamic(_) => None,
+        }
+    }
+
+    /// Returns the bound [`ExprId`] handle when this property is dynamic and bound.
+    #[inline]
+    #[must_use]
+    pub const fn expr_id(&self) -> Option<ExprId> {
+        match *self {
+            Self::Static(_) => None,
+            Self::Dynamic(id) => id,
+        }
+    }
+
+    /// Binds `id` when this value is [`Self::Dynamic`].
+    #[inline]
+    pub fn bind_expr_id(&mut self, id: Option<ExprId>) {
+        if let Self::Dynamic(ref mut slot) = *self {
+            *slot = id;
+        }
+    }
+}
+
+impl<T: Copy> RuntimeValue<T> {
+    /// Returns the copied static constant value, or `None` when dynamic.
+    #[inline]
+    #[must_use]
+    pub const fn static_copied(&self) -> Option<T> {
+        match *self {
+            Self::Static(v) => Some(v),
+            Self::Dynamic(_) => None,
+        }
+    }
+}
+
 /// Schema property or statement slot from which a compiled expression originates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExprOrigin {
@@ -348,6 +441,12 @@ pub struct TermExprPlan {
     pub terminator_expr: Option<ExprId>,
     /// Direct O(1) [`ExprId`] handle for dynamic `dfdl:separator`.
     pub separator_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for dynamic `dfdl:encoding`.
+    pub encoding_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for dynamic `dfdl:byteOrder`.
+    pub byte_order_expr: Option<ExprId>,
+    /// Direct O(1) [`ExprId`] handle for dynamic `dfdl:binaryFloatRep`.
+    pub binary_float_rep_expr: Option<ExprId>,
     /// Direct O(1) [`ExprId`] handles aligned with `asserts`: `(test_expr, message_expr)`.
     pub assert_exprs: Vec<(Option<ExprId>, Option<ExprId>)>,
     /// Direct O(1) [`ExprId`] handles aligned with `set_variables_compiled`.
@@ -359,6 +458,39 @@ pub struct TermExprPlan {
 }
 
 impl TermExprPlan {
+    /// Empty expression plan shared across terms declaring no expressions or enclosing contexts.
+    pub const EMPTY: Self = Self {
+        direct_length_var: None,
+        set_var_slots: Vec::new(),
+        nvi_var_slots: Vec::new(),
+        ovc_deps: None,
+        set_var_deps: Vec::new(),
+        dynamic_prop_var_reads: Vec::new(),
+        dynamic_prop_has_length_fn: false,
+        dynamic_prop_has_forward_dep: false,
+        is_multi_context: false,
+        primary_elem_context: Vec::new(),
+        elem_contexts: Vec::new(),
+        context_overflow: false,
+        ivc_expr: None,
+        ovc_expr: None,
+        length_expr: None,
+        occurs_count_expr: None,
+        choice_dispatch_expr: None,
+        discriminator_expr: None,
+        discriminator_msg_expr: None,
+        initiator_expr: None,
+        terminator_expr: None,
+        separator_expr: None,
+        encoding_expr: None,
+        byte_order_expr: None,
+        binary_float_rep_expr: None,
+        assert_exprs: Vec::new(),
+        set_var_exprs: Vec::new(),
+        nvi_exprs: Vec::new(),
+        expr_ids: Vec::new(),
+    };
+
     /// Records `id` into the direct O(1) slot matching `origin`, when applicable.
     #[inline]
     pub(crate) fn record_direct_handle(&mut self, origin: ExprOrigin, id: ExprId) {
@@ -373,6 +505,9 @@ impl TermExprPlan {
             ExprOrigin::DynamicProperty("initiator") => self.initiator_expr = Some(id),
             ExprOrigin::DynamicProperty("terminator") => self.terminator_expr = Some(id),
             ExprOrigin::DynamicProperty("separator") => self.separator_expr = Some(id),
+            ExprOrigin::DynamicProperty("encoding") => self.encoding_expr = Some(id),
+            ExprOrigin::DynamicProperty("byteOrder") => self.byte_order_expr = Some(id),
+            ExprOrigin::DynamicProperty("binaryFloatRep") => self.binary_float_rep_expr = Some(id),
             ExprOrigin::Assert(idx) => {
                 if idx >= self.assert_exprs.len() {
                     self.assert_exprs.resize(idx.saturating_add(1), (None, None));
@@ -425,6 +560,9 @@ impl TermExprPlan {
             ExprOrigin::DynamicProperty("initiator") => Some(self.initiator_expr),
             ExprOrigin::DynamicProperty("terminator") => Some(self.terminator_expr),
             ExprOrigin::DynamicProperty("separator") => Some(self.separator_expr),
+            ExprOrigin::DynamicProperty("encoding") => Some(self.encoding_expr),
+            ExprOrigin::DynamicProperty("byteOrder") => Some(self.byte_order_expr),
+            ExprOrigin::DynamicProperty("binaryFloatRep") => Some(self.binary_float_rep_expr),
             ExprOrigin::Assert(idx) => Some(self.assert_exprs.get(idx).and_then(|p| p.0)),
             ExprOrigin::AssertMessage(idx) => Some(self.assert_exprs.get(idx).and_then(|p| p.1)),
             ExprOrigin::SetVariable(idx) => Some(self.set_var_exprs.get(idx).copied().flatten()),
@@ -437,7 +575,7 @@ impl TermExprPlan {
 }
 
 /// Precomputed suspension readiness, variable dataflow, and bit-offset metadata for a schema term.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SuspensionPlan {
     /// Conservative 3-state requirement for content bit-offset tracking on this term/subtree.
     pub bit_offset_req: Requirement,
@@ -482,6 +620,20 @@ impl Default for SuspensionPlan {
 }
 
 impl SuspensionPlan {
+    /// Default conservative suspension plan shared when no term-specific entry is stored.
+    pub const DEFAULT_CONST: Self = Self {
+        bit_offset_req: Requirement::Unknown,
+        content_depends_on_bit_offset: true,
+        suspension_req: Requirement::Unknown,
+        can_suspend_refined: true,
+        reads_vars: Vec::new(),
+        writes_vars: Vec::new(),
+        forward_target_nodes: Vec::new(),
+        subtree_ovc_nodes: Vec::new(),
+        uses_length_fn: false,
+        has_unknown_dep: false,
+    };
+
     /// Initializes an empty `NotRequired` accumulator slot used at the start of lowering before
     /// Pass 3/4 populate dependencies and unknown markers.
     fn empty_for_lowering() -> Self {

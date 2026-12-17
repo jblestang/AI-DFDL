@@ -15,10 +15,11 @@ use crate::kernel::state::ValueSlotId;
 use crate::schema::semantic::{
     BackendProfile, CapabilityDiagnostic, CapabilityReport, CapabilityStatus, ChoiceParseDispatch,
     CompiledValidationPlan, ExprOrigin, FramingPlan, LoweredValidationConstraints,
-    PhysicalCodecPlan, SemanticSchema, SemanticTerm, SemanticTermKind, UnsupportedReason,
+    PhysicalCodecPlan, RuntimeValue, SemanticSchema, SemanticTerm, SemanticTermKind,
+    UnsupportedReason,
 };
 use crate::schema::types::{
-    AlignmentKind, BinaryBooleanRep, DfdlProp, LengthKind, NodeId, OccursCountKind,
+    AlignmentKind, BinaryBooleanRep, LengthKind, NodeId, OccursCountKind,
 };
 
 /// Wire decoding strategy for a validated scalar field.
@@ -741,7 +742,7 @@ fn build_scalar_op(
             bit_order,
             ..
         } => {
-            let DfdlProp::Constant(bo) = *byte_order else {
+            let RuntimeValue::Static(bo) = *byte_order else {
                 return Err(CapabilityDiagnostic {
                     term_id: term.id,
                     term_name: alloc::string::String::from(label),
@@ -762,7 +763,7 @@ fn build_scalar_op(
             bit_order,
             ..
         } => {
-            let DfdlProp::Constant(bo) = *byte_order else {
+            let RuntimeValue::Static(bo) = *byte_order else {
                 return Err(CapabilityDiagnostic {
                     term_id: term.id,
                     term_name: alloc::string::String::from(label),
@@ -784,7 +785,7 @@ fn build_scalar_op(
             bit_order,
             ..
         } => {
-            let DfdlProp::Constant(bo) = *byte_order else {
+            let RuntimeValue::Static(bo) = *byte_order else {
                 return Err(CapabilityDiagnostic {
                     term_id: term.id,
                     term_name: alloc::string::String::from(label),
@@ -811,7 +812,7 @@ fn build_scalar_op(
                 term_name: alloc::string::String::from(label),
                 reason: UnsupportedReason::UnsupportedLengthKind(framing.length_kind),
             })?;
-            let DfdlProp::Constant(bo) = *byte_order else {
+            let RuntimeValue::Static(bo) = *byte_order else {
                 return Err(CapabilityDiagnostic {
                     term_id: term.id,
                     term_name: alloc::string::String::from(label),

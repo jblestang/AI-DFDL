@@ -233,24 +233,25 @@ impl<'a> UnparserEngine<'a> {
             None
         };
 
+        let ep = self.schema.expr_plan(term.id);
         let (matched_known, prop_name, is_dyn, ast_id) = match prop_hint {
             "separator" => (
                 true,
                 "separator",
                 term.framing.separator == DelimiterKind::Dynamic,
-                term.expr_plan.separator_expr,
+                ep.and_then(|p| p.separator_expr),
             ),
             "initiator" => (
                 true,
                 "initiator",
                 term.framing.initiator == DelimiterKind::Dynamic,
-                term.expr_plan.initiator_expr,
+                ep.and_then(|p| p.initiator_expr),
             ),
             "terminator" => (
                 true,
                 "terminator",
                 term.framing.terminator == DelimiterKind::Dynamic,
-                term.expr_plan.terminator_expr,
+                ep.and_then(|p| p.terminator_expr),
             ),
             _ if match_raw_or_dyn(
                 term.framing.separator,
@@ -261,7 +262,7 @@ impl<'a> UnparserEngine<'a> {
                     true,
                     "separator",
                     term.framing.separator == DelimiterKind::Dynamic,
-                    term.expr_plan.separator_expr,
+                    ep.and_then(|p| p.separator_expr),
                 )
             }
             _ if match_raw_or_dyn(
@@ -273,7 +274,7 @@ impl<'a> UnparserEngine<'a> {
                     true,
                     "initiator",
                     term.framing.initiator == DelimiterKind::Dynamic,
-                    term.expr_plan.initiator_expr,
+                    ep.and_then(|p| p.initiator_expr),
                 )
             }
             _ if match_raw_or_dyn(
@@ -285,7 +286,7 @@ impl<'a> UnparserEngine<'a> {
                     true,
                     "terminator",
                     term.framing.terminator == DelimiterKind::Dynamic,
-                    term.expr_plan.terminator_expr,
+                    ep.and_then(|p| p.terminator_expr),
                 )
             }
             _ => (false, "delimiter", false, None),

@@ -9,7 +9,7 @@ use crate::error::{DFDLError, DFDLResult};
 use crate::infoset::InfosetBuilder;
 use crate::kernel::parser::ParserEngine;
 use crate::schema::semantic::SemanticTerm;
-use crate::schema::types::{Representation, TestKind};
+use crate::schema::types::Representation;
 
 impl<'a> ParserEngine<'a> {
     /// Evaluates `dfdl:discriminator` and `dfdl:assert` statements with `testKind="pattern"`
@@ -62,15 +62,10 @@ impl<'a> ParserEngine<'a> {
             if let Some(ref dyn_enc) = self.dynamic_overrides.encoding {
                 self.delim_encoding = dyn_enc.clone();
             }
-            if term
-                .statements
-                .discriminator
-                .as_deref()
-                .is_some_and(|d| d.test_kind == TestKind::Pattern)
-            {
+            if term.stmt_flags.has_pattern_discriminator() {
                 self.evaluate_discriminator(term, Some(&term.name.local_name), builder)?;
             }
-            if term.statements.has_pattern_asserts {
+            if term.stmt_flags.has_pattern_asserts() {
                 self.evaluate_pattern_asserts(term, Some(&term.name.local_name), builder)?;
             }
             Ok(())
@@ -93,13 +88,7 @@ impl<'a> ParserEngine<'a> {
         orig_err: &DFDLError,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        if !orig_err.is_fatal()
-            && term
-                .statements
-                .discriminator
-                .as_deref()
-                .is_some_and(|d| d.test_kind != TestKind::Pattern)
-        {
+        if !orig_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
             if let Err(disc_err) = self.evaluate_discriminator(term, elem_name, builder) {
                 if disc_err.is_fatal() {
                     return Err(disc_err);
@@ -137,11 +126,11 @@ impl<'a> ParserEngine<'a> {
                 }
             }
         }
-        if term.statements.has_set_variables {
+        if term.stmt_flags.has_set_variables() {
             if let Err(sv_err) =
                 self.execute_set_variables(term, builder, Some(&term.name.local_name))
             {
-                if !sv_err.is_fatal() && term.statements.has_expr_discriminator {
+                if !sv_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
                     if let Err(disc_err) = self.evaluate_discriminator(
                         term,
                         Some(&term.name.local_name),
@@ -156,10 +145,10 @@ impl<'a> ParserEngine<'a> {
             }
         }
         // DFDL §9.5.1: Expression discriminators must run before expression asserts.
-        if term.statements.has_expr_discriminator {
+        if term.stmt_flags.has_expr_discriminator() {
             self.evaluate_discriminator(term, Some(&term.name.local_name), builder)?;
         }
-        if term.statements.has_expr_asserts {
+        if term.stmt_flags.has_expr_asserts() {
             self.evaluate_asserts(term, Some(&term.name.local_name), builder)?;
         }
         Ok(())

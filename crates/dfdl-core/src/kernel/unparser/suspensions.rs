@@ -357,10 +357,14 @@ impl<'a> UnparserEngine<'a> {
     }
 
     fn execute_set_variables_inner(&mut self, term: &SemanticTerm, allow_idempotent_read: bool) -> DFDLResult<()> {
-        if !term.statements.has_set_variables {
+        if !term.stmt_flags.has_set_variables() {
             return Ok(());
         }
-        let Some(set_vars) = term.statements.set_vars.as_deref() else {
+        let Some(set_vars) = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.set_vars.as_deref())
+        else {
             return Ok(());
         };
         if set_vars.is_empty() {
@@ -426,10 +430,14 @@ impl<'a> UnparserEngine<'a> {
     /// Executes `dfdl:newVariableInstance` statements attached to `term` (§7.7),
     /// rolling back already-pushed instances if a later instance fails.
     pub(crate) fn execute_new_variable_instances(&mut self, term: &SemanticTerm) -> DFDLResult<()> {
-        if !term.statements.has_new_variable_instances {
+        if !term.stmt_flags.has_new_variable_instances() {
             return Ok(());
         }
-        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
+        let Some(nvi_vars) = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.nvi_vars.as_deref())
+        else {
             return Ok(());
         };
         if nvi_vars.is_empty() {
@@ -490,7 +498,14 @@ impl<'a> UnparserEngine<'a> {
 
     /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
     fn pop_new_variable_instances_up_to(&mut self, term: &SemanticTerm, limit: usize) {
-        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
+        if !term.stmt_flags.has_new_variable_instances() {
+            return;
+        }
+        let Some(nvi_vars) = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.nvi_vars.as_deref())
+        else {
             return;
         };
         let count = limit.min(nvi_vars.len());
@@ -524,7 +539,14 @@ impl<'a> UnparserEngine<'a> {
     /// Pops `dfdl:newVariableInstance` statements attached to `term` (§7.7).
     #[inline]
     pub(crate) fn pop_new_variable_instances(&mut self, term: &SemanticTerm) {
-        let len = term.statements.nvi_vars.as_deref().map_or(0, |v| v.len());
+        if !term.stmt_flags.has_new_variable_instances() {
+            return;
+        }
+        let len = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.nvi_vars.as_deref())
+            .map_or(0, |v| v.len());
         if len == 0 {
             return;
         }

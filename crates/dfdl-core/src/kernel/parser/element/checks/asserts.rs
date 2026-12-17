@@ -323,7 +323,14 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        let asserts = term.statements.asserts.as_deref().unwrap_or(&[]);
+        if !term.stmt_flags.has_pattern_asserts() {
+            return Ok(());
+        }
+        let asserts = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.asserts.as_deref())
+            .unwrap_or(&[]);
         if asserts.is_empty() {
             return Ok(());
         }
@@ -405,7 +412,11 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        if let Some(disc) = term.statements.discriminator.as_deref() {
+        if let Some(disc) = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.discriminator.as_deref())
+        {
             let disc_expr = &disc.raw;
             // Pattern discriminators match against the input data stream (reader), not the XML infoset.
             // Only expression discriminators with path navigation require building the active document.
@@ -622,7 +633,14 @@ impl<'a> ParserEngine<'a> {
         elem_name: Option<&str>,
         builder: &InfosetBuilder,
     ) -> DFDLResult<()> {
-        let asserts = term.statements.asserts.as_deref().unwrap_or(&[]);
+        if !term.stmt_flags.has_expr_asserts() {
+            return Ok(());
+        }
+        let asserts = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.asserts.as_deref())
+            .unwrap_or(&[]);
         if asserts.is_empty() {
             return Ok(());
         }

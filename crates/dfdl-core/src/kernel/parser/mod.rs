@@ -982,10 +982,14 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
-        if !term.statements.has_set_variables {
+        if !term.stmt_flags.has_set_variables() {
             return Ok(());
         }
-        let Some(set_vars) = term.statements.set_vars.as_deref() else {
+        let Some(set_vars) = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.set_vars.as_deref())
+        else {
             return Ok(());
         };
         if set_vars.is_empty() {
@@ -1055,10 +1059,14 @@ impl<'a> ParserEngine<'a> {
         builder: &InfosetBuilder,
         elem_name: Option<&str>,
     ) -> DFDLResult<()> {
-        if !term.statements.has_new_variable_instances {
+        if !term.stmt_flags.has_new_variable_instances() {
             return Ok(());
         }
-        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
+        let Some(nvi_vars) = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.nvi_vars.as_deref())
+        else {
             return Ok(());
         };
         if nvi_vars.is_empty() {
@@ -1139,7 +1147,14 @@ impl<'a> ParserEngine<'a> {
 
     /// Pops the first `limit` `dfdl:newVariableInstance` bindings attached to `term` in reverse order.
     fn pop_new_variable_instances_up_to(&mut self, term: &SemanticTerm, limit: usize) {
-        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
+        if !term.stmt_flags.has_new_variable_instances() {
+            return;
+        }
+        let Some(nvi_vars) = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.nvi_vars.as_deref())
+        else {
             return;
         };
         let count = limit.min(nvi_vars.len());
@@ -1172,7 +1187,14 @@ impl<'a> ParserEngine<'a> {
     /// Pops `dfdl:newVariableInstance` statements attached to `term` (§7.7).
     #[inline]
     pub(crate) fn pop_new_variable_instances(&mut self, term: &SemanticTerm) {
-        let Some(nvi_vars) = term.statements.nvi_vars.as_deref() else {
+        if !term.stmt_flags.has_new_variable_instances() {
+            return;
+        }
+        let Some(nvi_vars) = self
+            .schema
+            .statement_plan(term.id)
+            .and_then(|sp| sp.nvi_vars.as_deref())
+        else {
             return;
         };
         if nvi_vars.is_empty() {
@@ -1341,7 +1363,7 @@ impl<'a> ParserEngine<'a> {
         // Elements scope NVI per occurrence inside parse_single_element_occurrence so
         // sequence element members get NVI too and array iterations stay isolated.
         let is_element = term.is_element();
-        let has_nvi = !is_element && term.statements.has_new_variable_instances;
+        let has_nvi = !is_element && term.stmt_flags.has_new_variable_instances();
         let mut nvi_pushed = false;
 
         let outer_res: DFDLResult<()> = (|| {
@@ -1349,7 +1371,7 @@ impl<'a> ParserEngine<'a> {
         if !is_element
             && !self.force_general_exec
             && !parent_initiated_content
-            && !term.statements.has_any()
+            && !term.stmt_flags.has_any()
         {
             if let SemanticTermKind::Sequence(ref seq) = term.kind {
                 if seq.fixed_binary.is_some() {
@@ -1386,14 +1408,14 @@ impl<'a> ParserEngine<'a> {
             }
         }
         if !is_element {
-            if term.statements.has_pattern_statements() {
+            if term.stmt_flags.has_pattern_statements() {
                 self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
             }
             // DFDL §9.5.1: Pattern statements evaluate before NVI, setVariable, and left framing.
-            if term.statements.has_pattern_discriminator {
+            if term.stmt_flags.has_pattern_discriminator() {
                 self.evaluate_discriminator(term, None, builder)?;
             }
-            if term.statements.has_pattern_asserts {
+            if term.stmt_flags.has_pattern_asserts() {
                 self.evaluate_pattern_asserts(term, None, builder)?;
             }
 
@@ -1402,7 +1424,7 @@ impl<'a> ParserEngine<'a> {
                     self.execute_new_variable_instances(term, builder, None)?;
                     nvi_pushed = true;
                 }
-                if term.statements.has_set_variables {
+                if term.stmt_flags.has_set_variables() {
                     self.execute_set_variables(term, builder, None)?;
                 }
                 self.evaluate_dynamic_bo_enc_sir(term, builder, None, false)?;
@@ -1417,7 +1439,7 @@ impl<'a> ParserEngine<'a> {
                 Ok(())
             })();
             if let Err(ref orig_err) = pre_body_res {
-                if !orig_err.is_fatal() && term.statements.has_expr_discriminator {
+                if !orig_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
                     if let Err(disc_err) = self.evaluate_discriminator(term, None, builder) {
                         if disc_err.is_fatal() {
                             return Err(disc_err);

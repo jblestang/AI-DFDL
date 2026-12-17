@@ -924,7 +924,7 @@ impl<'a> UnparserEngine<'a> {
 
         // Elements scope NVI per occurrence inside unparse_element_with_index_internal so
         // root unparse and sequence element members run NVI cleanly per occurrence.
-        let has_nvi = !is_element && term.statements.has_new_variable_instances;
+        let has_nvi = !is_element && term.stmt_flags.has_new_variable_instances();
         if has_nvi {
             self.execute_new_variable_instances(term)?;
         }
@@ -934,7 +934,7 @@ impl<'a> UnparserEngine<'a> {
         let outer_res: DFDLResult<()> = (|| {
             let outer_saved_bit_order = self.writer.bit_order();
             if !is_element {
-                if term.statements.has_set_variables {
+                if term.stmt_flags.has_set_variables() {
                     self.execute_set_variables(term)?;
                 }
                 self.evaluate_unparse_dynamic_bo_enc(term, false)?;
@@ -1758,7 +1758,7 @@ impl<'a> UnparserEngine<'a> {
         // Scope dfdl:newVariableInstance per occurrence before path_stack.push so NVI
         // default expressions observe the enclosing parent element context (§7.7).
         let has_nvi = !self.suppress_stop_value_side_effects
-            && term.statements.has_new_variable_instances;
+            && term.stmt_flags.has_new_variable_instances();
         if has_nvi {
             self.execute_new_variable_instances(term)?;
         }
@@ -1882,7 +1882,7 @@ impl<'a> UnparserEngine<'a> {
 
             if !has_ovc
                 && !self.suppress_stop_value_side_effects
-                && term.statements.has_set_variables
+                && term.stmt_flags.has_set_variables()
             {
                 self.execute_set_variables(term)?;
             }
@@ -1958,7 +1958,7 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
         }
-        if !self.suppress_stop_value_side_effects && term.statements.has_set_variables {
+        if !self.suppress_stop_value_side_effects && term.stmt_flags.has_set_variables() {
             self.execute_set_variables(term)?;
         }
         Ok(())

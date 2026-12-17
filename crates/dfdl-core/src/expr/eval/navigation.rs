@@ -1120,12 +1120,12 @@ pub(crate) fn eval_ovc_for_path(ctx: &ExprContext, norm: &InfosetPath) -> Option
     };
     let ast = ast_cow?;
     if ctx.unparsed_start_bits.is_some() {
-        let mut anc_has_nvi = term.statements.has_new_variable_instances;
+        let mut anc_has_nvi = term.stmt_flags.has_new_variable_instances();
         if !anc_has_nvi {
             let mut cur = norm.clone();
             while let Some(p) = cur.parent_path() {
                 if let Some(t) = schema.find_term_by_path(&p) {
-                    if t.statements.has_new_variable_instances {
+                    if t.stmt_flags.has_new_variable_instances() {
                         anc_has_nvi = true;
                         break;
                     }

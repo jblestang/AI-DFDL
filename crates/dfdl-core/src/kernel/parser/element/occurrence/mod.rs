@@ -135,7 +135,7 @@ impl<'a> ParserEngine<'a> {
         // inside evaluate_element_pattern_statements.
         let res = (|| -> DFDLResult<()> {
             // Scope dfdl:newVariableInstance per element occurrence before left framing / payload.
-            let has_nvi = term.statements.has_new_variable_instances;
+            let has_nvi = term.stmt_flags.has_new_variable_instances();
             if has_nvi {
                 self.execute_new_variable_instances(term, builder, Some(&term.name.local_name))?;
             }

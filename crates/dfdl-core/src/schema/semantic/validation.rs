@@ -218,6 +218,129 @@ pub struct LoweredVarStmt {
     pub source_line: Option<usize>,
 }
 
+/// Compact index into [`SemanticSchema`](super::lowering::SemanticSchema)'s deduplicated [`StatementPlan`] pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StatementPlanId(pub u16);
+
+impl StatementPlanId {
+    /// Zero-based pool slot index.
+    #[inline]
+    #[must_use]
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Compact 1-byte inline bitflags tracking statement presence on a [`SemanticTerm`](super::lowering::SemanticTerm)
+/// without dereferencing the pooled [`StatementPlan`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct StatementFlags(u8);
+
+impl StatementFlags {
+    /// No statements declared on this term.
+    pub const NONE: Self = Self(0);
+    /// Term declares a `dfdl:discriminator` with `testKind="pattern"`.
+    pub const HAS_PATTERN_DISCRIMINATOR: Self = Self(1 << 0);
+    /// Term declares a `dfdl:discriminator` with `testKind="expression"`.
+    pub const HAS_EXPR_DISCRIMINATOR: Self = Self(1 << 1);
+    /// Term declares one or more `dfdl:assert` statements with `testKind="pattern"`.
+    pub const HAS_PATTERN_ASSERTS: Self = Self(1 << 2);
+    /// Term declares one or more `dfdl:assert` statements with `testKind="expression"`.
+    pub const HAS_EXPR_ASSERTS: Self = Self(1 << 3);
+    /// Term declares one or more `dfdl:setVariable` statements.
+    pub const HAS_SET_VARIABLES: Self = Self(1 << 4);
+    /// Term declares one or more `dfdl:newVariableInstance` statements.
+    pub const HAS_NEW_VARIABLE_INSTANCES: Self = Self(1 << 5);
+
+    /// Extracts [`StatementFlags`] from a [`StatementPlan`].
+    #[must_use]
+    pub const fn from_plan(plan: &StatementPlan) -> Self {
+        let mut bits = 0u8;
+        if plan.has_pattern_discriminator {
+            bits |= Self::HAS_PATTERN_DISCRIMINATOR.0;
+        }
+        if plan.has_expr_discriminator {
+            bits |= Self::HAS_EXPR_DISCRIMINATOR.0;
+        }
+        if plan.has_pattern_asserts {
+            bits |= Self::HAS_PATTERN_ASSERTS.0;
+        }
+        if plan.has_expr_asserts {
+            bits |= Self::HAS_EXPR_ASSERTS.0;
+        }
+        if plan.has_set_variables {
+            bits |= Self::HAS_SET_VARIABLES.0;
+        }
+        if plan.has_new_variable_instances {
+            bits |= Self::HAS_NEW_VARIABLE_INSTANCES.0;
+        }
+        Self(bits)
+    }
+
+    /// Returns `true` when the term carries a pattern `discriminator`.
+    #[inline]
+    #[must_use]
+    pub const fn has_pattern_discriminator(self) -> bool {
+        (self.0 & Self::HAS_PATTERN_DISCRIMINATOR.0) != 0
+    }
+
+    /// Returns `true` when the term carries an expression `discriminator`.
+    #[inline]
+    #[must_use]
+    pub const fn has_expr_discriminator(self) -> bool {
+        (self.0 & Self::HAS_EXPR_DISCRIMINATOR.0) != 0
+    }
+
+    /// Returns `true` when the term carries any pattern `assert`.
+    #[inline]
+    #[must_use]
+    pub const fn has_pattern_asserts(self) -> bool {
+        (self.0 & Self::HAS_PATTERN_ASSERTS.0) != 0
+    }
+
+    /// Returns `true` when the term carries any expression `assert`.
+    #[inline]
+    #[must_use]
+    pub const fn has_expr_asserts(self) -> bool {
+        (self.0 & Self::HAS_EXPR_ASSERTS.0) != 0
+    }
+
+    /// Returns `true` when the term carries any `dfdl:setVariable` statement.
+    #[inline]
+    #[must_use]
+    pub const fn has_set_variables(self) -> bool {
+        (self.0 & Self::HAS_SET_VARIABLES.0) != 0
+    }
+
+    /// Returns `true` when the term carries any `dfdl:newVariableInstance` statement.
+    #[inline]
+    #[must_use]
+    pub const fn has_new_variable_instances(self) -> bool {
+        (self.0 & Self::HAS_NEW_VARIABLE_INSTANCES.0) != 0
+    }
+
+    /// Returns `true` when the term carries any `testKind="pattern"` discriminator or assert (§9.5.1).
+    #[inline]
+    #[must_use]
+    pub const fn has_pattern_statements(self) -> bool {
+        self.has_pattern_discriminator() || self.has_pattern_asserts()
+    }
+
+    /// Returns `true` when any discriminator on the term can resolve an enclosing point of uncertainty.
+    #[inline]
+    #[must_use]
+    pub const fn affects_pou_commitment(self) -> bool {
+        self.has_pattern_discriminator() || self.has_expr_discriminator()
+    }
+
+    /// Returns `true` when the term carries any DFDL statement (discriminator, assert, `setVariable`, or NVI).
+    #[inline]
+    #[must_use]
+    pub const fn has_any(self) -> bool {
+        self.0 != 0
+    }
+}
+
 /// Lowered `dfdl:assert` descriptor stored on [`StatementPlan`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoweredAssert {
@@ -346,6 +469,22 @@ pub struct StatementPlan {
 }
 
 impl StatementPlan {
+    /// Const empty [`StatementPlan`] returned when a valid schema term declares no statements.
+    pub const EMPTY: Self = Self {
+        has_pattern_discriminator: false,
+        has_expr_discriminator: false,
+        has_pattern_asserts: false,
+        has_expr_asserts: false,
+        has_set_variables: false,
+        has_new_variable_instances: false,
+        discriminator_expr: None,
+        assert_exprs: Vec::new(),
+        set_vars: None,
+        nvi_vars: None,
+        asserts: None,
+        discriminator: None,
+    };
+
     /// Lowers a [`StatementPlan`] from a [`CompiledTerm`].
     #[must_use]
     pub fn from_term(term: &CompiledTerm) -> Self {

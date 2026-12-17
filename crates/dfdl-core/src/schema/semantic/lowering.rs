@@ -16,8 +16,8 @@ use super::calendar::{CalendarPlan, CalendarPlanId};
 use super::choice::{ChoiceParseDispatch, ChoicePlan};
 use super::codec::PhysicalCodecPlan;
 use super::expr_plan::{
-    lower_expr_and_suspension_plans, CompiledExprEntry, ExprId, LoweredExprPlans, SuspensionPlan,
-    TermExprPlan,
+    lower_expr_and_suspension_plans, CompiledExprEntry, ExprId, LoweredExprPlans, RuntimeValue,
+    SuspensionPlan, SuspensionPlanId, TermExprPlan, TermExprPlanId,
 };
 use super::format::{
     BinaryFormatPlan, BinaryFormatPlanId, ExtendedFramingId, ExtendedFramingPlan,
@@ -29,7 +29,9 @@ use super::framing::{
 };
 use super::group_ref::{resolve_group_ref, ResolvedGroupRef};
 use super::sequence::{OccurrencePlan, SequencePlan};
-use super::validation::{CompiledValidationPlan, LoweredVarStmt, StatementPlan};
+use super::validation::{
+    CompiledValidationPlan, LoweredVarStmt, StatementFlags, StatementPlan, StatementPlanId,
+};
 use crate::encoding::EncodingKind;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::expr::variables::VariableMap;
@@ -199,7 +201,12 @@ pub enum SemanticTermKind {
     GroupRef(ResolvedGroupRef),
 }
 
-/// Complete algebraic Semantic IR bundle for a single term node.
+static EMPTY_STATEMENT_PLAN: StatementPlan = StatementPlan::EMPTY;
+static EMPTY_TERM_EXPR_PLAN: TermExprPlan = TermExprPlan::EMPTY;
+static DEFAULT_SUSPENSION_PLAN: SuspensionPlan = SuspensionPlan::DEFAULT_CONST;
+
+/// Compiled Semantic IR representation for an individual DFDL schema term (`Element`, `Sequence`,
+/// `Choice`, or `GroupRef`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SemanticTerm {
     /// Stable [`NodeId`] matching this term's slot in [`SemanticSchema`].
@@ -212,12 +219,14 @@ pub struct SemanticTerm {
     pub analysis: TermAnalysis,
     /// DFDL §12 framing and content-boundary metadata.
     pub framing: FramingPlan,
-    /// Precomputed statement presence classification (`discriminator`, `assert`, variables).
-    pub statements: StatementPlan,
-    /// Expressions declared directly on this term.
-    pub expr_plan: TermExprPlan,
-    /// Conservative suspension and bit-offset dependency summary.
-    pub suspension: SuspensionPlan,
+    /// Compact inline statement-presence flags (`1 B`) for fast-path checks without pool lookup.
+    pub stmt_flags: StatementFlags,
+    /// Pooled statement payload handle (`None` when equal to [`StatementPlan::EMPTY`]).
+    pub statement_plan_id: Option<StatementPlanId>,
+    /// Pooled expression plan handle (`None` when equal to [`TermExprPlan::EMPTY`]).
+    pub expr_plan_id: Option<TermExprPlanId>,
+    /// Pooled suspension metadata handle (`None` when equal to [`SuspensionPlan::DEFAULT_CONST`]).
+    pub suspension_plan_id: Option<SuspensionPlanId>,
     /// Kind-specific lowered plan and structural topology aligned with the owning [`TermKind`].
     pub kind: SemanticTermKind,
 }
@@ -475,6 +484,12 @@ pub struct SemanticSchema {
     property_introspection: Vec<PropertyIntrospectionPlan>,
     /// Per-`NodeId` cold introspection handle (kept off [`SemanticTerm`] to minimize hot-path footprint).
     term_introspection_ids: Vec<Option<PropertyIntrospectionId>>,
+    /// Pooled per-term statement payloads indexed by [`SemanticTerm::statement_plan_id`].
+    statement_plans: Vec<StatementPlan>,
+    /// Pooled per-term expression plans indexed by [`SemanticTerm::expr_plan_id`].
+    expr_plans: Vec<TermExprPlan>,
+    /// Pooled per-term suspension plans indexed by [`SemanticTerm::suspension_plan_id`].
+    suspension_plans: Vec<SuspensionPlan>,
     /// Schema-wide static capabilities enabling O(1) runtime fast-path bypasses.
     capabilities: SchemaCapabilities,
     /// Deduplicated in-scope XML namespace environment pool indexed by [`SemanticTerm::ns_env_id`].
@@ -816,6 +831,9 @@ impl SemanticSchema {
         }
 
         let mut encodings: Vec<EncodingKind> = alloc::vec![EncodingKind::Utf8];
+        let mut statement_plans: Vec<StatementPlan> = Vec::new();
+        let mut pooled_expr_plans: Vec<TermExprPlan> = Vec::new();
+        let mut pooled_suspensions: Vec<SuspensionPlan> = Vec::new();
         let mut escape_schemes: Vec<CompiledEscapeScheme> = Vec::new();
         let mut nil_plans: Vec<NilPlan> = Vec::new();
         let mut text_formats: Vec<TextFormatPlan> = Vec::new();
@@ -1122,12 +1140,13 @@ impl SemanticSchema {
                     };
                     match elem.type_ir {
                         CompiledType::Simple(st) => {
-                            let Some(codec) = codecs.get_mut(slot).and_then(Option::take) else {
+                            let Some(mut codec) = codecs.get_mut(slot).and_then(Option::take) else {
                                 return Err(DFDLError::new_static(
                                     DFDLErrorKind::InternalInvariant,
                                     "Internal SIR lowering error: missing PhysicalCodecPlan for simple element",
                                 ));
                             };
+                            codec.bind_expr_ids(&expr_plan);
                             SemanticTermKind::SimpleElement {
                                 simple_type: st,
                                 is_nillable: elem.is_nillable,
@@ -1175,6 +1194,60 @@ impl SemanticSchema {
                     SemanticTermKind::GroupRef(gref_plan)
                 }
             };
+            let stmt_flags = StatementFlags::from_plan(&statements);
+            let statement_plan_id = if statements == StatementPlan::EMPTY {
+                None
+            } else {
+                Some(intern_u16_pool(
+                    &mut statement_plans,
+                    statements,
+                    StatementPlanId,
+                    "Implementation Limit Exceeded: statement plan pool index overflow",
+                )?)
+            };
+            let expr_plan_id = if expr_plan == TermExprPlan::EMPTY {
+                None
+            } else {
+                let idx = u32::try_from(pooled_expr_plans.len()).map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit Exceeded: expression plan pool index overflow",
+                    )
+                })?;
+                pooled_expr_plans.push(expr_plan);
+                Some(TermExprPlanId(idx))
+            };
+            let suspension_plan_id = if suspension == SuspensionPlan::DEFAULT_CONST {
+                None
+            } else if pooled_suspensions.len() < 128 {
+                if let Some(pos) = pooled_suspensions.iter().position(|e| e == &suspension) {
+                    let idx = u32::try_from(pos).map_err(|_| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit Exceeded: suspension plan pool index overflow",
+                        )
+                    })?;
+                    Some(SuspensionPlanId(idx))
+                } else {
+                    let idx = u32::try_from(pooled_suspensions.len()).map_err(|_| {
+                        DFDLError::new_static(
+                            DFDLErrorKind::ImplementationLimit,
+                            "Implementation Limit Exceeded: suspension plan pool index overflow",
+                        )
+                    })?;
+                    pooled_suspensions.push(suspension);
+                    Some(SuspensionPlanId(idx))
+                }
+            } else {
+                let idx = u32::try_from(pooled_suspensions.len()).map_err(|_| {
+                    DFDLError::new_static(
+                        DFDLErrorKind::ImplementationLimit,
+                        "Implementation Limit Exceeded: suspension plan pool index overflow",
+                    )
+                })?;
+                pooled_suspensions.push(suspension);
+                Some(SuspensionPlanId(idx))
+            };
             if let Some(dst) = semantic_terms.get_mut(slot) {
                 *dst = Some(SemanticTerm {
                     id: term.id,
@@ -1182,9 +1255,10 @@ impl SemanticSchema {
                     ns_env_id,
                     analysis,
                     framing,
-                    statements,
-                    expr_plan,
-                    suspension,
+                    stmt_flags,
+                    statement_plan_id,
+                    expr_plan_id,
+                    suspension_plan_id,
                     kind,
                 });
             }
@@ -1236,6 +1310,9 @@ impl SemanticSchema {
             extended_framing,
             property_introspection,
             term_introspection_ids,
+            statement_plans,
+            expr_plans: pooled_expr_plans,
+            suspension_plans: pooled_suspensions,
             capabilities,
             namespace_envs,
             prop_ns_overrides,
@@ -1352,8 +1429,16 @@ impl SemanticSchema {
                 }
             }
             let expected_stmts = StatementPlan::from_term(term);
-            if sem_term.statements.asserts != expected_stmts.asserts
-                || sem_term.statements.discriminator != expected_stmts.discriminator
+            let Some(sem_stmts) = self.statement_plan(sem_term.id) else {
+                return missing("Internal SIR invariant error: out-of-bounds StatementPlanId handle");
+            };
+            if sem_term.stmt_flags != StatementFlags::from_plan(sem_stmts) {
+                return missing(
+                    "Internal SIR invariant error: SemanticTerm stmt_flags mismatch with StatementPlan",
+                );
+            }
+            if sem_stmts.asserts != expected_stmts.asserts
+                || sem_stmts.discriminator != expected_stmts.discriminator
             {
                 return missing(
                     "Internal SIR invariant error: StatementPlan asserts/discriminator mismatch",
@@ -1400,7 +1485,9 @@ impl SemanticSchema {
                 }
             }
 
-            let ep = &sem_term.expr_plan;
+            let Some(ep) = self.expr_plan(sem_term.id) else {
+                return missing("Internal SIR invariant error: out-of-bounds TermExprPlanId handle");
+            };
             for &eid in &ep.expr_ids {
                 verify_expr_id(eid, term.id)?;
             }
@@ -1415,6 +1502,9 @@ impl SemanticSchema {
                 ep.initiator_expr,
                 ep.terminator_expr,
                 ep.separator_expr,
+                ep.encoding_expr,
+                ep.byte_order_expr,
+                ep.binary_float_rep_expr,
             ]
             .into_iter()
             .flatten()
@@ -1448,6 +1538,67 @@ impl SemanticSchema {
                             "Internal SIR invariant error: PhysicalCodecPlan incompatible with element simple type",
                         );
                     }
+                    let check_codec_expr =
+                        |prop_expr: Option<ExprId>, ep_expr: Option<ExprId>| -> DFDLResult<()> {
+                            if let Some(eid) = prop_expr {
+                                verify_expr_id(eid, term.id)?;
+                                if ep_expr != Some(eid) {
+                                    return missing(
+                                        "Internal SIR invariant error: codec RuntimeValue ExprId disagrees with TermExprPlan",
+                                    );
+                                }
+                            }
+                            Ok(())
+                        };
+                    fn check_codec_tree<F>(
+                        c: &PhysicalCodecPlan,
+                        ep: &TermExprPlan,
+                        check: &F,
+                    ) -> DFDLResult<()>
+                    where
+                        F: Fn(Option<ExprId>, Option<ExprId>) -> DFDLResult<()>,
+                    {
+                        match c {
+                            PhysicalCodecPlan::BinaryStandardInt { byte_order, .. }
+                            | PhysicalCodecPlan::BinaryDecimalOrBigInt { byte_order, .. }
+                            | PhysicalCodecPlan::BinaryBoolean { byte_order, .. }
+                            | PhysicalCodecPlan::BinaryHex { byte_order, .. } => {
+                                if let RuntimeValue::Dynamic(bo_eid) = *byte_order {
+                                    check(bo_eid, ep.byte_order_expr)?;
+                                }
+                            }
+                            PhysicalCodecPlan::BinaryFloat {
+                                byte_order,
+                                float_rep,
+                                ..
+                            } => {
+                                if let RuntimeValue::Dynamic(bo_eid) = *byte_order {
+                                    check(bo_eid, ep.byte_order_expr)?;
+                                }
+                                if let RuntimeValue::Dynamic(fr_eid) = *float_rep {
+                                    check(fr_eid, ep.binary_float_rep_expr)?;
+                                }
+                            }
+                            PhysicalCodecPlan::TextString { encoding, .. }
+                            | PhysicalCodecPlan::TextNumber { encoding, .. }
+                            | PhysicalCodecPlan::TextBoolean { encoding, .. }
+                            | PhysicalCodecPlan::TextCalendar { encoding, .. }
+                            | PhysicalCodecPlan::TextHexBinary { encoding, .. } => {
+                                if let RuntimeValue::Dynamic(enc_eid) = *encoding {
+                                    check(enc_eid, ep.encoding_expr)?;
+                                }
+                            }
+                            PhysicalCodecPlan::BinaryPacked { .. }
+                            | PhysicalCodecPlan::BinaryBcd { .. }
+                            | PhysicalCodecPlan::BinaryCalendar { .. }
+                            | PhysicalCodecPlan::BinaryString { .. } => {}
+                            PhysicalCodecPlan::RepType { wire_plan, .. } => {
+                                check_codec_tree(wire_plan, ep, check)?;
+                            }
+                        }
+                        Ok(())
+                    }
+                    check_codec_tree(codec, ep, &check_codec_expr)?;
                 }
                 (TermKind::Element(elem), SemanticTermKind::ComplexElement { .. }) => {
                     let CompiledType::Complex(child_id) = elem.type_ir else {
@@ -1939,12 +2090,42 @@ impl SemanticSchema {
                     );
                 }
             }
-            for stmt in sem
-                .statements
+            if let Some(sp_id) = sem.statement_plan_id {
+                if sp_id.as_usize() >= self.statement_plans.len() {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds StatementPlanId handle",
+                    );
+                }
+            }
+            if let Some(ep_id) = sem.expr_plan_id {
+                if ep_id.as_usize() >= self.expr_plans.len() {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds TermExprPlanId handle",
+                    );
+                }
+            }
+            if let Some(susp_id) = sem.suspension_plan_id {
+                if susp_id.as_usize() >= self.suspension_plans.len() {
+                    return missing(
+                        "Internal SIR invariant error: out-of-bounds SuspensionPlanId handle",
+                    );
+                }
+            }
+            let Some(sem_stmts) = self.statement_plan(sem.id) else {
+                return missing(
+                    "Internal SIR invariant error: missing StatementPlan for SemanticTerm",
+                );
+            };
+            if sem.stmt_flags != StatementFlags::from_plan(sem_stmts) {
+                return missing(
+                    "Internal SIR invariant error: SemanticTerm stmt_flags mismatch with StatementPlan",
+                );
+            }
+            for stmt in sem_stmts
                 .set_vars
                 .iter()
                 .flat_map(|s| s.iter())
-                .chain(sem.statements.nvi_vars.iter().flat_map(|s| s.iter()))
+                .chain(sem_stmts.nvi_vars.iter().flat_map(|s| s.iter()))
             {
                 if let Some(eid) = stmt.expr_id {
                     let Some(entry) = self.expr_entry(eid) else {
@@ -1967,7 +2148,12 @@ impl SemanticSchema {
                     );
                 }
             }
-            for &eid in &sem.expr_plan.expr_ids {
+            let Some(ep) = self.expr_plan(sem.id) else {
+                return missing(
+                    "Internal SIR invariant error: missing TermExprPlan for SemanticTerm",
+                );
+            };
+            for &eid in &ep.expr_ids {
                 let Some(entry) = self.expr_entry(eid) else {
                     return missing("Internal SIR invariant error: out-of-bounds ExprId handle");
                 };
@@ -2113,21 +2299,30 @@ impl SemanticSchema {
     #[inline]
     #[must_use]
     pub fn statement_plan(&self, id: NodeId) -> Option<&StatementPlan> {
-        self.semantic_term(id).map(|t| &t.statements)
+        self.semantic_term(id).and_then(|t| match t.statement_plan_id {
+            Some(pid) => self.statement_plans.get(pid.as_usize()),
+            None => Some(&EMPTY_STATEMENT_PLAN),
+        })
     }
 
     /// Returns the precomputed [`TermExprPlan`] for `id`, if present.
     #[inline]
     #[must_use]
     pub fn expr_plan(&self, id: NodeId) -> Option<&TermExprPlan> {
-        self.semantic_term(id).map(|t| &t.expr_plan)
+        self.semantic_term(id).and_then(|t| match t.expr_plan_id {
+            Some(pid) => self.expr_plans.get(pid.as_usize()),
+            None => Some(&EMPTY_TERM_EXPR_PLAN),
+        })
     }
 
     /// Returns the precomputed [`SuspensionPlan`] for `id`, if present.
     #[inline]
     #[must_use]
     pub fn suspension_plan(&self, id: NodeId) -> Option<&SuspensionPlan> {
-        self.semantic_term(id).map(|t| &t.suspension)
+        self.semantic_term(id).and_then(|t| match t.suspension_plan_id {
+            Some(pid) => self.suspension_plans.get(pid.as_usize()),
+            None => Some(&DEFAULT_SUSPENSION_PLAN),
+        })
     }
 
     /// Returns the complete unified [`ExprId`] expression inventory for this schema.
@@ -2654,6 +2849,33 @@ impl SemanticSchema {
     ) {
         if let Some(Some(sem)) = self.terms.get_mut(id.0 as usize) {
             f(sem);
+        }
+    }
+
+    /// Test-only helper mutating a [`TermExprPlan`] slot (pushing a mutable entry if needed) for negative invariant verification.
+    #[cfg(test)]
+    pub(crate) fn mutate_expr_plan_for_test<F: FnOnce(&mut TermExprPlan)>(
+        &mut self,
+        id: NodeId,
+        f: F,
+    ) {
+        let ep_id_opt = self.semantic_term(id).and_then(|t| t.expr_plan_id);
+        let target_id = match ep_id_opt {
+            Some(pid) => pid,
+            None => {
+                let Ok(idx) = u32::try_from(self.expr_plans.len()) else {
+                    return;
+                };
+                self.expr_plans.push(TermExprPlan::EMPTY);
+                let pid = TermExprPlanId(idx);
+                if let Some(Some(sem)) = self.terms.get_mut(id.0 as usize) {
+                    sem.expr_plan_id = Some(pid);
+                }
+                pid
+            }
+        };
+        if let Some(ep) = self.expr_plans.get_mut(target_id.as_usize()) {
+            f(ep);
         }
     }
 
@@ -3735,7 +3957,7 @@ fn compute_simple_bounds_and_constant(
             }
             PhysicalCodecPlan::BinaryFloat {
                 is_double,
-                float_rep: DfdlProp::Constant(BinaryFloatRep::Ieee),
+                float_rep: RuntimeValue::Static(BinaryFloatRep::Ieee),
                 explicit_bits,
                 dynamic_length: false,
                 ..

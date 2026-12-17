@@ -481,7 +481,7 @@ fn measure_element_content_core(
     }
     unparser.doc = doc;
     unparser.base_path = path.clone();
-    let has_nvi = term.statements.has_new_variable_instances;
+    let has_nvi = term.stmt_flags.has_new_variable_instances();
     if has_nvi {
         let parent_path = path
             .parent_path()

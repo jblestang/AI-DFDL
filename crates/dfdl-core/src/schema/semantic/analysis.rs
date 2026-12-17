@@ -9,7 +9,7 @@ use crate::schema::ir::{AlignmentKind, DfdlProp, LengthKind, ResolvedProperties}
 ///
 /// Only [`Requirement::NotRequired`] authorizes omitting runtime tracking or optimizations;
 /// [`Requirement::Unknown`] must preserve conservative execution or reject specialized lowering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Requirement {
     /// Statically proven unnecessary across every reachable schema context.
     NotRequired,

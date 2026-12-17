@@ -66,7 +66,8 @@ pub use choice::{
 pub use codec::PhysicalCodecPlan;
 pub use expr_plan::{
     BoundExprOp, CompiledExprEntry, DependencyDirection, ExprDependencies, ExprId, ExprOrigin,
-    PathDependencyKind, ResolvedPathRef, StaticExprType, SuspensionPlan, TermExprPlan, VarSlot,
+    PathDependencyKind, ResolvedPathRef, RuntimeValue, StaticExprType, SuspensionPlan,
+    SuspensionPlanId, TermExprPlan, TermExprPlanId, VarSlot,
 };
 pub use framing::{
     CompiledStaticDelimiter, ContentBoundary, DelimiterKind, EncodingId, EscapeSchemeId,
@@ -89,5 +90,6 @@ pub use sequence::{
 };
 pub use validation::{
     CompiledValidationPlan, LoweredAssert, LoweredDiscriminator, LoweredValidationConstraints,
-    LoweredVarStmt, StatementPlan, ValidationCheckKind, ValidationIssue, ValidationSeverity,
+    LoweredVarStmt, StatementFlags, StatementPlan, StatementPlanId, ValidationCheckKind,
+    ValidationIssue, ValidationSeverity,
 };

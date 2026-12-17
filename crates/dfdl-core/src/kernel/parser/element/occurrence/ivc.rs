@@ -159,13 +159,13 @@ impl<'a> ParserEngine<'a> {
                     },
                     is_hidden,
                 )?;
-                if term.statements.has_set_variables {
+                if term.stmt_flags.has_set_variables() {
                     self.execute_set_variables(term, builder, Some(&term.name.local_name))?;
                 }
                 Ok(())
             })();
             if let Err(ref orig_err) = ivc_res {
-                if !orig_err.is_fatal() && term.statements.has_expr_discriminator {
+                if !orig_err.is_fatal() && term.stmt_flags.has_expr_discriminator() {
                     if let Err(disc_err) =
                         self.evaluate_discriminator(term, Some(&term.name.local_name), builder)
                     {
@@ -177,10 +177,10 @@ impl<'a> ParserEngine<'a> {
             }
             ivc_res?;
             // DFDL §9.5.1: Expression discriminators must execute before expression asserts.
-            if term.statements.has_expr_discriminator {
+            if term.stmt_flags.has_expr_discriminator() {
                 self.evaluate_discriminator(term, Some(&term.name.local_name), builder)?;
             }
-            if term.statements.has_expr_asserts {
+            if term.stmt_flags.has_expr_asserts() {
                 self.evaluate_asserts(term, Some(&term.name.local_name), builder)?;
             }
             return Ok(true);

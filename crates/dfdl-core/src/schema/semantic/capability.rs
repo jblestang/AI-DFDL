@@ -12,7 +12,6 @@ use crate::encoding::EncodingKind;
 use crate::infoset::DfdlSimpleType;
 use crate::io::traits::BitOrder;
 use crate::limits::MAX_COMPILE_GRAPH_DEPTH;
-use crate::schema::ir::DfdlProp;
 use crate::schema::types::{
     BinaryFloatRep, LengthKind, NodeId, OccursCountKind, ParseUnparsePolicy, Representation,
     SequenceKind,
@@ -21,7 +20,7 @@ use crate::schema::types::{
 use super::analysis::EffectFlags;
 use super::choice::{ChoiceParseDispatch, ChoicePlan};
 use super::codec::PhysicalCodecPlan;
-use super::expr_plan::ExprOrigin;
+use super::expr_plan::{ExprOrigin, RuntimeValue};
 use super::framing::{ContentBoundary, DelimiterKind, FramingPlan};
 use super::lowering::{SemanticSchema, SemanticTerm, SemanticTermKind};
 
@@ -365,7 +364,7 @@ fn check_common_term(
     let label = term.name.local_name.as_str();
     let analysis = &term.analysis;
     let framing = &term.framing;
-    let sp = &term.statements;
+    let sf = term.stmt_flags;
 
     if framing.has_dynamic_byte_order {
         state.push_reason(
@@ -399,10 +398,10 @@ fn check_common_term(
         state.push_reason(term.id, label, UnsupportedReason::EscapeSchemeUnsupported);
         return false;
     }
-    if sp.has_pattern_asserts
-        || sp.has_expr_asserts
-        || sp.has_pattern_discriminator
-        || sp.has_expr_discriminator
+    if sf.has_pattern_asserts()
+        || sf.has_expr_asserts()
+        || sf.has_pattern_discriminator()
+        || sf.has_expr_discriminator()
         || analysis
             .local_effects
             .contains(EffectFlags::HAS_ASSERTS_OR_DISCRIMINATORS)
@@ -414,8 +413,8 @@ fn check_common_term(
         );
         return false;
     }
-    if sp.has_set_variables
-        || sp.has_new_variable_instances
+    if sf.has_set_variables()
+        || sf.has_new_variable_instances()
         || analysis.local_effects.intersects(
             EffectFlags::NONE
                 .union(EffectFlags::HAS_SET_VARIABLE)
@@ -615,7 +614,7 @@ fn check_simple_codec(
             byte_order,
             ..
         } => {
-            if *dynamic_length || !byte_order.is_constant() {
+            if *dynamic_length || !byte_order.is_static() {
                 state.push_reason(
                     term.id,
                     label,
@@ -651,9 +650,9 @@ fn check_simple_codec(
             byte_order,
             ..
         } => {
-            if !matches!(float_rep, DfdlProp::Constant(BinaryFloatRep::Ieee))
+            if !matches!(float_rep, RuntimeValue::Static(BinaryFloatRep::Ieee))
                 || *dynamic_length
-                || !byte_order.is_constant()
+                || !byte_order.is_static()
             {
                 state.push_reason(term.id, label, UnsupportedReason::UnsupportedSimpleType(simple_type));
                 return false;
@@ -675,7 +674,7 @@ fn check_simple_codec(
             byte_order,
             ..
         } => {
-            if *dynamic_length || !byte_order.is_constant() {
+            if *dynamic_length || !byte_order.is_static() {
                 state.push_reason(
                     term.id,
                     label,
@@ -715,11 +714,11 @@ fn check_simple_codec(
             is_plain_raw_text,
             ..
         } => {
-            if !*is_plain_raw_text || !encoding.is_constant() || fixed_bit_length.is_none() {
+            if !*is_plain_raw_text || !encoding.is_static() || fixed_bit_length.is_none() {
                 state.push_reason(term.id, label, UnsupportedReason::NonBinaryRepresentation);
                 return false;
             }
-            if !is_jit && !matches!(encoding, DfdlProp::Constant(EncodingKind::Ascii)) {
+            if !is_jit && !matches!(encoding, RuntimeValue::Static(EncodingKind::Ascii)) {
                 state.push_reason(term.id, label, UnsupportedReason::NonBinaryRepresentation);
                 return false;
             }

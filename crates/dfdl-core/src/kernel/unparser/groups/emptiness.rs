@@ -172,7 +172,7 @@ impl<'a> UnparserEngine<'a> {
         }
         self.current_term_id = Some(member_id);
         let has_nvi = !self.suppress_stop_value_side_effects
-            && term.statements.has_new_variable_instances;
+            && term.stmt_flags.has_new_variable_instances();
         if has_nvi {
             if let Err(e) = self.execute_new_variable_instances(term) {
                 self.current_namespaces = prev_ns;

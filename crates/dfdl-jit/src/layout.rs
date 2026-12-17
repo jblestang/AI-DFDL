@@ -5,12 +5,11 @@
 use dfdl_core::infoset::DfdlSimpleType;
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
 use dfdl_core::schema::semantic::{
-    ContentBoundary, DelimiterKind, EffectFlags, FramingPlan, PhysicalCodecPlan, SemanticSchema,
-    SemanticTermKind,
+    ContentBoundary, DelimiterKind, EffectFlags, FramingPlan, PhysicalCodecPlan, RuntimeValue,
+    SemanticSchema, SemanticTermKind,
 };
 use dfdl_core::schema::types::{
-    AlignmentKind, BinaryBooleanRep, BinaryFloatRep, DfdlProp, NodeId, OccursCountKind,
-    SequenceKind,
+    AlignmentKind, BinaryBooleanRep, BinaryFloatRep, NodeId, OccursCountKind, SequenceKind,
 };
 
 use crate::error::{JitError, JitResult};
@@ -860,7 +859,7 @@ impl JitRecordLayout {
                                         elem_name
                                     )));
                                 }
-                                let DfdlProp::Constant(bo) = *byte_order else {
+                                let RuntimeValue::Static(bo) = *byte_order else {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses dynamic byteOrder expression (requires interpreter)",
                                         elem_name
@@ -882,7 +881,7 @@ impl JitRecordLayout {
                                         elem_name
                                     )));
                                 }
-                                if !matches!(float_rep, DfdlProp::Constant(BinaryFloatRep::Ieee)) {
+                                if !matches!(float_rep, RuntimeValue::Static(BinaryFloatRep::Ieee)) {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses non-IEEE binaryFloatRep (requires interpreter)",
                                         elem_name
@@ -894,7 +893,7 @@ impl JitRecordLayout {
                                         elem_name
                                     )));
                                 }
-                                let DfdlProp::Constant(bo) = *byte_order else {
+                                let RuntimeValue::Static(bo) = *byte_order else {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses dynamic byteOrder expression (requires interpreter)",
                                         elem_name
@@ -938,7 +937,7 @@ impl JitRecordLayout {
                                         elem_name
                                     )));
                                 }
-                                let DfdlProp::Constant(bo) = *byte_order else {
+                                let RuntimeValue::Static(bo) = *byte_order else {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses dynamic byteOrder expression (requires interpreter)",
                                         elem_name
@@ -964,7 +963,7 @@ impl JitRecordLayout {
                                         elem_name
                                     )));
                                 }
-                                let DfdlProp::Constant(bo) = *byte_order else {
+                                let RuntimeValue::Static(bo) = *byte_order else {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "element '{}' uses dynamic byteOrder (requires interpreter)",
                                         elem_name
@@ -984,7 +983,7 @@ impl JitRecordLayout {
                                 is_plain_raw_text,
                                 ..
                             } => {
-                                if !*is_plain_raw_text || !encoding.is_constant() {
+                                if !*is_plain_raw_text || !encoding.is_static() {
                                     return Err(JitError::UnsupportedSchema(format!(
                                         "string element '{}' text formatting/encoding requires interpreter",
                                         elem_name

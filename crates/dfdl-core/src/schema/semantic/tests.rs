@@ -68,7 +68,7 @@ fn test_physical_codec_plan_classification() {
             implicit_bits: 32,
             explicit_bits: Some(12),
             dynamic_length: false,
-            byte_order: DfdlProp::Constant(ByteOrder::LittleEndian),
+            byte_order: super::expr_plan::RuntimeValue::Static(ByteOrder::LittleEndian),
             ..
         }
     ));
@@ -2810,13 +2810,21 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
         DFDLErrorKind::InternalInvariant
     );
 
-    // 3. Out-of-bounds direct ExprId handle
+    // 3. Out-of-bounds direct ExprId handle & out-of-bounds TermExprPlanId
     let mut bad_expr = schema.clone();
-    bad_expr.mutate_semantic_term_for_test(f_id, |s| {
-        s.expr_plan.length_expr = Some(ExprId(99_999));
+    bad_expr.mutate_expr_plan_for_test(f_id, |ep| {
+        ep.length_expr = Some(ExprId(99_999));
     });
     assert_eq!(
         bad_expr.verify_invariants(hir.terms()).unwrap_err().kind,
+        DFDLErrorKind::InternalInvariant
+    );
+    let mut bad_ep_pool = schema.clone();
+    bad_ep_pool.mutate_semantic_term_for_test(f_id, |s| {
+        s.expr_plan_id = Some(super::expr_plan::TermExprPlanId(99_999));
+    });
+    assert_eq!(
+        bad_ep_pool.verify_invariants(hir.terms()).unwrap_err().kind,
         DFDLErrorKind::InternalInvariant
     );
 
@@ -2826,10 +2834,10 @@ fn test_sir06_verify_invariants_rejects_graph_expr_codec_and_opt_mismatches() {
         if let SemanticTermKind::SimpleElement { ref mut codec, .. } = s.kind {
             *codec = PhysicalCodecPlan::BinaryFloat {
                 is_double: false,
-                float_rep: DfdlProp::Constant(BinaryFloatRep::Ieee),
+                float_rep: super::expr_plan::RuntimeValue::Static(BinaryFloatRep::Ieee),
                 explicit_bits: None,
                 dynamic_length: false,
-                byte_order: DfdlProp::Constant(ByteOrder::BigEndian),
+                byte_order: super::expr_plan::RuntimeValue::Static(ByteOrder::BigEndian),
                 bit_order: BitOrder::MostSignificantBitFirst,
             };
         }
@@ -4079,7 +4087,7 @@ fn test_sir_nvi_vars_use_nil_for_default_validation_facets_and_effective_default
     assert!(val_plan.validate_facets(&DfdlValue::Int(15)));
     assert!(!val_plan.validate_facets(&DfdlValue::Int(5)));
 
-    let nvi_vars = term.statements.nvi_vars.as_deref().unwrap();
+    let nvi_vars = sem.statement_plan(e_id).unwrap().nvi_vars.as_deref().unwrap();
     assert_eq!(nvi_vars.len(), 1);
     assert_eq!(nvi_vars[0].var_name, var_qn);
     assert_eq!(nvi_vars[0].slot, expected_slot);
@@ -5284,15 +5292,96 @@ fn test_pr1_hir_sir_memory_footprint_baseline() {
         size_of::<FramingPlan>()
     );
     assert!(
-        size_of::<SemanticTerm>() <= 976,
-        "SemanticTerm ({} B) must stay <= 976 B (down from 992 B) after PR 3",
+        size_of::<SemanticTerm>() <= 448,
+        "SemanticTerm ({} B) must stay <= 448 B (down from 976 B) after PR 4",
         size_of::<SemanticTerm>()
+    );
+    assert!(
+        size_of::<PhysicalCodecPlan>() <= 64,
+        "PhysicalCodecPlan ({} B) must stay <= 64 B after PR 4 RuntimeValue unification",
+        size_of::<PhysicalCodecPlan>()
     );
     assert!(
         size_of::<ExtendedFramingPlan>() <= 160,
         "ExtendedFramingPlan ({} B) must stay <= 160 B after PR 3",
         size_of::<ExtendedFramingPlan>()
     );
+}
+
+#[test]
+fn test_pr4_runtime_value_and_statement_flags() {
+    use super::expr_plan::{ExprId, ExprOrigin, RuntimeValue};
+    use super::lowering::SemanticTermKind;
+    use super::validation::StatementFlags;
+    use crate::io::traits::ByteOrder;
+    use crate::schema::ir::DfdlPropExpr;
+
+    // 1. RuntimeValue::<T>::Static / Dynamic / static_copied / expr_id / bind_expr_id
+    let rv_const = RuntimeValue::Static(ByteOrder::BigEndian);
+    assert!(rv_const.is_static());
+    assert_eq!(rv_const.static_copied(), Some(ByteOrder::BigEndian));
+    assert_eq!(rv_const.expr_id(), None);
+
+    let dyn_ast = crate::expr::parse_expr("'littleEndian'").unwrap();
+    let mut rv_dyn: RuntimeValue<ByteOrder> = RuntimeValue::Dynamic(None);
+    assert!(!rv_dyn.is_static());
+    assert!(rv_dyn.is_dynamic());
+    assert_eq!(rv_dyn.static_copied(), None);
+    rv_dyn.bind_expr_id(Some(ExprId(7)));
+    assert_eq!(rv_dyn.expr_id(), Some(ExprId(7)));
+
+    // 2. Dynamic byteOrder on SimpleElement populates both TermExprPlan.byte_order_expr
+    //    and PhysicalCodecPlan::BinaryStandardInt::byte_order RuntimeValue::Dynamic(Some(eid)).
+    let props = ResolvedProperties {
+        representation: Representation::Binary,
+        length_kind: LengthKind::Explicit,
+        length_prop: Some(DfdlProp::Constant(2)),
+        byte_order_prop: DfdlProp::Expression(alloc::boxed::Box::new(DfdlPropExpr {
+            raw: alloc::string::String::from("{ 'littleEndian' }"),
+            ast: dyn_ast,
+        })),
+        ..Default::default()
+    };
+    let elem = simple_elem_term(0, "x", DfdlSimpleType::UnsignedShort, 1, Some(1), false, props);
+    let sem = SemanticSchema::lower(&[elem]);
+    let ep = sem.expr_plan(NodeId(0)).unwrap();
+    assert!(ep.byte_order_expr.is_some());
+    assert_eq!(
+        ep.direct_expr_id(ExprOrigin::DynamicProperty("byteOrder")),
+        Some(ep.byte_order_expr)
+    );
+    match &sem.semantic_term(NodeId(0)).unwrap().kind {
+        SemanticTermKind::SimpleElement { codec, .. } => {
+            assert_eq!(
+                codec.static_byte_order(),
+                None,
+                "dynamic byteOrder must not report a static ByteOrder"
+            );
+            if let PhysicalCodecPlan::BinaryStandardInt { byte_order, .. } = codec {
+                assert_eq!(*byte_order, RuntimeValue::Dynamic(ep.byte_order_expr));
+            } else {
+                panic!("expected BinaryStandardInt codec");
+            }
+        }
+        other => panic!("unexpected term kind: {:?}", other),
+    }
+
+    // 3. StatementFlags stays 1 byte and empty terms keep StatementPlan pool unallocated.
+    assert_eq!(core::mem::size_of::<StatementFlags>(), 1);
+    let plain = simple_elem_term(
+        0,
+        "p",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        ResolvedProperties::default(),
+    );
+    let plain_sem = SemanticSchema::lower(&[plain]);
+    let plain_term = plain_sem.semantic_term(NodeId(0)).unwrap();
+    assert!(!plain_term.stmt_flags.has_any());
+    assert_eq!(plain_term.statement_plan_id, None);
+    assert!(plain_sem.statement_plan(NodeId(0)).is_some());
 }
 
 #[test]

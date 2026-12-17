@@ -7,6 +7,7 @@
 extern crate alloc;
 use alloc::boxed::Box;
 
+use super::expr_plan::{RuntimeValue, TermExprPlan};
 use crate::encoding::EncodingKind;
 use crate::infoset::DfdlSimpleType;
 use crate::io::traits::{BitOrder, ByteOrder};
@@ -18,9 +19,11 @@ use crate::util::{effective_binary_signed, effective_virtual_point, is_binary_nu
 
 /// Pre-classified codec plan for a simple-typed schema element (or dynamic binary fallback).
 ///
-/// Reuses [`DfdlProp<T>`] so static constants and pre-compiled runtime expressions (`{ expr }`)
-/// share one canonical representation across [`ParserEngine`](crate::kernel::parser::ParserEngine),
-/// [`UnparserEngine`](crate::kernel::unparser::UnparserEngine), and `dfdl-jit`.
+/// Uses [`RuntimeValue<T>`] so static constants and [`ExprId`](super::expr_plan::ExprId)-bound
+/// dynamic expressions share one compact representation across
+/// [`ParserEngine`](crate::kernel::parser::ParserEngine),
+/// [`UnparserEngine`](crate::kernel::unparser::UnparserEngine), and `dfdl-jit` without
+/// duplicating AST allocations.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PhysicalCodecPlan {
     /// Two's-complement or unsigned binary integer (`xs:byte`..`xs:unsignedLong`).
@@ -36,7 +39,7 @@ pub enum PhysicalCodecPlan {
         /// `true` when bit length must be resolved dynamically at runtime (`{ expr }`, `prefixed`, etc.).
         dynamic_length: bool,
         /// Static or expression-driven byte order.
-        byte_order: DfdlProp<ByteOrder>,
+        byte_order: RuntimeValue<ByteOrder>,
         /// Effective bit order within bytes.
         bit_order: BitOrder,
     },
@@ -53,7 +56,7 @@ pub enum PhysicalCodecPlan {
         /// `true` when bit length is determined at runtime.
         dynamic_length: bool,
         /// Static or expression-driven byte order.
-        byte_order: DfdlProp<ByteOrder>,
+        byte_order: RuntimeValue<ByteOrder>,
         /// Effective bit order within bytes.
         bit_order: BitOrder,
     },
@@ -80,13 +83,13 @@ pub enum PhysicalCodecPlan {
         /// `false` for 32-bit `xs:float`, `true` for 64-bit `xs:double`.
         is_double: bool,
         /// Static or expression-driven `dfdl:binaryFloatRep` (`ieee` vs `ibm390Hex`).
-        float_rep: DfdlProp<BinaryFloatRep>,
+        float_rep: RuntimeValue<BinaryFloatRep>,
         /// Constant explicit bit length if statically known.
         explicit_bits: Option<usize>,
         /// `true` when bit length is determined at runtime.
         dynamic_length: bool,
         /// Static or expression-driven byte order.
-        byte_order: DfdlProp<ByteOrder>,
+        byte_order: RuntimeValue<ByteOrder>,
         /// Effective bit order within bytes.
         bit_order: BitOrder,
     },
@@ -101,7 +104,7 @@ pub enum PhysicalCodecPlan {
         /// `true` when bit length is determined at runtime.
         dynamic_length: bool,
         /// Static or expression-driven byte order.
-        byte_order: DfdlProp<ByteOrder>,
+        byte_order: RuntimeValue<ByteOrder>,
         /// Effective bit order within bytes.
         bit_order: BitOrder,
     },
@@ -112,7 +115,7 @@ pub enum PhysicalCodecPlan {
         /// `true` when length must be resolved dynamically or delimited.
         dynamic_length: bool,
         /// Static or expression-driven byte order.
-        byte_order: DfdlProp<ByteOrder>,
+        byte_order: RuntimeValue<ByteOrder>,
     },
     /// Binary calendar value (`xs:date`, `xs:time`, `xs:dateTime`).
     BinaryCalendar {
@@ -129,7 +132,7 @@ pub enum PhysicalCodecPlan {
     /// Text-represented `xs:string` scalar.
     TextString {
         /// Static or expression-driven character encoding.
-        encoding: DfdlProp<EncodingKind>,
+        encoding: RuntimeValue<EncodingKind>,
         /// Length determination mode (`dfdl:lengthKind`).
         length_kind: LengthKind,
         /// Declared `dfdl:lengthUnits`.
@@ -150,7 +153,7 @@ pub enum PhysicalCodecPlan {
         /// Underlying XSD/DFDL numeric simple type.
         simple_type: DfdlSimpleType,
         /// Static or expression-driven character encoding.
-        encoding: DfdlProp<EncodingKind>,
+        encoding: RuntimeValue<EncodingKind>,
         /// Text number representation (`standard` vs `zoned`).
         rep: TextNumberRep,
         /// Standard integer radix (`dfdl:textStandardBase`: 2, 8, 10, 16).
@@ -163,7 +166,7 @@ pub enum PhysicalCodecPlan {
     /// Text-represented boolean scalar (`xs:boolean`).
     TextBoolean {
         /// Static or expression-driven character encoding.
-        encoding: DfdlProp<EncodingKind>,
+        encoding: RuntimeValue<EncodingKind>,
         /// Effective resolved text trimming mode (`dfdl:textTrimKind`).
         trim_kind: TextTrimKind,
     },
@@ -172,14 +175,14 @@ pub enum PhysicalCodecPlan {
         /// Calendar simple type (`Date`, `Time`, or `DateTime`).
         simple_type: DfdlSimpleType,
         /// Static or expression-driven character encoding.
-        encoding: DfdlProp<EncodingKind>,
+        encoding: RuntimeValue<EncodingKind>,
         /// Effective resolved text trimming mode (`dfdl:textTrimKind`).
         trim_kind: TextTrimKind,
     },
     /// Text-represented `xs:hexBinary` fallback when invoked explicitly in text mode.
     TextHexBinary {
         /// Static or expression-driven character encoding.
-        encoding: DfdlProp<EncodingKind>,
+        encoding: RuntimeValue<EncodingKind>,
         /// Effective resolved text trimming mode (`dfdl:textTrimKind`).
         trim_kind: TextTrimKind,
     },
@@ -475,12 +478,43 @@ impl PhysicalCodecPlan {
             | Self::BinaryDecimalOrBigInt { byte_order, .. }
             | Self::BinaryFloat { byte_order, .. }
             | Self::BinaryBoolean { byte_order, .. }
-            | Self::BinaryHex { byte_order, .. } => match byte_order {
-                DfdlProp::Constant(bo) => Some(*bo),
-                DfdlProp::Expression(_) => None,
-            },
+            | Self::BinaryHex { byte_order, .. } => byte_order.static_copied(),
             Self::RepType { wire_plan, .. } => wire_plan.static_byte_order(),
             _ => None,
+        }
+    }
+
+    /// Binds dynamic [`RuntimeValue`] slots on this codec plan to their lowered [`ExprId`] handles.
+    pub fn bind_expr_ids(&mut self, ep: &TermExprPlan) {
+        match self {
+            Self::BinaryStandardInt { byte_order, .. }
+            | Self::BinaryDecimalOrBigInt { byte_order, .. }
+            | Self::BinaryBoolean { byte_order, .. }
+            | Self::BinaryHex { byte_order, .. } => {
+                byte_order.bind_expr_id(ep.byte_order_expr);
+            }
+            Self::BinaryFloat {
+                byte_order,
+                float_rep,
+                ..
+            } => {
+                byte_order.bind_expr_id(ep.byte_order_expr);
+                float_rep.bind_expr_id(ep.binary_float_rep_expr);
+            }
+            Self::TextString { encoding, .. }
+            | Self::TextNumber { encoding, .. }
+            | Self::TextBoolean { encoding, .. }
+            | Self::TextCalendar { encoding, .. }
+            | Self::TextHexBinary { encoding, .. } => {
+                encoding.bind_expr_id(ep.encoding_expr);
+            }
+            Self::RepType { wire_plan, .. } => {
+                wire_plan.bind_expr_ids(ep);
+            }
+            Self::BinaryPacked { .. }
+            | Self::BinaryBcd { .. }
+            | Self::BinaryCalendar { .. }
+            | Self::BinaryString { .. } => {}
         }
     }
 }
@@ -517,31 +551,31 @@ fn is_dynamic_binary_length(props: &ResolvedProperties) -> bool {
     }
 }
 
-/// Preserves expression ASTs from `props.byte_order_prop`, falling back to `props.byte_order`
+/// Preserves dynamic status from `props.byte_order_prop`, falling back to `props.byte_order`
 /// for hand-built test `ResolvedProperties` that only set the scalar field.
-fn resolve_byte_order_prop(props: &ResolvedProperties) -> DfdlProp<ByteOrder> {
+fn resolve_byte_order_prop(props: &ResolvedProperties) -> RuntimeValue<ByteOrder> {
     if props.byte_order_prop.is_expression() {
-        props.byte_order_prop.clone()
+        RuntimeValue::Dynamic(None)
     } else {
-        DfdlProp::Constant(props.byte_order)
+        RuntimeValue::Static(props.byte_order)
     }
 }
 
-/// Preserves expression ASTs from `props.encoding_prop`, falling back to `props.encoding`
+/// Preserves dynamic status from `props.encoding_prop`, falling back to `props.encoding`
 /// for hand-built test `ResolvedProperties`.
-fn resolve_encoding_prop(props: &ResolvedProperties) -> DfdlProp<EncodingKind> {
+fn resolve_encoding_prop(props: &ResolvedProperties) -> RuntimeValue<EncodingKind> {
     if props.encoding_prop.is_expression() {
-        props.encoding_prop.clone()
+        RuntimeValue::Dynamic(None)
     } else {
-        DfdlProp::Constant(props.encoding.clone())
+        RuntimeValue::Static(props.encoding.clone())
     }
 }
 
-/// Preserves expression ASTs from `props.binary_float_rep_prop()`, falling back to static field.
-fn resolve_float_rep_prop(props: &ResolvedProperties) -> DfdlProp<BinaryFloatRep> {
+/// Preserves dynamic status from `props.binary_float_rep_prop()`, falling back to static field.
+fn resolve_float_rep_prop(props: &ResolvedProperties) -> RuntimeValue<BinaryFloatRep> {
     match props.binary_float_rep_prop() {
-        Some(prop) if prop.is_expression() => prop.clone(),
-        _ => DfdlProp::Constant(props.binary_float_rep()),
+        Some(prop) if prop.is_expression() => RuntimeValue::Dynamic(None),
+        _ => RuntimeValue::Static(props.binary_float_rep()),
     }
 }
 
