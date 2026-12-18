@@ -638,7 +638,7 @@ use alloc::boxed::Box;
             (
                 Representation::Text,
                 DfdlProp::<EncodingKind>::parse_with("{ 'UTF-8' }", |s| {
-                    Ok(EncodingKind::parse_name(s))
+                    EncodingKind::parse_name(s).map_err(Into::into)
                 })
                 .unwrap(),
             ),

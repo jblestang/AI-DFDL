@@ -309,7 +309,7 @@ impl<'a> UnparserEngine<'a> {
                     }
                 };
                 let parsed = crate::expr::parse_expr(inner)?;
-                let mut ctx = self.try_make_expr_context()?;
+                let mut ctx = self.try_make_expr_context_opt(parsed.needs_full_current_path())?;
                 let val = crate::expr::eval_expr(&parsed, &mut ctx)?;
                 let s = value_into_string(val);
                 crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
@@ -317,7 +317,7 @@ impl<'a> UnparserEngine<'a> {
                 )?;
                 return Ok((Cow::Owned(s), prop_name));
             };
-            let mut ctx = self.try_make_expr_context()?;
+            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             let val = crate::expr::eval_expr(ast, &mut ctx)?;
             (Cow::Owned(value_into_string(val)), true)
         } else if matched_known {
@@ -472,7 +472,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             .schema
             .term_expr_ast(term.id, ExprOrigin::DynamicProperty("outputNewLine"))
         {
-            let mut ctx = self.try_make_expr_context()?;
+            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             let val = crate::expr::eval_expr(ast, &mut ctx)?;
             Cow::Owned(value_into_string(val))
         } else if let Some(raw) = self
@@ -523,16 +523,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 ));
             }
         }
-        if *eff_encoding == crate::encoding::EncodingKind::Utf8
-            || (text.is_ascii()
-                && matches!(
-                    eff_encoding,
-                    crate::encoding::EncodingKind::Ascii
-                        | crate::encoding::EncodingKind::Iso8859_1
-                        | crate::encoding::EncodingKind::Cp1252
-                        | crate::encoding::EncodingKind::Iso8859_13
-                ))
-        {
+        if eff_encoding.is_utf8() || (text.is_ascii() && eff_encoding.is_ascii_superset()) {
             Ok(text.as_bytes().to_vec())
         } else {
             Ok(crate::encoding::encode_text_string(text, eff_encoding))
@@ -557,16 +548,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             );
         }
         let eff_encoding = self.eff_encoding_ref(term);
-        if *eff_encoding == crate::encoding::EncodingKind::Utf8
-            || (text.is_ascii()
-                && matches!(
-                    eff_encoding,
-                    crate::encoding::EncodingKind::Ascii
-                        | crate::encoding::EncodingKind::Iso8859_1
-                        | crate::encoding::EncodingKind::Cp1252
-                        | crate::encoding::EncodingKind::Iso8859_13
-                ))
-        {
+        if eff_encoding.is_utf8() || (text.is_ascii() && eff_encoding.is_ascii_superset()) {
             return self.writer.write_bytes(text.as_bytes());
         }
         let encoded = self.encode_delimiter_text_bytes(text, term)?;
@@ -733,7 +715,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             DelimiterKind::Dynamic => {
                 let origin = ExprOrigin::DynamicProperty(prop_name);
                 let evaluated = if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
-                    let mut ctx = self.try_make_expr_context()?;
+                    let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
                     let val = crate::expr::eval_expr(ast, &mut ctx)?;
                     let s = value_into_string(val);
                     crate::expr::properties::entities::validate_dfdl_property_entities_evaluated(
@@ -860,7 +842,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             let ns_override = self
                 .current_term_id
                 .map(|tid| self.schema.term_origin_namespaces(tid, esc_origin));
-            let mut ctx = self.try_make_expr_context()?;
+            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             if let Some(ns) = ns_override {
                 ctx.in_scope_namespaces = ns;
             }
@@ -962,7 +944,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
                 crate::schema::semantic::PrefixLengthDescriptor::for_builtin("xs:unsignedShort");
             &owned_fallback
         };
-        let parent_enc = self.eff_encoding_ref(term).clone();
+        let parent_enc = *self.eff_encoding_ref(term);
         let include_prefix_len = ext_framing.is_some_and(|e| e.prefix_includes_prefix_length);
         self.write_prefix_length_desc(
             val_len,
@@ -982,7 +964,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         cb: usize,
         encoding_error_policy_error: bool,
     ) -> DFDLResult<()> {
-        let req_bo = eff_enc.required_bit_order();
+        let req_bo = crate::encoding::encoding_required_bit_order(eff_enc);
         let prev_bit_order = self.writer.bit_order();
         let switched_bo = req_bo.is_some_and(|bo| bo != prev_bit_order);
         if let Some(bo) = req_bo.filter(|&bo| bo != prev_bit_order) {
@@ -1145,11 +1127,10 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         parent_enc: &crate::encoding::EncodingKind,
     ) -> DFDLResult<()> {
         let is_text = desc.is_text();
-        let eff_enc = desc
+        let eff_enc = *desc
             .encoding
             .as_ref()
-            .unwrap_or_else(|| self.eff_encoding_ref(term))
-            .clone();
+            .unwrap_or_else(|| self.eff_encoding_ref(term));
         let eff_bo = desc.byte_order.unwrap_or_else(|| self.eff_byte_order(term));
         let prefix_bits = desc.prefix_bits_for_encoding(&eff_enc);
         let raw_val = self.resolve_prefix_raw_value_and_bounds(
@@ -1165,7 +1146,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
         let nested_text = self.emit_nested_prefix_length(raw_val, desc, term, &eff_enc, prefix_bits)?;
 
         if is_text && term.framing.alignment_kind == crate::schema::types::AlignmentKind::Automatic {
-            let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(&eff_enc);
+            let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(eff_enc);
             if mta_bits > 1 {
                 let rem = self.writer.position().0.checked_rem(mta_bits).unwrap_or(0);
                 if rem > 0 {
@@ -1186,7 +1167,7 @@ fn contains_unescaped_nl_entity(s: &str) -> bool {
             false
         };
         if is_text && term.framing.alignment_kind == crate::schema::types::AlignmentKind::Manual {
-            let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(&eff_enc);
+            let mta_bits = crate::encoding::encoding_mandatory_alignment_bits(eff_enc);
             if mta_bits > 1 {
                 let pos = self.writer.position().0;
                 if !pos.is_multiple_of(mta_bits) {

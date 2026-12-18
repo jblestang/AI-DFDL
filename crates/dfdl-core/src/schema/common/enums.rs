@@ -1,11 +1,31 @@
-//! Core DFDL IR enumeration types, assertions, policies, and prefix descriptors.
+//! Core DFDL IR enumeration types, assertions, delimiter entries, and prefix-length descriptors.
 //!
-//! Normative reference: [DFDL 1.0 §6.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570075), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158).
+//! Re-exports the schema-level DFDL enumeration types from `schema::types` and defines
+//! composite intermediate-representation descriptors shared across schema compilation,
+//! delimiter-stack management, assertion/discriminator evaluation, and length-prefix decoding.
+//!
+//! # Architecture & Key Invariants
+//! - `InScopeDelimiter` and `CompiledAssert` implement `PartialEq` over their canonical
+//!   schema specification fields (`text`/`ignore_case`/`encoding` and
+//!   `test_kind`/`test_expr`/`message`/`failure_type`, respectively) rather than derived
+//!   pre-compiled caches (`compiled`, `test_ast`, `compiled_regex`).
+//! - `PrefixLengthDescriptor` captures both explicit-width and XSD-builtin-derived prefix
+//!   metadata, supporting arbitrary chaining via `nested` when a `dfdl:prefixLengthType`
+//!   itself has `lengthKind="prefixed"`.
+//!
+//! # Normative References
+//! - [DFDL 1.0 §6.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570075) (DFDL Enumerations)
+//! - [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076) (DFDL Statements: Asserts and Discriminators)
+//! - [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132) (Core DFDL Properties)
+//! - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) (Framing, Alignment, and Delimiters)
+//! - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) (Prefixed Length Elements)
+//! - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158) (Simple Type Representation Properties)
 
 extern crate alloc;
 use alloc::boxed::Box;
 use alloc::string::String;
 
+/// Re-exported DFDL schema enumeration types and component identifier handle (`NodeId`).
 pub use crate::schema::types::{
     AlignmentKind, AlignmentUnits, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep,
     BinaryNumberCheckPolicy, BinaryNumberRep, CalendarCheckPolicy, CalendarFirstDayOfWeek,
@@ -21,21 +41,32 @@ pub use crate::schema::types::{
 // =============================================================================
 
 /// An in-scope delimiter paired with its case sensitivity, encoding, and pre-compiled match table.
+///
+/// Stored on the runtime delimiter stack while scanning delimited fields, sequences, and
+/// enclosing framing boundaries. `PartialEq` compares only `text`, `ignore_case`, and
+/// `encoding` so semantically identical delimiters deduplicate regardless of
+/// `mirrored_in_delimiters` state or cached `compiled` pointers.
+///
+/// # Normative References
+/// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
+/// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152)
 #[derive(Debug, Clone, Eq, Default)]
 pub struct InScopeDelimiter {
-    /// Literal delimiter text or expression pattern.
+    /// Literal delimiter text or whitespace-separated DFDL delimiter alternatives.
     pub text: String,
-    /// Case sensitivity (`dfdl:ignoreCase`).
+    /// Case sensitivity flag corresponding to `dfdl:ignoreCase` (`true` ignores ASCII/Unicode case).
     pub ignore_case: bool,
-    /// True when this terminator entry is also mirrored in `in_scope_delimiters`.
+    /// `true` when this terminator entry is also mirrored in `in_scope_delimiters` to avoid duplicate scanning.
     pub mirrored_in_delimiters: bool,
-    /// Encoding under which delimiter characters are encoded.
+    /// Character encoding under which delimiter characters are encoded on the wire.
     pub encoding: crate::encoding::EncodingKind,
-    /// Pre-compiled alternatives and pre-encoded byte sequences for zero-alloc matching.
+    /// Pre-compiled alternatives and pre-encoded byte sequences for zero-allocation matching (`None` if empty or invalid syntax).
     pub compiled: Option<alloc::sync::Arc<super::CompiledDelimiter>>,
 }
 
 impl PartialEq for InScopeDelimiter {
+    /// Compares two in-scope delimiters by semantic specification (`text`, `ignore_case`, `encoding`),
+    /// ignoring stack-bookkeeping (`mirrored_in_delimiters`) and the derived `compiled` cache.
     fn eq(&self, other: &Self) -> bool {
         self.text == other.text
             && self.ignore_case == other.ignore_case
@@ -44,9 +75,22 @@ impl PartialEq for InScopeDelimiter {
 }
 
 impl InScopeDelimiter {
-    /// Creates an [`InScopeDelimiter`] and compiles its matching table for `encoding`.
+    /// Creates an `InScopeDelimiter` and pre-compiles its matching table for `encoding`.
+    ///
+    /// # Arguments
+    /// - `text`: Raw DFDL delimiter specification string.
+    /// - `ignore_case`: Whether matching is case-insensitive (`dfdl:ignoreCase`).
+    /// - `encoding`: Target character encoding (`EncodingKind`) for pre-encoding literals and `%NL;`.
+    ///
+    /// # Returns
+    /// Initialized `InScopeDelimiter` with `mirrored_in_delimiters = false` and `compiled`
+    /// populated whenever `CompiledDelimiter::compile` succeeds.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
     #[must_use]
     pub fn new(text: String, ignore_case: bool, encoding: crate::encoding::EncodingKind) -> Self {
+        // Pre-compile delimiter alternatives once at construction; dynamic/empty delimiters yield `None`.
         let compiled = super::CompiledDelimiter::compile(&text, &encoding).map(alloc::sync::Arc::new);
         Self {
             text,
@@ -62,24 +106,33 @@ impl InScopeDelimiter {
 // §7 Statements, Assertions & Extensions
 // =============================================================================
 
-/// Compiled DFDL assertion declaration (§15).
+/// Compiled DFDL `dfdl:assert` or `dfdl:discriminator` statement descriptor.
+///
+/// Holds both the original schema specification (`test_kind`, `test_expr`, `message`,
+/// `failure_type`) and the pre-compiled evaluator artifact (`test_ast` for
+/// `TestKind::Expression` or `compiled_regex` for `TestKind::Pattern`).
+///
+/// # Normative References
+/// - [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083) (dfdl:assert)
+/// - [DFDL 1.0 §7.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570085) (dfdl:discriminator)
 #[derive(Debug, Clone)]
 pub struct CompiledAssert {
-    /// Kind of test (`Expression` or `Pattern`).
+    /// Evaluation mechanism (`TestKind::Expression` for XPath or `TestKind::Pattern` for regex).
     pub test_kind: TestKind,
-    /// Test expression or pattern string.
+    /// Raw DFDL expression or regular-expression pattern string from the schema.
     pub test_expr: String,
-    /// Pre-compiled expression Abstract Syntax Tree if `test_kind` is Expression.
+    /// Pre-compiled expression Abstract Syntax Tree when `test_kind` is `TestKind::Expression`.
     pub test_ast: Option<crate::expr::ast::ExprAst>,
-    /// Pre-compiled DFDL regular expression if `test_kind` is Pattern.
+    /// Pre-compiled DFDL regular expression when `test_kind` is `TestKind::Pattern`.
     pub compiled_regex: Option<crate::pattern::DfdlRegex>,
-    /// Optional failure diagnostic message string.
+    /// Optional diagnostic message expression or literal evaluated when the assertion fails.
     pub message: Option<String>,
-    /// Failure type (`ProcessingError` or `RecoverableError`).
+    /// Error severity on failure (`FailureType::ProcessingError` or `FailureType::RecoverableError`).
     pub failure_type: FailureType,
 }
 
 impl PartialEq for CompiledAssert {
+    /// Compares assertions by their schema-authored properties, omitting derived `test_ast` and `compiled_regex` handles.
     fn eq(&self, other: &Self) -> bool {
         self.test_kind == other.test_kind
             && self.test_expr == other.test_expr
@@ -92,57 +145,76 @@ impl Eq for CompiledAssert {}
 
 /// Strongly-typed descriptor for `dfdl:prefixLengthType` (§12.3.4).
 ///
-/// Encapsulates the resolved physical representation, width, units, facets,
-/// and padding character of a prefix length element instead of ad-hoc string formatting.
+/// Encapsulates the resolved physical representation, width, units, value facets,
+/// encoding/byte-order/bit-order overrides, and padding metadata of a prefix length
+/// simple type instead of ad-hoc string parsing during element framing.
+///
+/// # Normative References
+/// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (Byte Order)
+/// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) (Prefixed Length)
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PrefixLengthDescriptor {
-    /// Type or element name reference (e.g. "xs:unsignedShort", "threeByteTextInt").
+    /// Type or element QName reference (e.g., `"xs:unsignedShort"`, `"threeByteTextInt"`).
     pub name: String,
-    /// Physical representation (Binary or Text).
+    /// Physical representation (`Representation::Binary` or `Representation::Text`).
     pub representation: Representation,
-    /// Explicit length if defined on simple type or facet.
+    /// Explicit length in `length_units` if defined on the prefix simpleType or facet; `None` falls back to builtin widths.
     pub length: Option<usize>,
-    /// Units of length (Bits, Bytes, Characters).
+    /// Units of `length` (`LengthUnits::Bits`, `LengthUnits::Bytes`, or `LengthUnits::Characters`).
     pub length_units: LengthUnits,
-    /// Optional minInclusive facet constraint.
+    /// Optional `xs:minInclusive` facet bound enforced on the decoded prefix integer.
     pub min_inclusive: Option<i64>,
-    /// Optional maxInclusive facet constraint.
+    /// Optional `xs:maxInclusive` facet bound enforced on the decoded prefix integer.
     pub max_inclusive: Option<i64>,
-    /// Optional padding character for text numbers.
+    /// Optional padding character (`dfdl:textNumberPadCharacter`) for text-represented prefix numbers.
     pub pad_char: Option<char>,
-    /// Whether the prefix type is signed (`xs:byte`, `xs:short`, `xs:int`, `xs:long`, `xs:integer`, `xs:decimal`, or subtype thereof).
+    /// `true` when the prefix type is signed (`xs:byte`, `xs:short`, `xs:int`, `xs:long`, `xs:integer`, `xs:decimal`, or subtype thereof).
     pub is_signed: bool,
-    /// Optional encoding resolved from `dfdl:prefixLengthType`'s own simpleType (§12.3.4).
+    /// Optional encoding override resolved from `dfdl:prefixLengthType`'s own simpleType.
     pub encoding: Option<crate::encoding::EncodingKind>,
-    /// Optional byte order resolved from `dfdl:prefixLengthType`'s own simpleType (§12.3.4).
+    /// Optional byte order override resolved from `dfdl:prefixLengthType`'s own simpleType.
     pub byte_order: Option<crate::io::traits::ByteOrder>,
-    /// Optional bit order resolved from `dfdl:prefixLengthType`'s own simpleType (§12.3.4).
+    /// Optional bit order override resolved from `dfdl:prefixLengthType`'s own simpleType.
     pub bit_order: Option<crate::io::traits::BitOrder>,
-    /// Optional text padding kind resolved from `dfdl:prefixLengthType` (§12.3.4).
+    /// Optional text padding policy (`dfdl:textPadKind`) resolved from `dfdl:prefixLengthType`.
     pub text_pad_kind: Option<TextPadKind>,
-    /// Optional text number justification resolved from `dfdl:prefixLengthType` (§12.3.4).
+    /// Optional text number justification (`dfdl:textNumberJustification`) resolved from `dfdl:prefixLengthType`.
     pub text_number_justification: Option<TextJustification>,
-    /// Optional text number pattern resolved from `dfdl:prefixLengthType` (§12.3.4).
+    /// Optional ICU/DFDL `dfdl:textNumberPattern` resolved from `dfdl:prefixLengthType`.
     pub text_number_pattern: Option<String>,
-    /// Optional text standard base (2, 8, 10, 16) resolved from `dfdl:prefixLengthType` (§12.3.4).
+    /// Optional `dfdl:textStandardBase` (`2`, `8`, `10`, or `16`) resolved from `dfdl:prefixLengthType`.
     pub text_standard_base: Option<u32>,
-    /// Binary number representation (binary, packed, bcd, ibm4690Packed) (§12.3.4).
+    /// Binary integer encoding format (`Binary`, `Packed`, `Bcd`, `Ibm4690Packed`).
     pub binary_number_rep: BinaryNumberRep,
-    /// Optional packed decimal sign codes (`"C D F F"`) (§12.3.4).
+    /// Optional packed decimal sign nibbles (`dfdl:binaryPackedSignCodes`, e.g., `"C D F F"`).
     pub binary_packed_sign_codes: Option<String>,
-    /// Optional explicit fill byte for `textPadKind="none"` explicit-length prefixes (§12.3.4).
+    /// Optional explicit fill byte (`dfdl:fillByte`) for `textPadKind="none"` explicit-length prefixes.
     pub fill_byte: Option<u8>,
-    /// Whether this prefix type itself includes its own prefix length when `nested` is `Some` (§12.3.4).
+    /// Whether this prefix type's decoded count includes its own prefix width when `nested` is `Some` (`dfdl:prefixIncludesPrefixLength`).
     pub prefix_includes_prefix_length: bool,
-    /// Nested prefix length descriptor for chained prefix lengths (§12.3.4).
+    /// Chained descriptor when the `dfdl:prefixLengthType` itself uses `dfdl:lengthKind="prefixed"`.
     pub nested: Option<Box<PrefixLengthDescriptor>>,
 }
 
 impl PrefixLengthDescriptor {
-    /// Returns the prefix length in bits for a known character encoding unit width (§12.3.4).
+    /// Returns the prefix field's fixed width in bits for a given character encoding.
+    ///
+    /// When `self.length` is `None`, derives a fallback width in `self.length_units` from the
+    /// XSD integer local name (`1`, `2`, `4`, or `8`, defaulting to `2` for custom names).
+    ///
+    /// # Arguments
+    /// - `encoding`: Character encoding used to resolve `LengthUnits::Characters` width via `encoding_char_width_bits`.
+    ///
+    /// # Returns
+    /// Prefix width in bits, using saturating multiplication to avoid overflow on extreme widths.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151)
+    /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154)
     #[inline]
     #[must_use]
     pub fn prefix_bits_for_encoding(&self, encoding: &crate::encoding::EncodingKind) -> usize {
+        // Resolve the raw unit count from explicit `length` or infer default XSD integer byte width.
         let num_len = self.length.unwrap_or_else(|| {
             let clean = self.name.split(':').next_back().unwrap_or(&self.name);
             match clean {
@@ -153,6 +225,7 @@ impl PrefixLengthDescriptor {
                 _ => 2,
             }
         });
+        // Convert the resolved length into bits according to `self.length_units`.
         match self.length_units {
             LengthUnits::Bits => num_len,
             LengthUnits::Bytes => num_len.saturating_mul(8),
@@ -162,21 +235,31 @@ impl PrefixLengthDescriptor {
         }
     }
 
-    /// Returns the prefix length in bits.
+    /// Returns the prefix width in bits assuming ASCII character width (`8` bits per character)
+    /// when `self.length_units` is `LengthUnits::Characters`.
+    ///
+    /// # Returns
+    /// Prefix width in bits.
     #[inline]
     #[must_use]
     pub fn prefix_bits(&self) -> usize {
         self.prefix_bits_for_encoding(&crate::encoding::EncodingKind::Ascii)
     }
 
-    /// Returns the prefix length in whole bytes (rounded up).
+    /// Returns the prefix width in whole bytes, rounding partial-byte bit widths upward.
+    ///
+    /// # Returns
+    /// Ceiling-divided byte count (`prefix_bits().div_ceil(8)`).
     #[inline]
     #[must_use]
     pub fn prefix_bytes(&self) -> usize {
         self.prefix_bits().div_ceil(8)
     }
 
-    /// Returns whether the prefix length is text-represented.
+    /// Returns `true` when the prefix length is represented as text (`Representation::Text`).
+    ///
+    /// # Returns
+    /// `true` for text-represented prefix lengths, `false` for binary representation.
     #[inline]
     #[must_use]
     pub fn is_text(&self) -> bool {
@@ -185,22 +268,47 @@ impl PrefixLengthDescriptor {
 
     /// Returns whether this prefix descriptor (or any nested prefix) is binary
     /// (`BinaryNumberRep::Binary`) without an explicit `byteOrder` override,
-    /// meaning it inherits `byteOrder` from the enclosing component (§11.3, §12.3.4).
+    /// meaning it inherits `byteOrder` from the enclosing component.
+    ///
+    /// # Returns
+    /// `true` if `self` or any descendant in `self.nested` uses standard binary representation
+    /// with `byte_order == None`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
+    /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154)
     #[inline]
     #[must_use]
     pub fn inherits_binary_byte_order(&self) -> bool {
+        // Check whether this level is binary (`BinaryNumberRep::Binary`) with no explicit `byteOrder`.
         let self_inherits = !self.is_text()
             && self.binary_number_rep == BinaryNumberRep::Binary
             && self.byte_order.is_none();
+        // Propagate requirement down any chained `nested` prefix-length descriptors.
         self_inherits || self.nested.as_deref().is_some_and(Self::inherits_binary_byte_order)
     }
 
-    /// Builds a binary fixed-width [`PrefixLengthDescriptor`] for a standard XSD built-in
-    /// integer type name (e.g. `"xs:unsignedShort"`, `"xs:int"`).
+    /// Builds a binary fixed-width `PrefixLengthDescriptor` for a standard XSD built-in
+    /// integer type name (e.g., `"xs:unsignedShort"`, `"xs:int"`).
+    ///
+    /// Defaults to `Representation::Binary` and `LengthUnits::Bytes` with byte width
+    /// `1` (`byte`/`unsignedByte`), `2` (`short`/`unsignedShort` or unknown fallback),
+    /// `4` (`int`/`unsignedInt`), or `8` (`long`/`unsignedLong`/`integer`/`nonNegativeInteger`).
+    ///
+    /// # Arguments
+    /// - `type_name`: Prefixed or unprefixed XSD built-in type name (trimmed of surrounding whitespace).
+    ///
+    /// # Returns
+    /// A populated `PrefixLengthDescriptor` with `encoding`, `byte_order`, `bit_order`, and facets unset.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154)
     #[must_use]
     pub fn for_builtin(type_name: &str) -> Self {
+        // Normalize whitespace and extract the local type name after any XML namespace prefix.
         let trimmed = type_name.trim();
         let clean = trimmed.split(':').next_back().unwrap_or(trimmed);
+        // Map standard XSD integer local names to default binary byte widths (`1`, `2`, `4`, `8`).
         let byte_len = match clean {
             "byte" | "unsignedByte" => 1,
             "short" | "unsignedShort" => 2,
@@ -208,6 +316,7 @@ impl PrefixLengthDescriptor {
             "long" | "unsignedLong" | "integer" | "nonNegativeInteger" => 8,
             _ => 2,
         };
+        // Identify signed XSD numeric types; unsigned variants remain `is_signed = false`.
         let is_signed = matches!(
             clean,
             "byte" | "short" | "int" | "long" | "integer" | "decimal"

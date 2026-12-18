@@ -1,17 +1,40 @@
-//! Compiled Schema Intermediate Representation (IR).
+//! Compiled High-Level Schema Intermediate Representation (HIR).
 //!
-//! Provides immutable, executable schema graph components independent of XML DOM structures.
-//! Aligned with DFDL 1.0 §§5–8 semantic model.
+//! # Architecture Role
 //!
-//! Normative reference: [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056), [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071), [DFDL 1.0 §8](https://daffodil.apache.org/docs/dfdl/#_Toc62570094), [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132).
+//! Provides the immutable, executable schema graph (`CompiledSchema`, `CompiledTerm`, and
+//! resolved DFDL property tables) produced by schema compilation and consumed by both static
+//! path validation and Semantic IR (SIR) lowering (`crate::schema::semantic`).
+//!
+//! # Key Invariants
+//!
+//! - **DOM Independence**: Graph nodes reference one another via dense `NodeId` indices rather
+//!   than XML DOM pointers, keeping the representation `no_std`/`alloc`-compatible.
+//! - **Scoped Property Resolution**: Format properties are resolved and interned into shared
+//!   `ResolvedProperties` instances per term according to DFDL scoping rules.
+//! - **Static Path Parity**: Path matching helpers in `path_match` mirror runtime infoset
+//!   navigation so compile-time path validation and SIR expression binding agree with runtime.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §5](https://daffodil.apache.org/docs/dfdl/#_Toc62570056) (DFDL Schema Structure)
+//! - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (Property Scoping Rules)
+//! - [DFDL 1.0 §8](https://daffodil.apache.org/docs/dfdl/#_Toc62570094) (Schema Compilation & Validation)
+//! - [DFDL 1.0 §10](https://daffodil.apache.org/docs/dfdl/#_Toc62570132) (Core Representation Properties)
 
+// Required for `alloc` containers in `#![no_std]` builds.
 extern crate alloc;
 
+// Shared namespace-aware path step matching and direct-child traversal for HIR and SIR.
 pub(crate) mod path_match;
+// Static XPath path-target and expression signature validation over `CompiledSchema`.
 mod path_validation;
+// Pre-compiled DFDL property wrappers (`DfdlProp`) and interned `ResolvedProperties` tables.
 mod properties;
+// Core HIR graph types (`CompiledSchema`, `CompiledTerm`, `TermKind`, etc.).
 pub(crate) mod schema;
 
+// Unit tests covering compiled HIR construction, property resolution, and path validation.
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -21,8 +44,11 @@ pub(crate) mod schema;
 )]
 mod tests;
 
+// Re-export shared schema IR descriptors, delimiters, facets, and pattern types.
 pub use crate::schema::common::*;
+// Re-export `ResolvedProperties`, `DfdlProp`, and category property sub-structs.
 pub use properties::*;
+// Re-export the core HIR graph types at `schema::ir` for builder and lowering callers.
 pub use schema::{
     CompiledChoice, CompiledElement, CompiledSchema, CompiledSequence, CompiledTerm, CompiledType,
     TermKind,

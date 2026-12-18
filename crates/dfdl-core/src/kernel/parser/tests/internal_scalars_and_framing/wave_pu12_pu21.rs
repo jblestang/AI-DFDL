@@ -53,7 +53,7 @@ fn test_wave_pu12_domain1_parser() {
             ResolvedProperties {
                 representation: Representation::Text,
                 encoding_prop: crate::schema::ir::DfdlProp::parse_with("{ ../enc }", |s| {
-                    Ok(crate::encoding::EncodingKind::parse_name(s))
+                    crate::encoding::EncodingKind::parse_name(s).map_err(Into::into)
                 })
                 .unwrap(),
                 length_kind: LengthKind::Explicit,

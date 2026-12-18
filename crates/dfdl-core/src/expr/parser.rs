@@ -1,9 +1,40 @@
-//! Pest-based parser for DFDL Expression Language.
+//! Pest-based parser for the DFDL Expression Language.
 //!
-//! Conforms to DFDL 1.0 Specification §18. Implements non-panic Pest grammar parsing
-//! to construct [`ExprAst`].
+//! Conforms to DFDL 1.0 Specification §18 and the DFDL subset of XPath 2.0.
+//! Implements non-panicking PEG parsing via `pest` (`expr/dfdl_expression.pest`)
+//! to construct `ExprAst` expression trees and `InfosetPath` location paths
+//! without panicking or unbounded allocation in `no_std` + `alloc` environments.
 //!
-//! Normative reference: [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221), [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222), [XPath 2.0](https://www.w3.org/TR/xpath20/).
+//! # Architecture
+//!
+//! 1. `parse_expr` parses `{ ... }` or bare expression strings via `Rule::expression`
+//!    and lowers the concrete `pest::iterators::Pair` tree into `ExprAst` via `build_expr`.
+//! 2. `parse_path` and `parse_path_from_pair` parse standalone or embedded XPath
+//!    location paths into `InfosetPath`, pre-compiling dynamic step predicates into
+//!    `PathStep::predicate_ast` to avoid re-parsing during evaluation.
+//!
+//! # Key Invariants
+//!
+//! - **DFDL subset enforcement**: Unsupported XPath 2.0 constructs (such as `text()`,
+//!   wildcard `*` steps, descendant `//` axes, `@`/`attribute::` axes, variable steps,
+//!   stacked predicates `a[1][2]`, and general comparison operators `=`, `!=`, `<`, `<=`,
+//!   `>`, `>=`) are rejected at parse time with `DFDLErrorKind::SchemaDefinition`.
+//! - **Exact numeric literals**: Integer literals fit into `i64` (`DfdlValue::Long`),
+//!   widen to `u64` (`DfdlValue::UnsignedLong`), or fall back to `DfdlValue::Decimal`
+//!   strings. Decimal literals without exponents preserve exact base-10 text, while
+//!   exponent literals parse as IEEE-754 `DfdlValue::Double`.
+//! - **OOM-safe collection growth**: Vector appends use `try_push` so allocation
+//!   failures surface as structured `DFDLError` values rather than panics.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
+//! - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220)
+//! - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+//! - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
+//! - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
+//! - [XPath 2.0](https://www.w3.org/TR/xpath20/)
+//! - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
 
 extern crate alloc;
 use alloc::boxed::Box;
@@ -19,20 +50,50 @@ use crate::infoset::value::DfdlValue;
 use crate::types::{InfosetPath, PathAxis, PathStep, QName, StepTarget};
 use crate::util::try_push;
 
+/// Isolated Pest-generated grammar module for DFDL expressions and paths.
+///
+/// Wraps `DfdlPestParser` and its generated `Rule` enum in a private submodule
+/// so `#![allow(missing_docs)]` remains scoped strictly to `pest_derive` macro output.
 mod pest_grammar {
     #![allow(missing_docs)]
     use pest_derive::Parser;
 
+    /// Pest PEG parser compiled from `crates/dfdl-core/src/expr/dfdl_expression.pest`.
     #[derive(Parser)]
     #[grammar = "expr/dfdl_expression.pest"]
     pub(super) struct DfdlPestParser;
 }
 use pest_grammar::{DfdlPestParser, Rule};
 
-/// Compiles a DFDL expression string into an [`ExprAst`].
+/// Compiles a DFDL expression string into an `ExprAst`.
 ///
-/// Rejects syntax errors with a structured [`DFDLErrorKind::ExpressionError`].
+/// Leading and trailing whitespace is trimmed before invoking `DfdlPestParser` at
+/// `Rule::expression`, which accepts either a braced `{ expr }` DFDL expression or
+/// a bare `expr` body anchored with `SOI`/`EOI`. Nested XPath comments `(: ... :)`
+/// are skipped by the Pest grammar.
+///
+/// # Arguments
+///
+/// * `input` - Raw DFDL expression text (with or without surrounding `{` and `}`).
+///
+/// # Returns
+///
+/// The lowered `ExprAst` on success.
+///
+/// # Errors
+///
+/// - `DFDLErrorKind::ExpressionError` if `input` is empty/whitespace-only, fails PEG
+///   tokenization/parsing, or yields no root expression pair.
+/// - `DFDLErrorKind::SchemaDefinition` if `input` uses unsupported XPath constructs
+///   such as `text()`, wildcard `*`, `//`, unsupported axes, or general comparisons.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220)
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
+    // Strip surrounding whitespace; empty expression bodies are invalid per DFDL §18.3.
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(DFDLError::new_static(
@@ -41,6 +102,7 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
         ));
     }
 
+    // Parse with Pest from SOI to EOI; surface `text()` node tests as SchemaDefinition errors.
     let mut pairs = DfdlPestParser::parse(Rule::expression, trimmed).map_err(|e| {
         if trimmed.contains("/text()") || trimmed == "text()" {
             return DFDLError::new_static(
@@ -52,6 +114,7 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
         DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
     })?;
 
+    // Unwrap the outer `Rule::expression` wrapper to obtain its inner `Rule::expr` node.
     let inner = pairs
         .next()
         .and_then(|p| p.into_inner().next())
@@ -62,11 +125,41 @@ pub fn parse_expr(input: &str) -> DFDLResult<ExprAst> {
             )
         })?;
 
+    // Recursively lower the Pest parse tree into `ExprAst`.
     build_expr(inner)
 }
 
+/// Recursively converts a Pest `Pair<Rule>` node into an `ExprAst`.
+///
+/// Dispatches across the DFDL expression precedence hierarchy:
+/// `expression`/`expr` -> `if_expr` -> `logic_or` -> `logic_and` -> `comparison` ->
+/// `additive` -> `multiplicative` -> `unary` -> `primary` -> leaf rules
+/// (`literal`, `var_ref`, `fn_call`, `path`).
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse tree node matching an expression grammar rule.
+///
+/// # Returns
+///
+/// The corresponding `ExprAst` subtree.
+///
+/// # Errors
+///
+/// - `DFDLErrorKind::SchemaDefinition` when a general comparison operator (`=`, `!=`,
+///   `<`, `<=`, `>`, `>=`) or an unsupported path construct is encountered.
+/// - `DFDLErrorKind::ExpressionError` on empty wrapper rules, unknown comparison
+///   operators, or unexpected non-expression grammar rules.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
+/// - [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223)
+/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     match pair.as_rule() {
+        // Transparent wrapper rules: descend into the single child expression node.
         Rule::expression | Rule::expr => {
             let Some(inner) = pair.into_inner().next() else {
                 return Err(DFDLError::new_static(
@@ -76,12 +169,17 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
             };
             build_expr(inner)
         }
+        // Conditional `if (...) then ... else ...` expression.
         Rule::if_expr => build_if_expr(pair),
+        // Logical disjunction (`or`) folded left-associatively.
         Rule::logic_or => build_binary_chain(pair, |_| Ok(BinaryOp::Or)),
+        // Logical conjunction (`and`) folded left-associatively.
         Rule::logic_and => build_binary_chain(pair, |_| Ok(BinaryOp::And)),
+        // Non-associative value comparisons; DFDL §18.5 forbids XPath general comparisons.
         Rule::comparison => build_binary_chain(
             pair,
             |op_str| match op_str {
+                // Reject general equality operators `=` and `!=` in favor of `eq` and `ne`.
                 "=" | "!=" => Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
@@ -89,6 +187,7 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                         op_str
                     ),
                 )),
+                // Reject general ordering operators `<`, `<=`, `>`, `>=` in favor of `lt`, `le`, `gt`, `ge`.
                 "<=" | ">=" | "<" | ">" => Err(DFDLError::new(
                     DFDLErrorKind::SchemaDefinition,
                     &alloc::format!(
@@ -96,18 +195,21 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                         op_str
                     ),
                 )),
+                // Map permitted XPath value comparison keywords to `BinaryOp`.
                 "ne" => Ok(BinaryOp::Ne),
                 "eq" => Ok(BinaryOp::Eq),
                 "lt" => Ok(BinaryOp::Lt),
                 "le" => Ok(BinaryOp::Le),
                 "ge" => Ok(BinaryOp::Ge),
                 "gt" => Ok(BinaryOp::Gt),
+                // Defensive guard if grammar introduces an unmapped comparison token.
                 other => Err(DFDLError::new(
                     DFDLErrorKind::ExpressionError,
                     &alloc::format!("Unknown comparison operator '{}'", other),
                 )),
             },
         ),
+        // Additive `+` and `-` chain folded left-associatively.
         Rule::additive => build_binary_chain(
             pair,
             |op_str| match op_str {
@@ -115,6 +217,7 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                 _ => Ok(BinaryOp::Add),
             },
         ),
+        // Multiplicative `*`, `div`, `idiv`, and `mod` chain folded left-associatively.
         Rule::multiplicative => build_binary_chain(
             pair,
             |op_str| match op_str {
@@ -124,12 +227,19 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
                 _ => Ok(BinaryOp::Mul),
             },
         ),
+        // Unary prefix `+` / `-` or pass-through to primary.
         Rule::unary => build_unary(pair),
+        // Parenthesized expression or atomic primary node.
         Rule::primary => build_primary(pair),
+        // Numeric or string literal leaf.
         Rule::literal => build_literal(pair),
+        // `$prefix:name` or `$name` variable reference leaf.
         Rule::var_ref => build_var_ref(pair),
+        // Function call `prefix:name(arg0, ...)` or `name(arg0, ...)`.
         Rule::fn_call => build_fn_call(pair),
+        // Relative or absolute infoset location path.
         Rule::path => build_path(pair),
+        // Defensive fallback when callers pass a non-expression rule directly to `build_expr`.
         _ => {
             let msg = alloc::format!(
                 "Unexpected rule in expression: {:?} ({})",
@@ -141,10 +251,35 @@ fn build_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     }
 }
 
+/// Lowers a Pest `Rule::if_expr` pair into an `ExprAst::IfThenElse` node.
+///
+/// Filters out the boundary keyword tokens (`Rule::kw_if`, `Rule::kw_then`,
+/// `Rule::kw_else`) and extracts the three ordered sub-expressions: condition,
+/// consequent (`then`), and alternative (`else`).
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair matching `if (expr) then expr else expr`.
+///
+/// # Returns
+///
+/// `ExprAst::IfThenElse` containing boxed condition, `then`, and `else` ASTs.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::ExpressionError` if fewer than three sub-expressions are
+/// present, or propagates errors from lowering any branch sub-expression.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570226)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+    // Discard `if`, `then`, and `else` keyword pairs to isolate the three expression operands.
     let mut inner = pair
         .into_inner()
         .filter(|p| !matches!(p.as_rule(), Rule::kw_if | Rule::kw_then | Rule::kw_else));
+    // Verify all three branches (condition, then-branch, else-branch) exist.
     let (Some(cond_pair), Some(then_pair), Some(else_pair)) =
         (inner.next(), inner.next(), inner.next())
     else {
@@ -154,6 +289,7 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
         ));
     };
 
+    // Recursively build the AST for each conditional branch.
     let cond = build_expr(cond_pair)?;
     let then_expr = build_expr(then_pair)?;
     let else_expr = build_expr(else_pair)?;
@@ -165,6 +301,31 @@ fn build_if_expr(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     })
 }
 
+/// Folds a flat sequence of `operand (op operand)*` Pest pairs left-associatively into `ExprAst::Binary`.
+///
+/// Used for `logic_or`, `logic_and`, `comparison`, `additive`, and `multiplicative`
+/// rules. If only a single operand is present (no operator pairs), returns that
+/// operand's `ExprAst` directly without wrapping in a binary node.
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair whose inner pairs alternate `operand, op, operand, ...`.
+/// * `map_op` - Closure converting an operator lexeme `&str` into a `BinaryOp` or error.
+///
+/// # Returns
+///
+/// Left-associated `ExprAst::Binary` tree (or the single operand AST if no operator follows).
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::ExpressionError` if the left or right operand is missing,
+/// or propagates errors from `map_op` and recursive `build_expr` calls.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223)
+/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn build_binary_chain<FMapOp>(
     pair: pest::iterators::Pair<Rule>,
     map_op: FMapOp,
@@ -172,6 +333,7 @@ fn build_binary_chain<FMapOp>(
 where
     FMapOp: Fn(&str) -> DFDLResult<BinaryOp>,
 {
+    // Extract the mandatory initial left-hand operand.
     let mut inner = pair.into_inner();
     let Some(first_pair) = inner.next() else {
         return Err(DFDLError::new_static(
@@ -181,6 +343,7 @@ where
     };
     let mut current = build_expr(first_pair)?;
 
+    // Fold each subsequent `(operator, right_operand)` pair onto `current` from left to right.
     while let Some(op_pair) = inner.next() {
         let op = map_op(op_pair.as_str())?;
         let Some(right_pair) = inner.next() else {
@@ -200,7 +363,32 @@ where
     Ok(current)
 }
 
+/// Lowers a Pest `Rule::unary` pair into `ExprAst::Unary` or delegates to `primary`.
+///
+/// Because `unary` is right-recursive in the PEG grammar (`unary_op ~ unary | primary`),
+/// chained signs such as `--1` nest cleanly as `Unary(Negate, Unary(Negate, 1))`.
+/// Note that XPath `not(...)` is a function call (`fn:not`) rather than a unary keyword
+/// operator and is therefore handled by `build_fn_call`.
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair for `Rule::unary`.
+///
+/// # Returns
+///
+/// `ExprAst::Unary` for `+`/`-` prefixes, or the underlying `primary` AST otherwise.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::ExpressionError` if the `unary` pair is empty or lacks an
+/// operand after `Rule::unary_op`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn build_unary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+    // Inspect the leading child to distinguish a prefix `unary_op` from a bare `primary`.
     let mut inner = pair.into_inner();
     let Some(first) = inner.next() else {
         return Err(DFDLError::new_static(
@@ -210,6 +398,7 @@ fn build_unary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     };
 
     if first.as_rule() == Rule::unary_op {
+        // Map `+` to `UnaryOp::Plus` and `-` to `UnaryOp::Negate`.
         let op = match first.as_str() {
             "+" => UnaryOp::Plus,
             _ => UnaryOp::Negate,
@@ -226,11 +415,28 @@ fn build_unary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
             expr: Box::new(sub_expr),
         })
     } else {
+        // No unary prefix operator; lower the `primary` child directly.
         build_expr(first)
     }
 }
 
+/// Unwraps a Pest `Rule::primary` pair and lowers its inner expression or leaf node.
+///
+/// Handles `literal`, `fn_call`, `var_ref`, `path`, and parenthesized `( expr )` forms.
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair for `Rule::primary`.
+///
+/// # Returns
+///
+/// The lowered `ExprAst` of the single inner child node.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::ExpressionError` if `pair` contains no inner child pair.
 fn build_primary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+    // Extract the single matched primary alternative (parentheses are silent in Pest).
     let Some(inner_pair) = pair.into_inner().next() else {
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
@@ -241,11 +447,34 @@ fn build_primary(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     build_expr(inner_pair)
 }
 
+/// Parses an integer literal token into the narrowest exact `DfdlValue` representation.
+///
+/// Uses a three-tier widening strategy so valid DFDL/XPath integer literals never
+/// silently wrap or lose precision:
+/// 1. Fits in signed `i64` -> `DfdlValue::Long`
+/// 2. Fits in unsigned `u64` (above `i64::MAX`) -> `DfdlValue::UnsignedLong`
+/// 3. Exceeds `u64::MAX` -> `DfdlValue::Decimal` preserving exact base-10 digits
+///
+/// # Arguments
+///
+/// * `s` - Raw integer literal text matched by `Rule::int_literal` or `Rule::int_predicate`.
+///
+/// # Returns
+///
+/// An `ExprAst::Literal` holding the parsed integer or decimal value.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn int_str_to_ast(s: &str) -> ExprAst {
+    // Prefer signed 64-bit integer when within `[i64::MIN, i64::MAX]`.
     if let Ok(val) = i64::from_str(s) {
         ExprAst::Literal(DfdlValue::Long(val))
+    // Widen to unsigned 64-bit when positive and between `i64::MAX + 1` and `u64::MAX`.
     } else if let Ok(uval) = u64::from_str(s) {
         ExprAst::Literal(DfdlValue::UnsignedLong(uval))
+    // Preserve arbitrary-precision base-10 digits as `Decimal` beyond `u64::MAX`.
     } else {
         ExprAst::Literal(DfdlValue::Decimal(
             alloc::string::ToString::to_string(s),
@@ -253,9 +482,27 @@ fn int_str_to_ast(s: &str) -> ExprAst {
     }
 }
 
+/// Extracts an optional namespace prefix and local name from a Pest `var_ref` or `fn_name` pair.
+///
+/// Scans inner `Rule::prefix` and `Rule::qname_ident` tokens and constructs a `QName`
+/// with `namespace_uri` set to `None` (resolved later against schema namespace bindings).
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair containing `Rule::qname_ident` and optionally `Rule::prefix`.
+///
+/// # Returns
+///
+/// `Some(QName)` if a `Rule::qname_ident` local name was found, or `None` otherwise.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
+/// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
 fn qname_from_pest_pair(pair: pest::iterators::Pair<Rule>) -> Option<QName> {
     let mut prefix: Option<String> = None;
     let mut local: Option<String> = None;
+    // Collect optional namespace prefix and required NCName local part in grammar order.
     for part in pair.into_inner() {
         match part.as_rule() {
             Rule::prefix => prefix = Some(alloc::string::ToString::to_string(part.as_str())),
@@ -263,10 +510,35 @@ fn qname_from_pest_pair(pair: pest::iterators::Pair<Rule>) -> Option<QName> {
             _ => {}
         }
     }
+    // Construct `QName` only when a local identifier was present.
     local.map(|l| QName::new(l, prefix, None))
 }
 
+/// Lowers a Pest `Rule::literal` pair into `ExprAst::Literal`.
+///
+/// Distinguishes integer (`int_literal`), exact decimal (`decimal_literal`),
+/// IEEE-754 double (`double_literal`), and quoted string (`string_literal`) tokens.
+/// String literals unescape XPath doubled delimiter quotes (`""` -> `"`, `''` -> `'`).
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair matching `Rule::literal`.
+///
+/// # Returns
+///
+/// `ExprAst::Literal` wrapping the typed `DfdlValue`.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::ExpressionError` if `pair` has no inner literal token or
+/// wraps an unrecognized child rule.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+    // Unwrap the concrete literal sub-rule (`int_literal`, `decimal_literal`, `double_literal`, or `string_literal`).
     let Some(child) = pair.into_inner().next() else {
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
@@ -275,18 +547,22 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     };
 
     match child.as_rule() {
+        // Integer literals without `.` or `e`/`E`.
         Rule::int_literal => Ok(int_str_to_ast(child.as_str())),
         // Per XPath 2.0 §3.1.1: literals with `.` and no `e`/`E` are exact `xs:decimal`;
         // literals with `e`/`E` are `xs:double`.
         Rule::decimal_literal => Ok(ExprAst::Literal(DfdlValue::Decimal(
             alloc::string::ToString::to_string(child.as_str()),
         ))),
+        // Scientific-notation floating-point literal parsed as `f64` (`xs:double`).
         Rule::double_literal => {
             let val = f64::from_str(child.as_str()).unwrap_or(0.0);
             Ok(ExprAst::Literal(DfdlValue::Double(val)))
         }
+        // Quoted string literal: strip outer delimiters and collapse XPath doubled quotes.
         Rule::string_literal => {
             let raw = child.as_str();
+            // Guard slice end with `saturating_sub(1)` so malformed <2-byte inputs never underflow.
             let content = raw.get(1..raw.len().saturating_sub(1)).unwrap_or_default();
             let unescaped = if raw.starts_with('"') {
                 content.replace("\"\"", "\"")
@@ -295,6 +571,7 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
             };
             Ok(ExprAst::Literal(DfdlValue::String(unescaped)))
         }
+        // Reject unexpected child rule kinds cleanly.
         _ => {
             let msg = alloc::format!("Unknown literal rule: {}", child.as_str());
             Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg))
@@ -302,14 +579,60 @@ fn build_literal(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     }
 }
 
+/// Lowers a Pest `Rule::var_ref` pair (`$name` or `$prefix:name`) into `ExprAst::Variable`.
+///
+/// Extracts structured `prefix` and `qname_ident` components via `qname_from_pest_pair`,
+/// falling back to `QName::parse_element_name` on the `$`-stripped lexeme if needed.
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair matching `Rule::var_ref`.
+///
+/// # Returns
+///
+/// `ExprAst::Variable` holding the parsed `QName`.
+///
+/// # Errors
+///
+/// Currently infallible (`Ok`), returning `DFDLResult<ExprAst>` for uniform builder dispatch.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570227)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn build_var_ref(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
+    // Strip the leading `$` sigil for fallback QName parsing.
     let raw = pair.as_str().trim_start_matches('$');
     let qname = qname_from_pest_pair(pair).unwrap_or_else(|| QName::parse_element_name(raw));
     Ok(ExprAst::Variable(qname))
 }
 
+/// Lowers a Pest `Rule::fn_call` pair into `ExprAst::FnCall`.
+///
+/// Extracts the function `QName` from the leading `Rule::fn_name` pair, recursively
+/// builds each argument `ExprAst`, and appends arguments via OOM-safe `try_push`.
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair matching `fn_name(arg0, arg1, ...)`.
+///
+/// # Returns
+///
+/// `ExprAst::FnCall` with the parsed function `QName` and ordered argument list.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::ExpressionError` if the function name is missing, or
+/// propagates errors from argument lowering or `try_push` allocation failure.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
+/// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn build_fn_call(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     let mut inner = pair.into_inner();
+    // First inner pair is always `Rule::fn_name`.
     let Some(fn_name_pair) = inner.next() else {
         return Err(DFDLError::new_static(
             DFDLErrorKind::ExpressionError,
@@ -321,6 +644,7 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
         qname_from_pest_pair(fn_name_pair).unwrap_or_else(|| QName::parse_element_name(raw_name));
     let mut args = Vec::new();
 
+    // Lower each comma-separated argument expression in call order.
     for arg_pair in inner {
         let arg_ast = build_expr(arg_pair)?;
         try_push(&mut args, arg_ast)?;
@@ -329,16 +653,42 @@ fn build_fn_call(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     Ok(ExprAst::FnCall { name: qname, args })
 }
 
-/// Parses a path string via Pest grammar into an [`InfosetPath`].
+/// Parses a standalone DFDL location path string into an `InfosetPath`.
+///
+/// Normalizes Windows-style backslashes (`\`) to forward slashes (`/`) and trims
+/// surrounding whitespace before parsing with `Rule::standalone_path` (`SOI ~ path ~ EOI`),
+/// rejecting trailing non-path tokens.
+///
+/// # Arguments
+///
+/// * `path_str` - Raw location path string (e.g., `"/root/header/length"` or `"../item[1]"`).
+///
+/// # Returns
+///
+/// A validated `InfosetPath` with pre-compiled dynamic predicates when present.
+///
+/// # Errors
+///
+/// - `DFDLErrorKind::ExpressionError` if the path syntax is invalid, empty, or contains trailing tokens.
+/// - `DFDLErrorKind::SchemaDefinition` if the path uses unsupported axes, wildcards, variables,
+///   stacked predicates, or descendant `//` separators.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
+    // Normalize any backslash separators to `/` and trim outer whitespace.
     let normalized = path_str.replace('\\', "/");
     let trimmed = normalized.trim();
+    // Parse with `Rule::standalone_path` so SOI/EOI anchoring rejects trailing junk.
     let mut pairs = DfdlPestParser::parse(Rule::standalone_path, trimmed).map_err(|e| {
         DFDLError::new(
             DFDLErrorKind::ExpressionError,
             &alloc::format!("Pest path parse error: {}", e),
         )
     })?;
+    // Extract the inner `Rule::path` node inside `standalone_path`.
     let pair = pairs
         .next()
         .and_then(|p| p.into_inner().find(|inner| inner.as_rule() == Rule::path))
@@ -346,19 +696,49 @@ pub fn parse_path(path_str: &str) -> DFDLResult<InfosetPath> {
     parse_path_from_pair(pair)
 }
 
-/// Constructs an [`InfosetPath`] from a Pest `Rule::path` Pair.
+/// Converts a Pest `Rule::path` parse tree pair into an `InfosetPath`.
+///
+/// Processes each `Rule::path_step` sequentially to resolve its `PathAxis` (`Child`,
+/// `Parent`, or `SelfAxis`), `StepTarget` (`..`, `.`, `node()`, unprefixed QName, or
+/// prefixed QName), and at most one predicate:
+/// - Integer literals (`[1]`, 1-based per XPath) populate `PathStep::index_predicate`.
+/// - General expressions (`[$idx + 1]`) populate both `predicate_expr` and pre-compiled
+///   `predicate_ast` to avoid runtime re-parsing.
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair matching `Rule::path`.
+///
+/// # Returns
+///
+/// An `InfosetPath` recording step sequence and whether the path is root-anchored (`/`).
+///
+/// # Errors
+///
+/// - `DFDLErrorKind::SchemaDefinition` for unsupported axes (`@`, `attribute::`, `ancestor::`,
+///   etc.), wildcard `*` or `ns:*` steps, `$var` steps, multiple predicates on one step,
+///   or the descendant axis `//`.
+/// - `DFDLErrorKind::ExpressionError` for malformed predicate expressions or allocation failures.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<InfosetPath> {
+    // Determine root-anchoring from leading `/` before consuming `pair`.
     let raw_str = pair.as_str();
     let is_absolute = raw_str.starts_with('/');
     let mut steps = Vec::new();
     let mut has_descendant_axis = false;
 
     for step in pair.into_inner() {
+        // Record `//` occurrence; rejected after step validation with SchemaDefinition error.
         if step.as_rule() == Rule::descendant_sep {
             has_descendant_axis = true;
             continue;
         }
         if step.as_rule() == Rule::path_step {
+            // Default axis is `Child` when no explicit `axis::` specifier precedes the node test.
             let mut axis = PathAxis::Child;
             let mut target = StepTarget::Unprefixed(String::new());
             let mut step_node_empty = true;
@@ -368,6 +748,7 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
 
             for sub in step.into_inner() {
                 match sub.as_rule() {
+                    // Validate optional explicit XPath axis specifier; DFDL §18.4 allows only child/parent/self.
                     Rule::axis_specifier => match sub.as_str() {
                         "parent::" => axis = PathAxis::Parent,
                         "self::" => axis = PathAxis::SelfAxis,
@@ -385,23 +766,28 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
                     },
+                    // Classify the node test following any axis specifier.
                     Rule::step_node => {
                         step_node_empty = false;
                         for node_inner in sub.into_inner() {
                             match node_inner.as_rule() {
                                 Rule::parent_step => target = StepTarget::ParentNode,
                                 Rule::self_step => target = StepTarget::SelfNode,
+                                // `node()` test maps to synthetic `"node"` unprefixed target.
                                 Rule::node_test => {
                                     target = StepTarget::Unprefixed(String::from("node"));
                                 }
+                                // Bare `*` wildcard is forbidden in DFDL §18.4 path expressions.
                                 Rule::wildcard_step => {
                                     let msg = "Schema Definition Error: Wildcard '*' is unsupported in DFDL Expression Syntax.";
                                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
                                 }
+                                // Variables (`$x`) cannot appear as path steps in DFDL expressions.
                                 Rule::var_step => {
                                     let msg = "Schema Definition Error: Variables cannot be used in path expressions.";
                                     return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
                                 }
+                                // Qualified or unqualified element name step (`prefix:local` or `local`).
                                 Rule::qname_step => {
                                     let mut prefix = None;
                                     let mut local = String::new();
@@ -413,6 +799,7 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                                             _ => {}
                                         }
                                     }
+                                    // Also reject namespace-qualified wildcards such as `ns:*`.
                                     if local == "*" {
                                         let msg = "Schema Definition Error: Wildcard '*' is unsupported in DFDL Expression Syntax.";
                                         return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, msg));
@@ -423,13 +810,16 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                                         target = StepTarget::Unprefixed(local);
                                     }
                                 }
+                                // Fallback to `StepTarget::parse` for any other node-test rule.
                                 _ => {
                                     target = StepTarget::parse(node_inner.as_str());
                                 }
                             }
                         }
                     }
+                    // Parse at most one `[...]` occurrence predicate on this step.
                     Rule::predicate => {
+                        // DFDL §18.4 permits only a single predicate per step (no `a[1][2]`).
                         if predicate_expr.is_some() || index_predicate.is_some() {
                             return Err(DFDLError::new_static(
                                 DFDLErrorKind::SchemaDefinition,
@@ -443,6 +833,7 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                             )
                         })?;
                         match pred_pair.as_rule() {
+                            // Static 1-based integer index predicate (falls back to dynamic AST if > usize::MAX).
                             Rule::int_predicate => {
                                 let raw = pred_pair.as_str();
                                 if let Ok(idx) = raw.parse::<usize>() {
@@ -452,6 +843,7 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                                     predicate_ast = Some(Box::new(int_str_to_ast(raw)));
                                 }
                             }
+                            // General dynamic predicate expression: preserve source text and pre-compile AST.
                             _ => {
                                 predicate_expr =
                                     Some(alloc::string::ToString::to_string(pred_pair.as_str().trim()));
@@ -463,12 +855,14 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
                 }
             }
 
+            // Normalize redundant node tests on `parent::` (`parent::.`, `parent::..`) and `self::` (`self::.`).
             if axis == PathAxis::Parent && (step_node_empty || target == StepTarget::ParentNode || target == StepTarget::SelfNode) {
                 target = StepTarget::ParentNode;
             } else if axis == PathAxis::SelfAxis && (step_node_empty || target == StepTarget::SelfNode) {
                 target = StepTarget::SelfNode;
             }
 
+            // Skip synthetic empty `Child` steps while keeping explicit axis steps.
             if !step_node_empty || axis != PathAxis::Child {
                 let path_step = PathStep {
                     axis,
@@ -482,6 +876,7 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
         }
     }
 
+    // Reject descendant-or-self (`//`) paths per DFDL §18.4.
     if has_descendant_axis {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
@@ -492,11 +887,32 @@ pub fn parse_path_from_pair(pair: pest::iterators::Pair<Rule>) -> DFDLResult<Inf
     Ok(InfosetPath::from_steps(steps, is_absolute))
 }
 
+/// Lowers a Pest `Rule::path` pair into an `ExprAst::Path` node.
+///
+/// # Arguments
+///
+/// * `pair` - Pest parse pair matching `Rule::path`.
+///
+/// # Returns
+///
+/// `ExprAst::Path` wrapping the parsed `InfosetPath`.
+///
+/// # Errors
+///
+/// Propagates any `ExpressionError` or `SchemaDefinition` returned by `parse_path_from_pair`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 fn build_path(pair: pest::iterators::Pair<Rule>) -> DFDLResult<ExprAst> {
     let path = parse_path_from_pair(pair)?;
     Ok(ExprAst::Path(path))
 }
 
+/// Unit test suite for the Pest-based DFDL expression and location-path parser.
+///
+/// Covers expression precedence, literal widening, XPath 2.0 nested comments,
+/// path axes and predicates, and DFDL 1.0 §18 / §23 schema definition rejections.
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -511,19 +927,31 @@ mod tests {
     use crate::infoset::value::DfdlValue;
 
     /// Verifies that empty and whitespace-only expression strings are rejected cleanly.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §18.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570220)
     #[test]
     fn test_parse_empty_or_whitespace_expression() {
+        // Empty input string must fail with ExpressionError.
         let err_empty = parse_expr("").unwrap_err();
         assert!(err_empty.message.as_str().contains("Empty DFDL expression"));
 
+        // Tabs, spaces, and newlines trim to empty and must be rejected identically.
         let err_ws = parse_expr("   \t\n  ").unwrap_err();
         assert!(err_ws.message.as_str().contains("Empty DFDL expression"));
     }
 
-    /// Verifies parsing of conditional if-then-else expressions.
+    /// Verifies parsing of conditional `if (...) then ... else ...` expressions.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §18.5.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570226)
     #[test]
     fn test_parse_if_then_else() {
+        // Act: parse a conditional with an integer condition and string branches.
         let ast = parse_expr("if (1) then 'yes' else 'no'").unwrap();
+        // Assert: verify all three AST sub-trees match expected literal nodes.
         assert!(matches!(
             ast,
             ExprAst::IfThenElse { ref cond, ref then_expr, ref else_expr }
@@ -533,15 +961,22 @@ mod tests {
         ));
     }
 
-    /// Verifies parsing of unary operations (+, -, not).
+    /// Verifies parsing of unary operations (`+`, `-`) and function-style `not(...)`.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §18.5.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570223)
     #[test]
     fn test_parse_unary_operators() {
+        // Prefix `+` maps to `UnaryOp::Plus`.
         let ast_pos = parse_expr("+42").unwrap();
         assert!(matches!(ast_pos, ExprAst::Unary { op: UnaryOp::Plus, .. }));
 
+        // Prefix `-` maps to `UnaryOp::Negate`.
         let ast_neg = parse_expr("-100").unwrap();
         assert!(matches!(ast_neg, ExprAst::Unary { op: UnaryOp::Negate, .. }));
 
+        // XPath `not($flag)` parses as a function call rather than a unary operator.
         let ast_not = parse_expr("not($flag)").unwrap();
         assert!(matches!(ast_not, ExprAst::FnCall { .. } | ExprAst::Unary { op: UnaryOp::Not, .. }));
     }
@@ -1015,29 +1450,52 @@ mod tests {
         );
     }
 
+    /// Verifies parsing of nested XPath 2.0 comments `(: ... :)` inside expressions.
+    ///
+    /// Ensures Pest's recursive `COMMENT` rule strips arbitrarily nested comment blocks
+    /// while rejecting unclosed nested comments with a parse error.
+    ///
+    /// # Normative References
+    ///
+    /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
     #[test]
     fn test_wave_pu41_xpath_comments() {
+        // Nested comment prefix must be ignored and yield the same AST as the bare expression.
         assert_eq!(
             parse_expr("(: outer (: inner :) still comment :) 1 + 2").unwrap(),
             parse_expr("1 + 2").unwrap()
         );
+        // Unclosed outer comment (only inner `:)` closed) must fail to parse.
         assert!(parse_expr("(: outer (: inner :) 1").is_err());
     }
 
+    /// Verifies distinction between static 1-based integer predicates, dynamic expression
+    /// predicates, and `EOI` anchoring in `parse_path`.
+    ///
+    /// Ensures `[1]` and `[ 2 ]` populate `index_predicate` without creating a `predicate_ast`,
+    /// `[1 + 1]` compiles a dynamic `predicate_ast`, and trailing tokens like `"a b"` fail.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
     #[test]
     fn test_path_predicates_and_standalone_anchoring() {
+        // Tight integer predicate `[1]` populates static `index_predicate` only.
         let p1 = parse_path("item[1]").unwrap();
         assert_eq!(p1.steps()[0].index_predicate, Some(1));
         assert!(p1.steps()[0].predicate_ast.is_none());
 
+        // Whitespace-padded integer predicate `[ 2 ]` still resolves as static `index_predicate`.
         let p2 = parse_path("item[ 2 ]").unwrap();
         assert_eq!(p2.steps()[0].index_predicate, Some(2));
         assert!(p2.steps()[0].predicate_ast.is_none());
 
+        // Non-literal arithmetic predicate `[1 + 1]` pre-compiles into `predicate_ast`.
         let p3 = parse_path("item[1 + 1]").unwrap();
         assert_eq!(p3.steps()[0].index_predicate, None);
         assert!(p3.steps()[0].predicate_ast.is_some());
 
+        // Standalone path grammar must reject trailing tokens after a valid step.
         assert!(parse_path("a b").is_err());
     }
 }

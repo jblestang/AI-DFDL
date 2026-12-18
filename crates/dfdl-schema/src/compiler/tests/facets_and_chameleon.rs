@@ -1,21 +1,92 @@
+//! Unit and integration tests for XSD simple-type facets, schema-location resolution,
+//! DFDL annotation directives, and `dfdlx:repType` compilation semantics.
+//!
+//! # Role in Architecture
+//!
+//! This test module lives under `dfdl_schema::compiler::tests` and validates two
+//! complementary layers of schema compilation:
+//! - Direct unit tests for compiler helper functions such as
+//!   `validate_simple_type_facets` and `resolve_schema_location`.
+//! - End-to-end compilation tests using `SchemaCompiler::compile_str`,
+//!   `SchemaCompiler::compile_str_with_resolver`, and `SchemaCompiler::compile_hir_str`
+//!   (plus `SemanticLowerer`, `ParserEngine`, and `UnparserEngine` round-trips) to
+//!   verify Schema Definition Error (SDE) diagnostics and lowered runtime metadata.
+//!
+//! # Key Invariants Tested
+//!
+//! - XSD Part 2 facet applicability (`pattern`, `minLength`, `maxLength`,
+//!   `totalDigits`, `fractionDigits`, and inclusive/exclusive numeric bounds) and
+//!   policy-controlled restriction checks (`InvalidRestrictionPolicy`).
+//! - RFC 3986 / XSD `schemaLocation` normalization across rooted paths, relative
+//!   paths with `.` and `..`, URI schemes, and mismatched `<xs:import>` namespaces.
+//! - DFDL 1.0 structural rules: `DFDL-14-007R` empty delimited sequences,
+//!   `dfdl:hiddenGroupRef` restrictions on `<xs:complexType>` and `<xs:group>`,
+//!   duplicate top-level component rejection, and `dfdl:outputValueCalc` vs.
+//!   `dfdlx:repType` mutual exclusion.
+//! - DFDL 1.0 annotation syntax and semantics: `<dfdl:defineFormat>`,
+//!   `<dfdl:format>` / `<dfdl:property>` body text, `<dfdl:defineVariable>`
+//!   directions (`parseOnly`, `unparseOnly`, `both`), `<dfdl:setVariable>`,
+//!   `<dfdl:assert>`, and `<dfdl:discriminator>`.
+//! - Daffodil `dfdlx:repType` / `dfdlx:repValues` / `dfdlx:repValueRanges` validation
+//!   and single-authority bit-length propagation over outer `<dfdl:format>` defaults.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058) (Simple Types & Facets)
+//! - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068) (Syntax of DFDL Annotations)
+//! - [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076) (Core Properties, Formats, Variables, Asserts)
+//! - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (Length Properties & Prefix Lengths)
+//! - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nillable Properties)
+//! - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) (Sequence Groups & `hiddenGroupRef`)
+//! - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (Schema Composition & Identity)
+//! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Constraining Facets)
+
 use super::*;
 
-/// Verifies simple type facet applicability and validation rules per XSD Part 2 §4.3 and DFDL 1.0.
+/// Verifies simple-type facet applicability and validation rules per XSD Part 2 and DFDL 1.0.
+///
+/// Directly exercises `validate_simple_type_facets` across type-specific facet matrices
+/// and `InvalidRestrictionPolicy` modes:
+/// - `pattern` on non-string primitives (`xs:int`) under `Error` vs. `Validate` policies.
+/// - `minLength` and `maxLength` rejection on numeric/boolean types and acceptance on
+///   `xs:string` and `xs:hexBinary`.
+/// - `fractionDigits` restriction to `xs:decimal` (rejected on `xs:int`).
+/// - `totalDigits` restriction to `xs:decimal` and integer-derived types, plus lexical
+///   validation rejecting zero (`"0"`) and non-numeric strings (`"abc"`).
+///
+/// # Test Cases
+///
+/// 1. `pattern` on `xs:int` under `InvalidRestrictionPolicy::Error` -> `Err(SchemaDefinition)`.
+/// 2. `pattern` on `xs:int` under `InvalidRestrictionPolicy::Validate` -> `Ok(())`.
+/// 3. `minLength` on `xs:int` and `maxLength` on `xs:boolean` -> `Err(SchemaDefinition)`.
+/// 4. `minLength` on `xs:string` and `maxLength` on `xs:hexBinary` -> `Ok(())`.
+/// 5. `fractionDigits` on `xs:int` -> `Err` vs. `xs:decimal` -> `Ok`.
+/// 6. `totalDigits` on `xs:string`, `"0"`, and `"abc"` -> `Err(SchemaDefinition)`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 #[test]
 fn test_validate_simple_type_facets_comprehensive() {
-    // 1. Pattern restriction on non-string type with policy=Error fails with SchemaDefinition
+    // 1. Pattern restriction on non-string type with policy=Error fails with SchemaDefinition.
+    // Arrange: attach a regex `pattern` facet to a property store for `xs:int`.
     let mut props_pat = PropertyStore::new();
     let _ = props_pat.set_property("pattern", "[0-9]+");
+    // Act: validate under strict `InvalidRestrictionPolicy::Error`.
     let res_pat_err = validate_simple_type_facets(
         DfdlSimpleType::Int,
         &props_pat,
         "testInt",
         InvalidRestrictionPolicy::Error,
     );
+    // Assert: compiler rejects pattern restrictions on non-string types under strict policy.
     assert!(res_pat_err.is_err());
     assert!(res_pat_err.unwrap_err().message.as_str().contains("Pattern restriction is only allowed on types derived from string"));
 
-    // Pattern restriction allowed on non-string with policy=Validate or Ignore
+    // Pattern restriction allowed on non-string with policy=Validate or Ignore.
+    // Act & Assert: `Validate` defers non-string pattern checking to runtime validation.
+    // Under non-Error policies, `validate_simple_type_facets` permits the regex facet to pass lowering.
     assert!(validate_simple_type_facets(
         DfdlSimpleType::Int,
         &props_pat,
@@ -23,36 +94,45 @@ fn test_validate_simple_type_facets_comprehensive() {
         InvalidRestrictionPolicy::Validate,
     ).is_ok());
 
-    // 2. minLength / maxLength invalid for non-string / non-hexBinary types
+    // 2. minLength / maxLength invalid for non-string / non-hexBinary types.
+    // Arrange: set `minLength` on an `xs:int` element.
+    // Note: length constraining facets are only meaningful for character/octet-sequence primitives.
     let mut props_min = PropertyStore::new();
     let _ = props_min.set_property("minLength", "5");
+    // Act & Assert: `minLength` is rejected for `DfdlSimpleType::Int`.
     let res_min = validate_simple_type_facets(
         DfdlSimpleType::Int,
         &props_min,
         "testInt",
         InvalidRestrictionPolicy::Error,
     );
+    // Assert: verify both error status and diagnostic naming `'minLength'` and `'Int'`.
     assert!(res_min.is_err());
     assert!(res_min.unwrap_err().message.as_str().contains("Facet 'minLength' is not valid for type 'Int'"));
 
+    // Arrange: set `maxLength` on an `xs:boolean` element.
     let mut props_max = PropertyStore::new();
     let _ = props_max.set_property("maxLength", "10");
+    // Act & Assert: `maxLength` is rejected for `DfdlSimpleType::Boolean`.
     let res_max = validate_simple_type_facets(
         DfdlSimpleType::Boolean,
         &props_max,
         "testBool",
         InvalidRestrictionPolicy::Error,
     );
+    // Assert: verify diagnostic names `'maxLength'` and `'Boolean'`.
     assert!(res_max.is_err());
     assert!(res_max.unwrap_err().message.as_str().contains("Facet 'maxLength' is not valid for type 'Boolean'"));
 
-    // minLength / maxLength valid for String and HexBinary
+    // minLength / maxLength valid for String and HexBinary.
+    // Act & Assert: length facets are accepted on character strings (chars) and hexBinary (bytes).
     assert!(validate_simple_type_facets(
         DfdlSimpleType::String,
         &props_min,
         "testStr",
         InvalidRestrictionPolicy::Error,
     ).is_ok());
+    // `xs:hexBinary` measures `maxLength` in octets (bytes) per XSD Part 2 §4.3.3.
     assert!(validate_simple_type_facets(
         DfdlSimpleType::HexBinary,
         &props_max,
@@ -60,18 +140,22 @@ fn test_validate_simple_type_facets_comprehensive() {
         InvalidRestrictionPolicy::Error,
     ).is_ok());
 
-    // 3. fractionDigits only valid for Decimal
+    // 3. fractionDigits only valid for Decimal.
+    // Arrange: set `fractionDigits` to 2.
     let mut props_frac = PropertyStore::new();
     let _ = props_frac.set_property("fractionDigits", "2");
+    // Act & Assert: rejected on `Int` (non-zero fractionDigits is invalid outside `Decimal`).
     let res_frac = validate_simple_type_facets(
         DfdlSimpleType::Int,
         &props_frac,
         "testInt",
         InvalidRestrictionPolicy::Error,
     );
+    // Assert: error mentions invalid `fractionDigits` for `'Int'`.
     assert!(res_frac.is_err());
     assert!(res_frac.unwrap_err().message.as_str().contains("Facet 'fractionDigits' is not valid for type 'Int'"));
 
+    // Act & Assert: accepted on `DfdlSimpleType::Decimal` (arbitrary-precision decimal).
     assert!(validate_simple_type_facets(
         DfdlSimpleType::Decimal,
         &props_frac,
@@ -79,53 +163,80 @@ fn test_validate_simple_type_facets_comprehensive() {
         InvalidRestrictionPolicy::Error,
     ).is_ok());
 
-    // 4. totalDigits only valid for Decimal and integer-derived types
+    // 4. totalDigits only valid for Decimal and integer-derived types.
+    // Arrange: set `totalDigits` to 4 and test against `xs:string`.
     let mut props_tot = PropertyStore::new();
     let _ = props_tot.set_property("totalDigits", "4");
+    // Act & Assert: `totalDigits` is not valid on `String`.
     let res_tot_str = validate_simple_type_facets(
         DfdlSimpleType::String,
         &props_tot,
         "testStr",
         InvalidRestrictionPolicy::Error,
     );
+    // Assert: error mentions invalid `totalDigits` for `'String'`.
     assert!(res_tot_str.is_err());
     assert!(res_tot_str.unwrap_err().message.as_str().contains("Facet 'totalDigits' is not valid for type 'String'"));
 
-    // totalDigits = 0 must fail
+    // totalDigits = 0 must fail per XSD Part 2 positiveInteger value space (>= 1).
     let mut props_tot_zero = PropertyStore::new();
     let _ = props_tot_zero.set_property("totalDigits", "0");
+    // Act & Assert: verify explicit error for non-positive `totalDigits`.
     let res_tot_zero = validate_simple_type_facets(
         DfdlSimpleType::Int,
         &props_tot_zero,
         "testInt",
         InvalidRestrictionPolicy::Error,
     );
+    // Assert: diagnostic states `totalDigits` must be strictly greater than zero.
     assert!(res_tot_zero.is_err());
     assert!(res_tot_zero.unwrap_err().message.as_str().contains("must be a positive integer greater than 0"));
 
-    // totalDigits = non-integer must fail
+    // totalDigits = non-integer must fail lexical parsing.
     let mut props_tot_bad = PropertyStore::new();
     let _ = props_tot_bad.set_property("totalDigits", "abc");
+    // Act & Assert: verify lexical error message for non-integer `totalDigits`.
     let res_tot_bad = validate_simple_type_facets(
         DfdlSimpleType::Int,
         &props_tot_bad,
         "testInt",
         InvalidRestrictionPolicy::Error,
     );
+    // Assert: diagnostic states `"abc"` is not a valid positive integer.
     assert!(res_tot_bad.is_err());
     assert!(res_tot_bad.unwrap_err().message.as_str().contains("not a valid positive integer"));
 }
 
-/// Verifies RFC 3986 and W3C XML Schema relative and absolute schemaLocation resolution.
+/// Verifies RFC 3986 and W3C XML Schema relative and absolute `schemaLocation` resolution.
+///
+/// Covers all path-normalization branches in `resolve_schema_location`:
+/// - Absolute filesystem targets (`/abs/...`) and explicit URI schemes (`http://`, `urn:`)
+///   returned verbatim without base resolution.
+/// - Missing base (`None`) or slash-less base filenames (`"noslash.xsd"`) falling back to
+///   the raw target string.
+/// - Relative sibling, parent (`..`), and current-directory (`.`) segments resolved against
+///   both rooted (`/root/sub/schema.xsd`) and relative (`root/sub/schema.xsd`) base paths.
+///
+/// # Invariants Verified
+///
+/// - Leading `/` on `base_loc` is preserved when normalizing relative targets; relative
+///   `base_loc` remains relative without synthesizing a leading `/`.
+/// - Parent-directory traversal (`..`) pops segments cleanly; `.` segments are elided.
+/// - Rooted targets (`/...`) and explicit URI schemes (`http://`, `urn:`) short-circuit
+///   before directory normalization.
+///
+/// # Normative References
+///
+/// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (`xs:import` / `xs:include` `schemaLocation`)
 #[test]
 fn test_resolve_schema_location_edge_cases() {
-    // Absolute paths return unchanged
+    // Absolute paths return unchanged regardless of the enclosing schema's base location.
     assert_eq!(
         resolve_schema_location(Some("/base/dir/schema.xsd"), "/abs/path/other.xsd"),
         "/abs/path/other.xsd"
     );
 
-    // URI schemes return unchanged
+    // Explicit URI schemes (`http://`, `urn:`) bypass base-directory resolution and return unchanged.
     assert_eq!(
         resolve_schema_location(Some("/base/dir/schema.xsd"), "http://example.com/other.xsd"),
         "http://example.com/other.xsd"
@@ -135,46 +246,62 @@ fn test_resolve_schema_location_edge_cases() {
         "urn:dfdl:other"
     );
 
-    // None base returns target verbatim
+    // A `None` base location has no directory context, so target returns verbatim.
     assert_eq!(
         resolve_schema_location(None, "relative.xsd"),
         "relative.xsd"
     );
 
-    // Base without slash returns target verbatim
+    // A bare base filename without `/` has no directory prefix, so target returns verbatim.
     assert_eq!(
         resolve_schema_location(Some("noslash.xsd"), "relative.xsd"),
         "relative.xsd"
     );
 
-    // Normal relative path resolution with absolute base
+    // Normal relative path resolution strips the base filename and appends the target.
     assert_eq!(
         resolve_schema_location(Some("/root/sub/schema.xsd"), "other.xsd"),
         "/root/sub/other.xsd"
     );
 
-    // Relative path with parent traversal (..)
+    // Relative path with parent traversal (`..`) pops one directory segment from the base.
     assert_eq!(
         resolve_schema_location(Some("/root/sub/schema.xsd"), "../sibling.xsd"),
         "/root/sibling.xsd"
     );
 
-    // Relative path with current directory (.)
+    // Relative path with current-directory marker (`.`) elides `.` cleanly.
     assert_eq!(
         resolve_schema_location(Some("/root/sub/schema.xsd"), "./nested/other.xsd"),
         "/root/sub/nested/other.xsd"
     );
 
-    // Relative base directory
+    // Relative base directory preserves relative output (does not prepend a leading `/`).
     assert_eq!(
         resolve_schema_location(Some("root/sub/schema.xsd"), "other.xsd"),
         "root/sub/other.xsd"
     );
 }
 
-/// Verifies DFDL-14-007R: A complex type's model group cannot be an empty sequence when delimited.
+/// Verifies `DFDL-14-007R`: a complex type's model group cannot be an empty sequence when delimited.
+///
+/// Compiles a minimal schema containing an `<xs:element>` whose `<xs:complexType>` wraps
+/// an empty `<xs:sequence/>` under `dfdl:lengthKind="delimited"`, and asserts that
+/// compilation fails with a `SchemaDefinition` diagnostic referencing `DFDL-14-007R`.
+///
+/// # Rationale
+///
+/// Per DFDL 1.0 §14, a complex element with `dfdl:lengthKind="delimited"` and an empty
+/// `<xs:sequence/>` has no child content or framing delimiters to bound its extent,
+/// which is rejected statically during schema compilation.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) (Sequence Groups)
 #[test]
 fn test_dfdl_14_007r_empty_sequence_restriction() {
+    // Arrange: define a complex element with an empty `<xs:sequence/>` and delimited framing.
+    // The default `<dfdl:format>` applies `representation="text"` and `lengthKind="delimited"`.
     let schema_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
@@ -190,9 +317,12 @@ fn test_dfdl_14_007r_empty_sequence_restriction() {
   </xs:element>
 </xs:schema>"#;
 
+    // Act: compile the schema string via `SchemaCompiler`.
     let compiler = SchemaCompiler::new();
     let res = compiler.compile_str(schema_xml);
+    // Assert: compilation fails with the DFDL-14-007R empty-sequence diagnostic.
     assert!(res.is_err());
+    // Extract the `DFDLError` and check that its diagnostic message cites rule `DFDL-14-007R`.
     let err = res.unwrap_err();
     assert!(
         err.message.as_str().contains("DFDL-14-007R"),
@@ -201,19 +331,40 @@ fn test_dfdl_14_007r_empty_sequence_restriction() {
     );
 }
 
-/// Verifies schema compiler facet boundary validations and compiler configuration options.
+/// Verifies `SchemaCompiler` builder flags, facet boundary errors, and duplicate/hiddenGroupRef diagnostics.
+///
+/// Exercises eight distinct compiler scenarios:
+/// 1. Fluent compiler configuration builders (`with_check_delimiter_encoding`,
+///    `with_require_encoding_error_policy`, `with_max_occurs_bounds`,
+///    `with_require_text_bidi`, `with_require_floating`) and `allow_expression_result_coercion`.
+/// 2. Mutually exclusive `minInclusive` + `minExclusive` on the same simple type.
+/// 3. Mutually exclusive `maxInclusive` + `maxExclusive` on the same simple type.
+/// 4. Out-of-range facet value (`300` on `xs:byte`, whose signed 8-bit range is `[-128, 127]`).
+/// 5. Duplicate top-level `<xs:element>` declarations.
+/// 6. Duplicate named `<xs:group>` definitions.
+/// 7. Duplicate named `<xs:complexType>` definitions.
+/// 8. Illegal `dfdl:hiddenGroupRef` directly on a `<xs:complexType>`'s `<xs:sequence>`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
+/// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181)
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
 #[test]
 fn test_facet_validation_and_compiler_configuration_coverage() {
-    // 1. Compiler configuration options (lines 346-387)
+    // 1. Compiler configuration options: exercise builder setters and default coercion flag.
+    // Arrange: chain every optional strictness/bounds flag onto a fresh `SchemaCompiler`.
     let compiler = SchemaCompiler::new()
         .with_check_delimiter_encoding(false)
         .with_require_encoding_error_policy(true)
         .with_max_occurs_bounds(Some(10))
         .with_require_text_bidi(true)
         .with_require_floating(true);
+    // Assert: expression result coercion defaults to enabled (`true`) unless explicitly disabled.
     assert!(compiler.allow_expression_result_coercion());
 
-    // 2. Both minInclusive and minExclusive specified (lines 204-211)
+    // 2. Both minInclusive and minExclusive specified on the same restriction -> SDE.
+    // Per XSD Part 2 §4.3.7-4.3.9, inclusive and exclusive lower bounds are mutually exclusive.
     let schema_both_min = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
@@ -225,9 +376,11 @@ fn test_facet_validation_and_compiler_configuration_coverage() {
     </xs:restriction>
   </xs:simpleType>
 </xs:schema>"#;
+    // Act & Assert: lower-bound facet conflict fails compilation.
     assert!(SchemaCompiler::new().compile_str(schema_both_min).is_err());
 
-    // 3. Both maxInclusive and maxExclusive specified (lines 212-219)
+    // 3. Both maxInclusive and maxExclusive specified on the same restriction -> SDE.
+    // Per XSD Part 2 §4.3.7-4.3.8, inclusive and exclusive upper bounds cannot coexist.
     let schema_both_max = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
@@ -239,9 +392,11 @@ fn test_facet_validation_and_compiler_configuration_coverage() {
     </xs:restriction>
   </xs:simpleType>
 </xs:schema>"#;
+    // Act & Assert: upper-bound facet conflict fails compilation.
     assert!(SchemaCompiler::new().compile_str(schema_both_max).is_err());
 
-    // 4. Facet value exceeding type capacity (lines 182-200)
+    // 4. Facet value exceeding type capacity (300 exceeds signed 8-bit xs:byte max of 127).
+    // Signed 8-bit `xs:byte` only represents values in `[-128, 127]`.
     let schema_bad_byte = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
@@ -252,19 +407,23 @@ fn test_facet_validation_and_compiler_configuration_coverage() {
     </xs:restriction>
   </xs:simpleType>
 </xs:schema>"#;
+    // Act & Assert: out-of-range byte facet fails compilation.
     assert!(SchemaCompiler::new().compile_str(schema_bad_byte).is_err());
 
-    // 5. Duplicate top-level element definition error (lines 523-529)
+    // 5. Duplicate top-level element definition error -> SDE.
+    // Global element declarations share a single symbol table per target namespace.
     let schema_dup_elem = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
   <xs:element name="dup" type="xs:int"/>
   <xs:element name="dup" type="xs:int"/>
 </xs:schema>"#;
+    // Act & Assert: verify duplicate element diagnostic reports `"dup"`.
     let err_dup_elem = SchemaCompiler::new().compile_str(schema_dup_elem).unwrap_err();
     assert!(err_dup_elem.message.as_str().contains("More than one definition for name: dup"));
 
-    // 6. Duplicate named group definition error (lines 548-558)
+    // 6. Duplicate named group definition error -> SDE.
+    // Named `<xs:group>` definitions must have unique local names within a namespace.
     let schema_dup_grp = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
@@ -272,10 +431,12 @@ fn test_facet_validation_and_compiler_configuration_coverage() {
   <xs:group name="dupGrp"><xs:sequence><xs:element name="x" type="xs:int"/></xs:sequence></xs:group>
   <xs:group name="dupGrp"><xs:sequence><xs:element name="y" type="xs:int"/></xs:sequence></xs:group>
 </xs:schema>"#;
+    // Act & Assert: verify duplicate group diagnostic reports `"dupGrp"`.
     let err_dup_grp = SchemaCompiler::new().compile_str(schema_dup_grp).unwrap_err();
     assert!(err_dup_grp.message.as_str().contains("More than one definition for name: dupGrp"));
 
-    // 7. Duplicate named complexType definition error (lines 578-588)
+    // 7. Duplicate named complexType definition error -> SDE.
+    // Named `<xs:complexType>` and `<xs:simpleType>` definitions share the type symbol space.
     let schema_dup_ct = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
@@ -283,10 +444,13 @@ fn test_facet_validation_and_compiler_configuration_coverage() {
   <xs:complexType name="dupCT"><xs:sequence><xs:element name="x" type="xs:int"/></xs:sequence></xs:complexType>
   <xs:complexType name="dupCT"><xs:sequence><xs:element name="y" type="xs:int"/></xs:sequence></xs:complexType>
 </xs:schema>"#;
+    // Act & Assert: verify duplicate complexType diagnostic reports `"dupCT"`.
     let err_dup_ct = SchemaCompiler::new().compile_str(schema_dup_ct).unwrap_err();
     assert!(err_dup_ct.message.as_str().contains("More than one definition for name: dupCT"));
 
-    // 8. Complex type sequence with hiddenGroupRef (lines 606-615)
+    // 8. Complex type sequence with hiddenGroupRef -> SDE (hiddenGroupRef belongs on a group ref inside a sequence).
+    // DFDL 1.0 §14.5 only permits `dfdl:hiddenGroupRef` on an `<xs:sequence>` nested inside another model group,
+    // not as the top-level model group directly owned by an `<xs:complexType>`.
     let schema_ct_hidden = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
@@ -296,30 +460,52 @@ fn test_facet_validation_and_compiler_configuration_coverage() {
     <xs:sequence dfdl:hiddenGroupRef="hGrp"/>
   </xs:complexType>
 </xs:schema>"#;
+    // Act & Assert: verify SDE forbids `hiddenGroupRef` on complexType's own sequence.
     let err_ct_h = SchemaCompiler::new().compile_str(schema_ct_hidden).unwrap_err();
     assert!(err_ct_h.message.as_str().contains("A complex type cannot have a sequence with a hiddenGroupRef"));
 }
 
-/// Comprehensive test exercising SchemaCompiler edge paths:
-/// 1. zoned textNumberRep validation without sign indicator (+ at start/end) on signed simple types
-/// 2. facet parsing errors for long and unsignedLong restriction bounds
-/// 3. global format setVariable definitions
-/// 4. property annotation with text body rather than value attribute
-/// 5. unrecognized / custom annotation elements with nested children
-/// 6. assert annotations using testKind="pattern" and testPattern regex
-/// 7. sequence and choice models containing nested sequences and choices with format properties
+/// Comprehensive test exercising `SchemaCompiler` annotation and facet parsing paths.
+///
+/// Covers:
+/// 1. Zoned `dfdl:textNumberRep="zoned"` validation requiring a `+` sign indicator at
+///    the beginning or end of `dfdl:textNumberPattern` on signed simple types.
+/// 2. Facet lexical parsing errors on `xs:long` (`minInclusive`) and `xs:unsignedLong` (`maxInclusive`).
+/// 3. Global `<dfdl:defineVariable>` with `<dfdl:format>` containing nested `<dfdl:property>`
+///    element body text (`separator`).
+/// 4. Element-level `<dfdl:setVariable>` and `<dfdl:assert testKind="pattern" testPattern="..."/>`.
+/// 5. Nested `<xs:choice>` containing both an inner `<xs:sequence>` and an inner `<xs:choice>`.
+///
+/// # Why These Cases Matter
+///
+/// - Zoned decimal fields encode sign overpunch in the leading or trailing digit; omitting
+///   `+` from `dfdl:textNumberPattern` leaves the sign position ambiguous on signed integers.
+/// - `<dfdl:property name="separator">,</dfdl:property>` tests long-form property syntax
+///   whose value is stored as XML element character data rather than an XML attribute.
+/// - Nesting `<xs:sequence>` and `<xs:choice>` inside an outer `<xs:choice>` exercises
+///   recursive format-property propagation across anonymous model groups.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073) (`dfdl:property` Element Syntax)
+/// - [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083) (`dfdl:assert`)
+/// - [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088) (`dfdl:defineVariable`)
+/// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (Text Number Representation)
 #[test]
 fn test_schema_compiler_extended_coverage() {
-    // 1. Zoned textNumberRep without + indicator on signed integer
+    // 1. Zoned textNumberRep without `+` sign indicator on signed integer (`xs:int`) -> SDE.
+    // Signed types using `textNumberRep="zoned"` require an explicit leading or trailing `+`.
     let schema_zoned_bad = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="text" lengthKind="delimited"/></xs:appinfo></xs:annotation>
   <xs:element name="root" type="xs:int" dfdl:textNumberRep="zoned" dfdl:textNumberPattern="000"/>
 </xs:schema>"#;
+    // Act & Assert: zoned pattern missing `+` fails compilation with explicit pattern guidance.
     let err_zoned = SchemaCompiler::new().compile_str(schema_zoned_bad).unwrap_err();
     assert!(err_zoned.message.as_str().contains("textNumberPattern must have '+' at the beginning or end"));
 
-    // 2. Facet parsing failures on long and unsignedLong restrictions
+    // 2. Facet parsing failures on signed `xs:long` and unsigned `xs:unsignedLong` restrictions.
+    // Verifies 64-bit signed (`i64`) lexical parsing failure path in range-facet validation.
     let schema_bad_long = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
@@ -330,8 +516,10 @@ fn test_schema_compiler_extended_coverage() {
     </xs:restriction>
   </xs:simpleType>
 </xs:schema>"#;
+    // Act & Assert: non-numeric `xs:long` bound fails compilation.
     assert!(SchemaCompiler::new().compile_str(schema_bad_long).is_err());
 
+    // Verifies 64-bit unsigned (`u64`) lexical parsing failure path in range-facet validation.
     let schema_bad_ulong = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/"><dfdl:format representation="binary"/></xs:appinfo></xs:annotation>
@@ -342,9 +530,11 @@ fn test_schema_compiler_extended_coverage() {
     </xs:restriction>
   </xs:simpleType>
 </xs:schema>"#;
+    // Act & Assert: non-numeric `xs:unsignedLong` bound fails compilation.
     assert!(SchemaCompiler::new().compile_str(schema_bad_ulong).is_err());
 
-    // 3. Global format with setVariable, property body text, and custom annotations
+    // 3. Global format with defineVariable, `<dfdl:property>` body text, setVariable, pattern assert,
+    //    and nested sequence/choice model groups.
     let schema_rich_annotations = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:ex="http://example.com" targetNamespace="http://example.com">
   <xs:annotation>
@@ -378,73 +568,100 @@ fn test_schema_compiler_extended_coverage() {
     </xs:complexType>
   </xs:element>
 </xs:schema>"#;
+    // Act & Assert: rich annotations and nested choice/sequence groups compile cleanly.
     let compiled = SchemaCompiler::new().compile_str(schema_rich_annotations);
     assert!(compiled.is_ok());
 }
 
+/// Deep unit tests for `validate_simple_type_facets` relational and numeric-range checks.
+///
+/// Covers error paths under `InvalidRestrictionPolicy::Error` and `InvalidRestrictionPolicy::Validate`:
+/// - `pattern` rejected on non-string primitives under `InvalidRestrictionPolicy::Error`.
+/// - `minLength` / `maxLength` rejected on `xs:int`.
+/// - `fractionDigits` rejected on `xs:int`; `totalDigits` rejected on `xs:string`, `"0"`, and `"abc"`.
+/// - Cross-facet inconsistencies: `fractionDigits > totalDigits` and `minLength > maxLength`.
+/// - Mutually exclusive lower (`minInclusive` + `minExclusive`) and upper (`maxInclusive` + `maxExclusive`) bounds.
+/// - `"NaN"` / `"nan"` rejected in range facets, and signed/unsigned integer width overflows
+///   across `Byte`, `Short`, `Int`, `UnsignedByte`, `UnsignedShort`, and `UnsignedInt`.
+///
+/// # Normative References
+///
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (§4.3 constraining facets)
 #[test]
 fn test_simple_type_facet_validations_deep() {
     let mut props = PropertyStore::new();
 
-    // Pattern restriction only allowed on types derived from string (with InvalidRestrictionPolicy::Error)
+    // Pattern restriction only allowed on types derived from string (with InvalidRestrictionPolicy::Error).
+    // Arrange: populate `"pattern"` and assert strict `Error` policy rejects `DfdlSimpleType::Int`.
     props.set_property("pattern", "[0-9]+").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &props, "e1", InvalidRestrictionPolicy::Error).is_err());
 
-    // minLength on non-string/hexBinary
+    // minLength on non-string/hexBinary fails even under Validate policy.
+    // Arrange & Act: `"minLength"` is structurally invalid on numeric `xs:int`.
     let mut p2 = PropertyStore::new();
     p2.set_property("minLength", "2").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p2, "e2", InvalidRestrictionPolicy::Validate).is_err());
 
-    // maxLength on non-string/hexBinary
+    // maxLength on non-string/hexBinary fails even under Validate policy.
+    // Arrange & Act: `"maxLength"` is structurally invalid on numeric `xs:int`.
     let mut p3 = PropertyStore::new();
     p3.set_property("maxLength", "5").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p3, "e3", InvalidRestrictionPolicy::Validate).is_err());
 
-    // fractionDigits on non-decimal
+    // fractionDigits on non-decimal (`xs:int` with non-zero fractionDigits) fails.
+    // Arrange & Act: non-zero `fractionDigits` requires `xs:decimal`.
     let mut p4 = PropertyStore::new();
     p4.set_property("fractionDigits", "2").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p4, "e4", InvalidRestrictionPolicy::Validate).is_err());
 
-    // totalDigits on non-decimal/integer
+    // totalDigits on non-decimal/integer (`xs:string`) fails.
+    // Arrange & Act: `totalDigits` only constrains decimal and integer-derived primitives.
     let mut p5 = PropertyStore::new();
     p5.set_property("totalDigits", "5").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::String, &p5, "e5", InvalidRestrictionPolicy::Validate).is_err());
 
-    // totalDigits == 0
+    // totalDigits == 0 violates XSD positiveInteger requirement (>= 1).
+    // Arrange & Act: zero digits is invalid even on integer types.
     let mut p6 = PropertyStore::new();
     p6.set_property("totalDigits", "0").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p6, "e6", InvalidRestrictionPolicy::Validate).is_err());
 
-    // totalDigits non-numeric
+    // totalDigits non-numeric fails lexical integer parsing.
+    // Arrange & Act: non-digit lexical value `"abc"` fails facet parsing.
     let mut p7 = PropertyStore::new();
     p7.set_property("totalDigits", "abc").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p7, "e7", InvalidRestrictionPolicy::Validate).is_err());
 
-    // fractionDigits > totalDigits
+    // Cross-facet invariant: fractionDigits (5) cannot exceed totalDigits (3) on Decimal.
+    // Arrange & Act: XSD Part 2 §4.3.12 requires `fractionDigits <= totalDigits`.
     let mut p8 = PropertyStore::new();
     p8.set_property("totalDigits", "3").unwrap();
     p8.set_property("fractionDigits", "5").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Decimal, &p8, "e8", InvalidRestrictionPolicy::Validate).is_err());
 
-    // minLength > maxLength
+    // Cross-facet invariant: minLength (10) cannot exceed maxLength (5) on String.
+    // Arrange & Act: XSD Part 2 §4.3.2 requires `minLength <= maxLength`.
     let mut p9 = PropertyStore::new();
     p9.set_property("minLength", "10").unwrap();
     p9.set_property("maxLength", "5").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::String, &p9, "e9", InvalidRestrictionPolicy::Validate).is_err());
 
-    // minInclusive and minExclusive cannot both be specified
+    // minInclusive and minExclusive cannot both be specified on the same simple type.
+    // Arrange & Act: simultaneous inclusive/exclusive lower bounds violate XSD Part 2.
     let mut p10 = PropertyStore::new();
     p10.set_property("minInclusive", "10").unwrap();
     p10.set_property("minExclusive", "5").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p10, "e10", InvalidRestrictionPolicy::Validate).is_err());
 
-    // maxInclusive and maxExclusive cannot both be specified
+    // maxInclusive and maxExclusive cannot both be specified on the same simple type.
+    // Arrange & Act: simultaneous inclusive/exclusive upper bounds violate XSD Part 2.
     let mut p11 = PropertyStore::new();
     p11.set_property("maxInclusive", "50").unwrap();
     p11.set_property("maxExclusive", "60").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p11, "e11", InvalidRestrictionPolicy::Validate).is_err());
 
-    // Range facet cannot be NaN
+    // Range facet values cannot be NaN (case-insensitive) for integer/ordered types.
+    // Arrange & Act: test both `"NaN"` (minInclusive) and `"nan"` (maxExclusive).
     let mut p12 = PropertyStore::new();
     p12.set_property("minInclusive", "NaN").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p12, "e12", InvalidRestrictionPolicy::Validate).is_err());
@@ -453,7 +670,8 @@ fn test_simple_type_facet_validations_deep() {
     p13.set_property("maxExclusive", "nan").unwrap();
     assert!(validate_simple_type_facets(DfdlSimpleType::Int, &p13, "e13", InvalidRestrictionPolicy::Validate).is_err());
 
-    // Range checks for Byte, Short, Int, Long, UnsignedByte, UnsignedShort, UnsignedInt, UnsignedLong
+    // Range overflow / sign-underflow checks across signed and unsigned integer bit widths:
+    // Byte (i8 max 127), Short (i16 max 32767), Int (i32 max 2147483647), and negative values on unsigned types.
     for (st, bad_val) in [
         (DfdlSimpleType::Byte, "999"),
         (DfdlSimpleType::Short, "99999"),
@@ -462,15 +680,42 @@ fn test_simple_type_facet_validations_deep() {
         (DfdlSimpleType::UnsignedShort, "-10"),
         (DfdlSimpleType::UnsignedInt, "-20"),
     ] {
+        // Arrange & Act: attempt to set an out-of-range `minInclusive` for each integer primitive.
         let mut p = PropertyStore::new();
         p.set_property("minInclusive", bad_val).unwrap();
+        // Assert: compiler rejects any bound outside the target integer width's representable domain.
         assert!(validate_simple_type_facets(st, &p, "overflow", InvalidRestrictionPolicy::Validate).is_err());
     }
 }
 
+/// Verifies `dfdlx:repType`, `dfdlx:repValues`, and `dfdlx:repValueRanges` validation errors.
+///
+/// Exercises every malformed or conflicting enumeration-mapping configuration:
+/// - Odd token count in `dfdlx:repValueRanges` (ranges must be `[low high]` pairs).
+/// - Inverted range where `low > high`.
+/// - Non-integer token inside `dfdlx:repValueRanges`.
+/// - Overlapping mappings: `repValueRanges` vs. `repValues`, duplicate `repValues`, and
+///   overlapping `repValueRanges` across `<xs:enumeration>` facets.
+/// - `dfdlx:repType` on an element without an `<xs:simpleType><xs:restriction>` base.
+/// - Conflicting `dfdl:outputValueCalc` combined with `dfdlx:repType` on the same element.
+///
+/// # Invariants Checked
+///
+/// - Each `dfdlx:repValueRanges` attribute must hold an even-length whitespace-separated
+///   list of integer `[low, high]` pairs with `low <= high`.
+/// - All `repValues` and `repValueRanges` intervals across `<xs:enumeration>` facets of
+///   a single simple type must be pairwise disjoint so parse/unparse bijections remain
+///   unambiguous.
+/// - Elements using `dfdlx:repType` must derive via `<xs:restriction>` and cannot also
+///   specify `dfdl:outputValueCalc`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
+/// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:outputValueCalc` interaction)
 #[test]
 fn test_rep_type_and_rep_value_ranges_comprehensive() {
-    // Odd number of tokens in repValueRanges
+    // Odd number of tokens in repValueRanges (`"1 5 10"` cannot pair into low/high bounds).
     let xsd_odd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
       <xs:element name="r">
         <xs:simpleType dfdlx:repType="xs:int">
@@ -480,9 +725,10 @@ fn test_rep_type_and_rep_value_ranges_comprehensive() {
         </xs:simpleType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: odd token count fails `repValueRanges` pair parsing.
     assert!(SchemaCompiler::new().compile_str(xsd_odd).is_err());
 
-    // Low > high in repValueRanges
+    // Low > high in repValueRanges (`"10 5"` is an inverted interval).
     let xsd_low_high = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
       <xs:element name="r">
         <xs:simpleType dfdlx:repType="xs:int">
@@ -492,9 +738,10 @@ fn test_rep_type_and_rep_value_ranges_comprehensive() {
         </xs:simpleType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: inverted range fails compilation.
     assert!(SchemaCompiler::new().compile_str(xsd_low_high).is_err());
 
-    // Non-integer in repValueRanges
+    // Non-integer token (`"abc"`) in repValueRanges fails integer parsing.
     let xsd_non_int = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
       <xs:element name="r">
         <xs:simpleType dfdlx:repType="xs:int">
@@ -504,9 +751,10 @@ fn test_rep_type_and_rep_value_ranges_comprehensive() {
         </xs:simpleType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: non-numeric token fails compilation.
     assert!(SchemaCompiler::new().compile_str(xsd_non_int).is_err());
 
-    // Overlapping repValueRanges with repValues
+    // Overlapping repValueRanges (`[1, 10]`) with singleton repValues (`5`) creates ambiguity.
     let xsd_overlap1 = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
       <xs:element name="r">
         <xs:simpleType dfdlx:repType="xs:int">
@@ -517,9 +765,10 @@ fn test_rep_type_and_rep_value_ranges_comprehensive() {
         </xs:simpleType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: interval-vs-singleton overlap fails compilation.
     assert!(SchemaCompiler::new().compile_str(xsd_overlap1).is_err());
 
-    // Overlapping repValues with repValues
+    // Duplicate singleton repValues (`42` mapped to both `"A"` and `"B"`) must fail.
     let xsd_overlap2 = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
       <xs:element name="r">
         <xs:simpleType dfdlx:repType="xs:int">
@@ -530,9 +779,10 @@ fn test_rep_type_and_rep_value_ranges_comprehensive() {
         </xs:simpleType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: singleton-vs-singleton overlap fails compilation.
     assert!(SchemaCompiler::new().compile_str(xsd_overlap2).is_err());
 
-    // Overlapping repValueRanges with repValueRanges
+    // Overlapping repValueRanges (`[10, 20]` and `[15, 25]`) across enumerations must fail.
     let xsd_overlap3 = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
       <xs:element name="r">
         <xs:simpleType dfdlx:repType="xs:int">
@@ -543,15 +793,17 @@ fn test_rep_type_and_rep_value_ranges_comprehensive() {
         </xs:simpleType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: interval-vs-interval overlap fails compilation.
     assert!(SchemaCompiler::new().compile_str(xsd_overlap3).is_err());
 
-    // repType without restriction base
+    // dfdlx:repType on an element with direct `type="xs:string"` (no restriction/enumeration) -> SDE.
     let xsd_no_base = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
       <xs:element name="r" type="xs:string" dfdlx:repType="xs:int"/>
     </xs:schema>"#;
+    // Act & Assert: missing simpleType restriction fails compilation.
     assert!(SchemaCompiler::new().compile_str(xsd_no_base).is_err());
 
-    // outputValueCalc and repType on same element
+    // outputValueCalc and repType cannot coexist on the same element -> SDE.
     let xsd_ovc_rep = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/" xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
       <xs:element name="r" dfdl:outputValueCalc="{ 'test' }" dfdlx:repType="xs:int">
         <xs:simpleType>
@@ -561,19 +813,33 @@ fn test_rep_type_and_rep_value_ranges_comprehensive() {
         </xs:simpleType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: conflicting `dfdl:outputValueCalc` and `dfdlx:repType` fails compilation.
     assert!(SchemaCompiler::new().compile_str(xsd_ovc_rep).is_err());
 }
 
+/// Verifies duplicate named schema component rejections and structural `schema_doc` errors.
+///
+/// Covers:
+/// - Duplicate top-level `<xs:element>`, `<xs:group>`, `<xs:complexType>`, and `<xs:simpleType>`.
+/// - Unknown `<xs:restriction base="...">` QName and surrounding-whitespace base QNames (`" xs:int "`).
+/// - Illegal `dfdl:hiddenGroupRef` on a `<xs:complexType>`'s sequence, on a `<xs:group>`'s
+///   top-level sequence, and blank/whitespace-only `dfdl:hiddenGroupRef="   "`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (`dfdl:hiddenGroupRef`)
+/// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (Unique symbol spaces)
 #[test]
 fn test_duplicate_named_components_and_schema_doc_errors() {
-    // Duplicate top-level element
+    // Duplicate top-level element (`dup`) in the same target namespace must fail.
     let xsd_dup_elem = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
       <xs:element name="dup" type="xs:int"/>
       <xs:element name="dup" type="xs:string"/>
     </xs:schema>"#;
+    // Act & Assert: duplicate top-level element declaration rejected.
     assert!(SchemaCompiler::new().compile_str(xsd_dup_elem).is_err());
 
-    // Duplicate named group
+    // Duplicate named group (`G`) in the same target namespace must fail.
     let xsd_dup_group = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
       <xs:group name="G">
         <xs:sequence><xs:element name="a" type="xs:int"/></xs:sequence>
@@ -583,39 +849,44 @@ fn test_duplicate_named_components_and_schema_doc_errors() {
       </xs:group>
       <xs:element name="root"><xs:complexType><xs:sequence><xs:group ref="G"/></xs:sequence></xs:complexType></xs:element>
     </xs:schema>"#;
+    // Act & Assert: duplicate named model group rejected.
     assert!(SchemaCompiler::new().compile_str(xsd_dup_group).is_err());
 
-    // Duplicate named complexType
+    // Duplicate named complexType (`CT`) in the same target namespace must fail.
     let xsd_dup_ct = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
       <xs:complexType name="CT"><xs:sequence><xs:element name="a" type="xs:int"/></xs:sequence></xs:complexType>
       <xs:complexType name="CT"><xs:sequence><xs:element name="b" type="xs:int"/></xs:sequence></xs:complexType>
       <xs:element name="root" type="CT"/>
     </xs:schema>"#;
+    // Act & Assert: duplicate complex type definition rejected.
     assert!(SchemaCompiler::new().compile_str(xsd_dup_ct).is_err());
 
-    // Duplicate named simpleType
+    // Duplicate named simpleType (`ST`) in the same target namespace must fail.
     let xsd_dup_st = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
       <xs:simpleType name="ST"><xs:restriction base="xs:int"/></xs:simpleType>
       <xs:simpleType name="ST"><xs:restriction base="xs:string"/></xs:simpleType>
       <xs:element name="root" type="ST"/>
     </xs:schema>"#;
+    // Act & Assert: duplicate simple type definition rejected.
     assert!(SchemaCompiler::new().compile_str(xsd_dup_st).is_err());
 
-    // Unknown base type for xs:restriction in simpleType
+    // Unknown base type (`xs:nonExistentType`) for xs:restriction in simpleType -> SDE.
     let xsd_bad_base = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
       <xs:simpleType name="ST"><xs:restriction base="xs:nonExistentType"/></xs:simpleType>
       <xs:element name="root" type="ST"/>
     </xs:schema>"#;
+    // Act & Assert: unresolvable restriction base QName rejected.
     assert!(SchemaCompiler::new().compile_str(xsd_bad_base).is_err());
 
-    // Base type with whitespace in xs:restriction
+    // Base type QName with leading/trailing whitespace (`" xs:int "`) is invalid in XSD.
     let xsd_ws_base = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
       <xs:simpleType name="ST"><xs:restriction base=" xs:int "/></xs:simpleType>
       <xs:element name="root" type="ST"/>
     </xs:schema>"#;
+    // Act & Assert: non-trimmed QName base fails schema parsing/resolution.
     assert!(SchemaCompiler::new().compile_str(xsd_ws_base).is_err());
 
-    // ComplexType with sequence containing hiddenGroupRef
+    // ComplexType with sequence directly carrying dfdl:hiddenGroupRef -> SDE.
     let xsd_ct_hgr = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:group name="HG"><xs:sequence><xs:element name="h" type="xs:int"/></xs:sequence></xs:group>
       <xs:complexType name="BadCT">
@@ -623,17 +894,19 @@ fn test_duplicate_named_components_and_schema_doc_errors() {
       </xs:complexType>
       <xs:element name="root" type="BadCT"/>
     </xs:schema>"#;
+    // Act & Assert: `hiddenGroupRef` is disallowed on `<xs:complexType>`'s direct sequence.
     assert!(SchemaCompiler::new().compile_str(xsd_ct_hgr).is_err());
 
-    // Group definition with sequence containing hiddenGroupRef
+    // Group definition with top-level sequence carrying dfdl:hiddenGroupRef -> SDE.
     let xsd_grp_hgr = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:group name="G1"><xs:sequence><xs:element name="x" type="xs:int"/></xs:sequence></xs:group>
       <xs:group name="G2"><xs:sequence dfdl:hiddenGroupRef="G1"/></xs:group>
       <xs:element name="root"><xs:complexType><xs:sequence><xs:group ref="G2"/></xs:sequence></xs:complexType></xs:element>
     </xs:schema>"#;
+    // Act & Assert: `hiddenGroupRef` is disallowed on `<xs:group>`'s direct sequence.
     assert!(SchemaCompiler::new().compile_str(xsd_grp_hgr).is_err());
 
-    // Empty hiddenGroupRef
+    // Whitespace-only dfdl:hiddenGroupRef="   " must fail compilation.
     let xsd_empty_hgr = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:element name="root">
         <xs:complexType>
@@ -643,20 +916,41 @@ fn test_duplicate_named_components_and_schema_doc_errors() {
         </xs:complexType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: blank `dfdl:hiddenGroupRef` attribute fails validation.
     assert!(SchemaCompiler::new().compile_str(xsd_empty_hgr).is_err());
 }
 
+/// Verifies `<xs:import>` namespace-mismatch rejection via `compile_str_with_resolver`.
+///
+/// Supplies a custom resolver returning `child.xsd` whose `targetNamespace`
+/// (`"http://example.com/ns2"`) disagrees with the `<xs:import namespace="...">`
+/// attribute (`"http://example.com/wrong_ns"`), verifying that compilation fails with
+/// a `SchemaDefinition` error.
+///
+/// # Why This Matters
+///
+/// Per XML Schema 1.0 Part 1 §4.2.3, when `<xs:import>` declares a `namespace` attribute,
+/// the resolved schema document's `targetNamespace` must match that URI exactly; silent
+/// acceptance would bind imported components into the wrong namespace symbol table.
+///
+/// # Normative References
+///
+/// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (§4.2.3 `xs:import`)
 #[test]
 fn test_import_and_include_edge_cases() {
+    // Arrange: parent schema imports `"child.xsd"` under `http://example.com/wrong_ns`.
     let schema_parent = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://example.com/ns1">
       <xs:import namespace="http://example.com/wrong_ns" schemaLocation="child.xsd"/>
       <xs:element name="root" type="xs:int"/>
     </xs:schema>"#;
 
+    // Arrange: child schema declares a different `targetNamespace` (`.../ns2`).
     let child_schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="http://example.com/ns2">
       <xs:element name="child" type="xs:string"/>
     </xs:schema>"#;
 
+    // Arrange: in-memory resolver serving `child.xsd` by relative schemaLocation.
+    // Returns `None` for any unexpected location so missing-schema errors remain distinct.
     let mut resolver = |loc: &str| -> Option<String> {
         if loc == "child.xsd" {
             Some(String::from(child_schema))
@@ -665,13 +959,41 @@ fn test_import_and_include_edge_cases() {
         }
     };
 
-    // Import element specifies namespace http://example.com/wrong_ns but imported schema has http://example.com/ns2 -> SDE
+    // Act & Assert: Import element specifies namespace http://example.com/wrong_ns but imported schema has http://example.com/ns2 -> SDE.
+    // `compile_str_with_resolver` propagates the namespace mismatch as a `SchemaDefinition` error.
     assert!(SchemaCompiler::new().compile_str_with_resolver(schema_parent, &mut resolver).is_err());
 }
 
+/// Verifies `dfdl:assert` (`pattern` and `recoverableError`), `nillable`/`dfdl:nilValue`,
+/// `dfdl:lengthKind="pattern"` representation restrictions, and `dfdl:prefixLengthType` lowering.
+///
+/// # Scenarios Tested
+///
+/// 1. `<dfdl:assert testKind="pattern" testPattern=""/>` rejected (empty pattern SDE).
+/// 2. `<dfdl:assert testKind="expression" test="{ 1 eq 1 }" failureType="recoverableError"/>` accepted.
+/// 3. `nillable="true"` with `dfdl:nilKind="literalValue"` and `dfdl:nilValue="%ES;"` accepted.
+/// 4. `dfdl:lengthKind="pattern"` paired with `dfdl:representation="binary"` rejected (SDE).
+/// 5. `dfdl:lengthKind="prefixed"` with `dfdl:prefixLengthType="LenType"` and
+///    `dfdl:prefixIncludesPrefixLength="no"` lowered cleanly.
+///
+/// # Specification Details
+///
+/// - `dfdl:assert` with `testKind="pattern"` compiles the `testPattern` regex; an empty
+///   pattern provides no match specification and is rejected at compile time.
+/// - `failureType="recoverableError"` downgrades assertion failures into processing
+///   errors that allow backtracking in choice/optional branches.
+/// - `dfdl:prefixIncludesPrefixLength="no"` means the prefix value measures only the
+///   content payload length, excluding the 1-byte `LenType` (`xs:unsignedByte`) header.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083) (`dfdl:assert`)
+/// - [DFDL 1.0 §12.3.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570154) (`dfdl:lengthKind="prefixed"`)
+/// - [DFDL 1.0 §12.3.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570155) (`dfdl:lengthKind="pattern"`)
+/// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Nillable Elements)
 #[test]
 fn test_lower_prefix_length_and_nillable_and_patterns() {
-    // Assert with testKind="pattern" and empty testPattern -> SDE
+    // Assert with testKind="pattern" and empty testPattern -> SDE.
     let schema_empty_pattern_assert = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:element name="root" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5">
         <xs:annotation>
@@ -681,9 +1003,10 @@ fn test_lower_prefix_length_and_nillable_and_patterns() {
         </xs:annotation>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: empty `testPattern` is invalid for `testKind="pattern"`.
     assert!(SchemaCompiler::new().compile_str(schema_empty_pattern_assert).is_err());
 
-    // Assert with failureType="recoverableError"
+    // Assert with failureType="recoverableError" and constant-true expression compiles cleanly.
     let schema_recoverable_assert = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:element name="root" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5">
         <xs:annotation>
@@ -693,33 +1016,61 @@ fn test_lower_prefix_length_and_nillable_and_patterns() {
         </xs:annotation>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: `recoverableError` failureType lowers cleanly for expression assertions.
     assert!(SchemaCompiler::new().compile_str(schema_recoverable_assert).is_ok());
 
-    // Nillable element with nilValue
+    // Nillable element with literal empty-string `%ES;` nilValue compiles cleanly.
     let schema_nil = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:element name="root" type="xs:string" nillable="true" dfdl:nilKind="literalValue" dfdl:nilValue="%ES;" dfdl:lengthKind="explicit" dfdl:length="0"/>
     </xs:schema>"#;
+    // Act & Assert: `nillable="true"` with `%ES;` literal nil representation succeeds.
     assert!(SchemaCompiler::new().compile_str(schema_nil).is_ok());
 
-    // LengthKind pattern on binary representation -> SDE
+    // LengthKind="pattern" is only valid for text representation; binary representation -> SDE.
     let schema_pattern_binary = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:element name="root" type="xs:string" dfdl:representation="binary" dfdl:lengthKind="pattern" dfdl:lengthPattern="[0-9]+"/>
     </xs:schema>"#;
+    // Act & Assert: `lengthKind="pattern"` on binary representation fails compilation.
     assert!(SchemaCompiler::new().compile_str(schema_pattern_binary).is_err());
 
-    // PrefixLengthType lowering
+    // PrefixLengthType lowering resolves `LenType` (`xs:unsignedByte`) as the length prefix.
     let schema_prefix = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:simpleType name="LenType">
         <xs:restriction base="xs:unsignedByte"/>
       </xs:simpleType>
       <xs:element name="root" type="xs:string" dfdl:lengthKind="prefixed" dfdl:prefixLengthType="LenType" dfdl:prefixIncludesPrefixLength="no"/>
     </xs:schema>"#;
+    // Act & Assert: prefixed string element with `LenType` prefix compiles cleanly.
     assert!(SchemaCompiler::new().compile_str(schema_prefix).is_ok());
 }
 
+/// Verifies enumeration restriction subsetting, pattern discriminators, and polymorphic
+/// relative path resolution inside shared named groups.
+///
+/// # Scenarios Tested
+///
+/// 1. Derived enumeration `DerivedEnum` adding value `"C"` not present in `BaseEnum` (`{"A", "B"}`) -> SDE.
+/// 2. `<dfdl:discriminator testKind="pattern" testPattern="[A-Z]{3}"/>` accepted on an explicit string element.
+/// 3. Shared `<xs:group name="g">` referencing `../foo/bar` inside `dfdl:choiceDispatchKey`:
+///    when instantiated under `e1` (`bar` is `xs:float`) and `e2` (`bar` is complex), the compiler
+///    rejects the polymorphic type mismatch and names both conflicting source locations.
+///
+/// # Why Polymorphic Path Resolution Fails
+///
+/// In DFDL 1.0, a shared `<xs:group>` is compiled once per reference context or checked
+/// for type consistency across all call sites; because `../foo/bar` is evaluated inside
+/// an arithmetic/cast expression (`xs:int(../foo/bar)`), binding `bar` to a complex type
+/// in `e2` conflicts with `xs:float` in `e1`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §7.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570085) (`dfdl:discriminator`)
+/// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) (`dfdl:choiceDispatchKey`)
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) (DFDL Expression Path Resolution)
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`xs:enumeration` restriction narrowing)
 #[test]
 fn test_enumeration_subsets_and_polymorphic_groups() {
-    // Local enumeration subset error
+    // Local enumeration subset error: DerivedEnum ("A", "C") is not a subset of BaseEnum ("A", "B").
     let schema_enum_subset = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
       <xs:simpleType name="BaseEnum">
         <xs:restriction base="xs:string">
@@ -735,9 +1086,10 @@ fn test_enumeration_subsets_and_polymorphic_groups() {
       </xs:simpleType>
       <xs:element name="root" type="DerivedEnum"/>
     </xs:schema>"#;
+    // Act & Assert: `DerivedEnum` widening beyond `BaseEnum` fails compilation.
     assert!(SchemaCompiler::new().compile_str(schema_enum_subset).is_err());
 
-    // Discriminator with testKind="pattern"
+    // Discriminator with testKind="pattern" compiles cleanly on an explicit-length string element.
     let schema_discrim_pattern = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:element name="root">
         <xs:complexType>
@@ -753,9 +1105,11 @@ fn test_enumeration_subsets_and_polymorphic_groups() {
         </xs:complexType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: regex discriminator compiles cleanly.
     assert!(SchemaCompiler::new().compile_str(schema_discrim_pattern).is_ok());
 
-    // Polymorphic simple-vs-complex element reference in a named group expression
+    // Polymorphic simple-vs-complex element reference (`../foo/bar`) in a shared named group expression:
+    // under `e1`, `bar` is `xs:float`; under `e2`, `bar` is an anonymous complexType.
     let schema_poly_complex = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <xs:group name="g">
         <xs:sequence>
@@ -808,16 +1162,42 @@ fn test_enumeration_subsets_and_polymorphic_groups() {
         </xs:complexType>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: compilation fails and formats both conflicting call-site types (`complex` and `xs:float`).
+    // Because `../foo/bar` inside named group `g` resolves to two incompatible types across `e1` and `e2`,
+    // the expression type-checker emits a diagnostic naming the expression and both source locations.
     let err = SchemaCompiler::new().compile_str(schema_poly_complex).unwrap_err();
     let msg = alloc::format!("{}", err);
+    // Assert: error identifies the polymorphic relative path `../foo/bar`.
     assert!(msg.contains("Expression ../foo/bar"), "got: {msg}");
+    // Assert: error cites the complex-typed call site under `e2`.
     assert!(msg.contains("with complex type at Location"), "got: {msg}");
+    // Assert: error cites the `xs:float`-typed call site under `e1`.
     assert!(msg.contains("with xs:float type at Location"), "got: {msg}");
 }
 
+/// Verifies `<dfdl:defineFormat>` chaining, `<dfdl:property>` body text, and `<dfdl:defineFormat>` validation errors.
+///
+/// Covers:
+/// - Chained format inheritance (`childFmt` referencing `baseFmt` via `ref`, augmented by
+///   `<dfdl:property name="...">value</dfdl:property>` children and referenced by top-level `<dfdl:format>`).
+/// - Rejection of disallowed attributes (e.g., `encoding="UTF-8"`) directly on `<dfdl:defineFormat>`.
+/// - Rejection of duplicate `<dfdl:defineFormat name="dup">` definitions in the same schema.
+///
+/// # Specification Rules Checked
+///
+/// - `<dfdl:defineFormat>` accepts only `name` (an NCName); format properties belong on its
+///   single `<dfdl:format>` child element or `<dfdl:property>` grandchildren.
+/// - Format resolution merges base `ref` chains before applying local overrides on `<dfdl:format>`.
+/// - Duplicate named format definitions in the same schema document produce an SDE.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077) (`dfdl:format`)
+/// - [DFDL 1.0 §7.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570080) (`dfdl:defineFormat`)
+/// - [DFDL 1.0 §7.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570086) (`dfdl:property`)
 #[test]
 fn test_schema_doc_define_format_and_properties() {
-    // Test defineFormat with child format, property elements (attribute & inner text), and ref
+    // Test defineFormat with child format, `<dfdl:property>` elements (inner text), and `ref` chaining.
     let schema_df = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <dfdl:defineFormat name="baseFmt">
         <dfdl:format byteOrder="bigEndian" representation="text" lengthUnits="bytes"/>
@@ -831,18 +1211,20 @@ fn test_schema_doc_define_format_and_properties() {
       <dfdl:format ref="childFmt" lengthKind="delimited"/>
       <xs:element name="root" type="xs:string"/>
     </xs:schema>"#;
+    // Act & Assert: format inheritance and `<dfdl:property>` body text compile cleanly.
     assert!(SchemaCompiler::new().compile_str(schema_df).is_ok());
 
-    // Disallowed attribute on defineFormat -> SDE
+    // Disallowed attribute (`encoding`) placed directly on `<dfdl:defineFormat>` instead of child `<dfdl:format>` -> SDE.
     let schema_disallowed = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <dfdl:defineFormat name="badFmt" encoding="UTF-8">
         <dfdl:format byteOrder="bigEndian"/>
       </dfdl:defineFormat>
       <xs:element name="root" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"/>
     </xs:schema>"#;
+    // Act & Assert: disallowed attribute on `<dfdl:defineFormat>` is rejected.
     assert!(SchemaCompiler::new().compile_str(schema_disallowed).is_err());
 
-    // Duplicate defineFormat -> SDE
+    // Duplicate `<dfdl:defineFormat name="dup">` in the same schema namespace -> SDE.
     let schema_dup_fmt = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <dfdl:defineFormat name="dup">
         <dfdl:format byteOrder="bigEndian"/>
@@ -852,12 +1234,31 @@ fn test_schema_doc_define_format_and_properties() {
       </dfdl:defineFormat>
       <xs:element name="root" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1"/>
     </xs:schema>"#;
+    // Act & Assert: duplicate named format definition is rejected.
     assert!(SchemaCompiler::new().compile_str(schema_dup_fmt).is_err());
 }
 
+/// Verifies `<dfdl:defineVariable>` direction values, element-body default values, and `<dfdl:setVariable>`.
+///
+/// Covers valid `direction` settings (`parseOnly`, `unparseOnly`, `both`), inline element
+/// body default value (`"hello"`), `<dfdl:setVariable>` inside `<xs:element>` annotations,
+/// and SDE rejection for an unrecognized `direction="invalidDir"`.
+///
+/// # Specification Rules Checked
+///
+/// - `dfdl:defineVariable` accepts default values via either the `defaultValue` attribute
+///   or element text content (`"hello"`), typed against `xs:int` / `xs:string` / `xs:boolean`.
+/// - `direction` (Daffodil extension `dfdlx:direction` / unprefixed `direction`) is restricted
+///   to `"parseOnly"`, `"unparseOnly"`, or `"both"`.
+/// - `<dfdl:setVariable ref="..." value="..."/>` binds to an in-scope variable declaration.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §7.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570088) (`dfdl:defineVariable`)
+/// - [DFDL 1.0 §7.7.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570092) (`dfdl:setVariable`)
 #[test]
 fn test_schema_doc_variables_and_directions() {
-    // Test defineVariable with parseOnly, unparseOnly, both, and body text
+    // Test defineVariable with parseOnly, unparseOnly, both, and body-text default value, plus setVariable.
     let schema_vars = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <dfdl:defineVariable name="v1" type="xs:int" defaultValue="10" direction="parseOnly"/>
       <dfdl:defineVariable name="v2" type="xs:string" direction="unparseOnly">hello</dfdl:defineVariable>
@@ -870,16 +1271,40 @@ fn test_schema_doc_variables_and_directions() {
         </xs:annotation>
       </xs:element>
     </xs:schema>"#;
+    // Act & Assert: valid variable directions (`parseOnly`, `unparseOnly`, `both`) compile cleanly.
     assert!(SchemaCompiler::new().compile_str(schema_vars).is_ok());
 
-    // Invalid variable direction -> SDE
+    // Invalid variable direction (`"invalidDir"`) must fail with a SchemaDefinition error.
     let schema_bad_dir = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
       <dfdl:defineVariable name="vBad" type="xs:int" direction="invalidDir"/>
       <xs:element name="root" type="xs:int" dfdl:lengthKind="explicit" dfdl:length="1"/>
     </xs:schema>"#;
+    // Act & Assert: invalid `direction` value is rejected at schema compile time.
     assert!(SchemaCompiler::new().compile_str(schema_bad_dir).is_err());
 }
 
+/// Regression test (`AUD-17-01`) ensuring `dfdlx:repType` length and units override outer format defaults
+/// as a single source of truth across HIR, `FramingPlan`, parser, and unparser.
+///
+/// The schema declares an outer `<dfdl:format>` default of `lengthUnits="bytes"` and
+/// `length="8"` (64 bits), while `uint4` (`dfdlx:repType` for `flag`) specifies
+/// `lengthUnits="bits"` and `length="4"`. Both `FramingPlan::explicit_length` and
+/// `SemanticSchema::lookup_dfdl_property` must agree on 4 bits so that parsing byte `0x5A`
+/// yields `flag = "ON"` (high nibble `5`) and `tail = 10` (low nibble `0xA`), and unparsing
+/// round-trips back to `[0x5A]`.
+///
+/// # Why This Regression Matters
+///
+/// Previously, `FramingPlan` could read the `repType` bit length (`4`) while
+/// `lookup_dfdl_property` still observed the enclosing default format's `length="8"`
+/// and `lengthUnits="bytes"`, causing length-authority divergence between parser framing
+/// and property-based runtime queries.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
+/// - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095) (Property Scoping Rules)
+/// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) (Explicit Length in Bits/Bytes)
 #[test]
 fn test_aud_17_01_reptype_inherited_length_single_authority() {
     use dfdl_core::infoset::{DfdlValue, ElementState, InfosetNode};
@@ -889,7 +1314,7 @@ fn test_aud_17_01_reptype_inherited_length_single_authority() {
     use dfdl_core::kernel::unparser::UnparserEngine;
     use dfdl_core::schema::semantic::SemanticLowerer;
 
-    // Outer default format declares length="8" bytes, while repType uint4 uses explicit 4 bits.
+    // Arrange: outer default format declares length="8" bytes, while repType uint4 uses explicit 4 bits.
     let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                             xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
                             xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
@@ -920,17 +1345,25 @@ fn test_aud_17_01_reptype_inherited_length_single_authority() {
       </xs:element>
     </xs:schema>"#;
 
+    // Act: compile to HIR and lower to SemanticSchema.
+    // `compile_hir_str` performs XML parsing, QName resolution, and property inheritance;
+    // `SemanticLowerer::lower` builds the compiled `FramingPlan` and runtime lookup tables.
     let hir = SchemaCompiler::new().compile_hir_str(xsd).unwrap();
     let sem = SemanticLowerer::lower(hir).unwrap();
+    // Look up the lowered term ID for `flag` to inspect both its plan and property table.
     let flag_id = sem.find_term_by_name("flag").unwrap();
     let flag_term = sem.semantic_term(flag_id).unwrap();
 
-    // FramingPlan::explicit_length and dfdl:property("length") must agree on repType's 4 bits (not inherited 8).
+    // Assert: FramingPlan::explicit_length and dfdl:property("length") must agree on repType's 4 bits (not inherited 8 bytes).
+    // Specifically, `explicit_length` is measured in `lengthUnits` (`bits`), so `4` means 4 bits (not 4 bytes).
     assert_eq!(flag_term.framing.explicit_length, Some(4));
     assert_eq!(sem.lookup_dfdl_property(flag_id, "length").unwrap(), "4");
     assert_eq!(sem.lookup_dfdl_property(flag_id, "lengthUnits").unwrap(), "bits");
 
-    // 0x5A => high nibble 5 ("ON"), low nibble 0xA (10)
+    // Act: parse 0x5A => high nibble 5 ("ON"), low nibble 0xA (10) in MSBF big-endian bit order.
+    // Bit layout of 0x5A (`0b0101_1010`):
+    // - bits `[0..4)` = `0b0101` (5) -> `flag` maps via `repValues="5"` to `"ON"`
+    // - bits `[4..8)` = `0b1010` (10) -> `tail` (`xs:unsignedByte`)
     let mut reader = BitReader::new(
         SliceByteSource::new(&[0x5A]),
         BitOrder::MostSignificantBitFirst,
@@ -938,17 +1371,22 @@ fn test_aud_17_01_reptype_inherited_length_single_authority() {
     );
     let mut parser = ParserEngine::new(&sem, &mut reader);
     let doc = parser.parse_document().unwrap();
+    // Assert: root holds both 4-bit fields and `flag` maps wire nibble 5 to `"ON"`.
     let root = doc.root.as_ref().unwrap();
     assert_eq!(root.children.len(), 2);
+    // Inspect the first child (`flag`) and confirm logical enumeration string `"ON"`.
     let InfosetNode::Element(ref flag_elem) = root.children.first().unwrap();
     assert_eq!(flag_elem.state, ElementState::Value(DfdlValue::String("ON".into())));
 
+    // Act & Assert: unparse the parsed infoset back to bytes and verify exact `[0x5A]` round-trip.
+    // The unparser reverses `"ON"` -> `5` (`0b0101`) using `uint4`'s 4-bit framing, followed by `tail` = `10` (`0b1010`).
     let mut sink = VecByteSink::new();
     {
         let mut writer = BitWriter::new(&mut sink, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut unparser = UnparserEngine::new(&sem, &mut writer);
         unparser.unparse_document(&doc).unwrap();
     }
+    // Verify exact byte-level round-trip fidelity (single byte `0x5A`).
     assert_eq!(sink.into_vec(), alloc::vec![0x5A]);
 }
 

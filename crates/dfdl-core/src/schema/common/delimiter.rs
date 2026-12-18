@@ -1,10 +1,29 @@
 //! DFDL delimiter tokenization and pre-compiled matching tables (§12.3).
 //!
 //! Pre-tokenizes delimiter alternatives and pre-encodes literal and newline byte sequences
-//! at schema compilation / delimiter push time so parser hot paths perform zero string
-//! splitting, entity decoding, or character encoding allocations.
+//! at schema compilation and delimiter-push time so parser and unparser hot paths perform
+//! zero string splitting, entity decoding, or character-encoding allocations.
 //!
-//! Normative reference: [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072), [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149), [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248).
+//! # Architecture & Key Invariants
+//! - Raw DFDL delimiter strings are split on unescaped whitespace into ordered alternatives
+//!   via `split_delimiter_alternatives`.
+//! - Each alternative is parsed into encoding-independent `DelimToken` elements via
+//!   `parse_single_delim_tokens`, coalescing adjacent plain text, `%%`, `%,`, and standard
+//!   single-character named entities into UTF-8 `DelimToken::Literal` chunks.
+//! - `CompiledDelimiter::compile` specializes those tokens for a concrete `EncodingKind`:
+//!   - `CompiledDelimiter::simple_ascii` is populated (`Some`) only for single-alternative,
+//!     non-empty 7-bit ASCII literals under UTF-8 or ASCII encodings.
+//!   - `CompiledDelimiter::nl_candidates` is populated (`Some`) only when `%NL;` appears
+//!     under multi-byte, EBCDIC, or sub-byte encodings where newline matching uses
+//!     pre-encoded candidate byte sequences.
+//!   - Literal characters that cannot be represented in the target encoding compile to
+//!     `CompiledDelimToken::Unmatchable` rather than failing compilation.
+//!
+//! # Normative References
+//! - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072) (DFDL String Literals and Entities)
+//! - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Properties for Delimiters)
+//! - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150) (Properties for Specifying Lengths and Delimiters)
+//! - [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248) (DFDL Character Entities)
 
 extern crate alloc;
 use alloc::string::String;
@@ -15,12 +34,29 @@ use crate::encoding::EncodingKind;
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
 /// Returns `true` if `delimiter` is a non-empty literal ASCII delimiter with no
-/// whitespace alternatives or DFDL `%` entities.
+/// whitespace alternatives, backslash escapes, or DFDL `%` entities.
+///
+/// When this predicate holds under UTF-8 or ASCII encodings, the delimiter consists of
+/// a single literal alternative whose UTF-8 bytes equal its encoded wire bytes, enabling
+/// direct raw slice matching without tokenization or entity expansion.
+///
+/// # Arguments
+/// - `delimiter`: Raw DFDL delimiter property string (e.g., `","`, `"|"`, `"::"`).
+///
+/// # Returns
+/// `true` if `delimiter` is non-empty and every byte is 7-bit ASCII excluding `' '`,
+/// `'\t'`, `'\r'`, `'\n'`, `'%'`, and `'\\'`; `false` otherwise.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
+/// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
 #[inline]
 #[must_use]
 pub fn is_simple_ascii_delimiter(delimiter: &str) -> bool {
+    // Reject empty strings and inspect raw bytes; any non-ASCII or special delimiter syntax falls back to full compilation.
     !delimiter.is_empty()
         && delimiter.bytes().all(|b| {
+            // Require 7-bit ASCII and exclude delimiter-list whitespace, DFDL '%' entities, and conservative '\\' escapes.
             b.is_ascii()
                 && b != b' '
                 && b != b'\t'
@@ -31,56 +67,103 @@ pub fn is_simple_ascii_delimiter(delimiter: &str) -> bool {
         })
 }
 
-/// Token representing an element of a parsed DFDL delimiter pattern (§6.3.1, §12.3).
+/// Encoding-independent token representing an element of a parsed DFDL delimiter alternative.
+///
+/// Produced by `parse_single_delim_tokens` prior to encoding specialization in
+/// `CompiledDelimiter::compile`. Adjacent plain characters, escaped percents (`%%`),
+/// escaped commas (`%,`), and standard single-character named entities (such as `%BEL;` or
+/// `%DEL;`) are coalesced into `DelimToken::Literal` UTF-8 byte vectors, while character-class
+/// entities, structural whitespace/newline entities, numeric character references, and raw-byte
+/// entities retain dedicated variants so downstream matching can apply encoding-specific rules.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
+/// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150)
+/// - [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248)
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::upper_case_acronyms)]
 pub enum DelimToken {
-    /// Raw UTF-8 literal bytes.
+    /// Raw UTF-8 literal bytes coalesced from plain text, `%%`, `%,`, and standard named single-character entities.
     Literal(Vec<u8>),
-    /// DFDL `%NL;` new-line entity.
+    /// DFDL `%NL;` abstract new-line character-class entity (matches CRLF, LF, CR, NEL, or LS per encoding).
     NL,
-    /// DFDL `%CR;` carriage-return entity.
+    /// DFDL `%CR;` carriage-return entity (U+000D).
     CR,
-    /// DFDL `%LF;` line-feed entity.
+    /// DFDL `%LF;` line-feed entity (U+000A).
     LF,
-    /// DFDL `%NEL;` next-line entity.
+    /// DFDL `%NEL;` Unicode next-line entity (U+0085).
     NEL,
-    /// DFDL `%LS;` line-separator entity.
+    /// DFDL `%LS;` Unicode line-separator entity (U+2028).
     LS,
-    /// DFDL `%FF;` form-feed entity.
+    /// DFDL `%FF;` form-feed entity (U+000C).
     FF,
-    /// DFDL `%VT;` vertical-tab entity.
+    /// DFDL `%VT;` vertical-tab entity (U+000B).
     VT,
-    /// DFDL `%SP;` ASCII space entity.
+    /// DFDL `%SP;` ASCII space entity (U+0020).
     SP,
-    /// DFDL `%HT;` horizontal-tab entity.
+    /// DFDL `%HT;` horizontal-tab entity (U+0009).
     HT,
-    /// DFDL `%NUL;` NUL byte entity.
+    /// DFDL `%NUL;` NUL control character entity (U+0000).
     NUL,
-    /// DFDL `%ES;` empty-string entity.
+    /// DFDL `%ES;` empty-string entity representing a zero-length match.
     ES,
-    /// DFDL `%WSP;` single whitespace character entity.
+    /// DFDL `%WSP;` single whitespace character-class entity.
     WSP,
-    /// DFDL `%WSP*;` zero-or-more whitespace characters entity.
+    /// DFDL `%WSP*;` zero-or-more whitespace characters class entity.
     WSPStar,
-    /// DFDL `%WSP+;` one-or-more whitespace characters entity.
+    /// DFDL `%WSP+;` one-or-more whitespace characters class entity.
     WSPPlus,
-    /// DFDL numeric character reference `%#x...;` or `%#...;`.
+    /// DFDL numeric character reference `%#x...;`, `%#...;`, or `%#d...;` storing the Unicode scalar value (`u32`).
     CharRef(u32),
-    /// DFDL raw byte entity `%#rXX;` (encoding-independent raw byte match).
+    /// DFDL raw byte entity `%#rXX;` matching an exact `0x00..=0xFF` octet independently of character encoding.
     RawByte(u8),
 }
 
-/// Splits a whitespace-separated DFDL delimiter specification into individual alternatives (§12.3).
+/// Splits a whitespace-separated DFDL delimiter specification into individual alternatives.
+///
+/// Uses the DFDL entity grammar (`parse_delim_alternatives`) so spaces inside `%...;`
+/// entity constructs are preserved while unescaped ASCII whitespace separates distinct
+/// delimiter alternatives in schema-declared order.
+///
+/// # Arguments
+/// - `s`: Raw DFDL delimiter property string (e.g., `", ; %NL;"`).
+///
+/// # Returns
+/// Owned `Vec<String>` of individual delimiter alternatives; empty if `s` is empty or
+/// contains only separator whitespace.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
+/// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150)
 #[must_use]
 pub fn split_delimiter_alternatives(s: &str) -> Vec<String> {
+    // Delegate to the Pest-backed delimiter list splitter and convert borrowed slices into owned strings.
     crate::expr::properties::entity_parser::parse_delim_alternatives(s)
         .into_iter()
         .map(String::from)
         .collect()
 }
 
-/// Parses a single DFDL delimiter alternative into a sequence of [`DelimToken`] values (§6.3.1).
+/// Parses a single DFDL delimiter alternative into an ordered sequence of `DelimToken` values.
+///
+/// Adjacent plain text, `%%` escapes, `%,` escapes, and standard named single-character entities
+/// (resolved via `lookup_named_single_char_entity`) are accumulated into a single UTF-8
+/// `DelimToken::Literal` buffer and flushed whenever a structural, whitespace-class,
+/// numeric character reference, or raw-byte token is encountered.
+///
+/// # Arguments
+/// - `s`: A single delimiter alternative string (already split from any whitespace-separated list).
+///
+/// # Returns
+/// `Ok(Vec<DelimToken>)` containing the tokenized sequence (empty if `s` is empty).
+///
+/// # Errors
+/// Returns `DFDLErrorKind::SchemaDefinition` if `s` contains an out-of-range or malformed
+/// numeric character reference, an unknown named entity, or an unescaped dangling `'%'`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
+/// - [DFDL 1.0 Appendix C](https://daffodil.apache.org/docs/dfdl/#_Toc62570248)
 pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
     use crate::expr::properties::entity_parser::{
         RawEntityToken, lookup_named_single_char_entity, parse_delim_alt_tokens,
@@ -88,6 +171,7 @@ pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
 
     let mut tokens = Vec::new();
     let mut current_lit = Vec::new();
+    // Flush accumulated literal UTF-8 bytes as one `DelimToken::Literal` before emitting a non-literal token.
     let flush_lit = |toks: &mut Vec<DelimToken>, lit: &mut Vec<u8>| {
         if !lit.is_empty() {
             toks.push(DelimToken::Literal(core::mem::take(lit)));
@@ -96,18 +180,22 @@ pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
 
     for item in parse_delim_alt_tokens(s) {
         match item {
+            // Plain text and single-byte escapes (`%%`, `%,`) extend the pending literal UTF-8 buffer.
             RawEntityToken::Plain(text) => current_lit.extend_from_slice(text.as_bytes()),
             RawEntityToken::EscapedPercent => current_lit.push(b'%'),
             RawEntityToken::EscapedComma => current_lit.push(b','),
+            // Raw byte entities (`%#rXX;`) break any pending literal run so byte matching bypasses character encoding.
             RawEntityToken::RawByte { byte, .. } => {
                 flush_lit(&mut tokens, &mut current_lit);
                 tokens.push(DelimToken::RawByte(byte));
             }
+            // Numeric character references (`%#x...;`, `%#...;`, `%#d...;`) decode to a Unicode scalar (`allow_d_prefix = true`).
             tok @ (RawEntityToken::HexChar { .. } | RawEntityToken::DecChar { .. }) => {
                 if let Some(ch) = tok.decode_char(true) {
                     flush_lit(&mut tokens, &mut current_lit);
                     tokens.push(DelimToken::CharRef(ch as u32));
                 } else {
+                    // Reject invalid code points (e.g., surrogates, overflow, or uppercase `%#X...;`).
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::SchemaDefinition,
                         "Invalid DFDL entity reference or unescaped '%' character",
@@ -115,6 +203,7 @@ pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
                 }
             }
             RawEntityToken::Named(name) => {
+                // Map structural, whitespace-class, and empty-string entities to dedicated control tokens.
                 let special = match name {
                     "NL" => Some(DelimToken::NL),
                     "CR" => Some(DelimToken::CR),
@@ -136,15 +225,18 @@ pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
                     flush_lit(&mut tokens, &mut current_lit);
                     tokens.push(tok);
                 } else if let Some(ch) = lookup_named_single_char_entity(name) {
+                    // Coalesce remaining standard named single-character entities (e.g. `%BEL;`, `%DEL;`, `%NBSP;`) as UTF-8.
                     let mut buf = [0u8; 4];
                     current_lit.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                 } else {
+                    // Reject unrecognized `%NAME;` entities per DFDL schema definition rules.
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::SchemaDefinition,
                         "Invalid DFDL entity reference or unescaped '%' character",
                     ));
                 }
             }
+            // Any bare `%` not followed by `%`, `,`, or a valid `;`-terminated entity is a schema error.
             RawEntityToken::DanglingPercent { .. } => {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::SchemaDefinition,
@@ -153,43 +245,76 @@ pub fn parse_single_delim_tokens(s: &str) -> DFDLResult<Vec<DelimToken>> {
             }
         }
     }
+    // Flush any trailing literal bytes after the final entity token.
     flush_lit(&mut tokens, &mut current_lit);
     Ok(tokens)
 }
 
-/// Pre-compiled delimiter token with literal bytes already encoded in the target encoding.
+/// Encoding-specialized delimiter token ready for runtime bitstream matching.
+///
+/// Produced by `CompiledDelimiter::compile` from `DelimToken` values for a specific
+/// `EncodingKind` so hot-path delimiter probes avoid re-encoding literal strings or
+/// checking character-set mappability on every byte/bit position.
+///
+/// # Normative References
+/// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135)
+/// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompiledDelimToken {
-    /// Pre-encoded byte sequence ready for direct bitstream matching.
+    /// Pre-encoded byte sequence in the target byte-aligned encoding, ready for direct byte comparison.
     PreEncodedBytes(Vec<u8>),
-    /// Character bytes matched through sub-byte character decoding.
+    /// UTF-8 literal bytes matched via character decoding under sub-byte/bit-packed encodings (`encoding_char_bits().is_some()`).
     SubByteLiteral(Vec<u8>),
-    /// Control / whitespace / character-ref token.
+    /// Structural, whitespace-class, numeric character-ref, or raw-byte `DelimToken` evaluated dynamically by the scanner.
     Control(DelimToken),
-    /// Literal delimiter token containing characters unmappable in the target non-UTF-8 encoding.
+    /// Sentinel for a literal containing at least one character unmappable in the target non-UTF-8 encoding; never matches input.
     Unmatchable,
 }
 
 /// Pre-compiled delimiter table eliminating repeated parsing and character encoding on probe paths.
+///
+/// Attached to `InScopeDelimiter::compiled` when a delimiter is pushed onto the active
+/// delimiter stack or resolved from a schema property.
+///
+/// # Normative References
+/// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
+/// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledDelimiter {
-    /// Compiled alternatives in order.
+    /// Compiled token sequences for each whitespace-separated delimiter alternative, in schema order.
     pub alternatives: Vec<Vec<CompiledDelimToken>>,
-    /// Direct byte sequence when this delimiter is a simple single-alternative UTF-8/ASCII literal.
+    /// Direct raw byte sequence when `alternatives` is a single simple 7-bit ASCII literal under UTF-8 or ASCII.
     pub simple_ascii: Option<Vec<u8>>,
-    /// Pre-encoded `%NL;` candidates when matching under multi-byte/non-standard encodings.
+    /// Pre-encoded `%NL;` candidate byte sequences (`"\r\n"`, `"\n"`, `"\r"`, `"\u{0085}"`, `"\u{2028}"` as representable) for non-standard encodings.
     pub nl_candidates: Option<Vec<Vec<u8>>>,
 }
 
 impl CompiledDelimiter {
     /// Compiles a DFDL delimiter specification for `encoding`.
     ///
-    /// Returns `None` if `text` is empty or contains invalid entity syntax.
+    /// Performs fast-path recognition for simple ASCII literals (under UTF-8/ASCII) and
+    /// standalone `"%NL;"` (under standard single-byte-compatible encodings), and otherwise
+    /// splits alternatives, parses DFDL entities, and pre-encodes literal tokens for `encoding`.
+    ///
+    /// # Arguments
+    /// - `text`: Raw DFDL delimiter property value (may contain whitespace-separated alternatives and `%...;` entities).
+    /// - `encoding`: Target character encoding (`EncodingKind`) active for the delimited component.
+    ///
+    /// # Returns
+    /// `Some(CompiledDelimiter)` on success, or `None` if `text` is empty, whitespace-only,
+    /// or contains invalid DFDL entity syntax.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072)
+    /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
+    /// - [DFDL 1.0 §12.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570150)
     #[must_use]
     pub fn compile(text: &str, encoding: &EncodingKind) -> Option<Self> {
+        // An empty delimiter specification cannot match and produces no compiled entry.
         if text.is_empty() {
             return None;
         }
+        // Fast path: non-empty 7-bit ASCII literal without spaces or '%' under UTF-8/ASCII needs no entity parsing.
         if matches!(encoding, EncodingKind::Utf8 | EncodingKind::Ascii)
             && is_simple_ascii_delimiter(text)
         {
@@ -200,6 +325,7 @@ impl CompiledDelimiter {
                 nl_candidates: None,
             });
         }
+        // Fast path: standalone `%NL;` under UTF-8/ASCII/ISO-8859-1/CP1252 is handled natively without `nl_candidates`.
         if text == "%NL;"
             && matches!(
                 encoding,
@@ -216,6 +342,7 @@ impl CompiledDelimiter {
             });
         }
 
+        // Classify encoding characteristics once before compiling all alternatives.
         let is_sub_byte = crate::encoding::encoding_char_bits(encoding).is_some();
         let is_utf8_or_ascii = matches!(encoding, EncodingKind::Utf8 | EncodingKind::Ascii);
         let is_standard_single_byte = matches!(
@@ -229,6 +356,7 @@ impl CompiledDelimiter {
         let mut compiled_alts = Vec::new();
         let mut nl_candidates: Option<Vec<Vec<u8>>> = None;
 
+        // Compile one delimiter alternative into `CompiledDelimToken`s and lazily populate `nl_cands` if `%NL;` appears.
         let compile_alt = |alt: &str,
                            nl_cands: &mut Option<Vec<Vec<u8>>>|
          -> Option<Vec<CompiledDelimToken>> {
@@ -238,25 +366,31 @@ impl CompiledDelimiter {
                 match tok {
                     DelimToken::Literal(expected_bytes) => {
                         if is_sub_byte {
+                            // Sub-byte encodings decode characters bit-by-bit, so keep UTF-8 literal bytes.
                             out.push(CompiledDelimToken::SubByteLiteral(expected_bytes));
                         } else if !matches!(encoding, EncodingKind::Utf8) {
                             match core::str::from_utf8(&expected_bytes) {
+                                // Any unmappable character makes the whole literal token impossible to match in this encoding.
                                 Ok(s) if encoding.find_unmappable_char(s).is_some() => {
                                     out.push(CompiledDelimToken::Unmatchable);
                                 }
+                                // Non-UTF-8/non-ASCII byte-aligned encodings (e.g. UTF-16, EBCDIC, ISO-8859-1) require pre-encoding.
                                 Ok(s) if !is_utf8_or_ascii => {
                                     let encoded = crate::encoding::encode_text_string(s, encoding);
                                     out.push(CompiledDelimToken::PreEncodedBytes(encoded));
                                 }
+                                // ASCII with all-mappable characters (or non-UTF-8 fallback) already matches raw UTF-8 bytes.
                                 _ => {
                                     out.push(CompiledDelimToken::PreEncodedBytes(expected_bytes));
                                 }
                             }
                         } else {
+                            // UTF-8 literals already match the raw UTF-8 byte sequence directly.
                             out.push(CompiledDelimToken::PreEncodedBytes(expected_bytes));
                         }
                     }
                     DelimToken::NL => {
+                        // Pre-encode representable DFDL newline sequences once for multi-byte, EBCDIC, or sub-byte encodings.
                         if !is_standard_single_byte && nl_cands.is_none() {
                             let candidates = ["\r\n", "\n", "\r", "\u{0085}", "\u{2028}"];
                             let mut enc_cands = Vec::with_capacity(candidates.len());
@@ -270,12 +404,14 @@ impl CompiledDelimiter {
                         }
                         out.push(CompiledDelimToken::Control(DelimToken::NL));
                     }
+                    // Remaining control, whitespace-class, char-ref, and raw-byte tokens stay as `Control`.
                     other => out.push(CompiledDelimToken::Control(other)),
                 }
             }
             Some(out)
         };
 
+        // Avoid invoking the alternative splitter when `text` contains no ASCII list-separator whitespace.
         if !text
             .bytes()
             .any(|b| b == b' ' || b == b'\t' || b == b'\r' || b == b'\n')
@@ -283,6 +419,7 @@ impl CompiledDelimiter {
             compiled_alts.push(compile_alt(text, &mut nl_candidates)?);
         } else {
             let alts = split_delimiter_alternatives(text);
+            // Reject whitespace-only delimiter specs that yield zero alternatives.
             if alts.is_empty() {
                 return None;
             }

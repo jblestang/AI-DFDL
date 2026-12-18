@@ -154,17 +154,23 @@ fn fnv_mix_dfdl_value(h: &mut u64, val: &DfdlValue) {
             fnv_mix_usize(h, b.len());
             fnv_mix_bytes(h, b);
         }
-        DfdlValue::DateTime(s) => {
+        DfdlValue::DateTime(dt) => {
+            let mut cal_buf = crate::infoset::IsoStackBuf::new();
+            let s = dt.as_str_in(&mut cal_buf);
             fnv_mix_bytes(h, &[13]);
             fnv_mix_usize(h, s.len());
             fnv_mix_bytes(h, s.as_bytes());
         }
-        DfdlValue::Date(s) => {
+        DfdlValue::Date(d) => {
+            let mut cal_buf = crate::infoset::IsoStackBuf::new();
+            let s = d.as_str_in(&mut cal_buf);
             fnv_mix_bytes(h, &[14]);
             fnv_mix_usize(h, s.len());
             fnv_mix_bytes(h, s.as_bytes());
         }
-        DfdlValue::Time(s) => {
+        DfdlValue::Time(t) => {
+            let mut cal_buf = crate::infoset::IsoStackBuf::new();
+            let s = t.as_str_in(&mut cal_buf);
             fnv_mix_bytes(h, &[15]);
             fnv_mix_usize(h, s.len());
             fnv_mix_bytes(h, s.as_bytes());
@@ -770,7 +776,7 @@ fn measure_element_content_core(
                 }
                 Ok(enc)
             }
-            _ => Ok(schema.encoding(term.framing.encoding_id).clone()),
+            _ => Ok(*schema.encoding(term.framing.encoding_id)),
         }
     })();
     if has_nvi {

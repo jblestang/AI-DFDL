@@ -624,3 +624,198 @@ fn w08_aligned_slice_be_le_bcd_lookahead_and_mid_error_position() -> Result<(), 
     assert!(err_miss.message.as_str().contains("(90)"));
     Ok(())
 }
+
+#[test]
+fn w09_lookahead_variants_padchar_ascii_and_pattern_peek_parity() -> Result<(), String> {
+    use dfdl_core::kernel::validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
+
+    // 1. CompiledLookAheadDispatch across fn:string + custom prefix, non-zero offset, 16-bit, 4-bit, key_ranges, EOF.
+    let xsd_la = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:fn="http://www.w3.org/2005/xpath-functions"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:ext="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+               encoding="US-ASCII" encodingErrorPolicy="replace"
+               lengthUnits="bytes" binaryNumberRep="binary" lengthKind="implicit"/>
+  <xs:element name="pkt">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:choice dfdl:choiceDispatchKey="{ fn:string(ext:lookAhead(8, 8)) }">
+          <xs:element name="b1" dfdl:choiceBranchKey="42">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="hdr" type="xs:unsignedByte"/>
+                <xs:element name="tag" type="xs:unsignedByte"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="b_range" ext:choiceBranchKeyRanges="50 60">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="hdr" type="xs:unsignedByte"/>
+                <xs:element name="tag" type="xs:unsignedByte"/>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+        </xs:choice>
+        <xs:choice dfdl:choiceDispatchKey="{ fn:string(ext:lookAhead(0, 16)) }">
+          <xs:element name="w16" type="xs:unsignedShort" dfdl:choiceBranchKey="4660"/>
+        </xs:choice>
+        <xs:choice dfdl:choiceDispatchKey="{ fn:string(ext:lookAhead(0, 4)) }">
+          <xs:element name="n4" type="xs:unsignedByte" dfdl:lengthKind="explicit" dfdl:lengthUnits="bits" dfdl:length="8" dfdl:choiceBranchKey="10"/>
+        </xs:choice>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+    let sch_la = compile_xsd(xsd_la)?;
+    let wire_la = [0x01u8, 55u8, 0x12u8, 0x34u8, 0xA5u8];
+    let (doc_f, _) = parse_with_stats(&sch_la, &wire_la, false)?;
+    let (doc_g, _) = parse_with_stats(&sch_la, &wire_la, true)?;
+    assert_eq!(doc_f, doc_g);
+
+    // Direct EOF on lookAhead returns Parse error cleanly (fast == general).
+    let mut r_eof_f = BitReader::new(
+        SliceByteSource::new(&[0x01u8]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err_eof_f = ParserEngine::new(&sch_la, &mut r_eof_f)
+        .parse_document()
+        .err()
+        .ok_or_else(|| String::from("expected EOF lookAhead parse error on fast path"))?;
+    let mut r_eof_g = BitReader::new(
+        SliceByteSource::new(&[0x01u8]),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let err_eof_g = ParserEngine::new(&sch_la, &mut r_eof_g)
+        .with_force_general_exec(true)
+        .parse_document()
+        .err()
+        .ok_or_else(|| String::from("expected EOF lookAhead parse error on general path"))?;
+    assert_eq!(err_eof_f.kind, DFDLErrorKind::Parse);
+    assert_eq!(err_eof_f.kind, err_eof_g.kind);
+
+    // PortableValidator supports LookAheadBits on both offset=8 and 16-bit dispatch.
+    let val_plan = ValidatorPlan::compile(&sch_la).map_err(|r| format!("validator plan: {r:?}"))?;
+    let mut validator = PortableValidator::new(val_plan, ValidatorConfig::default());
+    assert!(validator.validate(&wire_la).is_valid);
+
+    // "T" branch key must NOT falsely match byte 84 on lookAhead(0,8).
+    let xsd_char_key = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/"
+           xmlns:dfdlx="http://www.ogf.org/dfdl/dfdl-1.0/extensions">
+  <dfdl:format representation="binary" byteOrder="bigEndian" alignment="1"
+               encoding="US-ASCII" encodingErrorPolicy="replace" lengthKind="explicit" lengthUnits="bytes"/>
+  <xs:element name="r">
+    <xs:complexType>
+      <xs:choice dfdl:choiceDispatchKey="{ xs:string(dfdlx:lookAhead(0, 8)) }">
+        <xs:element name="a" type="xs:unsignedByte" dfdl:length="1" dfdl:choiceBranchKey="T"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let sch_char_key = compile_xsd(xsd_char_key)?;
+    assert!(ParserEngine::new(
+        &sch_char_key,
+        &mut BitReader::new(
+            SliceByteSource::new(b"T"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        ),
+    )
+    .parse_document()
+    .is_err());
+    assert!(ValidatorPlan::compile(&sch_char_key).is_err());
+
+    // 2. FixedAsciiString padChar/trimChar (%#r00; Left, '_' Right, '_' odd-width Center) parity.
+    let xsd_pad = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+               alignment="1" alignmentUnits="bytes" lengthUnits="bytes"
+               textTrimKind="padChar" textPadKind="padChar"
+               sequenceKind="ordered" initiatedContent="no"/>
+  <xs:element name="rec">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="l" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"
+                    dfdl:textStringJustification="left" dfdl:textStringPadCharacter="%#r00;"/>
+        <xs:element name="r" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"
+                    dfdl:textStringJustification="right" dfdl:textStringPadCharacter="_"/>
+        <xs:element name="c" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="5"
+                    dfdl:textStringJustification="center" dfdl:textStringPadCharacter="_"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+    let sch_pad = compile_xsd(xsd_pad)?;
+    let wire_pad = b"HI\0\0\0___OK__AB_";
+    let (p_fast, pstats) = parse_with_stats(&sch_pad, wire_pad, false)?;
+    let (p_gen, _) = parse_with_stats(&sch_pad, wire_pad, true)?;
+    assert_eq!(p_fast, p_gen);
+    assert!(pstats.0 >= 1, "padded ASCII sequence must use fused fast path");
+
+    let (u_fast, ustats) = unparse_with_stats(&sch_pad, &p_fast, false)?;
+    let (u_gen, _) = unparse_with_stats(&sch_pad, &p_gen, true)?;
+    assert_eq!(u_fast, wire_pad);
+    assert_eq!(u_fast, u_gen);
+    assert!(ustats.0 >= 1, "padded ASCII unparse must use single-pass fused path");
+
+    // 3. Zero-alloc pattern '.' peek parity (ASCII, ISO-8859-1, UTF-8 multibyte, malformed error vs replace, EOF).
+    for (enc, policy, payload, expect_ok) in [
+        ("US-ASCII", "error", b"A".as_slice(), true),
+        ("US-ASCII", "error", b"\n".as_slice(), false),
+        ("US-ASCII", "error", b"".as_slice(), false),
+        ("US-ASCII", "error", b"\xFF".as_slice(), false),
+        ("US-ASCII", "replace", b"\xFF".as_slice(), true),
+        ("ISO-8859-1", "error", b"\xE9".as_slice(), true),
+        ("UTF-8", "error", "é".as_bytes(), true),
+        ("UTF-8", "error", b"\xFF".as_slice(), false),
+        ("UTF-8", "replace", b"\xFF".as_slice(), true),
+    ] {
+        let xsd_pat = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+  <dfdl:format representation="text" encoding="{enc}" encodingErrorPolicy="{policy}" alignment="1"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="ch" type="xs:string" dfdl:lengthKind="explicit" dfdl:length="1" dfdl:lengthUnits="characters" minOccurs="0" maxOccurs="1" dfdl:occursCountKind="implicit">
+          <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:discriminator testKind="pattern" testPattern="."/>
+          </xs:appinfo></xs:annotation>
+        </xs:element>
+        <xs:element name="tail" type="xs:hexBinary" dfdl:lengthKind="explicit" dfdl:length="1" minOccurs="0" maxOccurs="1" dfdl:occursCountKind="implicit"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#
+        );
+        let sch_pat = compile_xsd(&xsd_pat)?;
+        let mut r = BitReader::new(
+            SliceByteSource::new(payload),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let doc = ParserEngine::new(&sch_pat, &mut r)
+            .parse_document()
+            .map_err(|e| format!("pattern schema ({enc}/{policy}, {payload:?}) failed: {e}"))?;
+        let has_ch = doc.root.as_ref().is_some_and(|el| {
+            el.children.iter().any(|c| {
+                matches!(
+                    c,
+                    dfdl_core::infoset::InfosetNode::Element(ce) if ce.name.local_name == "ch"
+                )
+            })
+        });
+        assert_eq!(has_ch, expect_ok, "mismatch for {enc}/{policy} {payload:?}");
+    }
+    Ok(())
+}

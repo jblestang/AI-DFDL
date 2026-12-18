@@ -34,7 +34,7 @@ use alloc::vec;
                     }),
                     ResolvedProperties {
                         representation: Representation::Text,
-                        encoding: enc.clone(),
+                        encoding: enc,
                         encoding_error_policy_error: true,
                         length_kind: LengthKind::Delimited,
                         terminator_prop: Some(DfdlProp::Constant("%#rFF;".into())),
@@ -589,8 +589,8 @@ use alloc::vec;
                     }),
                     ResolvedProperties {
                         representation: Representation::Text,
-                        encoding: "X-DFDL-US-ASCII-7-BIT-PACKED".into(),
-                        encoding_prop: DfdlProp::Constant("X-DFDL-US-ASCII-7-BIT-PACKED".into()),
+                        encoding: crate::encoding::EncodingKind::Packed7Bit,
+                        encoding_prop: DfdlProp::Constant(crate::encoding::EncodingKind::Packed7Bit),
                         bit_order: crate::io::traits::BitOrder::LeastSignificantBitFirst,
                         byte_order: ByteOrder::LittleEndian,
                         length_kind: LengthKind::Explicit,

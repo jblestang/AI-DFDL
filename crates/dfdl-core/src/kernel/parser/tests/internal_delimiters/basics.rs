@@ -1,3 +1,45 @@
+//! Unit and regression tests for internal delimiter parsing, compiled delimiter
+//! matching, multi-encoding delimited scanning, sub-byte bit framing, and
+//! in-scope terminator stack management.
+//!
+//! # Architecture Role
+//!
+//! This module exercises the low-level delimiter machinery of `ParserEngine`
+//! and shared DFDL string-literal helpers directly against synthetic
+//! `SchemaBuilder` schemas and `BitReader` byte sources, bypassing full XSD
+//! compilation. Specifically, it covers:
+//! - DFDL entity tokenization (`parse_single_delim_tokens`) for hex character
+//!   references (`%#x...;`), raw byte entities (`%#r...;`), newline classes
+//!   (`%NL;`), and whitespace quantifiers (`%WSP*;`, `%WSP+;`).
+//! - Pre-compiled multi-encoding delimiter peeking via
+//!   `ParserEngine::peek_compiled_delimiter_bits_on` for `UTF-8`, `UTF-16BE`,
+//!   and `EBCDIC` (IBM037).
+//! - Code-unit-aligned delimited scanning in `UTF-16BE`, multi-byte UTF-8
+//!   stop-table filtering, and sub-byte `LengthUnits::Bits` unused-bit consumption.
+//! - Complex `lengthKind="endOfParent"` framing, large (`> 64`-bit) leading and
+//!   trailing skips, and `mirrored_in_delimiters` stack deduplication.
+//!
+//! # Key Invariants
+//!
+//! - Multi-byte fixed-width encodings (`UTF-16BE`) step by whole 16-bit code
+//!   units during delimited scanning so separator bytes never match at odd
+//!   byte offsets.
+//! - UTF-8 delimiter matching and `%NL;` stop-table scanning never slice inside
+//!   multi-byte UTF-8 sequences and validate full newline code points (`NEL`
+//!   `U+0085`, `LS` `U+2028`) rather than stopping on shared lead bytes.
+//! - All bit-offset calculations use 0-based bit indexing (`BitReader::position().0`),
+//!   and peeking helpers restore or preserve reader position on mismatch.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (DFDL String Literals)
+//! - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072) (DFDL Character Entities)
+//! - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073) (DFDL Character Class Entities)
+//! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Framing)
+//! - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Properties Common to Delimiters)
+//! - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (Delimited Length Kind)
+//! - [DFDL 1.0 §12.3.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570155) (`endOfParent` Length Kind)
+
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -8,21 +50,58 @@
 )]
 
 use super::super::*;
+use crate::encoding::EncodingKind;
 #[allow(unused_imports)]
 use alloc::boxed::Box;
 
     /// Verifies comprehensive delimiter parsing, tokenization, whitespace matching,
     /// carriage return / line feed sequences, character references, and in-scope terminators.
+    ///
+    /// Exercises nine distinct delimiter behaviors across `parse_single_delim_tokens`,
+    /// `ParserEngine::match_single_delim_tokens_with_case`, `match_delim_tokens_against_str`,
+    /// `match_dfdl_string_literal`, `ParserEngine::evaluate_delimiter_str`, and the
+    /// in-scope terminator stack (`push_in_scope_terminator`, `is_in_scope_terminator_longer`,
+    /// `peek_any_in_scope_delimiter`).
+    ///
+    /// # Scenarios Covered
+    ///
+    /// 1. Hexadecimal (`%#x...;`) and raw byte (`%#r...;`) entity tokenization plus malformed
+    ///    entity syntax rejection.
+    /// 2. `DelimToken::NL` matching `CRLF` (advancing 16 bits) and standalone `CR`
+    ///    (advancing 8 bits without consuming the following non-LF byte).
+    /// 3. `DelimToken::WSPStar` (`%WSP*;`) and `DelimToken::WSPPlus` (`%WSP+;`) matching
+    ///    mixed spaces, tabs, `CRLF`, and standalone `CR`.
+    /// 4. Multi-byte UTF-8 `DelimToken::CharRef` matching (`U+20AC` Euro sign) and failure on
+    ///    invalid byte sequences.
+    /// 5. In-scope terminator length comparison against candidate delimiter bit lengths
+    ///    (`is_in_scope_terminator_longer`) and presence peeking.
+    /// 6. String-slice matching via `match_delim_tokens_against_str` across all DFDL `%NL;`
+    ///    variants (`\r\n`, `\n`, `\r`, `U+0085` NEL, `U+2028` LS) and whitespace quantifiers.
+    /// 7. Fallback behavior of `match_dfdl_string_literal` when entity parsing fails.
+    /// 8. Raw single-byte literal matching under `EncodingKind::Iso8859_1` for bytes `>= 0x80`.
+    /// 9. Error propagation from `evaluate_delimiter_str` for invalid `{...}` expressions.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §6.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570072) (Character Entities)
+    /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073) (Character Class Entities)
+    /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Delimiter Matching)
     #[test]
     fn test_delimiters_extended_coverage() {
+        // Arrange: build a minimal dummy schema usable for constructing `ParserEngine` instances.
         let schema = dummy_schema();
 
         // 1. Tokenizing hexadecimal and raw character reference entities
         // Verifies %#x and %#r syntax along with invalid entity rejection.
+        // `%#x41;` parses as a Unicode code-point character reference (`U+0041` = `'A'`),
+        // whereas `%#r42;` parses as a raw wire byte (`0x42`) bypassing character decoding.
         let tok_hex = parse_single_delim_tokens("%#x41;").unwrap();
         assert_eq!(tok_hex, vec![DelimToken::CharRef(0x41)]);
         let tok_raw = parse_single_delim_tokens("%#r42;").unwrap();
         assert_eq!(tok_raw, vec![DelimToken::RawByte(0x42)]);
+        // Reject non-hex digits, empty raw-byte bodies, and unclosed `%` entities.
+        // Each error path ensures malformed DFDL entities fail at parse/compile time
+        // rather than silently falling back to literal `%` matching.
         assert!(parse_single_delim_tokens("%#xZZ;").is_err());
         assert!(parse_single_delim_tokens("%#r;").is_err());
         assert!(parse_single_delim_tokens("%unterminated").is_err());
@@ -30,30 +109,51 @@ use alloc::boxed::Box;
         // 2. DelimToken::NL matching CRLF, standalone CR, and LF in bitstream
         // Validates that carriage returns consume following newlines when present,
         // or successfully roll back if not followed by a newline byte.
+        // Wire layout (MSBF, BigEndian):
+        // ```text
+        //   byte:  0     1     2    3    4    5
+        //         0x0D  0x0A  'R'  'E'  'S'  'T'
+        //         \________/
+        //         %NL; (16 bits)
+        // ```
         let nl_crlf = b"\r\nREST";
         let src_crlf = SliceByteSource::new(nl_crlf);
         let mut r_crlf = BitReader::new(src_crlf, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_crlf = ParserEngine::new(&schema, &mut r_crlf);
         assert!(eng_crlf.match_single_delim_tokens_with_case(&[DelimToken::NL], false).is_ok());
+        // `CRLF` is 2 bytes = 16 bits (0-based bit position after match).
         assert_eq!(r_crlf.position().0, 16);
 
+        // Arrange a standalone CR followed by `'R'` (`0x52`), not `'\n'`.
+        // The matcher probes for a trailing `0x0A` after `0x0D`, detects `'R'`, and
+        // rewinds the 1-byte lookahead so `'R'` stays at bit offset 8.
         let nl_cr_only = b"\rREST";
         let src_cr = SliceByteSource::new(nl_cr_only);
         let mut r_cr = BitReader::new(src_cr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_cr = ParserEngine::new(&schema, &mut r_cr);
         assert!(eng_cr.match_single_delim_tokens_with_case(&[DelimToken::NL], false).is_ok());
+        // Only the 1-byte `CR` (8 bits) should be consumed; `'R'` remains unread.
         assert_eq!(r_cr.position().0, 8);
 
         // 3. DelimToken::WSPStar and DelimToken::WSPPlus matching spaces and CRLF
         // Ensures star and plus whitespace quantifiers correctly consume CR+LF combos
         // as well as single CR characters without advancing past non-newline bytes.
+        // Input breakdown:
+        // - byte 0: `' '` (SP, 0x20)
+        // - byte 1: `'\t'` (HT, 0x09)
+        // - bytes 2..4: `"\r\n"` (CRLF, 0x0D 0x0A)
+        // - byte 4: `'\r'` (standalone CR, 0x0D)
+        // - byte 5: `'X'` (non-whitespace stop sentinel, 0x58)
         let wsp_data = b" \t\r\n\rX";
         let src_wsp = SliceByteSource::new(wsp_data);
         let mut r_wsp = BitReader::new(src_wsp, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_wsp = ParserEngine::new(&schema, &mut r_wsp);
         assert!(eng_wsp.match_single_delim_tokens_with_case(&[DelimToken::WSPStar], false).is_ok());
+        // Stops cleanly before `'X'`, leaving reader at bit offset 40 (5 bytes).
         assert_eq!(r_wsp.position().0, 40); // 5 bytes: space, tab, CR, LF, CR
 
+        // Verify `%WSP+;` consumes a leading `CRLF` followed by a space (3 bytes = 24 bits).
+        // Ensures `%WSP+;` counts `CRLF` as valid DFDL whitespace and continues greedily.
         let wspp_data = b"\r\n ";
         let src_wspp = SliceByteSource::new(wspp_data);
         let mut r_wspp = BitReader::new(src_wspp, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -61,6 +161,9 @@ use alloc::boxed::Box;
         assert!(eng_wspp.match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false).is_ok());
         assert_eq!(r_wspp.position().0, 24);
 
+        // Verify `%WSP+;` also accepts a standalone `CR` followed by space without requiring `LF`.
+        // Confirms the `CR`-not-followed-by-`LF` rollback inside the `%WSP+;` loop leaves
+        // the following `' '` aligned for the next iteration.
         let wspp_cr_only = b"\r ";
         let src_wcr = SliceByteSource::new(wspp_cr_only);
         let mut r_wcr = BitReader::new(src_wcr, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -69,6 +172,8 @@ use alloc::boxed::Box;
 
         // 4. DelimToken::CharRef multi-byte UTF-8 matching and mismatch
         // Tests character references for non-ASCII Unicode code points (e.g. Euro sign).
+        // `U+20AC` encodes to 3 UTF-8 bytes (`0xE2 0x82 0xAC` = 24 bits); `DelimToken::CharRef`
+        // must encode the code point under the delimiter encoding before matching the bitstream.
         let euro_bytes = "€".as_bytes(); // 0xE2, 0x82, 0xAC
         let src_euro = SliceByteSource::new(euro_bytes);
         let mut r_euro = BitReader::new(src_euro, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -76,6 +181,8 @@ use alloc::boxed::Box;
         let euro_tok = DelimToken::CharRef(0x20AC);
         assert!(eng_euro.match_single_delim_tokens_with_case(core::slice::from_ref(&euro_tok), false).is_ok());
 
+        // A truncated or corrupted UTF-8 byte sequence starting with `0xE2` must fail to match `U+20AC`.
+        // Ensures byte-by-byte verification does not stop at a matching UTF-8 lead byte (`0xE2`).
         let bad_euro_bytes = [0xE2, 0x00, 0x00];
         let src_beuro = SliceByteSource::new(&bad_euro_bytes);
         let mut r_beuro = BitReader::new(src_beuro, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -84,26 +191,34 @@ use alloc::boxed::Box;
 
         // 5. In-scope terminator length precedence and detection
         // Tests terminator inspection to ensure longer terminators take priority over separators.
+        // `"long_term"` is 9 UTF-8 bytes = 72 bits at offset 0 of `"long_term_data"`.
         let input_term = b"long_term_data";
         let src_term = SliceByteSource::new(input_term);
         let mut r_term = BitReader::new(src_term, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_term = ParserEngine::new(&schema, &mut r_term);
-        eng_term.push_in_scope_terminator("long_term".into(), false, "UTF-8".into());
+        eng_term.push_in_scope_terminator("long_term".into(), false, EncodingKind::Utf8);
+        // Comparing against a 32-bit (4-byte) candidate must see the 72-bit (9-byte) terminator as longer.
         assert!(eng_term.is_in_scope_terminator_longer(32)); // 32 bits = 4 bytes, terminator is 9 bytes
+        // Comparing against a 100-bit candidate must return false since 72 <= 100.
         assert!(!eng_term.is_in_scope_terminator_longer(100)); // 100 bits > 9 bytes
+        // Peeking in-scope delimiters should detect `"long_term"` at offset 0 and pop cleanly afterward.
         assert!(eng_term.peek_any_in_scope_delimiter());
         eng_term.in_scope_terminators.pop();
 
         // 6. String token matching for NL variants and WSP combinations
         // Validates string-based delimiter matching across all supported line ending variants.
+        // In-memory string matching is used for properties like `dfdl:nilValue` and `dfdl:textStandardZeroRep`.
         assert!(match_delim_tokens_against_str(&[DelimToken::NL, DelimToken::Literal(b"A".to_vec())], "\r\nA", false));
         assert!(match_delim_tokens_against_str(&[DelimToken::NL, DelimToken::Literal(b"A".to_vec())], "\nA", false));
         assert!(match_delim_tokens_against_str(&[DelimToken::NL, DelimToken::Literal(b"A".to_vec())], "\rA", false));
+        // Unicode Next Line (`U+0085`) and Line Separator (`U+2028`) are both part of DFDL `%NL;`.
         assert!(match_delim_tokens_against_str(&[DelimToken::NL, DelimToken::Literal(b"A".to_vec())], "\u{0085}A", false));
         assert!(match_delim_tokens_against_str(&[DelimToken::NL, DelimToken::Literal(b"A".to_vec())], "\u{2028}A", false));
+        // Non-newline ASCII `'X'` must fail to match `%NL;`.
         assert!(!match_delim_tokens_against_str(&[DelimToken::NL], "X", false));
 
-        // WSPPlus and WSPStar matching string tokens
+        // WSPPlus and WSPStar matching string tokens: `%WSP+;` requires >= 1 whitespace char,
+        // whereas `%WSP*;` allows 0 whitespace chars before `"END"`.
         assert!(match_delim_tokens_against_str(&[DelimToken::WSPPlus, DelimToken::Literal(b"END".to_vec())], "   END", false));
         assert!(!match_delim_tokens_against_str(&[DelimToken::WSPPlus, DelimToken::Literal(b"END".to_vec())], "NO_WSP", false));
         assert!(match_delim_tokens_against_str(&[DelimToken::WSPStar, DelimToken::Literal(b"END".to_vec())], "END", false));
@@ -111,44 +226,74 @@ use alloc::boxed::Box;
         // 7. match_dfdl_string_literal fallback on invalid delimiter entity expression
         // When entity parsing fails, it falls back to raw or unescaped string comparisons
         // across case-sensitive and case-insensitive policies.
+        // Verifies exact match, Unicode case-insensitive match (`ignore_case = true`), and rejection.
         assert!(match_dfdl_string_literal("%invalidEntity;", "%invalidEntity;", false));
         assert!(match_dfdl_string_literal("%invalidEntity;", "%INVALIDENTITY;", true));
         assert!(!match_dfdl_string_literal("%invalidEntity;", "other", false));
 
         // 8. Delimiter matching with non-UTF8 bytes under single-byte encoding
         // Ensures non-UTF-8 literal bytes are passed unmodified without decoding errors.
+        // Byte `0xFF` represents `'ÿ'` (`U+00FF`) in ISO-8859-1 but is illegal as a standalone UTF-8 byte.
         let non_utf8_data = [0xFF];
         let src_non_utf8 = SliceByteSource::new(&non_utf8_data);
         let mut r_non_utf8 = BitReader::new(src_non_utf8, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_non_utf8 = ParserEngine::new(&schema, &mut r_non_utf8);
-        eng_non_utf8.delim_encoding = "ISO-8859-1".into();
+        eng_non_utf8.delim_encoding = EncodingKind::Iso8859_1;
         assert!(eng_non_utf8.match_single_delim_tokens_with_case(&[DelimToken::Literal(vec![0xFF])], false).is_ok());
 
         // 9. Delimiter expression evaluation failure
         // An unparsable expression inside curly braces should propagate an error.
+        // `{...}` strings are treated as DFDL XPath expressions by `evaluate_delimiter_str`.
         let builder_err = crate::infoset::tree::InfosetBuilder::new();
         assert!(eng_non_utf8.evaluate_delimiter_str("{invalid syntax +++}", &builder_err).is_err());
     }
 
 
+    /// Verifies `CompiledDelimiter::compile` and `ParserEngine::peek_compiled_delimiter_bits_on`
+    /// across non-UTF-8 encodings (`UTF-16BE`, `EBCDIC`) and multi-alternative whitespace entities.
+    ///
+    /// Confirms that:
+    /// - `UTF-16BE` delimiter literals and `%NL;` alternatives pre-encode into 16-bit big-endian
+    ///   code units and populate `nl_candidates` when `%NL;` is present.
+    /// - `EBCDIC` (IBM037) pre-encodes `","` as byte `0x6B` and matches 8 bits without UTF-8
+    ///   decoding errors even when followed by EBCDIC data (`0xC1` = `'A'`).
+    /// - Space-separated delimiter lists containing `%WSP*;` (`", %WSP*;END"`) evaluate all
+    ///   alternatives and return the matched bit length (`Some(40)` for `"  END"`).
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073) (Character Class Entities)
+    /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Character Encodings)
+    /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Delimiter Lists and Longest Match)
     #[test]
     fn test_compiled_delimiter_non_utf8_and_entities() {
         use crate::encoding::EncodingKind;
         use crate::schema::ir::CompiledDelimiter;
 
+        // Arrange: shared dummy schema for engine initialization in the EBCDIC case below.
         let schema = dummy_schema();
 
         // 1. UTF-16BE pre-encoded multi-byte delimiter + %NL;
+        // Compile a two-alternative delimiter ("END" or "%NL;") under UTF-16BE and ensure
+        // the `%NL;` candidate table is generated.
+        // Pre-encoded alternatives in `compiled_u16`:
+        // - Alt 0 ("END"): `[0x00, b'E', 0x00, b'N', 0x00, b'D']` (6 bytes = 48 bits)
+        // - Alt 1 ("%NL;"): UTF-16BE candidates for LF, CRLF, CR, NEL (`0x0085`), LS (`0x2028`)
         let enc_u16 = EncodingKind::Utf16Be;
         let compiled_u16 = CompiledDelimiter::compile("END %NL;", &enc_u16).unwrap();
         assert!(compiled_u16.nl_candidates.is_some());
 
+        // Arrange 3 UTF-16BE code units (`"END"`, 6 bytes = 48 bits) and verify non-consuming peek.
+        // `peek_compiled_delimiter_bits_on` inspects bytes without permanently advancing `r_u16`.
+        // Expected bit length: 3 characters * 2 bytes/char * 8 bits/byte = 48 bits.
         let data_u16: &[u8] = &[0x00, b'E', 0x00, b'N', 0x00, b'D'];
+        // Construct a big-endian MSBF bit reader over the 6-byte slice.
         let mut r_u16 = BitReader::new(
             SliceByteSource::new(data_u16),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Assert: first alternative `"END"` matches all 48 bits (`ignore_case = false`).
         assert_eq!(
             ParserEngine::peek_compiled_delimiter_bits_on(
                 &mut r_u16,
@@ -159,12 +304,17 @@ use alloc::boxed::Box;
             Some(48)
         );
 
+        // Arrange UTF-16BE CRLF (`0x000D 0x000A`, 4 bytes = 32 bits) and confirm `%NL;` alternative matches.
+        // Verifies that the `%NL;` table picks the 32-bit `CRLF` match rather than stopping at 16-bit `CR`.
+        // Expected bit length: 2 code units * 16 bits/unit = 32 bits.
         let data_nl_u16: &[u8] = &[0x00, b'\r', 0x00, b'\n'];
+        // Construct a big-endian MSBF bit reader over the 4-byte UTF-16BE CRLF slice.
         let mut r_nl_u16 = BitReader::new(
             SliceByteSource::new(data_nl_u16),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Assert: second alternative `%NL;` matches the full 32-bit CRLF sequence.
         assert_eq!(
             ParserEngine::peek_compiled_delimiter_bits_on(
                 &mut r_nl_u16,
@@ -176,16 +326,20 @@ use alloc::boxed::Box;
         );
 
         // 2. EBCDIC pre-encoded comma delimiter (0x6B)
+        // Verify single-byte EBCDIC delimiter peek matches 8 bits before the trailing `'A'` (`0xC1`).
+        // In IBM037 EBCDIC, `','` (`U+002C`) encodes to `0x6B` and `'A'` encodes to `0xC1`.
         let enc_ebcdic = EncodingKind::Ebcdic;
         let compiled_ebcdic = CompiledDelimiter::compile(",", &enc_ebcdic).unwrap();
         let data_ebcdic = [0x6Bu8, 0xC1];
+        // Initialize reader and engine with `delim_encoding = Ebcdic` to match the compiled table.
         let mut r_ebcdic = BitReader::new(
             SliceByteSource::new(&data_ebcdic),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
         let mut eng_e = ParserEngine::new(&schema, &mut r_ebcdic);
-        eng_e.delim_encoding = enc_ebcdic.clone();
+        eng_e.delim_encoding = enc_ebcdic;
+        // Assert: EBCDIC comma matches 8 bits (`0x6B`) while leaving `'A'` (`0xC1`) untouched.
         assert_eq!(
             ParserEngine::peek_compiled_delimiter_bits_on(
                 eng_e.reader,
@@ -197,12 +351,17 @@ use alloc::boxed::Box;
         );
 
         // 3. %WSP*; entity + multi-alternative longest match
+        // `"  ENDrest"` skips the first alternative `","` and matches `"%WSP*;END"` over 5 bytes (40 bits).
+        // Because `%WSP*;` is a variable-length quantifier, `CompiledDelimiter` falls back from
+        // fixed-byte slice comparison to token-level bitstream matching on the second alternative.
         let compiled_wsp = CompiledDelimiter::compile(", %WSP*;END", &EncodingKind::Utf8).unwrap();
+        // Two ASCII spaces (`0x20 0x20`) + `"END"` (3 bytes) = 5 bytes = 40 bits before `"rest"`.
         let mut r_wsp = BitReader::new(
             SliceByteSource::new(b"  ENDrest"),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Assert: longest matching alternative spans 40 bits.
         assert_eq!(
             ParserEngine::peek_compiled_delimiter_bits_on(
                 &mut r_wsp,
@@ -215,17 +374,52 @@ use alloc::boxed::Box;
     }
 
 
+    /// Regression suite covering four P0 framing and encoding invariants:
+    ///
+    /// - **P0-3 (`UTF-16BE` code-unit stepping)**: Delimited scanning in `UTF-16BE` steps by
+    ///   2-byte code units so consecutive bytes `0x00 0x2C` spanning two characters (`U+0100`
+    ///   `0x01 0x00` followed by `U+2C00` `0x2C 0x00`) never produce a false separator match
+    ///   for `","` (`0x00 0x2C`) at an odd byte offset.
+    /// - **P0-4 (Multi-encoding `%NL;` and `%WSP+;`)**: Validates EBCDIC (IBM037) whitespace
+    ///   (`SP = 0x40`, `HT = 0x05`) and ensures UTF-8 rejects raw `0x85` as `%NL;` while
+    ///   accepting multi-byte NBSP (`0xC2 0xA0`), VT (`0x0B`), and FF (`0x0C`) in `%WSP+;`.
+    /// - **P0-5 (Large skips `> 64` bits)**: Verifies `leadingSkip="12"` bytes (96 bits) and
+    ///   `trailingSkip="10"` bytes (80 bits) on a 1-byte binary `xs:unsignedByte` element.
+    /// - **P0-6 (`lengthKind="endOfParent"`)**: Confirms a `LengthKind::EndOfParent` text child
+    ///   consumes only up to its parent's explicit 5-byte boundary (`1` byte `hd` + `4` bytes
+    ///   `tail`), leaving `"trailing"` (8 bytes) for the sibling `after` element.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073) (`%NL;` and `%WSP+;`)
+    /// - [DFDL 1.0 §12.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570146) (`leadingSkip` and `trailingSkip`)
+    /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (`lengthKind="delimited"`)
+    /// - [DFDL 1.0 §12.3.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570155) (`lengthKind="endOfParent"`)
+    /// - [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184) (Sequence `separator`)
     #[test]
     fn test_p0_utf16_delimited_scanning_wsp_nl_and_large_skip_and_end_of_parent() {
         // P0-3: UTF-16BE delimited scanning must step 2 bytes per code unit so U+0100 U+2C00
         // (0x01 0x00 0x2C 0x00) never matches separator "," (0x00 0x2C) at an odd byte offset.
+        // Wire-byte alignment diagram (UTF-16BE, 2 bytes per code unit):
+        // ```text
+        //   byte offset:   0    1    2    3    4    5    6    7
+        //   wire bytes:   0x01 0x00 0x2C 0x00 0x00 0x2C 0x00 0x41
+        //                 \_______/ \_______/ \_______/ \_______/
+        //                  U+0100    U+2C00     ','       'A'
+        //                      \_______/
+        //                   false match 0x00 0x2C at odd offset 1 (must be skipped!)
+        // ```
         let mut b_u16 = SchemaBuilder::new();
+        // Define delimited UTF-16BE string array item `s` (1..=2 occurrences).
+        // `LengthKind::Delimited` scans until an in-scope separator or end-of-stream.
+        // `min_occurs: 1, max_occurs: Some(2)` forces a separated two-element array parse.
         let mut item_props = ResolvedProperties {
             representation: Representation::Text,
             encoding: crate::encoding::EncodingKind::Utf16Be,
             length_kind: LengthKind::Delimited,
             ..Default::default()
         };
+        // Register the array item term in `SchemaBuilder` and consume `item_props`.
         let item_id = b_u16
             .add_term_with_props(
                 QName::local("s"),
@@ -240,12 +434,16 @@ use alloc::boxed::Box;
                 core::mem::take(&mut item_props),
             )
             .unwrap();
+        // Attach a UTF-16BE sequence separator `","` (`0x00 0x2C` on the wire).
+        // Sequence properties push `","` onto the in-scope delimiter stack for child `s`.
+        // `separatorPosition` defaults to `infix`, separating occurrence 0 and occurrence 1.
         let mut seq_props = ResolvedProperties {
             representation: Representation::Text,
             encoding: crate::encoding::EncodingKind::Utf16Be,
             ..Default::default()
         };
         seq_props.separator_prop = Some(crate::schema::ir::DfdlProp::Constant(String::from(",")));
+        // Register the `seq` sequence node containing `item_id`.
         let seq_id = b_u16
             .add_term_with_props(
                 QName::local("seq"),
@@ -255,6 +453,8 @@ use alloc::boxed::Box;
                 seq_props,
             )
             .unwrap();
+        // Wrap the separated sequence in a single complex `root` element and compile the schema.
+        // `set_root` designates `root` as the document entry point for `build_semantic()`.
         let root_u16 = b_u16
             .add_term(
                 QName::local("root"),
@@ -270,15 +470,20 @@ use alloc::boxed::Box;
             .unwrap();
         b_u16.set_root(root_u16);
         let schema_u16 = b_u16.build_semantic().unwrap();
+        // Wire bytes: `U+0100` (`0x01 0x00`), `U+2C00` (`0x2C 0x00`), real `","` (`0x00 0x2C`), `'A'` (`0x00 0x41`).
+        // Bytes [1..3] are `0x00 0x2C` at an odd byte boundary and must not split the first element.
         let u16_data = [0x01, 0x00, 0x2C, 0x00, 0x00, 0x2C, 0x00, b'A'];
         let mut r_u16 = BitReader::new(
             SliceByteSource::new(&u16_data),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Act & Assert: first child decodes to `"\u{0100}\u{2C00}"` and second child is `'A'`.
+        // Note: `children` contains two occurrences of `s` separated by `","`.
         let doc_u16 = ParserEngine::new(&schema_u16, &mut r_u16).parse_document().unwrap();
         let children = &doc_u16.root.unwrap().children;
         assert_eq!(children.len(), 2);
+        // Unpack occurrence 0 and assert both `U+0100` and `U+2C00` survived intact.
         let crate::infoset::tree::InfosetNode::Element(el0) = &children[0];
         assert_eq!(
             el0.state,
@@ -286,7 +491,9 @@ use alloc::boxed::Box;
         );
 
         // P0-4: %NL; and %WSP+; under UTF-16BE, IBM037 EBCDIC, and UTF-8 NBSP/VT/FF
+        // Build a minimal EBCDIC schema to supply engine context for delimiter matching.
         let mut s_ebcdic = SchemaBuilder::new();
+        // Single string root element configured with `EncodingKind::Ebcdic`.
         let ebcdic_id = s_ebcdic
             .add_term_with_props(
                 QName::local("e"),
@@ -307,19 +514,25 @@ use alloc::boxed::Box;
         s_ebcdic.set_root(ebcdic_id);
         let schema_ebc = s_ebcdic.build_semantic().unwrap();
         // IBM037: SP=0x40, HT=0x05, LF=0x25, NEL=0x15
+        // Under EBCDIC, ASCII space (`0x20`) and tab (`0x09`) are NOT whitespace;
+        // the delimiter matcher must consult the IBM037 whitespace code points.
         let ebc_wsp = [0x40u8, 0x05u8];
         let mut r_ebc = BitReader::new(
             SliceByteSource::new(&ebc_wsp),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Explicitly set `eng_ebc.delim_encoding` to EBCDIC before calling the delimiter matcher.
         let mut eng_ebc = ParserEngine::new(&schema_ebc, &mut r_ebc);
         eng_ebc.delim_encoding = crate::encoding::EncodingKind::Ebcdic;
+        // Verify `%WSP+;` recognizes EBCDIC space and horizontal tab bytes.
         assert!(eng_ebc
             .match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false)
             .is_ok());
 
+        // Build a default UTF-8 schema for testing raw `0x85` rejection vs valid multi-byte whitespace.
         let mut s_utf8 = SchemaBuilder::new();
+        // Default `ResolvedProperties` uses `EncodingKind::Utf8`.
         let u8_id = s_utf8
             .add_term(
                 QName::local("e"),
@@ -336,25 +549,40 @@ use alloc::boxed::Box;
         s_utf8.set_root(u8_id);
         let schema_u8 = s_utf8.build_semantic().unwrap();
         // UTF-8 rejects raw 0x85 as %NL;, accepts NBSP (0xC2 0xA0) + VT (0x0B) + FF (0x0C) in %WSP+;
+        // Raw single byte `0x85` is invalid UTF-8 (NEL in UTF-8 must be encoded as `0xC2 0x85`),
+        // unlike ISO-8859-1 / CP1252 where `0x85` is a single-byte control code.
         let mut r_raw85 = BitReader::new(
             SliceByteSource::new(&[0x85u8]),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Assert: UTF-8 `%NL;` rejects lone continuation byte `0x85`.
         assert!(ParserEngine::new(&schema_u8, &mut r_raw85)
             .match_single_delim_tokens_with_case(&[DelimToken::NL], false)
             .is_err());
+        // Valid UTF-8 NBSP (`U+00A0` = `0xC2 0xA0`) followed by ASCII VT (`0x0B`) and FF (`0x0C`)
+        // satisfies `%WSP+;` across multi-byte and single-byte whitespace characters.
         let mut r_nbsp = BitReader::new(
             SliceByteSource::new(&[0xC2u8, 0xA0u8, 0x0Bu8, 0x0Cu8]),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Assert: `%WSP+;` consumes all 4 bytes (`NBSP`, `VT`, `FF`).
         assert!(ParserEngine::new(&schema_u8, &mut r_nbsp)
             .match_single_delim_tokens_with_case(&[DelimToken::WSPPlus], false)
             .is_ok());
 
         // P0-5: leadingSkip=12 bytes (96 bits) and trailingSkip=10 bytes (80 bits) > 64 bits
+        // Tests that skip bit counts exceeding a 64-bit word (`usize`/`u64` single-read limit)
+        // advance cleanly without truncation or overflow.
+        // Wire-frame layout (23 bytes = 184 bits):
+        // ```text
+        //   [0..12): leadingSkip = 12 bytes (96 bits, ignored)
+        //   [12..13): payload = 0x5A (8-bit UnsignedByte)
+        //   [13..23): trailingSkip = 10 bytes (80 bits, ignored)
+        // ```
         let mut b_skip = SchemaBuilder::new();
+        // Configure `alignment_units: AlignmentUnits::Bytes` so skip counts are multiplied by 8 bits.
         let skip_root = b_skip
             .add_term_with_props(
                 QName::local("bigskip"),
@@ -378,6 +606,8 @@ use alloc::boxed::Box;
             .unwrap();
         b_skip.set_root(skip_root);
         let schema_skip = b_skip.build_semantic().unwrap();
+        // Total wire frame = 12 leading bytes + 1 payload byte (`0x5A`) + 10 trailing bytes = 23 bytes.
+        // Zero-initialize skip regions and place payload `0x5A` at byte index 12.
         let mut skip_bytes = alloc::vec![0u8; 23];
         skip_bytes[12] = 0x5A;
         let mut r_skip = BitReader::new(
@@ -385,11 +615,23 @@ use alloc::boxed::Box;
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Assert: decoded element value is `0x5A` after skipping 96 leading and 80 trailing bits.
         let doc_skip = ParserEngine::new(&schema_skip, &mut r_skip).parse_document().unwrap();
         assert_eq!(doc_skip.root.unwrap().state, crate::infoset::ElementState::Value(DfdlValue::UnsignedByte(0x5A)));
 
         // P0-6: lengthKind="endOfParent" for text and binary children inside explicit-length complex parent
+        // Arrange: `root` contains `[inner (5 bytes explicit), after (8 bytes explicit)]`,
+        // where `inner` contains `[hd (1-byte binary UnsignedByte), tail (text EndOfParent)]`.
+        // Wire-frame layout (13 bytes total):
+        // ```text
+        //   byte:  0      1..5       5..13
+        //         0x01   "ABCD"     "trailing"
+        //         |hd|   |tail|     | after  |
+        //         \___________/
+        //          inner (5 bytes explicit)
+        // ```
         let mut b_eop = SchemaBuilder::new();
+        // `hd` uses implicit binary length for `UnsignedByte` (1 byte = 8 bits).
         let hd = b_eop
             .add_term_with_props(
                 QName::local("hd"),
@@ -408,6 +650,8 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // `tail` has no explicit length and must stop at `inner`'s 5-byte boundary (4 remaining bytes).
+        // Uses `LengthUnits::Characters` to verify character-unit `endOfParent` decoding stops at parent end.
         let tail = b_eop
             .add_term_with_props(
                 QName::local("tail"),
@@ -427,6 +671,7 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // Sequence inside `inner` ordering `[hd, tail]`.
         let seq_eop = b_eop
             .add_term(
                 QName::local("seq"),
@@ -435,6 +680,9 @@ use alloc::boxed::Box;
                 }),
             )
             .unwrap();
+        // Explicit 5-byte parent scope enclosing `[hd, tail]`.
+        // The parser must push a 40-bit parent limit onto the framing stack before entering `seq_eop`.
+        // Both `length` (compiled fast-path) and `length_prop` (DFDL property value) are set to `5` bytes.
         let inner_eop = b_eop
             .add_term_with_props(
                 QName::local("inner"),
@@ -455,6 +703,8 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // Sibling element immediately following `inner` that consumes the remaining 8 bytes (`"trailing"`).
+        // If `tail` over-read past `inner`'s 5-byte boundary, `after` would fail with EOF or wrong bytes.
         let after_eop = b_eop
             .add_term_with_props(
                 QName::local("after"),
@@ -476,6 +726,7 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // Top-level sequence `[inner, after]` wrapped in complex `root`.
         let outer_seq = b_eop
             .add_term(
                 QName::local("outer_seq"),
@@ -484,6 +735,7 @@ use alloc::boxed::Box;
                 }),
             )
             .unwrap();
+        // Compile `root` as the document entry point.
         let root_eop = b_eop
             .add_term(
                 QName::local("root"),
@@ -499,22 +751,51 @@ use alloc::boxed::Box;
             .unwrap();
         b_eop.set_root(root_eop);
         let schema_eop = b_eop.build_semantic().unwrap();
+        // Wire bytes: `0x01` (`hd`) + `"ABCD"` (`tail`, 4 bytes) + `"trailing"` (`after`, 8 bytes).
         let eop_data = b"\x01ABCDtrailing";
         let mut r_eop = BitReader::new(
             SliceByteSource::new(eop_data),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Act & Assert: `tail` stops at byte 5 (`"ABCD"`) and `after` receives `"trailing"`.
+        // Note: `inner_el.children[0]` is `hd` (`0x01`), and `inner_el.children[1]` is `tail`.
         let doc_eop = ParserEngine::new(&schema_eop, &mut r_eop).parse_document().unwrap();
         let ch_eop = &doc_eop.root.unwrap().children;
         let crate::infoset::tree::InfosetNode::Element(inner_el) = &ch_eop[0];
         let crate::infoset::tree::InfosetNode::Element(tail_el) = &inner_el.children[1];
         assert_eq!(tail_el.state, crate::infoset::ElementState::Value(DfdlValue::String("ABCD".into())));
+        // Sibling `after` begins cleanly at byte offset 5 and reads all 8 bytes.
         let crate::infoset::tree::InfosetNode::Element(after_el) = &ch_eop[1];
         assert_eq!(after_el.state, crate::infoset::ElementState::Value(DfdlValue::String("trailing".into())));
     }
 
 
+    /// Regression suite for Wave PU-1 delimiter UTF-8 safety, LSBF multi-word lookahead,
+    /// sub-byte `ElementUnused` framing, variable-width UTF-16 surrogate pairs, and
+    /// sub-byte/byte encoding error handling.
+    ///
+    /// # Scenarios Covered
+    ///
+    /// 1. **P0-10**: `match_delim_tokens_against_str` rejects prefixes and case-insensitive
+    ///    checks without slicing inside multi-byte UTF-8 characters (such as `'é'`).
+    /// 2. **P1-3**: `BitReader::lookahead_bits` supports `65..=128` bit spans under
+    ///    `LeastSignificantBitFirst` without advancing the reader bit position (`0`).
+    /// 3. **P1-5**: Sub-byte `LengthUnits::Bits` with `EncodingKind::Hex` (`encoding_char_bits = 4`,
+    ///    explicit length `6` bits) decodes 1 hex char (`4` bits) and cleanly skips the
+    ///    remaining `2` `ElementUnused` bits so the next 2-bit `UnsignedByte` aligns at bit `6`.
+    /// 4. **P1-6**: Complex `LengthUnits::Characters` (`length = 1`) under `UTF-16BE` with
+    ///    `Utf16Width::Variable` treats a 4-byte surrogate pair (`0xD83D 0xDE00`, `😀`) as
+    ///    1 Unicode character, allowing an `EndOfParent` child to decode `"😀"`.
+    /// 5. **P2-2 & P2-3**: Unmappable 6-bit values in `EncodingKind::Icao` and
+    ///    `EncodingKind::Dfi264Dui001` return `U+FFFD` (`'\u{FFFD}'`), while
+    ///    `has_malformed_input` flags non-ASCII `0x80` and unpaired UTF-16 surrogate `0xD800`.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Encodings & `utf16Width`)
+    /// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) (Explicit Length & `lengthUnits`)
+    /// - [DFDL 1.0 §12.3.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570155) (`lengthKind="endOfParent"`)
     #[test]
     fn test_wave_pu1_delim_utf8_subbyte_and_dynamic_framing() {
         use crate::encoding::{Encoding, EncodingKind};
@@ -525,6 +806,10 @@ use alloc::boxed::Box;
         };
 
         // 1. P0-10: match_delim_tokens_against_str must never slice inside multi-byte UTF-8.
+        // `'é'` is 2 bytes (`0xC3 0xA9`); matching 1-byte ASCII `'a'` must return false cleanly
+        // under both case-sensitive and case-insensitive policies without panicking on byte indices.
+        // In particular, `ignore_case = true` performs Unicode case-folding per char boundary
+        // rather than slicing `s` at `pattern.len()` (`1` byte), which would fall mid-code-point.
         let tok_ascii = parse_single_delim_tokens("a").unwrap();
         assert!(!match_delim_tokens_against_str(&tok_ascii, "é,", false));
         assert!(!match_delim_tokens_against_str(&tok_ascii, "é", true));
@@ -532,6 +817,9 @@ use alloc::boxed::Box;
         assert!(match_delim_tokens_against_str(&tok_utf8, "é", false));
 
         // 2. P1-3: BitReader::lookahead_bits works for 65..=128 under LSBF.
+        // Peek 72 bits (9 bytes) at offset 0 and verify both the low byte (`0x11`) and unchanged cursor.
+        // `lookahead_bits(0, 72)` spans more than a single `u64` (64 bits), exercising the `u128`
+        // multi-byte assembly path under `LeastSignificantBitFirst` without mutating reader state.
         let lsbf_data = [0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99];
         let mut r_la = BitReader::new(
             SliceByteSource::new(&lsbf_data),
@@ -543,7 +831,17 @@ use alloc::boxed::Box;
         assert_eq!(r_la.position().0, 0);
 
         // 3. P1-5: Sub-byte LengthUnits::Bits consumes trailing ElementUnused bits cleanly.
+        // Element `h` takes 6 bits (4-bit Hex nibble + 2 unused bits), followed by 2-bit `t`.
+        // Bit layout of `0xCA` (`0b11_00_1010`) in LeastSignificantBitFirst order:
+        // ```text
+        //   bit offset:  [0..4)     [4..6)         [6..8)
+        //   bits (LSBF):  1010       00             11
+        //   meaning:      h = 0xA   ElementUnused   t = 3
+        //                 ('A')     (2 skipped)     (UnsignedByte)
+        // ```
         let mut sb_sub = SchemaBuilder::new();
+        // `encoding_char_bits: Some(4)` models 4-bit packed Hex characters (`'0'..'F'`),
+        // so a 6-bit explicit field yields 1 character (4 bits) and 2 `ElementUnused` bits.
         let hex_char = sb_sub
             .add_term_with_props(
                 QName::local("h"),
@@ -571,6 +869,8 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // Element `t` occupies bits [6..8) of the same byte in LSBF order.
+        // `alignment: 1` with `AlignmentUnits::Bits` prevents byte-boundary rounding before `t`.
         let tail_bits = sb_sub
             .add_term_with_props(
                 QName::local("t"),
@@ -596,6 +896,10 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // Group `[h, t]` inside a bit-aligned LSBF sequence and complex root.
+        // Both sequence and root explicitly set 1-bit alignment so framing does not pad to bytes.
+        // Without `alignment: 1` + `AlignmentUnits::Bits`, default 8-bit byte alignment on `root`
+        // or `seq` could interfere with sub-byte child offsets.
         let sub_seq = sb_sub
             .add_term_with_props(
                 QName::local("seq"),
@@ -611,6 +915,7 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // Complex `root` wrapping `sub_seq` with matching LSBF bit ordering.
         let sub_root = sb_sub
             .add_term_with_props(
                 QName::local("root"),
@@ -639,16 +944,19 @@ use alloc::boxed::Box;
             BitOrder::LeastSignificantBitFirst,
             ByteOrder::LittleEndian,
         );
+        // Act & Assert: `h` decodes to `"A"` and `t` decodes to `3` without alignment drift.
         let sub_doc = ParserEngine::new(&sub_schema, &mut r_sub)
             .parse_document()
             .unwrap();
         let children = &sub_doc.root.as_ref().unwrap().children;
         assert_eq!(children.len(), 2);
+        // Child 0 (`h`): 4-bit Hex value `0xA` maps to ASCII `"A"`; 2 unused bits skipped.
         let crate::infoset::tree::InfosetNode::Element(ref e0) = children[0];
         assert_eq!(
             e0.state,
             crate::infoset::state::ElementState::Value(DfdlValue::String("A".into()))
         );
+        // Child 1 (`t`): remaining 2 bits `0b11` decode to `UnsignedByte(3)`.
         let crate::infoset::tree::InfosetNode::Element(ref e1) = children[1];
         assert_eq!(
             e1.state,
@@ -656,7 +964,15 @@ use alloc::boxed::Box;
         );
 
         // 4. P1-6: Complex LengthUnits::Characters with UTF-16BE + utf16Width="variable" handles surrogate pair.
+        // Inner `s` has `EndOfParent` so its byte span is determined by `root`'s 1-character explicit length.
+        // UTF-16BE surrogate pair breakdown for `U+1F600` (`😀`):
+        // ```text
+        //   bytes:  [0xD8, 0x3D]   [0xDE, 0x00]
+        //   unit:    high surrog.   low surrog.
+        //   count:   \________ 1 character ________/ (4 bytes under utf16Width="variable")
+        // ```
         let mut sb_u16 = SchemaBuilder::new();
+        // Child string `s` relies on its enclosing `root` parent boundary (`EndOfParent`).
         let u16_inner = sb_u16
             .add_term_with_props(
                 QName::local("s"),
@@ -682,6 +998,9 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // Propagate `Utf16Width::Variable` on the containing sequence and complex `root`.
+        // Complex `root` computes its byte span by scanning 1 UTF-16 character (`4` bytes)
+        // so `s` with `EndOfParent` receives the full surrogate pair instead of being cut at 2 bytes.
         let u16_seq = sb_u16
             .add_term_with_props(
                 QName::local("seq"),
@@ -700,6 +1019,8 @@ use alloc::boxed::Box;
                 },
             )
             .unwrap();
+        // `root` specifies `LengthUnits::Characters` with `length = 1` and `Utf16Width::Variable`,
+        // forcing the framing layer to consume one surrogate pair (4 bytes = 32 bits).
         let u16_root = sb_u16
             .add_term_with_props(
                 QName::local("root"),
@@ -729,11 +1050,13 @@ use alloc::boxed::Box;
             .unwrap();
         sb_u16.set_root(u16_root);
         let u16_schema = sb_u16.build_semantic().unwrap();
+        // Wire bytes: UTF-16BE surrogate pair `0xD83D 0xDE00` (`U+1F600` = `"😀"`), 4 bytes = 1 char.
         let mut r_u16 = BitReader::new(
             SliceByteSource::new(&[0xD8, 0x3D, 0xDE, 0x00]),
             BitOrder::MostSignificantBitFirst,
             ByteOrder::BigEndian,
         );
+        // Act & Assert: `s` receives all 4 bytes and decodes the astral emoji `"😀"`.
         let u16_doc = ParserEngine::new(&u16_schema, &mut r_u16)
             .parse_document()
             .unwrap();
@@ -745,21 +1068,50 @@ use alloc::boxed::Box;
         );
 
         // 5. P2-2 & P2-3: Sub-byte ICAO/DFI_264 unmappable emits U+FFFD; malformed UTF-16/ASCII detected.
+        // Code `0x3F` is unmapped in both 6-bit ICAO and DFI_264 DUI-001 tables, producing `U+FFFD`.
+        // Note: 6-bit sub-byte encodings use replacement semantics for reserved code points
+        // so `dfdl:encodingErrorPolicy="replace"` emits `U+FFFD` instead of panicking or truncating.
         assert_eq!(EncodingKind::Icao.decode_sub_byte_char(0x3F), '\u{FFFD}');
         assert_eq!(
             EncodingKind::Dfi264Dui001 { bit_width: 6 }.decode_sub_byte_char(0x3F),
             '\u{FFFD}'
         );
+        // `0x80` has the high bit set (invalid 7-bit ASCII); `0xD800` is a lone high surrogate.
+        // `has_malformed_input` supports `dfdl:encodingErrorPolicy="error"` validation.
         assert!(EncodingKind::Ascii.has_malformed_input(&[0x80]));
         assert!(EncodingKind::Utf16Be.has_malformed_input(&[0xD8, 0x00]));
     }
 
+    /// Verifies UTF-8 `%NL;` stop-table false-positive resistance and mirrored terminator
+    /// stack deduplication.
+    ///
+    /// # Scenarios Covered
+    ///
+    /// 1. **UTF-8 `%NL;` stop-table scanning**: Confirms `parse_text_value` with
+    ///    `terminator="%NL;"` preserves non-newline multi-byte characters (`©` `0xC2 0xA9`
+    ///    and `—` `0xE2 0x80 0x94`) whose lead bytes coincide with UTF-8 `NEL` (`0xC2 0x85`)
+    ///    and `LS` (`0xE2 0x80 0xA8`), while stopping cleanly at `\n`, `\r\n`, `\r`,
+    ///    `\u{0085}`, and `\u{2028}` and leaving the terminator unconsumed for
+    ///    `match_literal_delimiter("%NL;")`.
+    /// 2. **Mirrored terminator deduplication**: Confirms `push_in_scope_terminator_and_delimiter`
+    ///    pushes entries to both `in_scope_delimiters` (`mirrored_in_delimiters = false`) and
+    ///    `in_scope_terminators` (`mirrored_in_delimiters = true`), keeping enclosing queries
+    ///    (`peek_any_in_scope_terminator`, `is_in_scope_terminator_longer`) functional while
+    ///    allowing delimiter scanners to skip duplicate probes, whereas standalone
+    ///    `push_in_scope_terminator` leaves `mirrored_in_delimiters = false`.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073) (`%NL;` Newline Class)
+    /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (In-Scope Delimiters)
+    /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (Delimited Text Parsing)
     #[test]
     fn test_nl_stop_table_utf8_false_positives_and_mirrored_terminators() {
         use crate::encoding::EncodingKind;
         use crate::infoset::InfosetBuilder;
         use crate::schema::ir::LengthKind;
 
+        // Arrange: compile a minimal string-root schema for `ParserEngine` construction.
         let mut sb = SchemaBuilder::new();
         let root = sb
             .add_term(
@@ -779,6 +1131,13 @@ use alloc::boxed::Box;
 
         // 1. %NL; fast stop-table handles all UTF-8 newlines and preserves false-positive
         // stop bytes (`©` 0xC2 0xA9, `—` 0xE2 0x80 0x94).
+        // UTF-8 byte overlap with `%NL;` lead bytes:
+        // ```text
+        //   '©' (U+00A9): 0xC2 0xA9      vs  NEL (U+0085): 0xC2 0x85
+        //   '—' (U+2014): 0xE2 0x80 0x94 vs  LS  (U+2028): 0xE2 0x80 0xA8
+        // ```
+        // When the stop-table hits `0xC2` or `0xE2`, the scanner must inspect the full multi-byte
+        // sequence and resume scanning rather than prematurely terminating the field.
         let text_props = ResolvedProperties {
             representation: Representation::Text,
             encoding: EncodingKind::Utf8,
@@ -786,6 +1145,10 @@ use alloc::boxed::Box;
             terminator_prop: Some("%NL;".into()),
             ..Default::default()
         };
+        // Exercise each DFDL `%NL;` variant and verify `parse_text_value` stops right before
+        // the terminator so `match_literal_delimiter("%NL;")` succeeds immediately after.
+        // All five cases (`\n`, `\r\n`, `\r`, `\u{0085}`, `\u{2028}`) must leave the
+        // newline bytes unread in the `BitReader` at the end of `parse_text_value`.
         for (wire, expected) in [
             ("alpha\u{00A9}beta\u{2014}gamma\nrest".as_bytes(), "alpha©beta—gamma"),
             ("hello\r\nworld".as_bytes(), "hello"),
@@ -809,6 +1172,10 @@ use alloc::boxed::Box;
 
         // 2. push_in_scope_terminator_and_delimiter shares one compiled table, sets
         // mirrored_in_delimiters, and skips redundant scanning while preserving enclosing queries.
+        // Stack state after pushing `"%NL;"` via `push_in_scope_terminator_and_delimiter`:
+        // - `in_scope_delimiters[0]`: `mirrored_in_delimiters = false` (scanned as active delimiter)
+        // - `in_scope_terminators[0]`: `mirrored_in_delimiters = true` (skipped by delimiter scan,
+        //   but still visible to terminator-specific length/presence queries)
         let mut r2 = BitReader::new(
             SliceByteSource::new(b"\n"),
             BitOrder::MostSignificantBitFirst,
@@ -816,13 +1183,17 @@ use alloc::boxed::Box;
         );
         let mut eng2 = ParserEngine::new(&schema, &mut r2);
         eng2.push_in_scope_terminator_and_delimiter("%NL;".into(), false, EncodingKind::Utf8);
+        // Verify both stacks hold one entry, with only the terminator entry flagged as mirrored.
         assert_eq!(eng2.in_scope_delimiters.len(), 1);
         assert_eq!(eng2.in_scope_terminators.len(), 1);
         assert!(!eng2.in_scope_delimiters[0].mirrored_in_delimiters);
         assert!(eng2.in_scope_terminators[0].mirrored_in_delimiters);
+        // Enclosing delimiter/terminator queries must still observe the mirrored `%NL;` entry.
         assert!(eng2.peek_any_in_scope_delimiter());
         assert!(eng2.peek_any_in_scope_terminator());
         assert!(eng2.is_in_scope_terminator_longer(0));
+        // A direct `push_in_scope_terminator` call is not mirrored in `in_scope_delimiters`,
+        // so `in_scope_terminators[1]` keeps `mirrored_in_delimiters = false` and must still be scanned.
         eng2.push_in_scope_terminator(";".into(), false, EncodingKind::Utf8);
         assert!(!eng2.in_scope_terminators[1].mirrored_in_delimiters);
     }

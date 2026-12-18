@@ -36,7 +36,7 @@ impl<'a> UnparserEngine<'a> {
                         | crate::infoset::DfdlSimpleType::Time
                         | crate::infoset::DfdlSimpleType::DateTime
                 ) {
-                    DfdlValue::Date(String::new())
+                    DfdlValue::Date(crate::infoset::CalendarDate::from(""))
                 } else if st == crate::infoset::DfdlSimpleType::HexBinary {
                     DfdlValue::HexBinary(Vec::new())
                 } else {
@@ -70,7 +70,7 @@ impl<'a> UnparserEngine<'a> {
                         LengthUnits::Bits => len,
                         LengthUnits::Bytes => len.saturating_mul(8),
                         LengthUnits::Characters => {
-                            len.saturating_mul(crate::encoding::encoding_char_width_bits(&eff_enc))
+                            len.saturating_mul(crate::encoding::encoding_char_width_bits(eff_enc))
                         }
                     })
                     .or_else(|| {
@@ -82,7 +82,7 @@ impl<'a> UnparserEngine<'a> {
                                             LengthUnits::Bits => len,
                                             LengthUnits::Bytes => len.saturating_mul(8),
                                             LengthUnits::Characters => len.saturating_mul(
-                                                crate::encoding::encoding_char_width_bits(&eff_enc),
+                                                crate::encoding::encoding_char_width_bits(eff_enc),
                                             ),
                                         }
                                     })
@@ -231,7 +231,7 @@ impl<'a> UnparserEngine<'a> {
                                 ));
                             }
                         }
-                        let req_bo = eff_enc.required_bit_order();
+                        let req_bo = crate::encoding::encoding_required_bit_order(eff_enc);
                         let prev_bo = self.writer.bit_order();
                         let switched_bo = req_bo.is_some_and(|bo| bo != prev_bo);
                         if let Some(bo) = req_bo.filter(|&bo| bo != prev_bo) {
@@ -299,7 +299,7 @@ impl<'a> UnparserEngine<'a> {
         let eff_enc = self.eff_encoding(term);
         let eff_len_kind = self.eff_length_kind(term);
         let eff_pad_kind = self.eff_text_pad_kind(term);
-        let char_width = crate::encoding::encoding_unit_bits(&eff_enc)
+        let char_width = crate::encoding::encoding_unit_bits(eff_enc)
             .div_ceil(8)
             .max(1);
         let (target_bytes_opt, trailing_unused_bits) =

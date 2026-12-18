@@ -637,7 +637,7 @@ use dfdl_core::types::QName;
         assert_eq!(cal_children.len(), 2);
         let InfosetNode::Element(ref dt_el) = cal_children[0];
         let InfosetNode::Element(ref t4_el) = cal_children[1];
-        assert!(matches!(dt_el.state, dfdl_core::infoset::state::ElementState::Value(DfdlValue::Date(ref s)) if s.contains("2026-03-15")));
+        assert!(matches!(dt_el.state, dfdl_core::infoset::state::ElementState::Value(DfdlValue::Date(ref s)) if s.to_iso_string().contains("2026-03-15")));
         assert_eq!(
             t4_el.state,
             dfdl_core::infoset::state::ElementState::Value(DfdlValue::UnsignedInt(5))

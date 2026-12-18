@@ -1,6 +1,47 @@
-//! Expected error matching logic for TDML negative test cases.
+//! Expected error, diagnostic, and warning matching logic for TDML negative test cases.
 //!
-//! Normative reference: [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048), [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130), [Apache Daffodil TDML](https://daffodil.apache.org/tdml/).
+//! # Purpose & Architecture
+//!
+//! In OGF DFDL v1.0 Appendix F and the Apache Daffodil TDML (Test Data Markup Language)
+//! harness, negative parser, unparser, and validation tests specify expected diagnostic
+//! substrings inside `<tdml:errors>`, `<tdml:validationErrors>`, and `<tdml:warnings>`
+//! elements. This module implements the matching methods on `TdmlRunner` that compare
+//! actual `DFDLError` diagnostics and warning strings produced by AI-DFDL against those
+//! expected TDML patterns.
+//!
+//! # Matching Pipeline
+//!
+//! Single-error comparison (`matches_single_expected_error`) evaluates a multi-tier pipeline
+//! designed to bridge wording differences between Apache Daffodil and AI-DFDL without
+//! masking genuine semantic mismatches:
+//!
+//! 1. Empty or placeholder wildcards (`""`, `"Placeholder"`, `"????"`).
+//! 2. Exact case-sensitive substring matching across `Debug`, `Display`, and raw message text.
+//! 3. Optional ASCII case-insensitive substring matching (`ignore_case = true`).
+//! 4. Punctuation/whitespace normalization and standalone DFDL entity (`%...;`) matching.
+//! 5. Assertion and `fn:checkConstraints` diagnostic normalization.
+//! 6. Semantic error-class header matching (`SchemaDefinition`, `Parse`, `Unparse`,
+//!    `Validation`, `foer0000`) and `<Class Header>: <body>` prefix stripping.
+//! 7. Tight, domain-scoped cross-engine phrasing equivalences.
+//!
+//! # Key Invariants
+//!
+//! - Empty `expected_*` or empty `diagnostics`/`actual_warnings` slices never vacuously
+//!   succeed; callers receive `false` so missing diagnostics are caught as failures.
+//! - `TdmlMatchMode::All` enforces universal quantification over expected entries, whereas
+//!   `TdmlMatchMode::Any` enforces existential quantification.
+//! - Every cross-engine equivalence rule requires corroborating terms or `DFDLErrorKind`
+//!   alignment on both sides so unrelated errors cannot match spuriously.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048) (Error classification: Schema Definition, Parse, Unparse, Validation)
+//! - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) (DFDL character entities)
+//! - [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083) (DFDL `assert` statement)
+//! - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130) (Validation and error handling)
+//! - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232) (Conformance and TDML)
+//! - [DFDL 1.0 Appendix F](https://daffodil.apache.org/docs/dfdl/#_Toc62570273) (TDML specification)
+//! - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
 
 use alloc::string::{String, ToString};
 
@@ -9,33 +50,84 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind};
 use super::{TdmlMatchMode, TdmlRunner};
 
 impl TdmlRunner {
-    /// Checks whether an actual [`DFDLError`] matches the expected error substrings
+    /// Checks whether an actual `DFDLError` matches the expected error substrings
     /// declared in a TDML test case (`<tdml:errors><tdml:error>...</tdml:error></tdml:errors>`)
-    /// using TDML default `match="all"` semantics.
+    /// using TDML default `match="all"` and case-insensitive semantics.
+    ///
+    /// # Arguments
+    ///
+    /// - `err`: Actual `DFDLError` raised during schema compilation, parsing, or unparsing.
+    /// - `expected_errors`: Expected diagnostic substrings parsed from `<tdml:error>` nodes.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `expected_errors` is non-empty and every entry matches `err`.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 Appendix F](https://daffodil.apache.org/docs/dfdl/#_Toc62570273)
+    /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub fn matches_expected_error(err: &DFDLError, expected_errors: &[String]) -> bool {
+        // TDML defaults to match="all" when the `match` attribute is omitted on <tdml:errors>.
         Self::matches_expected_error_with_mode(err, expected_errors, TdmlMatchMode::All)
     }
 
-    /// Checks whether an actual [`DFDLError`] matches `expected_errors` according to `mode`
-    /// (`All` requires every `<tdml:error>` substring to match; `Any` requires at least one).
+    /// Checks whether an actual `DFDLError` matches `expected_errors` according to `mode`
+    /// (`All` requires every `<tdml:error>` substring to match; `Any` requires at least one),
+    /// using default case-insensitive comparison (`ignore_case = true`).
+    ///
+    /// # Arguments
+    ///
+    /// - `err`: Actual `DFDLError` to inspect.
+    /// - `expected_errors`: Expected substrings from `<tdml:errors>`.
+    /// - `mode`: Quantification mode (`TdmlMatchMode::All` or `TdmlMatchMode::Any`).
+    ///
+    /// # Returns
+    ///
+    /// `true` when `expected_errors` is non-empty and satisfies `mode`.
+    ///
+    /// # Normative References
+    ///
+    /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub fn matches_expected_error_with_mode(
         err: &DFDLError,
         expected_errors: &[String],
         mode: TdmlMatchMode,
     ) -> bool {
+        // Delegate with `ignore_case = true`, matching Daffodil TDML's default matching behavior.
         Self::matches_expected_error_with_options(err, expected_errors, mode, true)
     }
 
-    /// Checks whether an actual [`DFDLError`] matches `expected_errors` under `mode` and `ignore_case`.
+    /// Checks whether an actual `DFDLError` matches `expected_errors` under explicit `mode`
+    /// and `ignore_case` options.
+    ///
+    /// # Arguments
+    ///
+    /// - `err`: Actual `DFDLError` produced by the engine.
+    /// - `expected_errors`: Non-empty slice of expected error substrings.
+    /// - `mode`: `TdmlMatchMode::All` (conjunction) or `TdmlMatchMode::Any` (disjunction).
+    /// - `ignore_case`: Whether ASCII case-folding is permitted in substring and normalized checks.
+    ///
+    /// # Returns
+    ///
+    /// `false` if `expected_errors` is empty; otherwise the boolean result of evaluating
+    /// `matches_single_expected_error` across `expected_errors` under `mode`.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048)
+    /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub fn matches_expected_error_with_options(
         err: &DFDLError,
         expected_errors: &[String],
         mode: TdmlMatchMode,
         ignore_case: bool,
     ) -> bool {
+        // Guard against vacuous truth: an empty expected list must never claim an error matched.
         if expected_errors.is_empty() {
             return false;
         }
+        // Apply universal (All) or existential (Any) quantification over expected error patterns.
         match mode {
             TdmlMatchMode::All => expected_errors
                 .iter()
@@ -46,27 +138,69 @@ impl TdmlRunner {
         }
     }
 
-    /// Checks whether a slice of collected [`DFDLError`] diagnostics satisfies `expected`
-    /// under `mode` (`All` or `Any`).
+    /// Checks whether a slice of collected `DFDLError` diagnostics satisfies `expected`
+    /// under `mode` (`All` or `Any`) with case-insensitive matching enabled.
+    ///
+    /// Used primarily for `<tdml:validationErrors>` where multiple diagnostics may be accumulated
+    /// during a single parse or unparse pass rather than aborting on the first failure.
+    ///
+    /// # Arguments
+    ///
+    /// - `diagnostics`: Slice of collected `DFDLError` items (e.g., validation diagnostics).
+    /// - `expected`: Expected diagnostic substrings declared in the TDML test case.
+    /// - `mode`: Quantification mode (`All` or `Any`) across `expected`.
+    ///
+    /// # Returns
+    ///
+    /// `true` if both slices are non-empty and the diagnostics satisfy `expected` under `mode`.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130)
+    /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub fn matches_expected_diagnostics(
         diagnostics: &[DFDLError],
         expected: &[String],
         mode: TdmlMatchMode,
     ) -> bool {
+        // Default to case-insensitive diagnostic matching per TDML runner conventions.
         Self::matches_expected_diagnostics_with_options(diagnostics, expected, mode, true)
     }
 
-    /// Checks whether a slice of collected [`DFDLError`] diagnostics satisfies `expected`
-    /// under `mode` and `ignore_case`.
+    /// Checks whether a slice of collected `DFDLError` diagnostics satisfies `expected`
+    /// under explicit `mode` and `ignore_case` settings.
+    ///
+    /// For `TdmlMatchMode::All`, every expected substring must match at least one diagnostic
+    /// in `diagnostics` (different expected substrings may match different diagnostics). For
+    /// `TdmlMatchMode::Any`, at least one expected substring must match at least one diagnostic.
+    ///
+    /// # Arguments
+    ///
+    /// - `diagnostics`: Collected `DFDLError` records emitted by the run.
+    /// - `expected`: Expected diagnostic substrings from the TDML assertion block.
+    /// - `mode`: Quantification mode across `expected` (`All` or `Any`).
+    /// - `ignore_case`: Whether case-insensitive comparison is enabled.
+    ///
+    /// # Returns
+    ///
+    /// `false` if either `diagnostics` or `expected` is empty; otherwise `true` iff the
+    /// configured match predicate holds.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130)
+    /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub fn matches_expected_diagnostics_with_options(
         diagnostics: &[DFDLError],
         expected: &[String],
         mode: TdmlMatchMode,
         ignore_case: bool,
     ) -> bool {
+        // Both actual diagnostics and expected patterns must be present for a positive match.
         if diagnostics.is_empty() || expected.is_empty() {
             return false;
         }
+        // Each expected pattern only needs to match one diagnostic in the collected slice.
         match mode {
             TdmlMatchMode::All => expected.iter().all(|exp| {
                 diagnostics
@@ -82,36 +216,76 @@ impl TdmlRunner {
     }
 
     /// Checks whether emitted warning messages satisfy expected `<tdml:warnings>` entries
-    /// under `mode` (`All` or `Any`).
+    /// under `mode` (`All` or `Any`) with case-insensitive matching enabled.
+    ///
+    /// # Arguments
+    ///
+    /// - `actual_warnings`: Warning message strings emitted during schema processing or execution.
+    /// - `expected_warnings`: Expected warning substrings from `<tdml:warnings>`.
+    /// - `mode`: Quantification mode (`All` or `Any`) over `expected_warnings`.
+    ///
+    /// # Returns
+    ///
+    /// `true` if both slices are non-empty and `actual_warnings` satisfies `expected_warnings`.
+    ///
+    /// # Normative References
+    ///
+    /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub fn matches_expected_warnings(
         actual_warnings: &[String],
         expected_warnings: &[String],
         mode: TdmlMatchMode,
     ) -> bool {
+        // Default to case-insensitive warning matching.
         Self::matches_expected_warnings_with_options(actual_warnings, expected_warnings, mode, true)
     }
 
     /// Checks whether emitted warning messages satisfy expected `<tdml:warnings>` entries
-    /// under `mode` (`All` or `Any`) and `ignore_case`.
+    /// under explicit `mode` (`All` or `Any`) and `ignore_case` options.
+    ///
+    /// Unlike `matches_single_expected_error`, warning matching performs direct trimmed
+    /// substring matching (plus optional ASCII case-folding) and treats empty/whitespace-only
+    /// `<tdml:warning/>` entries as wildcards when at least one warning was emitted.
+    ///
+    /// # Arguments
+    ///
+    /// - `actual_warnings`: Emitted warning strings to search.
+    /// - `expected_warnings`: Expected warning substrings from `<tdml:warnings>`.
+    /// - `mode`: `TdmlMatchMode::All` or `TdmlMatchMode::Any`.
+    /// - `ignore_case`: Whether ASCII case-folding is enabled for substring comparison.
+    ///
+    /// # Returns
+    ///
+    /// `false` if either `actual_warnings` or `expected_warnings` is empty; otherwise `true`
+    /// when `expected_warnings` is satisfied under `mode`.
+    ///
+    /// # Normative References
+    ///
+    /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     pub fn matches_expected_warnings_with_options(
         actual_warnings: &[String],
         expected_warnings: &[String],
         mode: TdmlMatchMode,
         ignore_case: bool,
     ) -> bool {
+        // Missing warnings or missing expectations cannot satisfy a warning assertion.
         if actual_warnings.is_empty() || expected_warnings.is_empty() {
             return false;
         }
+        // Helper closure checking whether a single expected warning pattern matches any actual warning.
         let matches_one = |exp: &str| {
             let exp_trim = exp.trim();
+            // An empty <tdml:warning/> element asserts only that a warning occurred.
             if exp_trim.is_empty() {
                 return true;
             }
+            // Precompute the lowercased needle once when case-insensitive matching is active.
             let exp_lower = if ignore_case {
                 Some(exp_trim.to_ascii_lowercase())
             } else {
                 None
             };
+            // Succeed if any emitted warning contains the trimmed pattern (exact or case-folded).
             actual_warnings.iter().any(|w| {
                 w.contains(exp_trim)
                     || exp_lower
@@ -119,46 +293,83 @@ impl TdmlRunner {
                         .is_some_and(|el| w.to_ascii_lowercase().contains(el))
             })
         };
+        // Evaluate All vs Any over expected warning patterns.
         match mode {
             TdmlMatchMode::All => expected_warnings.iter().all(|exp| matches_one(exp)),
             TdmlMatchMode::Any => expected_warnings.iter().any(|exp| matches_one(exp)),
         }
     }
 
+    /// Evaluates whether a single expected TDML error substring `exp` matches an actual
+    /// `DFDLError` across a tiered hierarchy of literal, normalized, semantic-class, and
+    /// cross-engine phrasing checks.
+    ///
+    /// # Matching Tiers
+    ///
+    /// ```text
+    /// 0. Wildcard        -> empty string, "Placeholder", or "?"-only strings
+    /// 1. Literal         -> exact substring in Debug, Display, or raw message
+    /// 2. Case-folded     -> ASCII lowercase substring when ignore_case == true
+    /// 3. Normalized      -> stripped quotes/brackets + collapsed whitespace; standalone %...; token
+    /// 4. Assertions      -> "Assertion failed:" prefix stripping for assert/checkConstraints/Validation
+    /// 5. Error class     -> bare headers (SDE, Parse/Unparse/Validation Error, foer0000) & "<Header>: <body>"
+    /// 6. Equivalences    -> tight Daffodil <-> AI-DFDL phrasing pairs within matching error domains
+    /// ```
+    ///
+    /// # Arguments
+    ///
+    /// - `err`: Actual `DFDLError` produced by AI-DFDL.
+    /// - `exp`: Single expected substring from `<tdml:error>` or `<tdml:validationError>`.
+    /// - `ignore_case`: Whether ASCII case-folding is enabled in tiers 2, 3, and 4.
+    ///
+    /// # Returns
+    ///
+    /// `true` as soon as any matching tier accepts `(err, exp)`, or `false` if all tiers reject.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570048)
+    /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071)
+    /// - [DFDL 1.0 §7.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570083)
+    /// - [DFDL 1.0 §9.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570130)
+    /// - [Apache Daffodil TDML](https://daffodil.apache.org/tdml/)
     fn matches_single_expected_error(err: &DFDLError, exp: &str, ignore_case: bool) -> bool {
+        // Materialize Debug (includes kind/code/location), Display, and raw message views of `err`.
         let err_msg = format!("{:?}", err);
         let err_str = err.to_string();
         let msg_clean = err.message.as_str();
 
         {
             let exp_trim = exp.trim();
-            // In TDML specification, an empty <tdml:error/> or <tdml:error></tdml:error>
+            // Tier 0a: In TDML specification, an empty <tdml:error/> or <tdml:error></tdml:error>
             // indicates that an error is expected without asserting specific text content.
             if exp_trim.is_empty() {
                 return true;
             }
-            // Upstream Daffodil tests employ "Placeholder" or "????" as wildcards for unspecified diagnostics.
+            // Tier 0b: Upstream Daffodil tests employ "Placeholder" or "????" as wildcards for unspecified diagnostics.
             if exp_trim.eq_ignore_ascii_case("placeholder")
                 || exp_trim.chars().all(|c| c == '?' || c.is_whitespace())
             {
                 return true;
             }
 
-            // 1. Literal substring match
+            // Tier 1: Literal case-sensitive substring match across Debug, Display, and message text.
             if err_msg.contains(exp_trim)
                 || err_str.contains(exp_trim)
                 || msg_clean.contains(exp_trim)
             {
                 return true;
             }
-            // 2. Case-insensitive substring match (when ignore_case is enabled)
+            // Tier 2: Case-insensitive substring match (when `ignore_case` is enabled).
+            // Lowercased strings are also reused by tiers 4-6 below.
             let exp_lower = exp_trim.to_ascii_lowercase();
             let err_lower = err_str.to_ascii_lowercase();
             let msg_lower = msg_clean.to_ascii_lowercase();
             if ignore_case && (err_lower.contains(&exp_lower) || msg_lower.contains(&exp_lower)) {
                 return true;
             }
-            // 3. Normalized quotes, delimiters, repeated whitespace, and trailing period/colon
+            // Tier 3: Normalized quotes, delimiters, repeated whitespace, and trailing period/colon.
+            // Strips `'`, `"`, `` ` ``, `(`, `)`, `[`, `]` and collapses runs of ASCII whitespace to `' '`.
             let normalize_punctuation_and_ws = |s: &str| -> String {
                 let mut out = String::with_capacity(s.len());
                 let mut prev_ws = false;
@@ -179,6 +390,7 @@ impl TdmlRunner {
                 out
             };
             let clean_exp_raw = normalize_punctuation_and_ws(exp_trim);
+            // Strip trailing punctuation often appended in sentence-style Daffodil messages.
             let clean_exp = clean_exp_raw.trim_end_matches(['.', ':']);
             let clean_msg = normalize_punctuation_and_ws(msg_clean);
             if !clean_exp.is_empty()
@@ -190,7 +402,8 @@ impl TdmlRunner {
             {
                 return true;
             }
-            // Match single DFDL entity token (%...;) when that token IS the expected error
+            // Tier 3b: Match a standalone DFDL character entity token (`%...;`, e.g. `%NL;` or `%#x00;`)
+            // when that single token (possibly wrapped in quotes/punctuation) IS the expected error.
             let stripped_single = exp_trim
                 .trim_matches(|c: char| !c.is_alphanumeric() && c != '%' && c != '#' && c != ';');
             if !exp_trim.contains(char::is_whitespace)
@@ -200,12 +413,14 @@ impl TdmlRunner {
             {
                 return true;
             }
-            // 4. Assertion diagnostics normalization (e.g. Daffodil "Assertion failed: ..." prefix vs AI-DFDL message)
+            // Tier 4: Assertion diagnostics normalization (e.g., Daffodil "Assertion failed: ..."
+            // prefix vs AI-DFDL assertion/checkConstraints/validation wording).
             if (exp_lower.contains("assert") || exp_lower.contains("checkconstraints"))
                 && (err_lower.contains("assert")
                     || err_lower.contains("checkconstraints")
                     || err.kind == DFDLErrorKind::Validation)
             {
+                // Strip the leading Daffodil "Assertion failed" boilerplate and verify the remaining message if non-empty.
                 let stripped_exp = clean_exp
                     .trim_start_matches("Assertion failed:")
                     .trim_start_matches("Assertion failed")
@@ -220,7 +435,9 @@ impl TdmlRunner {
                     return true;
                 }
             }
-            // 5. Semantic error class matching strictly for bare class headers (or stripped prefix + body)
+            // Tier 5: Semantic error class matching strictly for bare class headers (or stripped prefix + body).
+            // Classify `ExpressionError` into SchemaDefinition vs Parse vs Unparse using diagnostic cues
+            // because Daffodil reports compile-time expression defects as SDE and eval defects as Parse/Unparse errors.
             let is_schema_def_kind = err.kind == DFDLErrorKind::SchemaDefinition
                 || (err.kind == DFDLErrorKind::ExpressionError
                     && (err_lower.contains("pest")
@@ -237,6 +454,7 @@ impl TdmlRunner {
             let is_unparse_kind = err.kind == DFDLErrorKind::Unparse
                 || (err.kind == DFDLErrorKind::ExpressionError && err_lower.contains("fn:error"));
 
+            // Match bare error-category headers such as `<tdml:error>Schema Definition Error</tdml:error>`.
             let exp_header = exp_lower.trim_end_matches(':').trim();
             if matches!(
                 exp_header,
@@ -256,13 +474,15 @@ impl TdmlRunner {
             if exp_header == "unparse error" && is_unparse_kind {
                 return true;
             }
+            // XPath 2.0 `fn:error()` error code `FOER0000` maps to AI-DFDL's `fn:error` diagnostic.
             if exp_header == "foer0000" && err_lower.contains("fn:error") {
                 return true;
             }
             if exp_header == "validation error" && err.kind == DFDLErrorKind::Validation {
                 return true;
             }
-            // Strip `<Class Header>: <body>` only when the error kind also matches, then verify `<body>`.
+            // Strip `<Class Header>: <body>` only when the error kind also matches, then recursively verify `<body>`
+            // so mismatched body assertions are never bypassed by a matching class prefix alone.
             for (prefix_len, kind_ok) in [
                 ("runtime schema definition error:", is_schema_def_kind),
                 ("schema definition error:", is_schema_def_kind),
@@ -282,12 +502,14 @@ impl TdmlRunner {
                 }
             }
 
-            // 6. Tight same-error-class phrasing equivalences across engines
+            // Tier 6: Tight same-error-class phrasing equivalences across DFDL engines (Daffodil vs AI-DFDL).
+            // Occurrence count lower bound: Daffodil "must appear at least N times" vs AI-DFDL "minOccurs"/"constraint".
             if exp_lower.contains("must appear")
                 && (err_lower.contains("minoccurs") || err_lower.contains("constraint"))
             {
                 return true;
             }
+            // Invalid regex pattern syntax: Daffodil Java/ICU regex messages vs AI-DFDL "InvalidRegex"/"regular expression".
             if (err_lower.contains("invalidregex") || err_lower.contains("regular expression"))
                 && (exp_lower.contains("unclosed")
                     || exp_lower.contains("closure")
@@ -298,21 +520,25 @@ impl TdmlRunner {
             {
                 return true;
             }
+            // Property incompatibility with `xs:float` / `xs:double` simple types.
             if exp_lower.contains("cannot be used with")
                 && (exp_lower.contains("float") || exp_lower.contains("double"))
                 && (err_lower.contains("not allowed for float") || err_lower.contains("not allowed for double"))
             {
                 return true;
             }
+            // Missing DFDL schema namespace/format properties in a non-DFDL XSD file.
             if exp_lower.contains("non-dfdl schema file") && err_lower.contains("required dfdl property") {
                 return true;
             }
+            // Numeric/facet range violations (e.g., value outside XSD facet or integer bit width).
             if exp_lower.contains("outside of")
                 && (exp_lower.contains("range") || exp_lower.contains("facet"))
                 && (err_lower.contains("facet") || err_lower.contains("does not fit in type"))
             {
                 return true;
             }
+            // Zoned decimal and `textNumberPattern` syntax/restriction errors.
             if (exp_lower.contains("zoned") && err_lower.contains("zoned"))
                 || ((exp_lower.contains("textnumberpattern")
                     || exp_lower.contains("symbol may not be used")
@@ -321,11 +547,13 @@ impl TdmlRunner {
             {
                 return true;
             }
+            // DFDL `NonEmptyStringLiteral` property errors for whitespace-sensitive string properties.
             if exp_lower.contains("nonemptystringliteral")
                 && (err_lower.contains("whitespace") || err_lower.contains("padcharacter") || err_lower.contains("repvalues"))
             {
                 return true;
             }
+            // General numeric/length out-of-range diagnostics.
             if exp_lower.contains("out of range")
                 && (err_lower.contains("must be greater than 0")
                     || err_lower.contains("fits in")
@@ -334,6 +562,7 @@ impl TdmlRunner {
             {
                 return true;
             }
+            // Premature end-of-input diagnostics: Daffodil bit/byte shortage wording vs AI-DFDL "insufficient binary/text data".
             if (exp_lower.contains("insufficient bits")
                 || exp_lower.contains("bits needed")
                 || exp_lower.contains("bytes needed")
@@ -343,6 +572,7 @@ impl TdmlRunner {
             {
                 return true;
             }
+            // Calendar year bounds (`minValidYear` / `maxValidYear`) on `xs:dateTime` / calendar parsing.
             if (exp_lower.contains("minvalidyear") || exp_lower.contains("maxvalidyear"))
                 && (err_lower.contains("unable to parse xs:datetime")
                     || err_lower.contains("calendar")
@@ -350,32 +580,39 @@ impl TdmlRunner {
             {
                 return true;
             }
+            // Unordered sequence scalar-element multiplicity violation.
             if (exp_lower.contains("scalar element error") || exp_lower.contains("multiple instances"))
                 && (err_lower.contains("unordered sequence") || err_lower.contains("scalar"))
             {
                 return true;
             }
+            // Delimiter and separator mismatch diagnostics during sequence/element parsing.
             if (exp_lower.contains("failed to populate") && err_lower.contains("delimiter mismatch"))
                 || (exp_lower.contains("separator") && err_lower.contains("sep for"))
             {
                 return true;
             }
+            // XSD `length` / `minLength` / `maxLength` facet restriction errors.
             if (exp_lower.contains("length-valid-restriction") || exp_lower.contains("length-minlength-maxlength"))
                 && (err.kind == DFDLErrorKind::Validation || err_lower.contains("facet length"))
             {
                 return true;
             }
+            // Packed decimal / BCD invalid nibble diagnostics.
             if (exp_lower.contains("invalid high nibble") || exp_lower.contains("invalid low nibble"))
                 && (err_lower.contains("nibble") || err_lower.contains("packed") || err_lower.contains("bcd"))
             {
                 return true;
             }
+            // Empty `repValues` list (`NonEmptyListOfDFDLStringLiteral`).
             if exp_lower.contains("nonemptylistofdfdlstringliteral") && err_lower.contains("repvalues") {
                 return true;
             }
+            // Lexical boolean parsing error (`xs:boolean` invalid value).
             if exp_lower.contains("is not a valid xs:boolean") && err_lower.contains("to xs:boolean") {
                 return true;
             }
+            // No tier matched the expected substring against `err`.
             false
         }
     }

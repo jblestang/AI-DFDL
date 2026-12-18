@@ -126,10 +126,10 @@ use super::*;
     /// Sub-byte encodings write `cb`-bit groups: "XX" in 5-bit LSBF is 29,29 packed from bit 0.
     #[test]
     fn test_unparse_sub_byte_text_packs_codes() {
-        let enc = crate::encoding::EncodingKind::parse_name("X-DFDL-5-BIT-PACKED-LSBF");
+        let enc = crate::encoding::EncodingKind::parse_name("X-DFDL-5-BIT-PACKED-LSBF").unwrap();
         let props = ResolvedProperties {
             representation: Representation::Text,
-            encoding: enc.clone(),
+            encoding: enc,
             encoding_char_bits: enc.char_bits(),
             encoding_unit_bits: enc.unit_bits(),
             length_kind: LengthKind::Explicit,
@@ -151,7 +151,7 @@ use super::*;
         let enc = crate::encoding::EncodingKind::Octal;
         let props = ResolvedProperties {
             representation: Representation::Text,
-            encoding: enc.clone(),
+            encoding: enc,
             encoding_char_bits: enc.char_bits(),
             encoding_unit_bits: enc.unit_bits(),
             ..Default::default()
@@ -168,7 +168,7 @@ use super::*;
         let enc = crate::encoding::EncodingKind::Packed7Bit;
         let mut props = ResolvedProperties {
             representation: Representation::Text,
-            encoding: enc.clone(),
+            encoding: enc,
             encoding_char_bits: enc.char_bits(),
             encoding_unit_bits: enc.unit_bits(),
             ..Default::default()

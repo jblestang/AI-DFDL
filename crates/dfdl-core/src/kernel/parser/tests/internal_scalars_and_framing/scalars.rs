@@ -8,6 +8,7 @@
 )]
 
 use super::super::*;
+use crate::encoding::EncodingKind;
 #[allow(unused_imports)]
 use alloc::boxed::Box;
 
@@ -75,7 +76,7 @@ use alloc::boxed::Box;
         let src_bin_sec = SliceByteSource::new(&bin_sec_data);
         let mut r_bin_sec = BitReader::new(src_bin_sec, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_bin_sec = ParserEngine::new(&schema, &mut r_bin_sec);
-        eng_bin_sec.push_in_scope_delimiter(";".into(), false, "UTF-8".into());
+        eng_bin_sec.push_in_scope_delimiter(";".into(), false, EncodingKind::Utf8);
         let mut props_bin_sec = ResolvedProperties::default();
         props_bin_sec.representation = Representation::Binary;
         props_bin_sec.calendar_mut().binary_calendar_rep = crate::schema::ir::BinaryCalendarRep::BinarySeconds;
@@ -183,7 +184,7 @@ use alloc::boxed::Box;
             let sch_cal = sb_cal.build_semantic().unwrap();
             let cal_doc = InfosetDocument::with_root(InfosetElement::simple(
                 QName::local("d"),
-                ElementState::Value(DfdlValue::Date(String::from("2026-12-04"))),
+                ElementState::Value(DfdlValue::Date("2026-12-04".into())),
             ));
             let mut w_cal = BitWriter::new(
                 VecByteSink::new(),

@@ -1664,7 +1664,7 @@ fn test_unparse_binary_bcd_time_precompiled_and_fallback_patterns() {
     let sch_pre = make_bcd_time_schema("hhmmss", Some(compiled_ok));
     let doc_ok = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("t"),
-        ElementState::Value(DfdlValue::Time(String::from("01:02:03"))),
+        ElementState::Value(DfdlValue::Time("01:02:03".into())),
     ));
     assert_eq!(unparse_bytes(&sch_pre, &doc_ok).unwrap(), alloc::vec![0x01, 0x02, 0x03]);
 
@@ -1821,7 +1821,7 @@ fn test_bcd_hhmmss_parse_and_unparse_fast_path_parity() {
         let doc = ParserEngine::new(&sch_24, &mut r).parse_document().unwrap();
         assert_eq!(
             doc.root.as_ref().map(|e| &e.state),
-            Some(&ElementState::Value(DfdlValue::Time(String::from(expected_iso))))
+            Some(&ElementState::Value(DfdlValue::Time(expected_iso.into())))
         );
         let mut w = BitWriter::new(
             VecByteSink::new(),
@@ -1846,7 +1846,7 @@ fn test_bcd_hhmmss_parse_and_unparse_fast_path_parity() {
         let doc = ParserEngine::new(&sch_12, &mut r).parse_document().unwrap();
         assert_eq!(
             doc.root.as_ref().map(|e| &e.state),
-            Some(&ElementState::Value(DfdlValue::Time(String::from(expected_iso))))
+            Some(&ElementState::Value(DfdlValue::Time(expected_iso.into())))
         );
         let mut w = BitWriter::new(
             VecByteSink::new(),
@@ -1859,7 +1859,7 @@ fn test_bcd_hhmmss_parse_and_unparse_fast_path_parity() {
     // 13:05:09 unparses as 010509 under hhmmss, matching general calendar formatter.
     let doc_pm = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("t"),
-        ElementState::Value(DfdlValue::Time(String::from("13:05:09"))),
+        ElementState::Value(DfdlValue::Time("13:05:09".into())),
     ));
     let mut w_pm = BitWriter::new(
         VecByteSink::new(),
@@ -1886,11 +1886,11 @@ fn test_bcd_hhmmss_parse_and_unparse_fast_path_parity() {
     let doc_lax = ParserEngine::new(&sch_lax, &mut r_lax).parse_document().unwrap();
     assert_eq!(
         doc_lax.root.as_ref().map(|e| &e.state),
-        Some(&ElementState::Value(DfdlValue::Time(String::from("03:00:00"))))
+        Some(&ElementState::Value(DfdlValue::Time("03:00:00".into())))
     );
     let doc_24 = InfosetDocument::with_root(InfosetElement::simple(
         QName::local("t"),
-        ElementState::Value(DfdlValue::Time(String::from("24:00:00"))),
+        ElementState::Value(DfdlValue::Time("24:00:00".into())),
     ));
     let mut w_24 = BitWriter::new(
         VecByteSink::new(),

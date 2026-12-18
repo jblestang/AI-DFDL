@@ -1,9 +1,34 @@
 //! Byte swap layer extensions (`twoByteSwap`, `fourByteSwap`, `byteSwap`).
 //!
-//! Reverses the byte order of multi-byte words in physical bitstreams
-//! according to Daffodil layer specifications.
+//! Reverses the byte order of fixed-width multi-byte words in physical
+//! bitstreams during parsing and restores the wire byte order during unparsing,
+//! matching Apache Daffodil's byte-swapping layer extensions.
 //!
-//! Normative reference: [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
+//! # Architecture Role
+//!
+//! `ByteSwapLayer` implements `dfdl_core::kernel::layer::Layer` for both
+//! 16-bit (`SwapWordSize::Two`) and 32-bit (`SwapWordSize::Four`) word widths.
+//! During parsing it produces a `LayerParseInput::Transformed` buffer so the
+//! inner DFDL sequence parses logical byte-ordered data; during unparsing it
+//! mutates the serialized sequence buffer in place before emission.
+//!
+//! # Key Invariants
+//!
+//! - **Involution**: swapping 2-byte pairs or 4-byte quads is self-inverse, so
+//!   the exact same permutation restores wire order on unparse.
+//! - **Trailing partial words**: when `requireLengthInWholeWords` is unset or
+//!   false, trailing bytes shorter than `word_size` are left untouched in place;
+//!   when set to `"yes"` or `"true"` (case-insensitive), non-multiple lengths
+//!   fail with a parse or unparse error.
+//! - **Allocation safety**: compatible with `#![no_std]` (`alloc`) using
+//!   `try_reserve_exact` to surface out-of-memory conditions as
+//!   `DFDLErrorKind::ImplementationLimit`.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
+//! - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+//! - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -12,8 +37,19 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
 /// Swaps adjacent byte pairs (16-bit word byte swap) in place.
+///
+/// Transforms each consecutive 2-byte pair `[b0, b1]` into `[b1, b0]`.
+/// Because 2-byte swapping is an involution, applying this function twice
+/// restores the original byte slice.
+///
+/// # Arguments
+///
+/// * `bytes` - Mutable byte slice to swap in place. If `bytes.len()` is odd,
+///   the final trailing byte has no pair and is left unmodified.
 pub fn swap_two_bytes(bytes: &mut [u8]) {
+    // Index of the first byte in the current 2-byte word.
     let mut i = 0usize;
+    // Process only complete 2-byte pairs; any trailing odd byte stays in place.
     while i.saturating_add(1) < bytes.len() {
         bytes.swap(i, i.saturating_add(1));
         i = i.saturating_add(2);
@@ -21,9 +57,21 @@ pub fn swap_two_bytes(bytes: &mut [u8]) {
 }
 
 /// Swaps 4-byte quads (32-bit word byte swap) in place.
+///
+/// Reverses each consecutive 4-byte block `[b0, b1, b2, b3]` into
+/// `[b3, b2, b1, b0]`. Because 4-byte reversal is an involution, applying this
+/// function twice restores the original byte slice.
+///
+/// # Arguments
+///
+/// * `bytes` - Mutable byte slice to swap in place. Any trailing remainder of
+///   1 to 3 bytes (`bytes.len() % 4 != 0`) is left unmodified.
 pub fn swap_four_bytes(bytes: &mut [u8]) {
+    // Index of the first byte in the current 4-byte quad.
     let mut i = 0usize;
+    // Process only complete 4-byte blocks; trailing 1..=3 bytes stay in place.
     while i.saturating_add(3) < bytes.len() {
+        // Swap outer bytes (0 <-> 3) and inner bytes (1 <-> 2) to reverse the quad.
         bytes.swap(i, i.saturating_add(3));
         bytes.swap(i.saturating_add(1), i.saturating_add(2));
         i = i.saturating_add(4);
@@ -31,6 +79,9 @@ pub fn swap_four_bytes(bytes: &mut [u8]) {
 }
 
 /// Word size supported by [`ByteSwapLayer`].
+///
+/// Enum discriminants correspond directly to the word width in bytes (`2` or
+/// `4`), allowing zero-cost conversion via [`SwapWordSize::bytes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapWordSize {
     /// 2-byte (16-bit) word byte swap (`twoByteSwap` / `byteSwap`).
@@ -41,6 +92,10 @@ pub enum SwapWordSize {
 
 impl SwapWordSize {
     /// Returns the number of bytes per swapped word (`2` or `4`).
+    ///
+    /// # Returns
+    ///
+    /// `2` for [`SwapWordSize::Two`] or `4` for [`SwapWordSize::Four`].
     #[inline]
     #[must_use]
     pub const fn bytes(self) -> usize {
@@ -49,12 +104,24 @@ impl SwapWordSize {
 }
 
 /// Layer implementation for 2-byte and 4-byte endianness swapping.
+///
+/// Handles the Daffodil `twoByteSwap` (aliased as `byteSwap`) and
+/// `fourByteSwap` layers. Both parsing and unparsing consult the optional
+/// `requireLengthInWholeWords` DFDL variable to decide whether non-multiple
+/// buffer lengths are rejected or preserved with trailing unswapped bytes.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139)
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 pub struct ByteSwapLayer {
     /// Word width swapped per block (`SwapWordSize::Two` or `SwapWordSize::Four`).
     pub word_size: SwapWordSize,
 }
 
 impl Layer for ByteSwapLayer {
+    /// Returns the canonical Daffodil layer name (`"twoByteSwap"` or `"fourByteSwap"`).
     fn name(&self) -> &'static str {
         match self.word_size {
             SwapWordSize::Four => "fourByteSwap",
@@ -62,7 +129,12 @@ impl Layer for ByteSwapLayer {
         }
     }
 
+    /// Matches unqualified or namespace-prefixed layer names case-insensitively.
+    ///
+    /// `SwapWordSize::Two` accepts both `"twoByteSwap"` and its legacy alias
+    /// `"byteSwap"`; `SwapWordSize::Four` accepts `"fourByteSwap"`.
     fn matches_name(&self, name: &str) -> bool {
+        // Strip any XML namespace prefix (e.g. `dfdlx:twoByteSwap` -> `twoByteSwap`).
         let clean = name.split(':').next_back().unwrap_or(name);
         match self.word_size {
             SwapWordSize::Four => clean.eq_ignore_ascii_case("fourbyteswap"),
@@ -72,11 +144,24 @@ impl Layer for ByteSwapLayer {
         }
     }
 
+    /// Swaps physical input bytes into logical byte order for the inner sequence.
+    ///
+    /// Checks `requireLengthInWholeWords`, allocates a transformed buffer with
+    /// `try_reserve_exact`, applies [`swap_two_bytes`] or [`swap_four_bytes`],
+    /// and reports `orig_consumed_bytes: Some(raw_bytes.len())`.
+    ///
+    /// # Errors
+    ///
+    /// - Returns `DFDLErrorKind::Parse` (with `DFDLErrorCode::TwoByteSwapOddLength`
+    ///   for 2-byte mode) if `requireLengthInWholeWords` is `"yes"`/`"true"` and
+    ///   `raw_bytes.len()` is not a multiple of `word_size`.
+    /// - Returns `DFDLErrorKind::ImplementationLimit` if buffer allocation fails.
     fn parse_wrap(
         &self,
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
+        // Determine whether partial trailing words must trigger a parse error.
         let req_words = ctx
             .variable_map
             .get_variable("requireLengthInWholeWords")
@@ -87,6 +172,7 @@ impl Layer for ByteSwapLayer {
                 _ => false,
             });
 
+        // Reject input lengths that are not whole-word multiples when required.
         let word_bytes = self.word_size.bytes();
         if req_words && !raw_bytes.len().is_multiple_of(word_bytes) {
             let msg = alloc::format!(
@@ -95,12 +181,14 @@ impl Layer for ByteSwapLayer {
                 self.name()
             );
             let mut err = DFDLError::new(DFDLErrorKind::Parse, &msg);
+            // Attach the Daffodil-compatible diagnostic code for odd-length 2-byte swaps.
             if self.word_size == SwapWordSize::Two {
                 err = err.with_code(dfdl_core::DFDLErrorCode::TwoByteSwapOddLength);
             }
             return Err(err);
         }
 
+        // Allocate the transformed stream buffer fallibly to respect no_std limits.
         let mut swapped = Vec::new();
         swapped.try_reserve_exact(raw_bytes.len()).map_err(|_| {
             DFDLError::new_static(
@@ -109,11 +197,14 @@ impl Layer for ByteSwapLayer {
             )
         })?;
         swapped.extend_from_slice(raw_bytes);
+        // Perform the word-width swap on the copied buffer.
         match self.word_size {
             SwapWordSize::Four => swap_four_bytes(&mut swapped),
             SwapWordSize::Two => swap_two_bytes(&mut swapped),
         }
 
+        // Return the full swapped buffer; no per-byte offset map is needed because
+        // swapping preserves total byte length 1:1.
         Ok(LayerParseInput::Transformed {
             data: swapped,
             orig_byte_offsets: None,
@@ -122,11 +213,22 @@ impl Layer for ByteSwapLayer {
         })
     }
 
+    /// Swaps the unparsed sequence buffer back into wire byte order in place.
+    ///
+    /// Validates `requireLengthInWholeWords` before mutating `buffer`, then
+    /// applies [`swap_two_bytes`] or [`swap_four_bytes`] directly on `buffer`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DFDLErrorKind::Unparse` (with `DFDLErrorCode::TwoByteSwapOddLength`
+    /// for 2-byte mode) if `requireLengthInWholeWords` is `"yes"`/`"true"` and
+    /// `buffer.len()` is not a multiple of `word_size`.
     fn unparse_transform(
         &self,
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
+        // Determine whether partial trailing words must trigger an unparse error.
         let req_words = ctx
             .variable_map
             .get_variable("requireLengthInWholeWords")
@@ -137,6 +239,7 @@ impl Layer for ByteSwapLayer {
                 _ => false,
             });
 
+        // Validate whole-word length before permuting any bytes in `buffer`.
         let word_bytes = self.word_size.bytes();
         if req_words && !buffer.len().is_multiple_of(word_bytes) {
             let msg = alloc::format!(
@@ -145,12 +248,14 @@ impl Layer for ByteSwapLayer {
                 self.name()
             );
             let mut err = DFDLError::new(DFDLErrorKind::Unparse, &msg);
+            // Attach the Daffodil-compatible diagnostic code for odd-length 2-byte swaps.
             if self.word_size == SwapWordSize::Two {
                 err = err.with_code(dfdl_core::DFDLErrorCode::TwoByteSwapOddLength);
             }
             return Err(err);
         }
 
+        // Permute the buffered bytes in place back to physical wire order.
         match self.word_size {
             SwapWordSize::Four => swap_four_bytes(buffer),
             SwapWordSize::Two => swap_two_bytes(buffer),

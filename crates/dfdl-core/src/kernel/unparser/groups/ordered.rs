@@ -287,7 +287,7 @@ impl<'a> UnparserEngine<'a> {
         self.current_occurs_index = ctx.seq_occurs_index;
         self.in_array_context = ctx.seq_in_array_context;
         let eval_res = {
-            let mut expr_ctx = self.try_make_expr_context()?;
+            let mut expr_ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             crate::expr::eval_expr(ast, &mut expr_ctx)
         };
         self.current_occurs_index = prev_idx;
@@ -1783,8 +1783,8 @@ out_segs,)?;
         use crate::infoset::DfdlValue;
         use crate::kernel::shared::binary_scalar::{
             encode_aligned_int_slice, encode_bcd_layout, encode_binary_boolean_bits,
-            encode_ieee_float32_bits, encode_ieee_float64_bits, extract_binary_int_raw_u64,
-            needs_byte_swap_unparse,
+            encode_fixed_ascii_padded, encode_ieee_float32_bits, encode_ieee_float64_bits,
+            extract_binary_int_raw_u64, needs_byte_swap_unparse,
         };
         use crate::schema::semantic::FixedBinaryScalarCodec;
 
@@ -1819,57 +1819,43 @@ out_segs,)?;
             return Ok(false);
         };
 
-        // Read-only validation pre-scan: ensure every child matches step QName, type, and fits cleanly
-        // before mutating the bitstream writer or advancing `child_cursor`.
-        let mut scan_idx: usize = 0;
-        for step in &fb.steps {
-            for _occ in 0..step.repeat_count {
-                let Some(InfosetNode::Element(ch)) = children.get(scan_idx) else {
-                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
-                    return Ok(false);
-                };
-                if ch.name.local_name != step.name.local_name
-                    || ch.name.namespace != step.name.namespace
-                    || !ch.children.is_empty()
-                {
-                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
-                    return Ok(false);
-                }
-                let ElementState::Value(ref val) = ch.state else {
-                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
-                    return Ok(false);
-                };
-                if !fixed_binary_value_fits_codec(&step.codec, val) {
-                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
-                    return Ok(false);
-                }
-                scan_idx = scan_idx.saturating_add(1);
-            }
-        }
-
-        self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
-
-        // Single-flush stack buffer fast path for aligned MSB-first sequences <= 256 bytes.
+        // Single-pass validate+encode into a local stack buffer for aligned sequences <= 256 bytes.
         let total_bytes = fb.total_bits / 8;
-        if fb.all_byte_aligned && self.writer.is_byte_aligned() && total_bytes > 0 && total_bytes <= 256 {
+        if fb.all_byte_aligned
+            && self.writer.is_byte_aligned()
+            && total_bytes > 0
+            && total_bytes <= 256
+        {
             let mut stack_buf = [0u8; 256];
             let mut off: usize = 0;
             let mut write_idx: usize = 0;
-            let mut stack_ok = true;
-            'stack_encode: for step in &fb.steps {
+            for step in &fb.steps {
                 let occ_bytes = step.bits_per_occ / 8;
                 for _occ in 0..step.repeat_count {
                     let Some(InfosetNode::Element(ch)) = children.get(write_idx) else {
-                        stack_ok = false;
-                        break 'stack_encode;
+                        self.fused_sequence_fallbacks =
+                            self.fused_sequence_fallbacks.saturating_add(1);
+                        return Ok(false);
                     };
+                    if ch.name != step.name || !ch.children.is_empty() {
+                        self.fused_sequence_fallbacks =
+                            self.fused_sequence_fallbacks.saturating_add(1);
+                        return Ok(false);
+                    }
                     let ElementState::Value(ref val) = ch.state else {
-                        stack_ok = false;
-                        break 'stack_encode;
+                        self.fused_sequence_fallbacks =
+                            self.fused_sequence_fallbacks.saturating_add(1);
+                        return Ok(false);
                     };
+                    if !fixed_binary_value_fits_codec(&step.codec, val) {
+                        self.fused_sequence_fallbacks =
+                            self.fused_sequence_fallbacks.saturating_add(1);
+                        return Ok(false);
+                    }
                     let Some(dst) = stack_buf.get_mut(off..off.saturating_add(occ_bytes)) else {
-                        stack_ok = false;
-                        break 'stack_encode;
+                        self.fused_sequence_fallbacks =
+                            self.fused_sequence_fallbacks.saturating_add(1);
+                        return Ok(false);
                     };
                     let encoded = match (step.codec, val) {
                         (FixedBinaryScalarCodec::Int { byte_order, .. }, v) => {
@@ -1914,16 +1900,13 @@ out_segs,)?;
                             encode_aligned_int_slice(dst, raw_val, byte_order)
                         }
                         (
-                            FixedBinaryScalarCodec::FixedAsciiString { .. },
+                            FixedBinaryScalarCodec::FixedAsciiString {
+                                pad_byte,
+                                justification,
+                                ..
+                            },
                             DfdlValue::String(s),
-                        ) => {
-                            if dst.len() == s.len() {
-                                dst.copy_from_slice(s.as_bytes());
-                                true
-                            } else {
-                                false
-                            }
-                        }
+                        ) => encode_fixed_ascii_padded(dst, s, pad_byte, justification),
                         (
                             FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. },
                             DfdlValue::Date(_) | DfdlValue::Time(_) | DfdlValue::DateTime(_),
@@ -1935,20 +1918,49 @@ out_segs,)?;
                         _ => false,
                     };
                     if !encoded {
-                        stack_ok = false;
-                        break 'stack_encode;
+                        self.fused_sequence_fallbacks =
+                            self.fused_sequence_fallbacks.saturating_add(1);
+                        return Ok(false);
                     }
                     off = off.saturating_add(occ_bytes);
                     write_idx = write_idx.saturating_add(1);
                 }
             }
-            if stack_ok && off == total_bytes {
-                self.writer.write_bytes(stack_buf.get(..total_bytes).unwrap_or(&[]))?;
-                self.child_cursor = self.child_cursor.saturating_add(scan_idx);
-                *total_element_count = total_element_count.saturating_add(scan_idx);
+            if off == total_bytes {
+                self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
+                self.writer
+                    .write_bytes(stack_buf.get(..total_bytes).unwrap_or(&[]))?;
+                self.child_cursor = self.child_cursor.saturating_add(write_idx);
+                *total_element_count = total_element_count.saturating_add(write_idx);
                 return Ok(true);
             }
         }
+
+        // Read-only validation pre-scan for unaligned or >256-byte sequences before mutating `writer`.
+        let mut scan_idx: usize = 0;
+        for step in &fb.steps {
+            for _occ in 0..step.repeat_count {
+                let Some(InfosetNode::Element(ch)) = children.get(scan_idx) else {
+                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
+                    return Ok(false);
+                };
+                if ch.name != step.name || !ch.children.is_empty() {
+                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
+                    return Ok(false);
+                }
+                let ElementState::Value(ref val) = ch.state else {
+                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
+                    return Ok(false);
+                };
+                if !fixed_binary_value_fits_codec(&step.codec, val) {
+                    self.fused_sequence_fallbacks = self.fused_sequence_fallbacks.saturating_add(1);
+                    return Ok(false);
+                }
+                scan_idx = scan_idx.saturating_add(1);
+            }
+        }
+
+        self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
 
         let mut write_idx: usize = 0;
         for step in &fb.steps {
@@ -2006,18 +2018,57 @@ out_segs,)?;
                             encode_binary_boolean_bits(*b, bits_usize, true_rep, false_rep);
                         self.write_ordered_binary_int(raw_val, bits_usize, swap)?;
                     }
-                    (FixedBinaryScalarCodec::FixedAsciiString { .. }, DfdlValue::String(s)) => {
-                        self.writer.write_bytes(s.as_bytes())?;
+                    (
+                        FixedBinaryScalarCodec::FixedAsciiString {
+                            byte_len,
+                            pad_byte,
+                            justification,
+                            ..
+                        },
+                        DfdlValue::String(s),
+                    ) => {
+                        let Ok(len_usize) = usize::try_from(byte_len) else {
+                            return Err(DFDLError::new_static(
+                                DFDLErrorKind::ImplementationLimit,
+                                "Fixed ASCII field length exceeds addressable usize",
+                            ));
+                        };
+                        if s.len() == len_usize {
+                            self.writer.write_bytes(s.as_bytes())?;
+                        } else {
+                            let mut stack_buf = [0u8; 64];
+                            let mut heap_buf = Vec::new();
+                            let dst: &mut [u8] = if let Some(sub) = stack_buf.get_mut(..len_usize) {
+                                sub
+                            } else {
+                                heap_buf.resize(len_usize, 0);
+                                heap_buf.as_mut_slice()
+                            };
+                            if !encode_fixed_ascii_padded(dst, s, pad_byte, justification) {
+                                return Err(DFDLError::new_static(
+                                    DFDLErrorKind::InternalInvariant,
+                                    "Fixed-binary ASCII padding rejected after pre-scan",
+                                ));
+                            }
+                            self.writer.write_bytes(dst)?;
+                        }
                     }
                     (
                         FixedBinaryScalarCodec::BinaryBcdCalendar { .. },
-                        DfdlValue::DateTime(s) | DfdlValue::Date(s) | DfdlValue::Time(s),
+                        DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_),
                     ) => {
                         let Some(step_term) = self.schema.semantic_term(step.term_id) else {
                             return Err(DFDLError::new_static(
                                 DFDLErrorKind::SchemaDefinition,
                                 "Term NodeId missing from compiled schema graph",
                             ));
+                        };
+                        let mut cal_buf = crate::infoset::IsoStackBuf::new();
+                        let s = match val {
+                            DfdlValue::DateTime(dt) => dt.as_str_in(&mut cal_buf),
+                            DfdlValue::Date(d) => d.as_str_in(&mut cal_buf),
+                            DfdlValue::Time(t) => t.as_str_in(&mut cal_buf),
+                            _ => "",
                         };
                         self.unparse_binary_calendar_val(val, s, step_term)?;
                     }
@@ -2046,6 +2097,7 @@ fn fixed_binary_value_fits_codec(
 ) -> bool {
     use crate::infoset::{DfdlSimpleType, DfdlValue};
     use crate::schema::semantic::FixedBinaryScalarCodec;
+    use crate::schema::types::TextJustification;
 
     match *codec {
         FixedBinaryScalarCodec::Int {
@@ -2087,9 +2139,22 @@ fn fixed_binary_value_fits_codec(
         FixedBinaryScalarCodec::Float32 { .. } => matches!(val, DfdlValue::Float(_)),
         FixedBinaryScalarCodec::Float64 { .. } => matches!(val, DfdlValue::Double(_)),
         FixedBinaryScalarCodec::Bool { .. } => matches!(val, DfdlValue::Boolean(_)),
-        FixedBinaryScalarCodec::FixedAsciiString { byte_len, .. } => {
-            matches!(val, DfdlValue::String(s) if usize::try_from(byte_len).ok() == Some(s.len()) && s.is_ascii())
-        }
+        FixedBinaryScalarCodec::FixedAsciiString {
+            byte_len,
+            pad_byte,
+            justification,
+            ..
+        } => matches!(
+            val,
+            DfdlValue::String(s)
+                if s.is_ascii()
+                    && usize::try_from(byte_len).ok().is_some_and(|len| {
+                        s.len() == len
+                            || (pad_byte.is_some()
+                                && justification != TextJustification::None
+                                && s.len() < len)
+                    })
+        ),
         FixedBinaryScalarCodec::BinaryBcdCalendar { simple_type, .. } => matches!(
             (simple_type, val),
             (DfdlSimpleType::DateTime, DfdlValue::DateTime(_))

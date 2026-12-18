@@ -7,6 +7,8 @@
 //!
 //! Normative reference: [DFDL 1.0 §9.4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570124), [DFDL 1.0 §9.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570131), [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212).
 
+// Direct zero-allocation unparsing from flat `InfosetArena`.
+mod arena;
 pub mod element;
 pub mod framing;
 pub(crate) mod groups;
@@ -299,11 +301,40 @@ impl<'a> UnparserEngine<'a> {
 
     /// Rebuilds the active structured [`crate::types::InfosetPath`] from `base_path` and `path_stack`.
     pub(crate) fn try_current_infoset_path(&self) -> DFDLResult<crate::types::InfosetPath> {
-        let mut p = self.base_path.clone();
+        let needed = self
+            .base_path
+            .steps()
+            .len()
+            .saturating_add(self.path_stack.len());
+        let mut p = crate::types::InfosetPath::with_capacity(needed, self.base_path.is_absolute());
+        for step in self.base_path.steps() {
+            p.try_push_step(step.clone())?;
+        }
         for (seg, ns, idx) in &self.path_stack {
             p.try_push_step(path_step_from_stack(seg, ns.as_deref(), *idx))?;
         }
         Ok(p)
+    }
+
+    /// Refills `self.current_path` in place from `base_path` and `path_stack`, retaining its
+    /// `Vec<PathStep>` heap allocation across evaluations.
+    pub(crate) fn try_fill_current_infoset_path(&mut self) -> DFDLResult<()> {
+        let is_abs = self.base_path.is_absolute();
+        self.current_path.clear_as(is_abs);
+        let needed = self
+            .base_path
+            .steps()
+            .len()
+            .saturating_add(self.path_stack.len());
+        self.current_path.try_reserve_steps(needed)?;
+        for step in self.base_path.steps() {
+            self.current_path.try_push_step(step.clone())?;
+        }
+        for (seg, ns, idx) in &self.path_stack {
+            self.current_path
+                .try_push_step(path_step_from_stack(seg, ns.as_deref(), *idx))?;
+        }
+        Ok(())
     }
 
     /// Formats the active infoset path key matching `unparsed_start_bits` entries in a single allocation.
@@ -499,7 +530,7 @@ impl<'a> UnparserEngine<'a> {
         let origin = ExprOrigin::DynamicProperty(prop_name);
         if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
             let schema = self.schema;
-            let mut ctx = self.try_make_expr_context()?;
+            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
             let val = crate::expr::eval_expr(ast, &mut ctx)?;
             return Ok(Some(alloc::borrow::Cow::Owned(value_into_string(val))));
@@ -584,7 +615,7 @@ impl<'a> UnparserEngine<'a> {
     /// Effective character encoding for the active unparsed term, applying any dynamic override.
     #[inline]
     pub(crate) fn eff_encoding(&self, term: &SemanticTerm) -> crate::encoding::EncodingKind {
-        self.eff_encoding_ref(term).clone()
+        *self.eff_encoding_ref(term)
     }
 
     /// Effective sub-byte character bit width for the active unparsed term.
@@ -620,7 +651,7 @@ impl<'a> UnparserEngine<'a> {
         let enc_origin = ExprOrigin::DynamicProperty("encoding");
         let schema = self.schema;
         let dyn_encoding_opt = if let Some(ast) = schema.term_expr_ast(term.id, enc_origin) {
-            let mut ctx = self.try_make_expr_context()?;
+            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, enc_origin);
             let val = crate::expr::eval_expr(ast, &mut ctx)?;
             Some(value_into_string(val))
@@ -640,7 +671,7 @@ impl<'a> UnparserEngine<'a> {
                 || term.prefixed_inherits_byte_order(schema));
         if should_eval_bo {
             if let Some(ast) = bo_ast {
-                let mut ctx = self.try_make_expr_context()?;
+                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
                 ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, bo_origin);
                 let val = crate::expr::eval_expr(ast, &mut ctx)?;
                 let bo = crate::expr::properties::parse_byte_order(&alloc::format!("{}", val))?;
@@ -658,17 +689,16 @@ impl<'a> UnparserEngine<'a> {
         let eff_bo = self.eff_byte_order(term);
         if let Some(dyn_encoding) = dyn_encoding_opt {
             let parsed_kind =
-                crate::encoding::EncodingKind::parse_name_with_byte_order(&dyn_encoding, eff_bo);
+                crate::encoding::parse_name_with_byte_order(&dyn_encoding, eff_bo).map_err(|_| {
+                    let msg = alloc::format!(
+                        "Runtime Schema Definition Error: Unsupported encoding: {}",
+                        dyn_encoding
+                    );
+                    DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg)
+                })?;
             if parsed_kind.is_sub_byte() {
                 let msg = alloc::format!(
                     "Runtime Schema Definition Error: Only encodings with byte-sized code units can be computed via expressions. The encoding '{}' must be specified as a literal encoding name in the DFDL schema.",
-                    dyn_encoding
-                );
-                return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
-            }
-            if matches!(parsed_kind, crate::encoding::EncodingKind::Custom(_)) {
-                let msg = alloc::format!(
-                    "Runtime Schema Definition Error: Unsupported encoding: {}",
                     dyn_encoding
                 );
                 return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
@@ -682,14 +712,14 @@ impl<'a> UnparserEngine<'a> {
                 if !is_raw {
                     let decoded = crate::expr::properties::entities::decode_dfdl_character_entities(fb);
                     if decoded.chars().count() == 1 {
-                        if let Some(unmapped) = crate::encoding::find_unmappable_char(&decoded, &parsed_kind) {
+                        if let Some(unmapped) = crate::encoding::find_unmappable_char(&decoded, parsed_kind) {
                             let msg = alloc::format!(
                                 "Runtime Schema Definition Error: fillByte character '{}' is not representable in encoding '{}'",
                                 unmapped, parsed_kind
                             );
                             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
                         }
-                        let encoded = crate::encoding::encode_text_string(&decoded, &parsed_kind);
+                        let encoded = crate::encoding::encode_text_string(&decoded, parsed_kind);
                         if encoded.len() != 1 {
                             let msg = alloc::format!(
                                 "Runtime Schema Definition Error: fillByte property must be a single-byte character for encoding '{}', but '{}' takes {} bytes",
@@ -718,7 +748,7 @@ impl<'a> UnparserEngine<'a> {
                 (32, crate::io::traits::ByteOrder::BigEndian) => {
                     crate::encoding::EncodingKind::Utf32Be
                 }
-                _ => self.schema.encoding(term.framing.encoding_id).clone(),
+                _ => *self.schema.encoding(term.framing.encoding_id),
             };
             self.dynamic_overrides.encoding = Some(resolved);
         }
@@ -2088,9 +2118,10 @@ impl<'a> UnparserEngine<'a> {
         let mut is_measurement_placeholder = false;
         let schema = self.schema;
         let sir_ast = schema.term_expr_ast(term.id, ExprOrigin::OutputValueCalc);
-        let mut ctx = self.try_make_expr_context()?;
-        ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
         let eval_res = if let Some(sir_ast) = sir_ast {
+            let mut ctx = self.try_make_expr_context_opt(sir_ast.needs_full_current_path())?;
+            ctx.in_scope_namespaces =
+                schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
             crate::expr::eval_expr(sir_ast, &mut ctx)
         } else if let Some(ovc_raw) = term
             .extended_framing(schema)
@@ -2103,7 +2134,12 @@ impl<'a> UnparserEngine<'a> {
                 }
                 crate::expr::PropertySyntax::Literal(lit) => lit.trim(),
             };
-            crate::expr::parse_expr(inner).and_then(|ast| crate::expr::eval_expr(&ast, &mut ctx))
+            crate::expr::parse_expr(inner).and_then(|ast| {
+                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
+                ctx.in_scope_namespaces =
+                    schema.term_origin_namespaces(term.id, ExprOrigin::OutputValueCalc);
+                crate::expr::eval_expr(&ast, &mut ctx)
+            })
         } else {
             return Ok(None);
         };

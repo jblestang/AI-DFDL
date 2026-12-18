@@ -152,7 +152,7 @@ impl<'a> UnparserEngine<'a> {
         }
         if let Some(ast) = self.schema.term_expr_ast(term.id, ExprOrigin::Length) {
             let schema = self.schema;
-            let mut ctx = self.try_make_expr_context()?;
+            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, ExprOrigin::Length);
             ctx = ctx.with_evaluating_length_expr(true);
             let val = crate::expr::eval_expr(ast, &mut ctx)?;

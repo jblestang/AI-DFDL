@@ -1072,11 +1072,12 @@ fn validate_unparse_value_core(
         | crate::infoset::DfdlSimpleType::Time
         | crate::infoset::DfdlSimpleType::DateTime => {
             let str_rep;
+            let mut cal_buf = crate::infoset::IsoStackBuf::new();
             let clean = match val {
-                DfdlValue::String(s)
-                | DfdlValue::Time(s)
-                | DfdlValue::Date(s)
-                | DfdlValue::DateTime(s) => s.as_str().trim(),
+                DfdlValue::String(s) => s.as_str().trim(),
+                DfdlValue::Time(t) => t.as_str_in(&mut cal_buf).trim(),
+                DfdlValue::Date(d) => d.as_str_in(&mut cal_buf).trim(),
+                DfdlValue::DateTime(dt) => dt.as_str_in(&mut cal_buf).trim(),
                 _ => {
                     str_rep = alloc::format!("{}", val);
                     str_rep.trim()

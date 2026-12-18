@@ -1,6 +1,38 @@
 //! Evaluation context for DFDL expressions.
 //!
-//! Normative reference: [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215), [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221), [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225).
+//! This module defines `ExprContext` and its supporting types (`ContentLengthCacheKey`,
+//! `ContentLengthCache`, and `PropertyEvalFrame`), which carry all runtime state needed
+//! to evaluate DFDL XPath-like expressions during both parsing and unparsing.
+//!
+//! # Architecture Role
+//! Expression evaluation in `dfdl-core` is pure with respect to the context borrow (`&ExprContext`):
+//! - Infoset navigation resolves paths against either a finalized `InfosetDocument` (`doc`)
+//!   or an in-progress `InfosetBuilder` (`builder`), with `doc` taking precedence when both exist.
+//! - Schema metadata (`schema`, `current_term_id`, `in_scope_namespaces`,
+//!   `unqualified_path_step_policy`) supports lazy `dfdl:property(...)` lookups and
+//!   namespace-aware path resolution without retaining mutable schema pointers.
+//! - Phase-specific hooks support parsing (`lookahead_fn`, `enclosing_lengths`,
+//!   `current_bit_pos`) and unparsing (`ovc_values`, `content_length_cache`,
+//!   `unparsed_start_bits`, `is_parsing = false`).
+//!
+//! # Key Invariants
+//! - Recursion depth (`depth`) increases monotonically via `ExprContext::derive_for_path`
+//!   using saturating addition and is bounded by `MAX_EVAL_DEPTH`.
+//! - `evaluating_length_expr` is cleared (`false`) on contexts derived for a different path
+//!   so self-length circularity checks only apply to the element currently computing its
+//!   own `dfdl:length`.
+//! - `active_property` forms a zero-allocation, stack-linked list of `PropertyEvalFrame`
+//!   nodes used to detect circular `dfdl:property(...)` references.
+//! - Array occurrence indices (`occurs_index`) are 1-based per XPath/DFDL convention, while
+//!   bitstream positions (`current_bit_pos`, `unparsed_start_bits`, `start_bit_offset`) are
+//!   0-based bit offsets.
+//!
+//! # Normative References
+//! - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
+//! - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
+//! - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+//! - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
+//! - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 
 extern crate alloc;
 use alloc::string::String;
@@ -10,95 +42,180 @@ use crate::infoset::tree::{InfosetDocument, InfosetElement};
 use crate::infoset::value::DfdlValue;
 use crate::types::InfosetPath;
 
-/// Maximum evaluation recursion depth to prevent stack overflow.
+/// Maximum expression evaluation recursion depth permitted before aborting.
+///
+/// Enforced during nested expression evaluation and `derive_for_path` transitions to
+/// prevent unbounded recursion and stack overflow in cyclic or deeply nested schemas.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
 pub const MAX_EVAL_DEPTH: usize = 64;
 
-/// Cache key for unparser content/value length measurement (§18.5.3).
+/// Composite memoization key for unparser content/value length measurement.
+///
+/// Used by `measure_element_content_bits_ex` to cache bit-length measurements across
+/// repeated `dfdl:contentLength` and `dfdl:valueLength` evaluations when neither the
+/// target element subtree nor the relevant unparser environment has changed.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ContentLengthCacheKey {
-    /// Target element address pointer (stable within an evaluation pass).
+    /// Target `InfosetElement` pointer cast to `usize` (stable within an evaluation pass).
+    ///
+    /// Distinguishes distinct element instances that happen to share identical subtree values.
     pub elem_ptr: usize,
-    /// Schema term NodeId index.
+    /// Compiled schema term `NodeId` raw index (`u32`) for the measured element.
     pub term_id: u32,
-    /// Whether element unused alignment/skip bits are included (`contentLength` vs `valueLength`).
+    /// Whether unused alignment, skip, or framing padding bits are included in the length.
+    ///
+    /// `true` corresponds to `dfdl:contentLength`; `false` corresponds to `dfdl:valueLength`.
     pub include_element_unused: bool,
-    /// Bit offset where the element begins in the output stream.
+    /// 0-based bit offset where the element begins in the unparser output stream.
+    ///
+    /// Included because alignment fill bits depend on the starting bit alignment modulo 8.
     pub start_bit_offset: usize,
-    /// 1-based array occurrence index.
+    /// 1-based array occurrence index active during measurement (`dfdl:occursIndex()`).
     pub occurs_index: usize,
-    /// Whether evaluated in an array context.
+    /// Whether measurement was performed while positioned inside an array element context.
     pub in_array_context: bool,
-    /// FNV-1a hash of the element infoset state and subtree.
+    /// 64-bit FNV-1a hash of the element's path, current state/value, and descendant subtree.
     pub state_hash: u64,
-    /// FNV-1a hash of variable bindings and OVC values visible to expressions.
+    /// 64-bit FNV-1a hash of visible variable bindings, `ovc_values`, and `unparsed_start_bits`.
     pub env_hash: u64,
 }
 
-/// Memoization cache mapping [`ContentLengthCacheKey`] to measured content length in bits.
+/// Ordered memoization cache mapping `ContentLengthCacheKey` entries to measured lengths in bits.
+///
+/// Uses `BTreeMap` rather than `HashMap` to remain `alloc`-only (`no_std` compatible) and
+/// avoid extra hashing of an already pre-hashed composite key.
 pub type ContentLengthCache = alloc::collections::BTreeMap<ContentLengthCacheKey, usize>;
 
-/// Stack-linked frame tracking active `dfdl:property(...)` lookups to detect real cycles without
-/// false-positive depth rejections.
+/// Intrusive stack-linked frame tracking active `dfdl:property(...)` lookups.
+///
+/// Each recursive `dfdl:property($propertyName)` evaluation pushes a `PropertyEvalFrame` on
+/// the Rust call stack and links it to `ExprContext::active_property`. Walking `prev`
+/// detects genuine property reference cycles (such as `A -> B -> A`) and enforces the
+/// property lookup depth cap without heap allocation or false-positive depth rejections
+/// from unrelated expression nesting.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
 pub(crate) struct PropertyEvalFrame<'a> {
+    /// Name of the DFDL property currently being evaluated by `dfdl:property(...)`.
     pub name: &'a str,
+    /// Link to the enclosing `PropertyEvalFrame` on the call stack, or `None` at the root.
     pub prev: Option<&'a PropertyEvalFrame<'a>>,
 }
 
-/// Evaluation context containing variables and target document.
+/// Immutable evaluation environment passed through DFDL expression evaluation.
+///
+/// Bundles the active Infoset view (`doc` or `builder`), current evaluation node path,
+/// lexical variable scopes, compiled schema metadata, namespace bindings, phase flags,
+/// circularity guards, and parse/unparse runtime hooks. Derived child contexts can be
+/// created cheaply by copying references and overriding only the path or active frame.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
+/// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
 pub struct ExprContext<'a> {
-    /// Optional reference to active Infoset document.
+    /// Optional reference to the finalized `InfosetDocument` for post-parse or unparse queries.
+    ///
+    /// Takes precedence over `builder` when both `doc` and `builder` are present.
     pub doc: Option<&'a InfosetDocument>,
-    /// Optional reference to active Infoset builder for zero-copy parsing lookups.
+    /// Optional reference to the active `InfosetBuilder` for zero-copy lookups during parsing.
+    ///
+    /// Queried only when `doc` is `None`; includes open (in-progress) elements on the stack.
     pub builder: Option<&'a crate::infoset::InfosetBuilder>,
-    /// Current path context in document.
+    /// Current node path in the Infoset relative to which expression paths are evaluated.
     pub current_path: &'a InfosetPath,
-    /// Variable bindings available in scope (`(variable_name, value)`).
+    /// Flat slice of local variable bindings in scope as `(variable_name, value)` pairs.
+    ///
+    /// Primarily used by standalone expression tests or callers without a `VariableMap`.
     pub variables: &'a [(&'a str, DfdlValue)],
-    /// Optional DFDL schema variable map (`VariableMap`).
+    /// Optional schema-level DFDL `VariableMap` holding defined variables and their states.
     pub variable_map: Option<&'a crate::expr::variables::VariableMap>,
-    /// Optional compiled semantic schema for property lookups and path resolution.
+    /// Optional compiled `SemanticSchema` used for `dfdl:property()` lookups and term metadata.
     pub schema: Option<&'a crate::schema::semantic::SemanticSchema>,
-    /// Current recursion depth.
+    /// Current expression evaluation nesting depth (`0` at the top-level entry point).
+    ///
+    /// Incremented by `derive_for_path` and checked against `MAX_EVAL_DEPTH`.
     pub depth: usize,
-    /// Current 1-based array iteration index (DFDL §18.5.3 `dfdl:occursIndex()`).
+    /// Current 1-based array iteration index returned by `dfdl:occursIndex()`.
+    ///
+    /// Defaults to `1`; only valid to query when `in_array_context` is `true` per DFDL §18.5.3.
     pub occurs_index: usize,
-    /// True when currently inside an array element (required by `dfdl:occursIndex()`, §18.5.3).
+    /// Whether the current evaluation point is inside a repeating array element (`dfdl:occursIndex()`).
     pub in_array_context: bool,
-    /// Indicates whether evaluation is occurring during parsing (`true`) or unparsing (`false`).
+    /// Processing phase indicator: `true` during parsing, `false` during unparsing.
+    ///
+    /// Determines whether runtime failures map to `DFDLErrorKind::Parse` or `DFDLErrorKind::Unparse`.
     pub is_parsing: bool,
-    /// Optional lookahead function to read bits from the bitstream without advancing position.
+    /// Optional lookahead callback reading `(bit_offset, bit_count)` bits as `u128` without advancing.
+    ///
+    /// Used by extension or length-inspection functions during parsing when the bitstream is readable.
     pub lookahead_fn: Option<&'a (dyn Fn(usize, usize) -> DFDLResult<u128> + 'a)>,
-    /// Enclosing complex elements and their known lengths, length units, and encodings during parsing.
+    /// Stack of enclosing complex elements with known explicit lengths during parsing.
+    ///
+    /// Each entry stores `(element_name_or_path, length_value, length_units, encoding_kind)`
+    /// so nested `dfdl:valueLength` / `dfdl:contentLength` calls can resolve an enclosing element's
+    /// explicit length when permitted without triggering circularity errors.
     pub enclosing_lengths: &'a [(String, usize, crate::schema::types::LengthUnits, crate::encoding::EncodingKind)],
-    /// Policy for resolving unqualified path steps in expressions (§18.4).
+    /// Policy governing how unprefixed path steps match namespaced elements in expressions.
+    ///
+    /// Defaults to `UnqualifiedPathStepPolicy::default()` and is updated by `with_schema`.
     pub unqualified_path_step_policy: crate::types::UnqualifiedPathStepPolicy,
-    /// In-scope namespaces at the expression evaluation point (`[(prefix, uri)]`).
+    /// In-scope XML namespace bindings at the expression site as `(prefix, uri)` pairs.
+    ///
+    /// Used for QName prefix resolution and default-namespace matching during path navigation.
     pub in_scope_namespaces: &'a [(alloc::string::String, alloc::string::String)],
-    /// Computed outputValueCalc values for elements during unparsing.
+    /// Precomputed `dfdl:outputValueCalc` values keyed by element path during unparsing.
     pub ovc_values: Option<&'a alloc::collections::BTreeMap<alloc::string::String, DfdlValue>>,
-    /// Memoization cache for `measure_element_content_bits` during unparsing.
+    /// Shared interior-mutable cache for `measure_element_content_bits_ex` during unparsing.
     pub content_length_cache: Option<&'a core::cell::RefCell<ContentLengthCache>>,
-    /// Current 0-based reader or writer bit position for `dfdlx:currentPosition()` and length alignment.
+    /// Current 0-based bit position in the parser or unparser stream, if known.
+    ///
+    /// Supplies `dfdlx:currentPosition()` and alignment-sensitive length calculations.
     pub current_bit_pos: Option<usize>,
-    /// Recorded element start bit offsets during unparsing, keyed by canonical element path.
+    /// Recorded element start positions in 0-based bits during unparsing, keyed by canonical path.
     pub(crate) unparsed_start_bits: Option<&'a alloc::collections::BTreeMap<alloc::string::String, usize>>,
-    /// Active schema term `NodeId` for lazy `dfdl:property()` lookups without holding HIR pointers.
+    /// Active schema term `NodeId` enabling `dfdl:property()` lookups against `schema`.
     pub current_term_id: Option<crate::schema::types::NodeId>,
-    /// Test-only direct schema property fallback for unit tests constructed without a [`SemanticSchema`].
+    /// Test-only direct `ResolvedProperties` fallback for unit tests constructed without a `SemanticSchema`.
     #[cfg(test)]
     pub current_props: Option<&'a crate::schema::ir::ResolvedProperties>,
-    /// Stack of active `dfdl:property(...)` property names for circularity detection.
+    /// Head of the stack-linked `PropertyEvalFrame` chain for `dfdl:property(...)` cycle detection.
     pub(crate) active_property: Option<&'a PropertyEvalFrame<'a>>,
-    /// True while evaluating an element's own `dfdl:length` expression (§18.5.3).
+    /// `true` while evaluating an element's own `dfdl:length` expression.
+    ///
+    /// Triggers a retryable Schema Definition Error if the expression queries its own
+    /// `dfdl:valueLength` or `dfdl:contentLength` before the length is known (DFDL §18.5.3).
     pub evaluating_length_expr: bool,
     /// Optional context-scoped user-defined function registry; overrides the global fallback when set.
     pub function_registry: Option<&'a crate::expr::eval::functions::FunctionRegistry>,
-    /// Optional context-scoped layer registry; overrides the global fallback when set.
+    /// Optional context-scoped Daffodil layer registry; overrides the global fallback when set.
     pub(crate) layer_registry: Option<&'a crate::kernel::layer::LayerRegistry>,
 }
 
 impl<'a> ExprContext<'a> {
-    /// Creates a new [`ExprContext`].
+    /// Creates a new `ExprContext` configured for parsing with default runtime state.
+    ///
+    /// Initializes `depth = 0`, `occurs_index = 1` (1-based), `in_array_context = false`,
+    /// `is_parsing = true`, and leaves optional schema, builder, registries, and unparser
+    /// caches unset (`None` or empty slices).
+    ///
+    /// # Arguments
+    /// - `doc`: Optional finalized `InfosetDocument` to query.
+    /// - `current_path`: Current evaluation node `InfosetPath` in the Infoset.
+    /// - `variables`: Slice of `(name, value)` local variable bindings in scope.
+    ///
+    /// # Returns
+    /// A newly constructed `ExprContext` ready for builder-style refinement.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
     pub fn new(
         doc: Option<&'a InfosetDocument>,
         current_path: &'a InfosetPath,
@@ -133,7 +250,22 @@ impl<'a> ExprContext<'a> {
         }
     }
 
-    /// Creates a new [`ExprContext`] with an active schema [`crate::expr::variables::VariableMap`].
+    /// Creates a new `ExprContext` initialized with an active schema `VariableMap`.
+    ///
+    /// Identical to `ExprContext::new`, except `variable_map` is populated up front so
+    /// DFDL schema variables (`$ns:varName`) resolve through `VariableMap` lookup rules.
+    ///
+    /// # Arguments
+    /// - `doc`: Optional finalized `InfosetDocument` to query.
+    /// - `current_path`: Current evaluation node `InfosetPath` in the Infoset.
+    /// - `variables`: Slice of `(name, value)` local variable bindings in scope.
+    /// - `variable_map`: Optional schema-level `VariableMap` containing defined variables.
+    ///
+    /// # Returns
+    /// A newly constructed `ExprContext` configured for parsing with the supplied variable map.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570217)
     pub fn with_variable_map(
         doc: Option<&'a InfosetDocument>,
         current_path: &'a InfosetPath,
@@ -169,7 +301,16 @@ impl<'a> ExprContext<'a> {
         }
     }
 
-    /// Attaches the active schema term [`crate::schema::types::NodeId`] for lazy `dfdl:property($propertyName)` evaluation.
+    /// Attaches the active schema term `NodeId` for lazy `dfdl:property($propertyName)` evaluation.
+    ///
+    /// # Arguments
+    /// - `id`: Compiled `NodeId` identifying the schema term whose properties are in scope.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `current_term_id` set to `Some(id)`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
     #[inline]
     #[must_use]
     pub fn with_current_term(mut self, id: crate::schema::types::NodeId) -> Self {
@@ -177,7 +318,13 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches active schema properties directly in unit tests constructed without a [`SemanticSchema`].
+    /// Attaches `ResolvedProperties` directly in unit tests constructed without a `SemanticSchema`.
+    ///
+    /// # Arguments
+    /// - `props`: Resolved property bundle queried when `schema` / `current_term_id` is absent.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `current_props` set to `Some(props)`.
     #[cfg(test)]
     #[inline]
     #[must_use]
@@ -190,6 +337,13 @@ impl<'a> ExprContext<'a> {
     }
 
     /// Attaches recorded element start bit offsets from the unparser.
+    ///
+    /// # Arguments
+    /// - `bits`: Optional map from canonical element path to 0-based start bit offset in the
+    ///   unparser output stream.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `unparsed_start_bits` set to `bits`.
     #[inline]
     #[must_use]
     pub fn with_unparsed_start_bits(
@@ -200,7 +354,19 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Marks whether this evaluation is computing an element's `dfdl:length` expression.
+    /// Marks whether this evaluation is computing an element's own `dfdl:length` expression.
+    ///
+    /// When `true`, nested calls to `dfdl:valueLength` or `dfdl:contentLength` on the current
+    /// element are rejected as circular self-references with a retryable Schema Definition Error.
+    ///
+    /// # Arguments
+    /// - `evaluating`: `true` when evaluating the element's `dfdl:length` property expression.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `evaluating_length_expr` set.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
     #[inline]
     #[must_use]
     pub fn with_evaluating_length_expr(mut self, evaluating: bool) -> Self {
@@ -208,10 +374,19 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Returns the DFDL processing error kind (`Parse` or `Unparse`) for the active phase (§9.1, §18).
+    /// Returns the DFDL processing error kind (`Parse` or `Unparse`) for the active phase.
+    ///
+    /// # Returns
+    /// `DFDLErrorKind::Parse` when `self.is_parsing` is `true`, or `DFDLErrorKind::Unparse`
+    /// during unparsing.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §9.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570104)
+    /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
     #[inline]
     #[must_use]
     pub const fn processing_error_kind(&self) -> crate::error::DFDLErrorKind {
+        // Select phase-specific error classification so runtime failures report Parse vs Unparse accurately.
         if self.is_parsing {
             crate::error::DFDLErrorKind::Parse
         } else {
@@ -219,8 +394,19 @@ impl<'a> ExprContext<'a> {
         }
     }
 
-    /// Derives a child [`ExprContext`] targeting `path` while preserving all runtime bindings,
-    /// phase flags, caches, and namespace/property scope.
+    /// Derives a child `ExprContext` targeting `path` while preserving runtime bindings and caches.
+    ///
+    /// Increments `depth` via `saturating_add(1)` to guard against recursive evaluation cycles,
+    /// preserves phase flags, variable maps, namespaces, `active_property`, and registries,
+    /// and resets `evaluating_length_expr` to `false` because the derived evaluation targets
+    /// `path` (for example, a sub-expression or predicate) rather than the enclosing element's
+    /// direct `dfdl:length` check.
+    ///
+    /// # Arguments
+    /// - `path`: New current node `InfosetPath` for the derived context.
+    ///
+    /// # Returns
+    /// A child `ExprContext` borrowing from `self` with `depth` incremented by one.
     #[must_use]
     pub(crate) fn derive_for_path<'b>(&'b self, path: &'b InfosetPath) -> ExprContext<'b> {
         ExprContext {
@@ -252,7 +438,16 @@ impl<'a> ExprContext<'a> {
         }
     }
 
-    /// Attaches a context-scoped [`FunctionRegistry`](crate::expr::FunctionRegistry) for user-defined functions.
+    /// Attaches a context-scoped `FunctionRegistry` for user-defined functions.
+    ///
+    /// When set, expression evaluation resolves user-defined extension functions against
+    /// `registry` instead of falling back to the global registry.
+    ///
+    /// # Arguments
+    /// - `registry`: Borrowed `FunctionRegistry` valid for the lifetime of this context.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `function_registry` set to `Some(registry)`.
     #[inline]
     #[must_use]
     pub fn with_function_registry(
@@ -263,7 +458,16 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches an optional context-scoped [`FunctionRegistry`](crate::expr::FunctionRegistry).
+    /// Attaches an optional context-scoped `FunctionRegistry`.
+    ///
+    /// Useful when propagating an optional registry handle from a parser or unparser driver
+    /// without branching at the call site.
+    ///
+    /// # Arguments
+    /// - `registry`: Optional `FunctionRegistry`; `None` restores the global fallback.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `function_registry` set to `registry`.
     #[inline]
     #[must_use]
     pub(crate) fn with_function_registry_opt(
@@ -274,7 +478,19 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches an optional context-scoped [`LayerRegistry`](crate::kernel::layer::LayerRegistry).
+    /// Attaches an optional context-scoped `LayerRegistry`.
+    ///
+    /// When present, layer-related lookups resolve against `registry` instead of the
+    /// global fallback registry.
+    ///
+    /// # Arguments
+    /// - `registry`: Optional `LayerRegistry`; `None` restores the global fallback.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `layer_registry` set to `registry`.
+    ///
+    /// # Normative References
+    /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
     #[inline]
     #[must_use]
     pub(crate) fn with_layer_registry_opt(
@@ -285,7 +501,17 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches a memoization cache for unparser content-length measurement.
+    /// Attaches an optional memoization cache for unparser content-length measurement.
+    ///
+    /// # Arguments
+    /// - `cache`: Optional `RefCell<ContentLengthCache>` shared across measurement calls in an
+    ///   unparse pass.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `content_length_cache` set to `cache`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
     #[must_use]
     pub fn with_content_length_cache(
         mut self,
@@ -295,7 +521,16 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches precomputed OVC values for unparsing.
+    /// Attaches precomputed `dfdl:outputValueCalc` values for unparsing.
+    ///
+    /// # Arguments
+    /// - `ovc_values`: Optional map from canonical element path to precomputed `DfdlValue`.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `ovc_values` set to `ovc_values`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212)
     #[must_use]
     pub fn with_ovc_values(
         mut self,
@@ -305,7 +540,21 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches known enclosing element lengths during parsing.
+    /// Attaches known explicit lengths for enclosing complex elements during parsing.
+    ///
+    /// Allows `dfdl:valueLength` and `dfdl:contentLength` to resolve an enclosing element's
+    /// explicit length without raising a circularity error when its `dfdl:lengthKind` is
+    /// fixed or expression-derived and already known.
+    ///
+    /// # Arguments
+    /// - `enclosing_lengths`: Slice of `(element_name_or_path, length, length_units, encoding)`
+    ///   ordered from outermost to innermost enclosing element.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `enclosing_lengths` set.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
     #[must_use]
     pub fn with_enclosing_lengths(
         mut self,
@@ -315,19 +564,40 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches an active compiled schema for element property lookups and inherits its policy.
+    /// Attaches an active compiled `SemanticSchema` and inherits its unqualified path-step policy.
+    ///
+    /// # Arguments
+    /// - `schema`: Any reference convertible to `&SemanticSchema` via `AsRef<SemanticSchema>`.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `schema` set and `unqualified_path_step_policy`
+    /// synchronized to `schema.unqualified_path_step_policy()`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
     #[must_use]
     pub fn with_schema<S: AsRef<crate::schema::semantic::SemanticSchema> + ?Sized>(
         mut self,
         schema: &'a S,
     ) -> Self {
         let schema = schema.as_ref();
+        // Synchronize the path-step policy from the compiled schema before attaching it.
         self.unqualified_path_step_policy = schema.unqualified_path_step_policy();
         self.schema = Some(schema);
         self
     }
 
-    /// Attaches in-scope namespaces for prefix and default-namespace resolution.
+    /// Attaches in-scope XML namespace bindings for prefix and default-namespace resolution.
+    ///
+    /// # Arguments
+    /// - `namespaces`: Slice of `(prefix, namespace_uri)` pairs active at the expression site,
+    ///   where an empty prefix `""` denotes the default XML namespace.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `in_scope_namespaces` set to `namespaces`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
     #[must_use]
     pub fn with_namespaces(
         mut self,
@@ -338,6 +608,18 @@ impl<'a> ExprContext<'a> {
     }
 
     /// Overrides the policy for resolving unqualified path steps in expressions.
+    ///
+    /// Call this after `with_schema` if an expression requires a policy different from the
+    /// schema's default `unqualifiedPathStepPolicy` tunable.
+    ///
+    /// # Arguments
+    /// - `policy`: `UnqualifiedPathStepPolicy` controlling unprefixed step namespace matching.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `unqualified_path_step_policy` set to `policy`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
     #[must_use]
     pub fn with_unqualified_path_step_policy(
         mut self,
@@ -347,7 +629,16 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Sets the active 1-based array iteration index for `dfdl:occursIndex()`.
+    /// Sets the active 1-based array iteration index and marks `in_array_context = true`.
+    ///
+    /// # Arguments
+    /// - `idx`: 1-based occurrence index (`>= 1`) of the array element being processed.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `occurs_index = idx` and `in_array_context = true`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
     #[must_use]
     pub fn with_occurs_index(mut self, idx: usize) -> Self {
         self.occurs_index = idx;
@@ -356,6 +647,18 @@ impl<'a> ExprContext<'a> {
     }
 
     /// Overrides whether evaluation is inside an array element for `dfdl:occursIndex()`.
+    ///
+    /// Calling `dfdl:occursIndex()` when `in_array_context` is `false` raises a Schema
+    /// Definition Error per DFDL 1.0 §18.5.3.
+    ///
+    /// # Arguments
+    /// - `in_array`: `true` if the current schema component is an array element.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `in_array_context` set to `in_array`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.5.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570225)
     #[must_use]
     pub fn with_in_array(mut self, in_array: bool) -> Self {
         self.in_array_context = in_array;
@@ -363,13 +666,26 @@ impl<'a> ExprContext<'a> {
     }
 
     /// Configures the context for unparser evaluation (`is_parsing = false`).
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `is_parsing` set to `false`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215)
     #[must_use]
     pub fn for_unparsing(mut self) -> Self {
         self.is_parsing = false;
         self
     }
 
-    /// Attaches an optional lookahead function for reading bits from the bitstream.
+    /// Attaches an optional lookahead callback for non-destructive bitstream reads.
+    ///
+    /// # Arguments
+    /// - `la_fn`: Optional closure taking `(bit_offset, bit_count)` in bits and returning
+    ///   the unsigned integer value packed in `u128` without advancing the parser cursor.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `lookahead_fn` set to `la_fn`.
     #[must_use]
     pub fn with_lookahead(
         mut self,
@@ -379,24 +695,56 @@ impl<'a> ExprContext<'a> {
         self
     }
 
-    /// Attaches an active [`crate::infoset::InfosetBuilder`] for zero-copy element lookup during parsing.
+    /// Attaches an active `InfosetBuilder` for zero-copy element lookup during parsing.
+    ///
+    /// Queried whenever `doc` is `None`, allowing expressions to navigate already-parsed
+    /// siblings and open ancestor elements without materializing a final `InfosetDocument`.
+    ///
+    /// # Arguments
+    /// - `builder`: Active `InfosetBuilder` holding the in-progress element stack.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `builder` set to `Some(builder)`.
     #[must_use]
     pub fn with_builder(mut self, builder: &'a crate::infoset::InfosetBuilder) -> Self {
         self.builder = Some(builder);
         self
     }
 
-    /// Attaches the parser's current 0-based bit position for `dfdlx:currentPosition()`.
+    /// Attaches the parser or unparser's current 0-based bit position.
+    ///
+    /// # Arguments
+    /// - `bit_pos`: Current 0-based bit offset in the data stream, queried by
+    ///   `dfdlx:currentPosition()` and alignment-aware length helpers.
+    ///
+    /// # Returns
+    /// The updated `ExprContext` with `current_bit_pos` set to `Some(bit_pos)`.
     #[must_use]
     pub fn with_current_bit_pos(mut self, bit_pos: usize) -> Self {
         self.current_bit_pos = Some(bit_pos);
         self
     }
 
-    /// Resolves an element in the active document or builder respecting policy and namespaces.
+    /// Resolves a single element in the active document or builder, discarding lookup errors.
+    ///
+    /// Queries `self.doc` first and falls back to `self.builder` if `self.doc` is `None`,
+    /// passing `self.occurs_index`, `is_self_ref = false`, `self.unqualified_path_step_policy`,
+    /// and `self.in_scope_namespaces`. Any navigation or ambiguity error is converted to `None`.
+    ///
+    /// # Arguments
+    /// - `path`: Target `InfosetPath` to resolve.
+    ///
+    /// # Returns
+    /// `Some(&InfosetElement)` if uniquely resolved without error, or `None` if absent,
+    /// unattached, or if resolution raised an error.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+    /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
     #[inline]
     #[must_use]
     pub fn find_element(&self, path: &InfosetPath) -> Option<&'a InfosetElement> {
+        // Prefer the finalized InfosetDocument when available; otherwise query the live builder stack.
         if let Some(doc) = self.doc {
             doc.find_element_with_policy_checked(
                 path,
@@ -418,11 +766,34 @@ impl<'a> ExprContext<'a> {
             .ok()
             .flatten()
         } else {
+            // No Infoset source attached (e.g., constant/literal-only expression evaluation).
             None
         }
     }
 
-    /// Resolves an element in the active document or builder respecting policy and namespaces.
+    /// Resolves a single element in the active document or builder with explicit policy checks.
+    ///
+    /// Queries `self.doc` first and falls back to `self.builder` when `self.doc` is `None`.
+    /// Unlike `find_element`, this propagates navigation, ambiguity, and bounds errors to the
+    /// caller and accepts explicit `occurs_index` and `is_self_ref` overrides.
+    ///
+    /// # Arguments
+    /// - `path`: Target `InfosetPath` to resolve.
+    /// - `occurs_index`: 1-based array occurrence index for final-step disambiguation (`0` if unset).
+    /// - `is_self_ref`: `true` when `occurs_index` may disambiguate a multi-occurrence self path
+    ///   without raising an ambiguity Schema Definition Error.
+    ///
+    /// # Returns
+    /// `Ok(Some(&InfosetElement))` if uniquely resolved, or `Ok(None)` if absent or no
+    /// Infoset source is attached.
+    ///
+    /// # Errors
+    /// Returns `Err(DFDLError)` on ambiguous unpredicated multi-match steps, non-integer
+    /// predicates, or out-of-range array indices.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+    /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
     #[inline]
     pub fn find_element_with_policy_checked(
         &self,
@@ -430,6 +801,7 @@ impl<'a> ExprContext<'a> {
         occurs_index: usize,
         is_self_ref: bool,
     ) -> DFDLResult<Option<&'a InfosetElement>> {
+        // Prefer finalized `doc`; fall back to in-progress `builder` during parsing.
         if let Some(doc) = self.doc {
             doc.find_element_with_policy_checked(
                 path,
@@ -447,13 +819,33 @@ impl<'a> ExprContext<'a> {
                 self.in_scope_namespaces,
             )
         } else {
+            // Without `doc` or `builder`, no Infoset nodes exist to resolve.
             Ok(None)
         }
     }
 
-    /// Resolves all matching elements at `path` (including in-progress open elements and array items)
-    /// without raising query-style ambiguity errors on the final step.
+    /// Resolves all matching elements at `path` as a node sequence without final-step ambiguity errors.
+    ///
+    /// Used by sequence-accepting DFDL/XPath functions (such as `fn:count` and `fn:exists`)
+    /// where a final path step matching multiple array occurrences is valid. Includes open,
+    /// in-progress elements when querying `self.builder`.
+    ///
+    /// # Arguments
+    /// - `path`: Target `InfosetPath` whose matching elements should be collected in document order.
+    ///
+    /// # Returns
+    /// `Ok(Vec<&InfosetElement>)` containing all matching nodes, or an empty `Vec` if no
+    /// matches exist or neither `doc` nor `builder` is attached.
+    ///
+    /// # Errors
+    /// Returns `Err(DFDLError)` on invalid intermediate predicates or non-final-step errors.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+    /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
+    /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
     pub fn find_elements_sequence(&self, path: &InfosetPath) -> DFDLResult<alloc::vec::Vec<&'a InfosetElement>> {
+        // Delegate in `Sequence` lookup mode to `doc` first, then `builder`.
         if let Some(doc) = self.doc {
             doc.find_elements_sequence(
                 path,
@@ -467,11 +859,26 @@ impl<'a> ExprContext<'a> {
                 self.in_scope_namespaces,
             )
         } else {
+            // Return an empty node sequence when no Infoset tree is present.
             Ok(alloc::vec::Vec::new())
         }
     }
 
-    /// Resolves an element with array index context.
+    /// Resolves a single element using an explicit 1-based array occurrence index.
+    ///
+    /// Convenience wrapper over `find_element_with_policy_checked` passing `is_self_ref = false`
+    /// and discarding lookup errors via `.ok().flatten()`.
+    ///
+    /// # Arguments
+    /// - `path`: Target `InfosetPath` to resolve.
+    /// - `occurs_index`: Explicit 1-based array occurrence index overriding `self.occurs_index`.
+    ///
+    /// # Returns
+    /// `Some(&InfosetElement)` if resolved without error, or `None` otherwise.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+    /// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
     #[inline]
     #[must_use]
     pub fn find_element_with_context(

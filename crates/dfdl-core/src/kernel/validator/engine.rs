@@ -311,9 +311,15 @@ fn exec_ops(
                             bit_offset: *consumed_bits,
                             kind: ProcessingFailureKind::NoMatchingChoiceBranch,
                         })?,
-                    ChoiceTagSource::LookAheadByte(rel_bit) => {
+                    ChoiceTagSource::LookAheadBits {
+                        bit_offset: rel_bit,
+                        bit_count,
+                        bit_order,
+                        ..
+                    } => {
                         let abs_bit = base_bit_offset.saturating_add(*rel_bit);
-                        let Some(abs_end) = abs_bit.checked_add(8) else {
+                        let bit_len = usize::from(*bit_count);
+                        let Some(abs_end) = abs_bit.checked_add(bit_len) else {
                             return Err(ProcessingFailure {
                                 term_id: *choice_term_id,
                                 bit_offset: abs_bit,
@@ -327,12 +333,16 @@ fn exec_ops(
                                 kind: ProcessingFailureKind::Truncated,
                             });
                         }
+                        let raw_byte_order = match bit_order {
+                            BitOrder::MostSignificantBitFirst => ByteOrder::BigEndian,
+                            BitOrder::LeastSignificantBitFirst => ByteOrder::LittleEndian,
+                        };
                         let raw = read_bits_u64(
                             input,
                             abs_bit,
-                            8,
-                            ByteOrder::BigEndian,
-                            BitOrder::MostSignificantBitFirst,
+                            bit_len,
+                            raw_byte_order,
+                            *bit_order,
                         );
                         i128::from(raw)
                     }

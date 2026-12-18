@@ -1,20 +1,41 @@
-//! `dfdl-example`: Comprehensive examples and validation harness for Eurocontrol ASTERIX protocols.
+//! `dfdl-example`: Reference schemas, decoding pipelines, and validation harness for aviation and tactical data protocols.
 //!
-//! Demonstrates parsing, validation, and XML infoset dumping
-//! across Eurocontrol ASTERIX Categories:
-//! - Category 034: Transmission of Monoradar Service Messages
-//! - Category 048: Transmission of Monoradar Target Reports
-//! - Category 001: Transmission of Monoradar Data (Plots and Tracks)
-//! - Category 002: Transmission of Monoradar Service Messages
+//! Demonstrates end-to-end schema compilation, binary/text parsing, validation, and XML infoset
+//! serialization across multiple operational standards:
+//! - Eurocontrol ASTERIX Categories:
+//!   - Category 001: Transmission of Monoradar Data (Plots and Tracks)
+//!   - Category 002: Transmission of Monoradar Service Messages
+//!   - Category 034: Transmission of Monoradar Service Messages
+//!   - Category 048: Transmission of Monoradar Target Reports
+//! - NATO STANAG 5602 (SIMPLE) packet framing and Control & Management messages
+//! - Link 16 / STANAG 5516 (TADIL J) J-Series tactical messages
+//! - EUROCONTROL ADEXP (Air Traffic Services Data Exchange Presentation) messages
 //!
 //! # Architecture
-//! Provides integration with:
-//! - [`dfdl_schema::SchemaCompiler`]: Compiles DFDL XML Schemas into in-memory schema graphs.
-//! - [`dfdl_core::ParserEngine`]: High-assurance DFDL parser with full validation diagnostics.
+//! Provides a thin integration facade over the workspace crates:
+//! - [`dfdl_schema::SchemaCompiler`]: Compiles embedded DFDL XML Schemas into an immutable `SemanticSchema`,
+//!   resolving `<xs:include>` schema dependencies in memory where required (e.g., STANAG 5602 SIMPLE).
+//! - [`dfdl_core::ParserEngine`]: Executes compiled schema state machines over a `BitReader` backed by
+//!   a `SliceByteSource`, enforcing MSB-first big-endian framing and producing an `InfosetDocument`.
+//! - `infoset_to_xml`: Traverses the parsed `InfosetDocument` tree to emit escaped XML 1.0 text.
 //!
-//! Standard reference: [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103), [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168).
+//! # Invariants
+//! - All binary protocol entry points (`parse_asterix_record`, `parse_simple_packet`, `parse_adexp_message`)
+//!   configure `BitReader` with `BitOrder::MostSignificantBitFirst` and `ByteOrder::BigEndian`.
+//! - Schema compilation and parsing are stateless and thread-safe; errors propagate via `DFDLError` or `ExampleError`.
+//! - XML serialization produces well-formed UTF-8 output by escaping character data and mapping `Empty` and `Nil` states.
+//!
+//! # Normative References
+//! - [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049) (DFDL Information Set)
+//! - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068) (Syntax of DFDL Annotations)
+//! - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (DFDL Processing Model)
+//! - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) (Framing, Byte/Bit Order, and Length Properties)
+//! - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Binary Number Representation)
+//! - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
 
+/// EUROCONTROL ADEXP structured message view extraction and occurrence validation helpers.
 pub mod adexp;
+/// Zero-panic `libpcap`, Ethernet, IPv4, UDP, and ASTERIX block framing extractor.
 pub mod pcap;
 
 pub use adexp::*;
@@ -29,22 +50,28 @@ use dfdl_core::kernel::ParserEngine;
 use dfdl_core::schema::SemanticSchema;
 use dfdl_schema::SchemaCompiler;
 
-/// Standard error type for dfdl-example operations and CLI examples.
+/// Unified error type for `dfdl-example` schema compilation, parsing, PCAP extraction, and CLI helpers.
+///
+/// Aggregates errors from the underlying DFDL engine, network capture parser, standard I/O,
+/// and high-level validation checks into a single `std::error::Error` type.
 #[derive(Debug)]
 pub enum ExampleError {
-    /// DFDL Engine processing or schema compilation error.
+    /// DFDL schema compilation, expression evaluation, or binary/text parsing error (`DFDLError`).
     Dfdl(dfdl_core::error::DFDLError),
-    /// PCAP extraction or framing error.
+    /// `libpcap`, Ethernet, IPv4, UDP, or ASTERIX block framing error (`PcapError`).
     Pcap(pcap::PcapError),
-    /// Standard I/O error.
+    /// Standard filesystem or stream I/O error (`std::io::Error`).
     Io(std::io::Error),
-    /// High-level formatted message error.
+    /// High-level diagnostic or domain validation failure message.
     Message(String),
 }
 
 impl core::fmt::Display for ExampleError {
+    /// Formats the error with a domain-specific prefix for `Dfdl`, `Pcap`, and `Io` variants,
+    /// while rendering `Message` directly.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            // Prefix subsystem errors so callers can identify which layer failed.
             Self::Dfdl(e) => write!(f, "DFDL Error: {e}"),
             Self::Pcap(e) => write!(f, "PCAP Error: {e}"),
             Self::Io(e) => write!(f, "I/O Error: {e}"),
@@ -56,92 +83,158 @@ impl core::fmt::Display for ExampleError {
 impl std::error::Error for ExampleError {}
 
 impl From<dfdl_core::error::DFDLError> for ExampleError {
+    /// Wraps a `DFDLError` from schema compilation or parsing into `ExampleError::Dfdl`.
     fn from(err: dfdl_core::error::DFDLError) -> Self {
         Self::Dfdl(err)
     }
 }
 
 impl From<pcap::PcapError> for ExampleError {
+    /// Wraps a `pcap::PcapError` from packet extraction into `ExampleError::Pcap`.
     fn from(err: pcap::PcapError) -> Self {
         Self::Pcap(err)
     }
 }
 
 impl From<std::io::Error> for ExampleError {
+    /// Wraps a `std::io::Error` into `ExampleError::Io`.
     fn from(err: std::io::Error) -> Self {
         Self::Io(err)
     }
 }
 
 impl From<String> for ExampleError {
+    /// Wraps an owned diagnostic `String` into `ExampleError::Message`.
     fn from(msg: String) -> Self {
         Self::Message(msg)
     }
 }
 
 impl From<&str> for ExampleError {
+    /// Allocates and wraps a string slice diagnostic into `ExampleError::Message`.
     fn from(msg: &str) -> Self {
         Self::Message(msg.to_string())
     }
 }
 
-/// Embedded ASTERIX DFDL schema XML source string.
+/// Embedded Eurocontrol ASTERIX DFDL schema XML source string (`../schemas/asterix.dfdl.xsd`).
+///
+/// Declares binary framing, FSPEC presence bitmasks, numerical range facets, and custom
+/// `urn:eurocontrol:asterix` `<xs:appinfo>` annotations (quantum resolution, units, item IDs)
+/// for Categories 001, 002, 034, and 048.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068)
+/// - [DFDL 1.0 §7](https://daffodil.apache.org/docs/dfdl/#_Toc62570076)
 pub const ASTERIX_DFDL_XSD: &str = include_str!("../schemas/asterix.dfdl.xsd");
 
-/// Authentic sample PCAP capture bytes containing Category 034 and Category 048 data blocks.
+/// Embedded little-endian `libpcap` capture (`../data/cat_034_048.pcap`) used for integration tests and demos.
+///
+/// Contains 100 captured Ethernet/IPv4/UDP frames carrying 34 ASTERIX Category 034 blocks
+/// and 86 ASTERIX Category 048 blocks.
 pub const SAMPLE_CAT_034_048_PCAP: &[u8] = include_bytes!("../data/cat_034_048.pcap");
 
 /// Compiles the embedded ASTERIX DFDL schema with an optional distinguished root element.
 ///
-/// If `root_element` is `None`, defaults to `AsterixRecord` (dynamic category dispatch).
-/// Other available roots include `AsterixPacket`, `AsterixDatagram`, `Cat034Record`, `Cat048Record`, `Cat001Record`, `Cat002Record`.
+/// Selecting a specific root element allows callers to parse either full packet/datagram wrappers
+/// or individual category-specific records without modifying the schema.
+///
+/// # Arguments
+/// - `root_element`: Optional local name of a global `<xs:element>` in `ASTERIX_DFDL_XSD`.
+///   When `None`, defaults to `"AsterixRecord"` (dynamic category dispatch). Other supported roots
+///   include `"AsterixPacket"`, `"AsterixDatagram"`, `"Cat034Record"`, `"Cat048Record"`,
+///   `"Cat001Record"`, and `"Cat002Record"`.
+///
+/// # Returns
+/// A compiled `SemanticSchema` ready to instantiate `ParserEngine`.
 ///
 /// # Errors
-/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns `DFDLError` if the schema XML is malformed, `root_element` does not exist in the
+/// schema, or any DFDL annotation, type, or XPath expression violates schema validation rules.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068)
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103)
 pub fn compile_asterix_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
+    // Initialize a stateless schema compiler without external include resolution.
     let compiler = SchemaCompiler::new();
+    // Fall back to dynamic category dispatch when no explicit root element is requested.
     let root = root_element.unwrap_or("AsterixRecord");
     compiler.compile_str_with_root(ASTERIX_DFDL_XSD, Some(root))
 }
 
-/// Parses an ASTERIX raw byte slice using [`ParserEngine`] and returns an [`InfosetDocument`].
+/// Parses a raw big-endian ASTERIX byte slice into a DFDL `InfosetDocument`.
+///
+/// Wraps `data` in a `SliceByteSource` and reads bits MSB-first in network (big-endian) byte
+/// order, matching Eurocontrol ASTERIX wire encoding and the schema's binary format defaults.
+///
+/// # Arguments
+/// - `schema`: Precompiled ASTERIX `SemanticSchema` (typically produced by `compile_asterix_schema`).
+/// - `data`: Complete raw binary slice starting at byte 0, bit 0 (MSB) of the root element.
+///
+/// # Returns
+/// The parsed `InfosetDocument` tree rooted at the schema's distinguished element.
 ///
 /// # Errors
-/// Returns [`dfdl_core::error::DFDLError`] if the binary input violates schema constraints or unexpected EOF occurs.
+/// Returns `DFDLError` if the payload violates structural framing, fails a DFDL assertion or
+/// discriminator, contains invalid binary values, or ends before the schema expects (EOF).
+///
+/// # Normative References
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103)
+/// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
+/// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
 pub fn parse_asterix_record(schema: &SemanticSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
+    // Wrap the input byte slice without copying and configure MSB-first big-endian bit reading.
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(
         source,
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
+    // Execute the DFDL parser state machine from the compiled root element.
     let mut parser = ParserEngine::new(schema, &mut reader);
     parser.parse_document()
 }
 
-/// Embedded NATO STANAG 5602 (SIMPLE) DFDL schema XML source string.
+/// Embedded NATO STANAG 5602 (SIMPLE) DFDL schema XML source string (`../schemas/stanag5602_simple.dfdl.xsd`).
+///
+/// References `link16.dfdl.xsd` and `stanag5602_control.dfdl.xsd` via `<xs:include>` directives.
 pub const STANAG5602_SIMPLE_DFDL_XSD: &str = include_str!("../schemas/stanag5602_simple.dfdl.xsd");
 
-/// Embedded Link 16 / STANAG 5516 (TADIL J) J-Series DFDL schema XML source string.
+/// Embedded Link 16 / STANAG 5516 (TADIL J) J-Series DFDL schema XML source string (`../schemas/link16.dfdl.xsd`).
 pub const LINK16_DFDL_XSD: &str = include_str!("../schemas/link16.dfdl.xsd");
 
-/// Embedded NATO STANAG 5602 (SIMPLE) Control & Management DFDL schema XML source string.
+/// Embedded NATO STANAG 5602 (SIMPLE) Control & Management DFDL schema XML source string (`../schemas/stanag5602_control.dfdl.xsd`).
 pub const STANAG5602_CONTROL_DFDL_XSD: &str = include_str!("../schemas/stanag5602_control.dfdl.xsd");
 
-/// Compiles the embedded STANAG 5602 (SIMPLE) DFDL schema with an optional root element.
+/// Compiles the embedded STANAG 5602 (SIMPLE) DFDL schema with an optional distinguished root element.
 ///
-/// Automatically resolves external included schemas (`link16.dfdl.xsd`, `stanag5602_control.dfdl.xsd`) via schema inclusion.
-/// If `root_element` is `None`, defaults to `SimplePacket`.
-/// Other available roots include `SimpleStream`.
+/// Supplies an in-memory `<xs:include>` resolver so `link16.dfdl.xsd` and
+/// `stanag5602_control.dfdl.xsd` are resolved directly from embedded static strings without
+/// touching the host filesystem.
+///
+/// # Arguments
+/// - `root_element`: Optional local name of a global `<xs:element>`. When `None`, defaults to
+///   `"SimplePacket"`; `"SimpleStream"` is also available for multi-packet captures.
+///
+/// # Returns
+/// A compiled `SemanticSchema` combining the SIMPLE envelope, Link 16, and Control definitions.
 ///
 /// # Errors
-/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns `DFDLError` if any schema XML is malformed, an `<xs:include>` target cannot be
+/// resolved, or DFDL validation fails.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071)
+/// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/)
 pub fn compile_simple_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
     let root = root_element.unwrap_or("SimplePacket");
+    // Resolve `<xs:include>` schemaLocation hints against the embedded static XSD constants.
     compiler.compile_str_with_resolver_and_root(
         STANAG5602_SIMPLE_DFDL_XSD,
         |loc: &str| {
+            // Match either a bare filename or a relative/nested path suffix.
             if loc == "link16.dfdl.xsd" || loc.ends_with("/link16.dfdl.xsd") {
                 Some(String::from(LINK16_DFDL_XSD))
             } else if loc == "stanag5602_control.dfdl.xsd"
@@ -149,6 +242,7 @@ pub fn compile_simple_schema(root_element: Option<&str>) -> DFDLResult<SemanticS
             {
                 Some(String::from(STANAG5602_CONTROL_DFDL_XSD))
             } else {
+                // Unknown external schema locations are rejected by returning `None`.
                 None
             }
         },
@@ -158,100 +252,200 @@ pub fn compile_simple_schema(root_element: Option<&str>) -> DFDLResult<SemanticS
 
 /// Compiles the standalone Link 16 / STANAG 5516 (TADIL J) DFDL schema with an optional root element.
 ///
-/// If `root_element` is `None`, defaults to `Link16Message`.
+/// # Arguments
+/// - `root_element`: Optional local name of a global `<xs:element>` in `LINK16_DFDL_XSD`.
+///   Defaults to `"Link16Message"` when `None`.
+///
+/// # Returns
+/// A compiled `SemanticSchema` for standalone Link 16 J-Series messages.
 ///
 /// # Errors
-/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns `DFDLError` if the schema XML is malformed, `root_element` is absent, or DFDL rules
+/// are violated.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068)
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103)
 pub fn compile_link16_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
+    // Default to parsing a single J-Series message when no custom root is provided.
     let root = root_element.unwrap_or("Link16Message");
     compiler.compile_str_with_root(LINK16_DFDL_XSD, Some(root))
 }
 
-/// Compiles the standalone NATO STANAG 5602 Control schema with an optional root element.
+/// Compiles the standalone NATO STANAG 5602 Control & Management schema with an optional root element.
 ///
-/// If `root_element` is `None`, defaults to `SimpleTerminalStatus`.
-/// Other available roots include `SimpleTimeSync`, `SimpleRfEvent`, `SimpleFilterConfig`.
+/// # Arguments
+/// - `root_element`: Optional local name of a global `<xs:element>` in `STANAG5602_CONTROL_DFDL_XSD`.
+///   Defaults to `"SimpleTerminalStatus"` when `None`. Other available roots include
+///   `"SimpleTimeSync"`, `"SimpleRfEvent"`, and `"SimpleFilterConfig"`.
+///
+/// # Returns
+/// A compiled `SemanticSchema` for STANAG 5602 control messages.
 ///
 /// # Errors
-/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns `DFDLError` if the schema XML is malformed, `root_element` is absent, or DFDL rules
+/// are violated.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068)
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103)
 pub fn compile_control_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
+    // Default to terminal status control messages unless another control root is specified.
     let root = root_element.unwrap_or("SimpleTerminalStatus");
     compiler.compile_str_with_root(STANAG5602_CONTROL_DFDL_XSD, Some(root))
 }
 
-/// Parses a STANAG 5602 (SIMPLE) packet using [`ParserEngine`] and returns an [`InfosetDocument`].
+/// Parses a STANAG 5602 (SIMPLE) or Link 16 binary packet into an `InfosetDocument`.
+///
+/// # Arguments
+/// - `schema`: Compiled `SemanticSchema` (e.g., from `compile_simple_schema`, `compile_link16_schema`,
+///   or `compile_control_schema`).
+/// - `data`: Raw binary input slice read MSB-first in big-endian byte order.
+///
+/// # Returns
+/// The parsed `InfosetDocument` corresponding to the schema's root element.
 ///
 /// # Errors
-/// Returns [`dfdl_core::error::DFDLError`] if binary parsing fails.
+/// Returns `DFDLError` if binary framing, sync/length fields, or schema constraints fail, or on
+/// unexpected EOF.
+///
+/// # Normative References
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103)
+/// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144)
 pub fn parse_simple_packet(schema: &SemanticSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
+    // Construct a non-owning byte source and MSB-first big-endian bit reader over the slice.
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(
         source,
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
+    // Run the DFDL parser engine to populate the infoset tree.
     let mut parser = ParserEngine::new(schema, &mut reader);
     parser.parse_document()
 }
 
-/// Embedded EUROCONTROL ADEXP (Air Traffic Services Data Exchange Presentation) DFDL schema XML source string.
+/// Embedded EUROCONTROL ADEXP (Air Traffic Services Data Exchange Presentation) DFDL schema XML source string (`../schemas/adexp.dfdl.xsd`).
 pub const ADEXP_DFDL_XSD: &str = include_str!("../schemas/adexp.dfdl.xsd");
 
-/// Compiles the embedded EUROCONTROL ADEXP DFDL schema with an optional root element.
+/// Compiles the embedded EUROCONTROL ADEXP DFDL schema with an optional distinguished root element.
 ///
-/// If `root_element` is `None`, defaults to `AdexpMessage`.
-/// Other available roots include `AdexpStream`.
+/// # Arguments
+/// - `root_element`: Optional local name of a global `<xs:element>` in `ADEXP_DFDL_XSD`.
+///   Defaults to `"AdexpMessage"` when `None`; `"AdexpStream"` is also available for message streams.
+///
+/// # Returns
+/// A compiled `SemanticSchema` for textual ADEXP messages.
 ///
 /// # Errors
-/// Returns [`dfdl_core::error::DFDLError`] if the XML schema is malformed or violates DFDL rules.
+/// Returns `DFDLError` if the XML schema is malformed, `root_element` is not found, or DFDL rules
+/// are violated.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068)
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103)
 pub fn compile_adexp_schema(root_element: Option<&str>) -> DFDLResult<SemanticSchema> {
     let compiler = SchemaCompiler::new();
+    // Default to single-message parsing (`AdexpMessage`) unless streaming is requested.
     let root = root_element.unwrap_or("AdexpMessage");
     compiler.compile_str_with_root(ADEXP_DFDL_XSD, Some(root))
 }
 
-/// Parses an ADEXP message using [`ParserEngine`] and returns an [`InfosetDocument`].
+/// Parses a EUROCONTROL ADEXP message byte slice into an `InfosetDocument`.
+///
+/// Initializes the `BitReader` with MSB-first / big-endian defaults while textual ADEXP field
+/// delimiters and character encoding are governed by `schema`.
+///
+/// # Arguments
+/// - `schema`: Precompiled ADEXP `SemanticSchema` from `compile_adexp_schema`.
+/// - `data`: Raw ADEXP message bytes.
+///
+/// # Returns
+/// The parsed `InfosetDocument` containing ADEXP header and body field elements.
 ///
 /// # Errors
-/// Returns [`dfdl_core::error::DFDLError`] if parsing fails or input violates ADEXP syntax.
+/// Returns `DFDLError` if delimiters, field syntax, or occurrence rules are violated, or on EOF.
+///
+/// # Normative References
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103)
+/// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149)
 pub fn parse_adexp_message(schema: &SemanticSchema, data: &[u8]) -> DFDLResult<InfosetDocument> {
+    // Wrap the raw ADEXP byte buffer for the DFDL parser engine.
     let source = SliceByteSource::new(data);
     let mut reader = BitReader::new(
         source,
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
+    // Execute schema-driven parsing to build the infoset tree.
     let mut parser = ParserEngine::new(schema, &mut reader);
     parser.parse_document()
 }
 
-/// Serializes an [`InfosetDocument`] into an indented XML string.
+/// Serializes an `InfosetDocument` into an indented UTF-8 XML 1.0 string.
 ///
-/// Emits standard XML with clean hierarchy, suitable for logging, inspection, and verification.
+/// Always emits an XML declaration header (`<?xml version="1.0" encoding="UTF-8"?>\n`). If
+/// `doc.root` is `Some`, recursively formats the element hierarchy using 2-space indentation;
+/// if `doc.root` is `None`, returns only the XML declaration line.
+///
+/// # Arguments
+/// - `doc`: Parsed `InfosetDocument` to serialize.
+///
+/// # Returns
+/// A well-formed UTF-8 XML representation suitable for logging, diffing, and test assertions.
+///
+/// # Normative References
+/// - [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049)
+/// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
 #[must_use]
 pub fn infoset_to_xml(doc: &InfosetDocument) -> String {
+    // Emit the standard XML 1.0 UTF-8 prologue before any root element.
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     if let Some(ref root) = doc.root {
+        // Begin recursive serialization at nesting depth 0.
         format_element_xml(root, 0, &mut xml);
     }
     xml
 }
 
-/// Formats a single [`InfosetElement`] recursively with standard 2-space indentation.
+/// Recursively formats a single `InfosetElement` as indented XML into `out`.
+///
+/// Leaf elements (when `elem.children.is_empty()`) are rendered according to `elem.state`:
+/// - `ElementState::Value(v)` -> `<tag>escaped_value</tag>`
+/// - `ElementState::Empty` -> `<tag/>`
+/// - `ElementState::Nil` -> `<tag xsi:nil="true"/>`
+/// - Any other state (`NoValue`, etc.) -> `<tag/>`
+///
+/// Complex elements (non-empty `elem.children`) open `<tag>\n`, recurse into each
+/// `InfosetNode::Element` child at `indent.saturating_add(1)`, and emit a matching `</tag>\n`.
+///
+/// # Arguments
+/// - `elem`: Infoset element node to format using its `local_name`.
+/// - `indent`: 0-based element nesting depth (`indent * 2` ASCII spaces per line).
+/// - `out`: Destination string buffer appended in place.
+///
+/// # Normative References
+/// - [DFDL 1.0 §4.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570050)
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
+/// - [DFDL 1.0 §4.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570054)
+/// - [DFDL 1.0 §4.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570055)
 fn format_element_xml(elem: &InfosetElement, indent: usize, out: &mut String) {
     let tag = &elem.name.local_name;
+    // Emit leading indentation (`2 * indent` spaces) for the opening tag.
     for _ in 0..indent {
         out.push_str("  ");
     }
 
     if elem.children.is_empty() {
+        // Leaf / simple element: format based on its DFDL infoset value/nil/empty state.
         match &elem.state {
             ElementState::Value(v) => {
                 out.push('<');
                 out.push_str(tag);
                 out.push('>');
+                // Format the typed infoset value and escape XML reserved characters.
                 let val_str = format!("{}", v);
                 escape_xml_content(&val_str, out);
                 out.push_str("</");
@@ -264,17 +458,20 @@ fn format_element_xml(elem: &InfosetElement, indent: usize, out: &mut String) {
                 out.push_str("/>\n");
             }
             ElementState::Nil => {
+                // Mark explicitly nilled DFDL elements with `xsi:nil="true"` per DFDL §4.2.
                 out.push('<');
                 out.push_str(tag);
                 out.push_str(" xsi:nil=\"true\"/>\n");
             }
             _ => {
+                // Fallback for `NoValue` or transient states without children.
                 out.push('<');
                 out.push_str(tag);
                 out.push_str("/>\n");
             }
         }
     } else {
+        // Complex element: emit opening tag, recursively format child elements, then closing tag.
         out.push('<');
         out.push_str(tag);
         out.push_str(">\n");
@@ -282,11 +479,13 @@ fn format_element_xml(elem: &InfosetElement, indent: usize, out: &mut String) {
         for child in &elem.children {
             match child {
                 InfosetNode::Element(ref child_elem) => {
+                    // Use `saturating_add` to prevent integer overflow on extreme nesting depths.
                     format_element_xml(child_elem, indent.saturating_add(1), out);
                 }
             }
         }
 
+        // Re-emit indentation for the closing tag at the current nesting depth.
         for _ in 0..indent {
             out.push_str("  ");
         }
@@ -296,9 +495,20 @@ fn format_element_xml(elem: &InfosetElement, indent: usize, out: &mut String) {
     }
 }
 
-/// Escapes XML special characters (`<`, `>`, `&`, `"`, `'`) for safe infoset dumping.
+/// Escapes XML 1.0 predefined entity characters (`<`, `>`, `&`, `"`, `'`) into `out`.
+///
+/// Ensures arbitrary string or numeric infoset values never inject unintended markup or produce
+/// malformed XML character data when serialized by `format_element_xml`.
+///
+/// # Arguments
+/// - `input`: Unescaped character data string slice.
+/// - `out`: Destination buffer receiving escaped UTF-8 text.
+///
+/// # Normative References
+/// - [XML 1.0 (Fifth Edition)](https://www.w3.org/TR/xml/)
 fn escape_xml_content(input: &str, out: &mut String) {
     for c in input.chars() {
+        // Replace the five predefined XML markup/attribute characters; pass all others unchanged.
         match c {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -310,6 +520,8 @@ fn escape_xml_content(input: &str, out: &mut String) {
     }
 }
 
+/// Unit and integration tests verifying schema compilation, XSD facets, metadata annotations,
+/// PCAP extraction, and FSPEC `dfdl:occursCount` expressions.
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -321,8 +533,14 @@ fn escape_xml_content(input: &str, out: &mut String) {
 mod tests {
     use super::*;
 
+    /// Verifies that every advertised root element in `ASTERIX_DFDL_XSD` compiles cleanly
+    /// and resolves to a valid non-zero root element ID.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §6](https://daffodil.apache.org/docs/dfdl/#_Toc62570068)
     #[test]
     fn test_compile_asterix_schema_all_roots() {
+        // Enumerate all packet, datagram, dispatcher, and category-specific roots.
         let root_names = [
             "AsterixPacket",
             "AsterixDatagram",
@@ -333,55 +551,71 @@ mod tests {
             "Cat002Record",
         ];
         for name in root_names {
+            // Compile each root independently and verify a valid root element ID (> 0) is assigned.
             let schema = compile_asterix_schema(Some(name))
                 .unwrap_or_else(|e| panic!("Failed to compile root '{}': {:?}", name, e));
             assert!(schema.root_element_id().0 > 0);
         }
     }
 
+    /// Verifies that XSD `xs:minInclusive` and `xs:maxInclusive` facets on `Cat034Record`
+    /// fields survive schema compilation with exact signed/unsigned bit-width bounds.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058)
+    /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
     #[test]
     fn test_asterix_numerical_facets() {
+        // Arrange: compile the Category 034 root schema.
         let schema = compile_asterix_schema(Some("Cat034Record")).unwrap();
         let mut checked_fields = 0;
+        // Act & Assert: inspect compiled validation constraints on every matching field name.
         for term in schema.terms_iter() {
             let constraints = term.validation().and_then(|v| v.constraints.as_deref());
             match term.name.local_name.as_str() {
+                // Unsigned 8-bit ASTERIX category identifier [0, 255].
                 "category" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
                     assert_eq!(c.max_inclusive(), Some("255"));
                     checked_fields += 1;
                 }
+                // Unsigned 16-bit block length must include the 3-byte header [3, 65535].
                 "length" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("3"));
                     assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_fields += 1;
                 }
+                // Unsigned 8-bit System Area/Identification Codes [0, 255].
                 "sac" | "sic" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
                     assert_eq!(c.max_inclusive(), Some("255"));
                     checked_fields += 1;
                 }
+                // Unsigned 24-bit time-of-day counter in 1/128 s ticks [0, 16777215].
                 "timeOfDay" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
                     assert_eq!(c.max_inclusive(), Some("16777215"));
                     checked_fields += 1;
                 }
+                // Unsigned 16-bit antenna rotation period [0, 65535].
                 "antennaRotationPeriod" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
                     assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_fields += 1;
                 }
+                // Signed 16-bit two's-complement sensor height [-32768, 32767].
                 "height" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("-32768"));
                     assert_eq!(c.max_inclusive(), Some("32767"));
                     checked_fields += 1;
                 }
+                // Signed 24-bit WGS-84 coordinates [-8388608, 8388607].
                 "latitude" | "longitude" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("-8388608"));
@@ -391,14 +625,22 @@ mod tests {
                 _ => {}
             }
         }
+        // Ensure all expected Cat034 numerical fields were visited and checked.
         assert!(checked_fields >= 7, "Expected at least 7 checked numerical facet fields, got {}", checked_fields);
     }
 
+    /// Verifies that `ASTERIX_DFDL_XSD` preserves custom `urn:eurocontrol:asterix` `<xs:appinfo>`
+    /// resolution/unit metadata and compiles Category 048 simple-type range facets accurately.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077)
+    /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/)
     #[test]
     fn test_asterix_quantum_and_documentation_metadata() {
         // 1. Verify that custom ASTERIX annotations and quanta are declared in the schema
         assert!(ASTERIX_DFDL_XSD.contains("xmlns:ast=\"urn:eurocontrol:asterix\""));
         assert!(ASTERIX_DFDL_XSD.contains("<xs:appinfo source=\"urn:eurocontrol:asterix\">"));
+        // Verify expected LSB resolution fractions across Cat034 and Cat048 items.
         assert!(ASTERIX_DFDL_XSD.contains("<ast:resolution>1/128</ast:resolution>"));
         assert!(ASTERIX_DFDL_XSD.contains("<ast:resolution>1/256</ast:resolution>"));
         assert!(ASTERIX_DFDL_XSD.contains("<ast:resolution>360/65536</ast:resolution>"));
@@ -406,6 +648,7 @@ mod tests {
         assert!(ASTERIX_DFDL_XSD.contains("<ast:resolution>1/64</ast:resolution>"));
         assert!(ASTERIX_DFDL_XSD.contains("<ast:resolution>1/16384</ast:resolution>"));
         assert!(ASTERIX_DFDL_XSD.contains("<ast:resolution>360/8192</ast:resolution>"));
+        // Verify physical units and item cross-reference tags.
         assert!(ASTERIX_DFDL_XSD.contains("<ast:unit>seconds</ast:unit>"));
         assert!(ASTERIX_DFDL_XSD.contains("<ast:unit>NM</ast:unit>"));
         assert!(ASTERIX_DFDL_XSD.contains("<ast:unit>degrees</ast:unit>"));
@@ -425,30 +668,35 @@ mod tests {
         for term in schema48.terms_iter() {
             let constraints = term.validation().and_then(|v| v.constraints.as_deref());
             match term.name.local_name.as_str() {
+                // Polar range (16-bit unsigned, [0, 65535]).
                 "rho" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
                     assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
+                // Polar azimuth (16-bit unsigned, [0, 65535]).
                 "theta" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
                     assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
+                // Flight level container (16-bit unsigned, [0, 65535]).
                 "flightLevel" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
                     assert_eq!(c.max_inclusive(), Some("65535"));
                     checked_cat48_facets += 1;
                 }
+                // I048/130 radar plot characteristics subfields (8-bit unsigned, [0, 255]).
                 "srl" | "srr" | "sam" | "prl" | "pam" | "rpd" | "apd" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
                     assert_eq!(c.max_inclusive(), Some("255"));
                     checked_cat48_facets += 1;
                 }
+                // I048/110 3D height (16-bit unsigned container, [0, 65535]).
                 "height3d" => {
                     let c = constraints.unwrap();
                     assert_eq!(c.min_inclusive(), Some("0"));
@@ -458,18 +706,25 @@ mod tests {
                 _ => {}
             }
         }
+        // Confirm every expected Cat048 facet field was encountered and validated.
         assert!(checked_cat48_facets >= 10, "Expected at least 10 checked Cat048 facets, got {}", checked_cat48_facets);
     }
 
+    /// Verifies end-to-end extraction of `SAMPLE_CAT_034_048_PCAP`: validates the little-endian
+    /// `libpcap` global header, decodes all 100 Ethernet/IPv4/UDP packets, and counts 34 CAT 034
+    /// and 86 CAT 048 ASTERIX data blocks.
     #[test]
     fn test_pcap_extraction() {
+        // Arrange & Act: parse the PCAP global header and check magic/endianness.
         let (header, _) = pcap::parse_pcap_header(SAMPLE_CAT_034_048_PCAP).unwrap();
         assert_eq!(header.magic, 0xa1b2c3d4);
         assert!(header.is_little_endian);
 
+        // Extract all 100 raw packet records from the capture.
         let packets = pcap::parse_pcap_packets(SAMPLE_CAT_034_048_PCAP, &header).unwrap();
         assert_eq!(packets.len(), 100);
 
+        // Unwrap Ethernet/IPv4/UDP framing and tally ASTERIX blocks by category.
         let mut cat34_count = 0;
         let mut cat48_count = 0;
         for pkt in &packets {
@@ -483,12 +738,22 @@ mod tests {
                 }
             }
         }
+        // Assert expected category distribution in the fixture capture.
         assert_eq!(cat34_count, 34);
         assert_eq!(cat48_count, 86);
     }
 
+    /// Verifies DFDL expression-driven optional elements (`dfdl:occursCountKind="expression"`)
+    /// using XPath `idiv`/`mod` bit tests on an ASTERIX-style `fspec` byte (`fieldA` = bit 7,
+    /// `fieldB` = bit 6).
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199)
+    /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
+    /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
     #[test]
     fn test_occurs_count_fspec() {
+        // Minimal inline DFDL schema testing single-byte FSPEC bitmask dispatch.
         let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>
@@ -539,8 +804,17 @@ mod tests {
         assert!(xml3.contains("<fieldB>20</fieldB>"));
     }
 
+    /// Verifies cascading ASTERIX Field Extension (FX) FSPEC chaining via `dfdl:occursCount`
+    /// expressions: `fspec1 mod 2` (bit 0) gates `<fspec2>`, and `(fspec1 idiv 128) mod 2`
+    /// (bit 7) gates `<item010>`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199)
+    /// - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233)
+    /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
     #[test]
     fn test_cascading_fspec_extension() {
+        // Minimal inline DFDL schema modeling cascading FX-bit FSPEC extension.
         let xsd = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
   <xs:annotation>

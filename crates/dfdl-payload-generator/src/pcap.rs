@@ -1,48 +1,72 @@
-//! High-performance, zero-dependency PCAP (Packet Capture) format generator.
+//! High-performance, zero-dependency PCAP (Packet Capture) format generator and parser.
 //!
-//! Conforms to Libpcap / tcpdump file format specification and IEEE 802.3 / IETF RFC 791 / RFC 768
-//! standards for Ethernet, IPv4, and UDP encapsulation.
+//! Conforms to the Libpcap / tcpdump capture file specification and IEEE 802.3 / IETF RFC 791 /
+//! RFC 768 standards for Ethernet, IPv4, and UDP encapsulation of synthetic DFDL payloads.
 //!
-//! Standard reference: [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168), [IETF PCAP Capture Format](https://www.ietf.org/archive/id/draft-gharris-opsawg-pcap-05.html).
+//! # Architecture & Format Invariants
+//! - **Global header (24 octets):** Native host-endian fields (`magic`, `version_major = 2`,
+//!   `version_minor = 4`, `thiszone = 0`, `sigfigs = 0`, `snaplen`, `link_type`) written by
+//!   [`PcapWriter::write_header`] and parsed by [`PcapFile::parse`].
+//! - **Packet record header (16 octets):** Native host-endian `ts_sec`, `ts_usec`, `incl_len`,
+//!   and `orig_len`, immediately followed by `incl_len = min(data.len(), snaplen)` frame bytes.
+//! - **Encapsulated wire frames:** Network-order (big-endian) 14-byte Ethernet II header,
+//!   20-byte IPv4 header (IHL = 5, protocol = 17), and 8-byte UDP header, limiting UDP payloads
+//!   to `65_507` octets (`65_535 - 20 - 8`).
+//!
+//! # Normative References
+//! - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (prefixed-length packet records)
+//! - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (binary integer byte ordering)
+//! - [IETF PCAP Capture Format](https://www.ietf.org/archive/id/draft-gharris-opsawg-pcap-05.html)
 
 use std::io::{self, Write};
 
-/// Standard PCAP magic numbers defining byte ordering and timestamp resolution.
+/// Standard PCAP global header magic numbers defining byte ordering and timestamp resolution.
+///
+/// Libpcap readers inspect the first 4 octets to detect whether header integer fields match
+/// host byte order (`0xa1b2_c3d4`) or are byte-swapped, and whether `ts_usec` carries
+/// microseconds or nanoseconds.
 pub mod magic {
-    /// Standard microsecond resolution PCAP magic number (Little-Endian / host order).
+    /// Standard microsecond-resolution PCAP magic number (native / host byte order).
     pub const TCPDUMP_MICROSECOND: u32 = 0xa1b2_c3d4;
-    /// Nanosecond resolution PCAP magic number.
+    /// Nanosecond-resolution PCAP magic number (`ts_usec` interpreted as nanoseconds).
     pub const TCPDUMP_NANOSECOND: u32 = 0xa1b2_3c4d;
 }
 
-/// Link-layer header types as specified by tcpdump / libpcap.
+/// Link-layer header types (`LINKTYPE_*`) as specified by tcpdump / libpcap.
+///
+/// Stored as the 32-bit `network` field at bytes `[20..24]` of the PCAP global header to tell
+/// capture decoders which protocol header begins each packet record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LinkType {
-    /// IEEE 802.3 Ethernet link layer (LinkType 1).
+    /// IEEE 802.3 Ethernet link layer (`LINKTYPE_ETHERNET = 1`), starting with 14-octet MAC header.
     #[default]
     Ethernet = 1,
-    /// Raw IPv4 / IPv6 without link layer header (LinkType 101).
+    /// Raw IPv4 / IPv6 datagram without a link-layer header (`LINKTYPE_RAW = 101`).
     RawIp = 101,
-    /// User private link layer 0 (LinkType 147).
+    /// User-defined private link layer 0 (`LINKTYPE_USER0 = 147`) for custom DFDL dissector rules.
     User0 = 147,
-    /// Raw unencapsulated protocol payload (LinkType 228).
+    /// Raw unencapsulated protocol payload (`LINKTYPE_IPV4 = 228`).
     Raw = 228,
 }
 
-/// Network addressing configuration for packet encapsulation.
+/// Link-layer and IPv4 addressing configuration for synthetic Ethernet/IPv4/UDP frames.
+///
+/// All address octets are stored in network byte order (most-significant octet at index `0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetworkConfig {
-    /// Source MAC address (6 octets).
+    /// Source IEEE 802.3 MAC address (6 octets, big-endian / transmission order).
     pub src_mac: [u8; 6],
-    /// Destination MAC address (6 octets).
+    /// Destination IEEE 802.3 MAC address (6 octets, big-endian / transmission order).
     pub dst_mac: [u8; 6],
-    /// Source IPv4 address.
+    /// Source IPv4 address (4 octets, network byte order).
     pub src_ip: [u8; 4],
-    /// Destination IPv4 address.
+    /// Destination IPv4 address (4 octets, network byte order).
     pub dst_ip: [u8; 4],
 }
 
 impl Default for NetworkConfig {
+    /// Returns a deterministic private-network addressing configuration (`192.168.1.100 ->
+    /// 192.168.1.200`) with locally-unique synthetic MAC addresses.
     fn default() -> Self {
         Self {
             src_mac: [0x00, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E],
@@ -53,21 +77,22 @@ impl Default for NetworkConfig {
     }
 }
 
-/// Layer 4 transport protocol encapsulation.
+/// Layer 4 / framing transport mode applied when writing encapsulated packets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportProtocol {
-    /// Raw link-layer or unencapsulated payload.
+    /// Writes `payload` verbatim without adding Ethernet, IPv4, or UDP headers.
     Raw,
-    /// UDP transport with source and destination ports.
+    /// Wraps `payload` in an Ethernet II (14B) + IPv4 (20B) + UDP (8B) frame.
     Udp {
-        /// Source transport port.
+        /// Source UDP port in host byte order (serialized big-endian on the wire).
         src_port: u16,
-        /// Destination transport port (e.g. 5602 for STANAG 5602 SIMPLE).
+        /// Destination UDP port in host byte order (e.g., `5602` for STANAG 5602 SIMPLE).
         dst_port: u16,
     },
 }
 
 impl Default for TransportProtocol {
+    /// Defaults to UDP port `5602` (STANAG 5602 SIMPLE) for both source and destination ports.
     fn default() -> Self {
         Self::Udp {
             src_port: 5602,
@@ -76,27 +101,34 @@ impl Default for TransportProtocol {
     }
 }
 
-/// Represents a single packet within a PCAP stream.
+/// Represents a single captured packet record within a PCAP stream.
+///
+/// Maps directly to the 16-octet PCAP packet header (`ts_sec`, `ts_usec`, `incl_len`, `orig_len`)
+/// paired with the captured frame octets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PcapPacket {
-    /// Timestamp seconds.
+    /// Whole seconds since the Unix epoch (1970-01-01T00:00:00Z).
     pub ts_sec: u32,
-    /// Timestamp microseconds.
+    /// Sub-second offset in microseconds (`[0, 999_999]`), or nanoseconds when nanosecond magic is used.
     pub ts_usec: u32,
-    /// Frame payload bytes.
+    /// Captured packet frame bytes (at most `snaplen` octets when serialized).
     pub data: Vec<u8>,
 }
 
-/// Builder and serializer for standard PCAP capture files.
+/// Builder and streaming serializer for standard libpcap capture files.
+///
+/// Produces a 24-octet global header followed by zero or more 16-octet packet records,
+/// optionally encapsulating raw DFDL payloads inside Ethernet / IPv4 / UDP frames.
 #[derive(Debug, Clone)]
 pub struct PcapWriter {
-    /// Configured link layer header type.
+    /// Configured link-layer header type written to global header bytes `[20..24]`.
     pub link_type: LinkType,
-    /// Maximum captured packet length (snaplen).
+    /// Maximum number of octets stored per packet (`incl_len = min(data.len(), snaplen)`).
     pub snaplen: u32,
 }
 
 impl Default for PcapWriter {
+    /// Returns a [`PcapWriter`] configured for [`LinkType::Ethernet`] and a 65,535-octet `snaplen`.
     fn default() -> Self {
         Self {
             link_type: LinkType::Ethernet,
@@ -106,7 +138,13 @@ impl Default for PcapWriter {
 }
 
 impl PcapWriter {
-    /// Creates a new PCAP writer configured with the given link type.
+    /// Creates a new [`PcapWriter`] with the specified link-layer type and default `snaplen` (`65535`).
+    ///
+    /// # Arguments
+    /// * `link_type` - Link-layer header format advertised in the PCAP global header.
+    ///
+    /// # Returns
+    /// A configured [`PcapWriter`] instance.
     pub fn new(link_type: LinkType) -> Self {
         Self {
             link_type,
@@ -114,8 +152,27 @@ impl PcapWriter {
         }
     }
 
-    /// Writes the 24-octet global PCAP header to the output stream.
+    /// Writes the 24-octet global PCAP header to `w` in native host byte order.
+    ///
+    /// # Arguments
+    /// * `w` - Output sink implementing [`Write`].
+    ///
+    /// # Errors
+    /// Propagates any [`io::Error`] returned by `w.write_all`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (binary integer endianness)
+    /// - [IETF PCAP Capture Format](https://www.ietf.org/archive/id/draft-gharris-opsawg-pcap-05.html)
     pub fn write_header<W: Write>(&self, w: &mut W) -> io::Result<()> {
+        // Allocate fixed 24-byte global header buffer (magic, version, tz, sigfigs, snaplen, link).
+        // Layout (octets):
+        //   [0..4]   magic_number  (0xa1b2c3d4, native endian)
+        //   [4..6]   version_major (2)
+        //   [6..8]   version_minor (4)
+        //   [8..12]  thiszone      (0 = UTC)
+        //   [12..16] sigfigs       (0 = nominal accuracy)
+        //   [16..20] snaplen       (max captured octets per packet)
+        //   [20..24] network       (LinkType code)
         let mut hdr = [0u8; 24];
         let magic = magic::TCPDUMP_MICROSECOND.to_ne_bytes();
         let v_major = 2u16.to_ne_bytes();
@@ -125,6 +182,7 @@ impl PcapWriter {
         let snaplen = self.snaplen.to_ne_bytes();
         let network = (self.link_type as u32).to_ne_bytes();
 
+        // Populate each header field via bounds-checked slices to avoid panicking indexing.
         if let Some(dest) = hdr.get_mut(0..4) {
             dest.copy_from_slice(&magic);
         }
@@ -150,7 +208,19 @@ impl PcapWriter {
         w.write_all(&hdr)
     }
 
-    /// Writes a single packet with its 16-octet header to the output stream.
+    /// Writes a single packet record (16-octet header + captured payload) to `w`.
+    ///
+    /// If `data.len()` exceeds `self.snaplen`, `incl_len` is clamped to `self.snaplen` while
+    /// `orig_len` preserves the full pre-truncation byte length.
+    ///
+    /// # Arguments
+    /// * `w` - Output sink implementing [`Write`].
+    /// * `ts_sec` - Packet capture timestamp in whole seconds since the Unix epoch.
+    /// * `ts_usec` - Microsecond sub-second offset (`[0, 999_999]`).
+    /// * `data` - Raw link-layer frame (or raw payload) octets.
+    ///
+    /// # Errors
+    /// Propagates any [`io::Error`] from writing either the 16-octet header or the frame slice.
     pub fn write_packet<W: Write>(
         &self,
         w: &mut W,
@@ -159,9 +229,11 @@ impl PcapWriter {
         data: &[u8],
     ) -> io::Result<()> {
         let mut pkt_hdr = [0u8; 16];
+        // Clamp captured length to `snaplen` while recording original wire length in `orig_len`.
         let incl_len = (data.len() as u32).min(self.snaplen);
         let orig_len = data.len() as u32;
 
+        // Encode 16-octet packet record header in native host byte order matching the global header.
         if let Some(dest) = pkt_hdr.get_mut(0..4) {
             dest.copy_from_slice(&ts_sec.to_ne_bytes());
         }
@@ -175,6 +247,7 @@ impl PcapWriter {
             dest.copy_from_slice(&orig_len.to_ne_bytes());
         }
 
+        // Write header first, then emit exactly `incl_len` payload bytes.
         w.write_all(&pkt_hdr)?;
         if let Some(slice) = data.get(..incl_len as usize) {
             w.write_all(slice)?;
@@ -182,7 +255,19 @@ impl PcapWriter {
         Ok(())
     }
 
-    /// Encapsulates a DFDL payload into an Ethernet / IPv4 / UDP packet and writes it.
+    /// Encapsulates a DFDL payload according to `transport` and writes it as a PCAP record.
+    ///
+    /// # Arguments
+    /// * `w` - Output sink implementing [`Write`].
+    /// * `ts_sec` - Packet timestamp whole seconds.
+    /// * `ts_usec` - Packet timestamp microseconds.
+    /// * `config` - Ethernet MAC and IPv4 addressing used for [`TransportProtocol::Udp`].
+    /// * `transport` - Encapsulation mode (`Raw` passthrough or `Udp` over Ethernet/IPv4).
+    /// * `payload` - Application-layer payload octets (e.g., DFDL-encoded binary message).
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::InvalidInput`] if `transport` is [`TransportProtocol::Udp`] and
+    /// `payload.len() > 65_507`, or propagates I/O write failures from `w`.
     pub fn write_encapsulated_packet<W: Write>(
         &self,
         w: &mut W,
@@ -192,6 +277,7 @@ impl PcapWriter {
         transport: &TransportProtocol,
         payload: &[u8],
     ) -> io::Result<()> {
+        // Select raw passthrough or full Ethernet/IPv4/UDP wire framing.
         let frame = match transport {
             TransportProtocol::Raw => payload.to_vec(),
             TransportProtocol::Udp { src_port, dst_port } => {
@@ -201,9 +287,19 @@ impl PcapWriter {
         self.write_packet(w, ts_sec, ts_usec, &frame)
     }
 
-    /// Serializes an in-memory collection of packets into a complete PCAP byte buffer.
+    /// Serializes an in-memory slice of [`PcapPacket`] records into a complete PCAP byte buffer.
+    ///
+    /// # Arguments
+    /// * `packets` - Ordered packet records to emit after the 24-octet global header.
+    ///
+    /// # Returns
+    /// A `Vec<u8>` containing a valid self-contained PCAP capture file.
+    ///
+    /// # Errors
+    /// Propagates any [`io::Error`] emitted while serializing headers or packet records.
     pub fn to_bytes(&self, packets: &[PcapPacket]) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
+        // Emit global header once before appending each packet record sequentially.
         self.write_header(&mut out)?;
         for p in packets {
             self.write_packet(&mut out, p.ts_sec, p.ts_usec, &p.data)?;
@@ -211,14 +307,34 @@ impl PcapWriter {
         Ok(out)
     }
 
-    /// Builds a full Ethernet (14) + IPv4 (20) + UDP (8) frame around `payload`, rejecting
+    /// Builds a complete Ethernet (14B) + IPv4 (20B) + UDP (8B) frame around `payload`, rejecting
     /// payloads that exceed the maximum IPv4 UDP datagram capacity (`65_507` bytes).
+    ///
+    /// Both the IPv4 header checksum (RFC 791) and UDP pseudo-header checksum (RFC 768) are
+    /// computed and embedded in big-endian network order.
+    ///
+    /// # Arguments
+    /// * `config` - Source/destination MAC and IPv4 addresses.
+    /// * `src_port` - Source UDP port number (host order).
+    /// * `dst_port` - Destination UDP port number (host order).
+    /// * `payload` - UDP payload octets (`0..=65_507` bytes).
+    ///
+    /// # Returns
+    /// The complete wire-format Ethernet frame as a `Vec<u8>` of length `42 + payload.len()`.
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::InvalidInput`] if `payload.len() > 65_507` (`65_535 - 20 - 8`),
+    /// which cannot fit in the 16-bit IPv4 `Total Length` field.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (big-endian network integers)
     pub fn try_build_ethernet_ip_udp_frame(
         config: &NetworkConfig,
         src_port: u16,
         dst_port: u16,
         payload: &[u8],
     ) -> io::Result<Vec<u8>> {
+        // IPv4 Total Length is 16-bit (`65_535` max) minus 20B IPv4 header minus 8B UDP header = 65_507.
         const MAX_UDP_PAYLOAD: usize = 65_507;
         if payload.len() > MAX_UDP_PAYLOAD {
             return Err(io::Error::new(
@@ -229,6 +345,7 @@ impl PcapWriter {
                 ),
             ));
         }
+        // Compute UDP length (>= 8), IPv4 total length (>= 28), and exact Ethernet frame capacity.
         let udp_len = (8usize.saturating_add(payload.len()) as u16).max(8);
         let ip_total_len = (20usize.saturating_add(udp_len as usize) as u16).max(28);
         let total_frame_size = 14usize.saturating_add(ip_total_len as usize);
@@ -259,6 +376,7 @@ impl PcapWriter {
         } else {
             0
         };
+        // Patch the 16-bit IPv4 header checksum at bytes `[10..12]` within the IPv4 header.
         if let Some(dest) = frame.get_mut(ip_start.saturating_add(10)..ip_start.saturating_add(12)) {
             dest.copy_from_slice(&ip_cksum.to_be_bytes());
         }
@@ -279,6 +397,8 @@ impl PcapWriter {
             &config.dst_ip,
             if let Some(udp_data) = frame.get(udp_start..) { udp_data } else { &[] },
         );
+        // Per RFC 768, a computed UDP checksum of `0x0000` is transmitted as `0xFFFF`
+        // because `0x0000` signals "no checksum generated" over IPv4.
         let final_cksum = if udp_cksum == 0 { 0xFFFF } else { udp_cksum };
         if let Some(dest) = frame.get_mut(udp_start.saturating_add(6)..udp_start.saturating_add(8)) {
             dest.copy_from_slice(&final_cksum.to_be_bytes());
@@ -288,7 +408,17 @@ impl PcapWriter {
     }
 
     /// Builds an Ethernet / IPv4 / UDP frame, clamping any payload past `65_507` bytes.
+    ///
     /// Prefer [`Self::try_build_ethernet_ip_udp_frame`] to reject oversized payloads explicitly.
+    ///
+    /// # Arguments
+    /// * `config` - Source/destination MAC and IPv4 addresses.
+    /// * `src_port` - Source UDP port number (host order).
+    /// * `dst_port` - Destination UDP port number (host order).
+    /// * `payload` - Payload octets; truncated silently to `65_507` bytes if longer.
+    ///
+    /// # Returns
+    /// The encoded Ethernet/IPv4/UDP frame bytes.
     #[must_use]
     pub fn build_ethernet_ip_udp_frame(
         config: &NetworkConfig,
@@ -296,15 +426,27 @@ impl PcapWriter {
         dst_port: u16,
         payload: &[u8],
     ) -> Vec<u8> {
+        // Clamp payload to the IPv4 UDP maximum so `try_build_ethernet_ip_udp_frame` cannot fail.
         let bounded = payload.get(..payload.len().min(65_507)).unwrap_or(payload);
         Self::try_build_ethernet_ip_udp_frame(config, src_port, dst_port, bounded)
             .unwrap_or_default()
     }
 
-    /// Computes RFC 791 / RFC 1071 16-bit one's complement internet checksum.
+    /// Computes the RFC 791 / RFC 1071 16-bit one's-complement Internet checksum over `bytes`.
+    ///
+    /// Treats consecutive pairs as big-endian 16-bit words; if `bytes.len()` is odd, the final
+    /// octet is padded on the right with a zero byte (`b1 << 8`). Callers must zero any
+    /// embedded checksum field in `bytes` prior to calling this function.
+    ///
+    /// # Arguments
+    /// * `bytes` - Big-endian header or message slice to checksum.
+    ///
+    /// # Returns
+    /// The one's-complement 16-bit checksum in host byte order (serialize with `.to_be_bytes()`).
     pub fn compute_internet_checksum(bytes: &[u8]) -> u16 {
         let mut sum = 0u32;
         let mut i = 0;
+        // Accumulate 16-bit big-endian words, zero-padding a trailing odd byte on the right.
         while i < bytes.len() {
             let b1 = *bytes.get(i).unwrap_or(&0) as u32;
             let b2 = *bytes.get(i.saturating_add(1)).unwrap_or(&0) as u32;
@@ -316,16 +458,35 @@ impl PcapWriter {
             sum = sum.saturating_add(word);
             i = i.saturating_add(2);
         }
+        // End-around carry folding into 16 bits before one's-complement inversion.
         while (sum >> 16) > 0 {
             sum = (sum & 0xFFFF).saturating_add(sum >> 16);
         }
         !(sum as u16)
     }
 
-    /// Computes RFC 768 UDP checksum with IPv4 pseudo-header.
+    /// Computes the RFC 768 UDP checksum over the 12-octet IPv4 pseudo-header and `udp_segment`.
+    ///
+    /// Automatically skips bytes `[6..8]` of `udp_segment` (the UDP checksum field itself) so
+    /// callers do not need to zero it beforehand. Note that RFC 768 maps a `0x0000` result to
+    /// `0xFFFF` on the wire (handled by [`Self::try_build_ethernet_ip_udp_frame`]).
+    ///
+    /// # Arguments
+    /// * `src_ip` - Source IPv4 address (4 octets, network order).
+    /// * `dst_ip` - Destination IPv4 address (4 octets, network order).
+    /// * `udp_segment` - Complete UDP header (8 octets) followed by payload octets.
+    ///
+    /// # Returns
+    /// The raw 16-bit one's-complement checksum in host byte order.
     pub fn compute_udp_checksum(src_ip: &[u8; 4], dst_ip: &[u8; 4], udp_segment: &[u8]) -> u16 {
         let mut sum = 0u32;
 
+        // Build the 12-octet IPv4 pseudo-header (RFC 768):
+        //   [0..4]   Source IPv4 address
+        //   [4..8]   Destination IPv4 address
+        //   [8]      Zero padding (0x00)
+        //   [9]      Protocol (17 = UDP)
+        //   [10..12] UDP length (header + payload, in octets)
         // Pseudo-header: Source IP (2 words)
         let s1 = ((*src_ip.first().unwrap_or(&0) as u32) << 8) | (*src_ip.get(1).unwrap_or(&0) as u32);
         let s2 = ((*src_ip.get(2).unwrap_or(&0) as u32) << 8) | (*src_ip.get(3).unwrap_or(&0) as u32);
@@ -351,6 +512,7 @@ impl PcapWriter {
                 i = i.saturating_add(2);
                 continue;
             }
+            // Pair adjacent octets as a big-endian 16-bit word, zero-padding an odd tail byte.
             let b1 = *udp_segment.get(i).unwrap_or(&0) as u32;
             let b2 = *udp_segment.get(i.saturating_add(1)).unwrap_or(&0) as u32;
             let word = if i.saturating_add(1) < udp_segment.len() {
@@ -362,6 +524,7 @@ impl PcapWriter {
             i = i.saturating_add(2);
         }
 
+        // Fold end-around carries into 16 bits and return the bitwise one's complement.
         while (sum >> 16) > 0 {
             sum = (sum & 0xFFFF).saturating_add(sum >> 16);
         }
@@ -370,14 +533,24 @@ impl PcapWriter {
 }
 
 impl PcapPacket {
-    /// Extracts payload from an encapsulated Ethernet + IPv4 + UDP packet.
+    /// Extracts the application payload slice from an Ethernet + IPv4 + UDP packet frame.
+    ///
+    /// Accounts for variable-length IPv4 options by decoding the 4-bit IHL nibble (`data[14] &
+    /// 0x0F`, in 32-bit words) after checking the minimum 42-octet Ethernet/IPv4/UDP size.
+    ///
+    /// # Returns
+    /// `Some(&[u8])` pointing past the 14-octet Ethernet, `IHL * 4`-octet IPv4, and 8-octet UDP
+    /// headers, or `None` if `self.data` is shorter than `42` bytes or `14 + ihl + 8`.
     pub fn extract_udp_payload(&self) -> Option<&[u8]> {
+        // Minimum Ethernet (14) + IPv4 (20) + UDP (8) headers require at least 42 octets.
         if self.data.len() < 42 {
             return None;
         }
+        // Compute IPv4 header byte length from the low nibble (IHL in 32-bit words).
         let ihl = usize::from(*self.data.get(14)? & 0x0F).saturating_mul(4);
         let udp_start = 14usize.saturating_add(ihl);
         let payload_start = udp_start.saturating_add(8);
+        // Guard against IPv4 options pushing `payload_start` past the captured packet length.
         if self.data.len() < payload_start {
             return None;
         }
@@ -386,25 +559,47 @@ impl PcapPacket {
 }
 
 /// In-memory representation of a parsed PCAP capture file.
+///
+/// Stores global header metadata alongside all complete packet records parsed from the capture
+/// stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PcapFile {
-    /// PCAP magic number (e.g. 0xa1b2c3d4).
+    /// PCAP magic number (e.g., `0xa1b2_c3d4` for microsecond native order).
     pub magic: u32,
-    /// Major version number (typically 2).
+    /// Capture format major version number (typically `2`).
     pub version_major: u16,
-    /// Minor version number (typically 4).
+    /// Capture format minor version number (typically `4`).
     pub version_minor: u16,
-    /// Maximum snapshot length.
+    /// Maximum snapshot length (`snaplen`) advertised by the global header.
     pub snaplen: u32,
-    /// Link layer header type code.
+    /// Link-layer header type code (`LINKTYPE_*`, e.g., `1` for Ethernet).
     pub link_type: u32,
-    /// Vector of captured packets.
+    /// Ordered vector of parsed packet records.
     pub packets: Vec<PcapPacket>,
 }
 
 impl PcapFile {
-    /// Parses raw PCAP bytes into a structured `PcapFile`.
+    /// Parses a raw PCAP byte slice into a structured [`PcapFile`].
+    ///
+    /// Decodes the 24-octet global header using native endianness (`from_ne_bytes`), then
+    /// iterates through 16-octet packet record headers and `incl_len`-sized payloads. Any
+    /// truncated trailing record header or incomplete trailing payload terminates parsing cleanly.
+    ///
+    /// # Arguments
+    /// * `bytes` - Complete or prefix-valid PCAP capture byte buffer.
+    ///
+    /// # Returns
+    /// A [`PcapFile`] containing the parsed global header fields and packet records.
+    ///
+    /// # Errors
+    /// Returns [`io::ErrorKind::UnexpectedEof`] if `bytes.len() < 24` (too short for the global
+    /// PCAP header).
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (prefixed packet record lengths)
+    /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (binary integer decoding)
     pub fn parse(bytes: &[u8]) -> io::Result<Self> {
+        // Reject buffers too short to contain the mandatory 24-byte global PCAP header.
         if bytes.len() < 24 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -412,6 +607,7 @@ impl PcapFile {
             ));
         }
 
+        // Decode global header fields in native host byte order (skipping `thiszone`/`sigfigs`).
         let magic = u32::from_ne_bytes(
             bytes.get(0..4)
                 .and_then(|s| s.try_into().ok())
@@ -441,6 +637,12 @@ impl PcapFile {
         let mut packets = Vec::new();
         let mut offset = 24usize;
 
+        // Parse sequential 16-byte packet headers followed by `incl_len` payload bytes.
+        // Packet record header layout (native endian):
+        //   [0..4]   ts_sec   (Unix seconds)
+        //   [4..8]   ts_usec  (microsecond offset)
+        //   [8..12]  incl_len (captured octets present in file)
+        //   [12..16] orig_len (original wire octets before snaplen truncation)
         while offset.saturating_add(16) <= bytes.len() {
             let ts_sec = u32::from_ne_bytes(
                 bytes.get(offset..offset.saturating_add(4))
@@ -458,8 +660,10 @@ impl PcapFile {
                     .unwrap_or_default(),
             ) as usize;
 
+            // Advance past the 16-byte packet header (`orig_len` at `offset + 12..16` is skipped).
             offset = offset.saturating_add(16);
 
+            // Stop cleanly on a truncated trailing packet payload rather than panicking.
             if offset.saturating_add(incl_len) > bytes.len() {
                 break;
             }
@@ -487,15 +691,21 @@ impl PcapFile {
     }
 }
 
+/// Unit tests verifying PCAP frame construction limits and error reporting.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Verifies that `try_build_ethernet_ip_udp_frame` rejects a 65,508-byte payload
+    /// (one byte over the IPv4 UDP maximum of 65,507) with `io::ErrorKind::InvalidInput`.
     #[test]
     fn test_try_build_udp_frame_rejects_oversized_payload() {
+        // Arrange: build a payload 1 byte above the 65,507-byte IPv4 UDP capacity.
         let cfg = NetworkConfig::default();
         let huge = vec![0xAA; 65_508];
+        // Act: attempt fallible Ethernet/IPv4/UDP frame encapsulation.
         let res = PcapWriter::try_build_ethernet_ip_udp_frame(&cfg, 1000, 2000, &huge);
+        // Assert: construction fails cleanly with `InvalidInput` instead of truncating or panicking.
         assert!(
             matches!(res, Err(ref err) if err.kind() == io::ErrorKind::InvalidInput),
             "payload > 65507 bytes must fail with InvalidInput, got {res:?}"

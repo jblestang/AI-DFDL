@@ -381,7 +381,14 @@ impl<'a> UnparserEngine<'a> {
                     ))
                 }
             }
-            DfdlValue::DateTime(s_val) | DfdlValue::Date(s_val) | DfdlValue::Time(s_val) => {
+            DfdlValue::DateTime(_) | DfdlValue::Date(_) | DfdlValue::Time(_) => {
+                let mut cal_buf = crate::infoset::IsoStackBuf::new();
+                let s_val = match val {
+                    DfdlValue::DateTime(dt) => dt.as_str_in(&mut cal_buf),
+                    DfdlValue::Date(d) => d.as_str_in(&mut cal_buf),
+                    DfdlValue::Time(t) => t.as_str_in(&mut cal_buf),
+                    _ => "",
+                };
                 if cal_opt.is_some_and(|c| {
                     c.pattern_kind_explicit && c.pattern_raw.as_deref().is_none_or(str::is_empty)
                 }) {
@@ -430,15 +437,6 @@ impl<'a> UnparserEngine<'a> {
             _ => alloc::borrow::Cow::Owned(alloc::string::ToString::to_string(val)),
         };
         let eff_encoding = self.eff_encoding(term);
-        if let crate::encoding::EncodingKind::Custom(ref name) = eff_encoding {
-            return Err(DFDLError::new(
-                DFDLErrorKind::Unparse,
-                &alloc::format!(
-                    "Unparse Error: Unsupported encoding: {}. Supported encodings: US-ASCII, ASCII, ISO-8859-1, UTF-8, UTF-16BE, UTF-16LE, UTF-32BE, UTF-32LE, X-DFDL-BITS",
-                    name
-                ),
-            ));
-        }
         validate_text_number_rounding_sir(self.schema, term, val)?;
 
         let sub_byte_cb = self.eff_encoding_char_bits(term);
@@ -516,14 +514,7 @@ impl<'a> UnparserEngine<'a> {
             };
         if eff_len_kind == LengthKind::Delimited
             && !has_min_len
-            && (eff_encoding == crate::encoding::EncodingKind::Utf8
-                || (s.is_ascii()
-                    && matches!(
-                        eff_encoding,
-                        crate::encoding::EncodingKind::Ascii
-                            | crate::encoding::EncodingKind::Iso8859_1
-                            | crate::encoding::EncodingKind::Cp1252
-                    )))
+            && (eff_encoding.is_utf8() || (s.is_ascii() && eff_encoding.is_ascii_superset()))
         {
             return self.writer.write_bytes(s.as_bytes());
         }
@@ -573,7 +564,7 @@ impl<'a> UnparserEngine<'a> {
                     let pad_count = target_len.saturating_sub(char_count);
                     if let Some(rb) = pad_raw_byte {
                         check_raw_byte_pad_encoding(rb, &eff_encoding)?;
-                        let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                        let encoded = crate::encoding::encode_text_string(&s, eff_encoding);
                         let padded_bytes = self.build_justified_bytes(
                             &encoded,
                             &[rb],
@@ -596,7 +587,7 @@ impl<'a> UnparserEngine<'a> {
                     s = alloc::borrow::Cow::Owned(padded);
                 }
             } else {
-                let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                let encoded = crate::encoding::encode_text_string(&s, eff_encoding);
                 let target_bytes = match term.framing.length_units {
                     LengthUnits::Bits => target_len.div_ceil(8),
                     _ => target_len,
@@ -682,7 +673,7 @@ impl<'a> UnparserEngine<'a> {
                         let pad_count = target_len.saturating_sub(char_count);
                         if eff_pad_kind == TextPadKind::None {
                             let is_var_width =
-                                crate::encoding::is_variable_width_encoding(&eff_encoding)
+                                crate::encoding::is_variable_width_encoding(eff_encoding)
                                     || (utf16_width == Utf16Width::Variable
                                         && matches!(
                                             eff_encoding,
@@ -698,7 +689,7 @@ impl<'a> UnparserEngine<'a> {
                                     ),
                                 ));
                             }
-                            let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                            let encoded = crate::encoding::encode_text_string(&s, eff_encoding);
                             let rem_bytes =
                                 pad_count.saturating_mul(fill_unit_bytes(&eff_encoding));
                             let fill = self.eff_fill_byte_value(term)? as u8;
@@ -708,7 +699,7 @@ impl<'a> UnparserEngine<'a> {
                             }
                         } else if let Some(rb) = pad_raw_byte {
                             check_raw_byte_pad_encoding(rb, &eff_encoding)?;
-                            let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                            let encoded = crate::encoding::encode_text_string(&s, eff_encoding);
                             let padded_bytes = self.build_justified_bytes(
                                 &encoded,
                                 &[rb],
@@ -735,7 +726,7 @@ impl<'a> UnparserEngine<'a> {
                                 justification,
                                 pad_head,
                             );
-                            let encoded = crate::encoding::encode_text_string(&padded, &eff_encoding);
+                            let encoded = crate::encoding::encode_text_string(&padded, eff_encoding);
                             self.writer.write_bytes(&encoded)?;
                         }
                     } else if char_count > target_len {
@@ -778,7 +769,7 @@ impl<'a> UnparserEngine<'a> {
                                     check_raw_byte_pad_encoding(rb, &eff_encoding)?;
                                     let encoded = crate::encoding::encode_text_string(
                                         &truncated,
-                                        &eff_encoding,
+                                        eff_encoding,
                                     );
                                     let padded_bytes = self.build_justified_bytes(
                                         &encoded,
@@ -807,12 +798,12 @@ impl<'a> UnparserEngine<'a> {
                                         pad_head,
                                     );
                                     let encoded =
-                                        crate::encoding::encode_text_string(&padded, &eff_encoding);
+                                        crate::encoding::encode_text_string(&padded, eff_encoding);
                                     self.writer.write_bytes(&encoded)?;
                                 }
                             } else {
                                 let encoded =
-                                    crate::encoding::encode_text_string(&truncated, &eff_encoding);
+                                    crate::encoding::encode_text_string(&truncated, eff_encoding);
                                 let rem_bytes = rem_units.saturating_mul(fill_unit_bytes(&eff_encoding));
                                 let fill = self.eff_fill_byte_value(term)? as u8;
                                 self.writer.write_bytes(&encoded)?;
@@ -822,15 +813,15 @@ impl<'a> UnparserEngine<'a> {
                             }
                         } else {
                             let encoded =
-                                crate::encoding::encode_text_string(&truncated, &eff_encoding);
+                                crate::encoding::encode_text_string(&truncated, eff_encoding);
                             self.writer.write_bytes(&encoded)?;
                         }
                     } else {
-                        let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                        let encoded = crate::encoding::encode_text_string(&s, eff_encoding);
                         self.writer.write_bytes(&encoded)?;
                     }
                 } else {
-                    let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+                    let encoded = crate::encoding::encode_text_string(&s, eff_encoding);
                     let (target_bytes, trailing_unused_bits) = match term.framing.length_units {
                         LengthUnits::Bits => (target_len / 8, target_len % 8),
                         _ => (target_len, 0),
@@ -934,20 +925,12 @@ impl<'a> UnparserEngine<'a> {
             }
         }
 
-        if eff_encoding == crate::encoding::EncodingKind::Utf8
-            || (s.is_ascii()
-                && matches!(
-                    eff_encoding,
-                    crate::encoding::EncodingKind::Ascii
-                        | crate::encoding::EncodingKind::Iso8859_1
-                        | crate::encoding::EncodingKind::Cp1252
-                ))
-        {
+        if eff_encoding.is_utf8() || (s.is_ascii() && eff_encoding.is_ascii_superset()) {
             self.writer.write_bytes(s.as_bytes())?;
             return Ok(());
         }
 
-        let encoded = crate::encoding::encode_text_string(&s, &eff_encoding);
+        let encoded = crate::encoding::encode_text_string(&s, eff_encoding);
         self.writer.write_bytes(&encoded)?;
         Ok(())
     }
@@ -976,7 +959,7 @@ impl<'a> UnparserEngine<'a> {
         let enc_err_policy = term.framing.encoding_error_policy_error;
         let mut codes: Vec<u64> = Vec::new();
         for ch in s.chars() {
-            let code = match crate::encoding::strict_sub_byte_code(ch, &eff_encoding) {
+            let code = match crate::encoding::strict_sub_byte_code(ch, eff_encoding) {
                 Some(c) => c,
                 None if enc_err_policy => {
                     return Err(DFDLError::new(
@@ -989,7 +972,7 @@ impl<'a> UnparserEngine<'a> {
                         ),
                     ));
                 }
-                None => crate::encoding::sub_byte_replacement_code(&eff_encoding),
+                None => crate::encoding::sub_byte_replacement_code(eff_encoding),
             };
             codes.push(code);
         }
@@ -1160,7 +1143,7 @@ impl<'a> UnparserEngine<'a> {
                 }
             }
         }
-        let req_bo = eff_encoding.required_bit_order();
+        let req_bo = crate::encoding::encoding_required_bit_order(eff_encoding);
         let prev_bit_order = self.writer.bit_order();
         let switched_bo = req_bo.is_some_and(|bo| bo != prev_bit_order);
         if let Some(bo) = req_bo.filter(|&bo| bo != prev_bit_order) {

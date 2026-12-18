@@ -1,0 +1,17 @@
+[package]
+name = "dfdl-encodings"
+version = "0.1.0"
+edition = "2021"
+authors = ["DFDL Engine Developers"]
+description = "DFDL 1.0 and sub-byte/DFI character encodings (no_std + alloc, Copy EncodingKind)"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+std = []
+
+[dependencies]
+
+[lints]
+workspace = true
+

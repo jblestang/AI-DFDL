@@ -1229,7 +1229,7 @@ fn test_wave_pu44_domain3_escapes_delims_and_nils() {
     let sch_p25 = sb_p25.build_semantic().unwrap();
     let mut w_p25 = BitWriter::new(VecByteSink::new(), BitOrder::LeastSignificantBitFirst, ByteOrder::BigEndian);
     for ch in "  [abc]  ".chars() {
-        let c = dfdl_core::encoding::strict_sub_byte_code(ch, &EncodingKind::Packed7Bit).unwrap();
+        let c = dfdl_core::encoding::strict_sub_byte_code(ch, EncodingKind::Packed7Bit).unwrap();
         w_p25.write_bits(c, 7).unwrap();
     }
     let bytes_p25 = w_p25.into_sink().into_vec();

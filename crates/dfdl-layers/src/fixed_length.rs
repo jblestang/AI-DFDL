@@ -3,7 +3,31 @@
 //! Constrains parsing to an exact byte length given by the `fixedLength` layer
 //! variable, and pads or validates buffered output length during unparsing.
 //!
-//! Normative reference: [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
+//! # Architecture Role
+//!
+//! `FixedLengthLayer` implements `dfdl_core::kernel::layer::Layer` as an
+//! in-place framing layer (`LayerParseInput::InPlace`) rather than copying the
+//! payload stream. During parsing it sets `bit_limit` to `fixedLength * 8` bits;
+//! during unparsing it enforces the same byte budget on the serialized sequence
+//! buffer and right-pads shorter outputs with zero bytes (`0u8`).
+//!
+//! # Key Invariants
+//!
+//! - **Mandatory non-negative integer variable**: `fixedLength` must be bound
+//!   in `VariableMap` to a signed or unsigned integer `DfdlValue` with value
+//!   `>= 0` that fits in `usize`.
+//! - **Overflow & OOM guards**: parse checks `fixed_len.checked_mul(8)` before
+//!   constructing `bit_limit`; unparse caps `fixed_len` at `MAX_FIXED_LAYER_LEN`
+//!   (64 MiB) and reserves padding capacity via `try_reserve`.
+//! - **Length enforcement**: shorter input on parse raises
+//!   `DFDLErrorKind::Parse`; longer output on unparse raises
+//!   `DFDLErrorKind::Unparse`.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §7.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570090)
+//! - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151)
+//! - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -13,13 +37,36 @@ use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
+/// Reads and validates the `fixedLength` DFDL variable as a byte count.
+///
+/// Supports all signed and unsigned integer `DfdlValue` variants (`Byte`,
+/// `Short`, `Int`, `Long`, `UnsignedByte`, `UnsignedShort`, `UnsignedInt`,
+/// `UnsignedLong`), widening to `i128` for uniform non-negativity checking
+/// before narrowing to `usize`.
+///
+/// # Arguments
+///
+/// * `variable_map` - Active DFDL variable scope containing `fixedLength`.
+///
+/// # Returns
+///
+/// Non-negative byte length (`>= 0`) converted to `usize`.
+///
+/// # Errors
+///
+/// - `DFDLErrorKind::SchemaDefinition` if `fixedLength` is undefined, is not
+///   an integer `DfdlValue`, or evaluates to a negative value.
+/// - `DFDLErrorKind::ImplementationLimit` if the non-negative value exceeds
+///   `usize::MAX` on the host target.
 fn read_fixed_length_var(variable_map: &VariableMap) -> DFDLResult<usize> {
+    // Require `fixedLength` to be declared in scope; no implicit default exists.
     let val = variable_map.get_variable("fixedLength").ok_or_else(|| {
         DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
             "Schema Definition Error: fixedLength layer requires 'fixedLength' variable to be defined",
         )
     })?;
+    // Widen all integer variants into `i128` for a single signed range check.
     let n_i128: i128 = match val {
         DfdlValue::Byte(v) => i128::from(*v),
         DfdlValue::Short(v) => i128::from(*v),
@@ -30,6 +77,7 @@ fn read_fixed_length_var(variable_map: &VariableMap) -> DFDLResult<usize> {
         DfdlValue::UnsignedInt(v) => i128::from(*v),
         DfdlValue::UnsignedLong(v) => i128::from(*v),
         other => {
+            // Non-integer types (strings, floats, etc.) violate schema expectations.
             return Err(DFDLError::new(
                 DFDLErrorKind::SchemaDefinition,
                 &alloc::format!(
@@ -39,6 +87,7 @@ fn read_fixed_length_var(variable_map: &VariableMap) -> DFDLResult<usize> {
             ));
         }
     };
+    // Reject negative byte lengths as schema definition errors.
     if n_i128 < 0 {
         return Err(DFDLError::new(
             DFDLErrorKind::SchemaDefinition,
@@ -48,6 +97,7 @@ fn read_fixed_length_var(variable_map: &VariableMap) -> DFDLResult<usize> {
             ),
         ));
     }
+    // Guard against `u64` values exceeding 32-bit `usize::MAX` on 32-bit targets.
     usize::try_from(n_i128).map_err(|_| {
         DFDLError::new_static(
             DFDLErrorKind::ImplementationLimit,
@@ -57,29 +107,58 @@ fn read_fixed_length_var(variable_map: &VariableMap) -> DFDLResult<usize> {
 }
 
 /// Layer implementation that bounds a child term to an explicit `fixedLength` byte count.
+///
+/// Enforces exact-width framing in place during parsing and right-pads shorter
+/// sequence output with `0u8` bytes during unparsing.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151)
+/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 #[derive(Default)]
 pub struct FixedLengthLayer;
 
 impl Layer for FixedLengthLayer {
+    /// Returns the canonical Daffodil layer name (`"fixedLength"`).
     fn name(&self) -> &'static str {
         "fixedLength"
     }
 
+    /// Matches `"fixedLength"` (with or without an XML namespace prefix) case-insensitively.
     fn matches_name(&self, name: &str) -> bool {
+        // Strip optional XML namespace prefix before comparing local names.
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("fixedlength")
     }
 
+    /// Hints the runtime to read at most `fixedLength` bytes before `parse_wrap`.
+    ///
+    /// Returns `None` if `fixedLength` is unset or invalid so `parse_wrap` can
+    /// surface the diagnostic `SchemaDefinition` or `ImplementationLimit` error.
     fn max_input_bytes(&self, variable_map: &VariableMap) -> Option<usize> {
         read_fixed_length_var(variable_map).ok()
     }
 
+    /// Validates available input bytes and returns an in-place bit limit.
+    ///
+    /// Reads `fixedLength`, checks that `raw_bytes` holds at least `fixed_len`
+    /// bytes, computes `fixed_len * 8` with overflow protection, and returns
+    /// `LayerParseInput::InPlace` with `post_skip_bits: None`.
+    ///
+    /// # Errors
+    ///
+    /// - Propagates `SchemaDefinition` / `ImplementationLimit` from
+    ///   `read_fixed_length_var`.
+    /// - Returns `DFDLErrorKind::Parse` when `raw_bytes.len() < fixed_len`.
+    /// - Returns `DFDLErrorKind::ImplementationLimit` if `fixed_len * 8`
+    ///   overflows `usize`.
     fn parse_wrap(
         &self,
         raw_bytes: &[u8],
         ctx: &mut LayerParseContext<'_>,
     ) -> DFDLResult<LayerParseInput> {
         let fixed_len = read_fixed_length_var(ctx.variable_map)?;
+        // Ensure the physical stream provides the full fixed-length frame.
         if raw_bytes.len() < fixed_len {
             let msg = alloc::format!(
                 "Parse Error: Insufficient data for fixedLength layer (expected {} byte(s), found {})",
@@ -88,18 +167,33 @@ impl Layer for FixedLengthLayer {
             );
             return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
         }
+        // Convert byte count to bits safely before applying the reader bit limit.
         let bit_limit = fixed_len.checked_mul(8).ok_or_else(|| {
             DFDLError::new_static(
                 DFDLErrorKind::ImplementationLimit,
                 "Implementation Limit: fixedLength bit limit overflow",
             )
         })?;
+        // Frame the inner sequence in place without allocating a transformed buffer.
         Ok(LayerParseInput::InPlace {
             bit_limit: Some(bit_limit),
             post_skip_bits: None,
         })
     }
 
+    /// Validates unparsed output length and zero-pads short buffers to `fixedLength`.
+    ///
+    /// Enforces `MAX_FIXED_LAYER_LEN` (64 MiB), rejects buffers exceeding
+    /// `fixed_len`, and appends `0u8` padding bytes via fallible `try_reserve`
+    /// when `buffer.len() < fixed_len`.
+    ///
+    /// # Errors
+    ///
+    /// - Propagates `SchemaDefinition` / `ImplementationLimit` from
+    ///   `read_fixed_length_var`.
+    /// - Returns `DFDLErrorKind::ImplementationLimit` if `fixed_len` exceeds
+    ///   `MAX_FIXED_LAYER_LEN` or padding reservation fails.
+    /// - Returns `DFDLErrorKind::Unparse` if `buffer.len() > fixed_len`.
     fn unparse_transform(
         &self,
         buffer: &mut Vec<u8>,
@@ -108,6 +202,7 @@ impl Layer for FixedLengthLayer {
         let fixed_len = read_fixed_length_var(ctx.variable_map)?;
         /// Maximum padding buffer size allowed for a single `fixedLength` layer unparse (64 MiB).
         const MAX_FIXED_LAYER_LEN: usize = 64 * 1024 * 1024;
+        // Guard against unbounded memory allocation from huge schema-supplied lengths.
         if fixed_len > MAX_FIXED_LAYER_LEN {
             let msg = alloc::format!(
                 "Implementation Limit: fixedLength {} exceeds maximum layer buffer size ({MAX_FIXED_LAYER_LEN})",
@@ -115,6 +210,7 @@ impl Layer for FixedLengthLayer {
             );
             return Err(DFDLError::new(DFDLErrorKind::ImplementationLimit, &msg));
         }
+        // Fail if the inner sequence emitted more bytes than the fixed frame allows.
         if buffer.len() > fixed_len {
             let msg = alloc::format!(
                 "Unparse Error: Output length {} exceeds fixedLength layer length {}",
@@ -123,8 +219,10 @@ impl Layer for FixedLengthLayer {
             );
             return Err(DFDLError::new(DFDLErrorKind::Unparse, &msg));
         }
+        // Right-pad shorter unparsed output with NUL bytes to fill the frame.
         if buffer.len() < fixed_len {
             let additional = fixed_len.saturating_sub(buffer.len());
+            // Reserve fallibly before resizing to keep #![no_std] allocations safe.
             buffer.try_reserve(additional).map_err(|_| {
                 DFDLError::new_static(
                     DFDLErrorKind::ImplementationLimit,
@@ -137,14 +235,18 @@ impl Layer for FixedLengthLayer {
     }
 }
 
+/// Unit tests for [`FixedLengthLayer`] parse framing and unparse zero-padding.
 #[cfg(test)]
 mod tests {
     use super::*;
     use dfdl_core::infoset::value::DfdlSimpleType;
     use dfdl_core::types::QName;
 
+    /// Verifies parse bit-limit framing, short-input parse errors, unparse
+    /// NUL zero-padding, and oversize unparse rejection for `fixedLength = 4`.
     #[test]
     fn test_fixed_length_layer_parse_and_unparse() {
+        // Arrange: configure `fixedLength = 4` (32 bits) in a fresh variable map.
         let layer = FixedLengthLayer;
         let mut vars = VariableMap::new();
         vars.define_variable(
@@ -153,6 +255,8 @@ mod tests {
             Some(DfdlValue::Int(4)),
         );
 
+        // Act & Assert (parse): 6 input bytes satisfy 4-byte framing with 32-bit limit;
+        // 3 input bytes fail with `DFDLErrorKind::Parse`.
         let mut p_ctx = LayerParseContext {
             variable_map: &mut vars,
             bit_limit: None,
@@ -170,6 +274,8 @@ mod tests {
             Err(ref e) if e.kind == DFDLErrorKind::Parse
         ));
 
+        // Act & Assert (unparse): 2-byte buffer pads with two NULs (`"ab\0\0"`);
+        // 5-byte buffer exceeds 4 bytes and fails with `DFDLErrorKind::Unparse`.
         let mut u_ctx = LayerUnparseContext {
             variable_map: &mut vars,
             bit_length: 16,

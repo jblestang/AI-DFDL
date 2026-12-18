@@ -1,35 +1,106 @@
-//! Strongly typed DFDL Property Keys, PropertyKeyName, and PropertyBinding.
+//! Strongly typed DFDL `PropertyKey`, `PropertyKeyName`, `NsEnvId`, and `PropertyBinding`.
 //!
-//! Provides zero-allocation matching for normative DFDL property keys (DFDL 1.0 §6.3, §7, §8.1)
-//! while accommodating custom and dynamic vendor properties (`dfdlx:`, `daf:`).
+//! # Purpose & Architecture Role
+//! Provides zero-allocation matching and compact storage for normative DFDL 1.0
+//! and Daffodil extension property keys across `no_std` + `alloc` environments.
+//! During XSD/DFDL annotation parsing, raw XML attribute names are normalized via
+//! `strip_property_prefix` into `PropertyKeyName`: standard keys map to the
+//! 1-byte `#[repr(u8)]` `PropertyKey` enum without heap allocation, while dynamic
+//! or non-standard keys (such as `repValue:<value>` enumeration mappings) fall
+//! back to `PropertyKeyName::Custom(String)`.
 //!
-//! Normative reference: [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071), [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077), [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095).
+//! # Key Invariants
+//! - **Single source of truth**: `define_dfdl_properties!` generates `PropertyKey`
+//!   variants alongside their canonical camelCase string names, inheritance
+//!   flags (`is_inheritable`), XML namespace memberships (`namespace`), and
+//!   DFDL `{ ... }` expression eligibility (`allows_expression`).
+//! - **Prefix normalization vs. synthetic keys**: `strip_property_prefix`
+//!   removes arbitrary XML namespace prefixes (`dfdl:`, `dfdlx:`, `daf:`,
+//!   `daffodil:`) so prefixed and unprefixed references match identically,
+//!   while preserving synthetic `repValue:` keys intact.
+//! - **Lexical namespace interning**: `PropertyBinding` pairs each key/value
+//!   with an `NsEnvId` handle (`NsEnvId::INHERITED` = `0`, or 1-based into
+//!   `PropertyStore`'s interned namespace table) and an optional 1-based XML
+//!   `source_line` for accurate diagnostic reporting and XPath QName lookup.
+//! - **Inheritance boundary**: `PropertyKey::is_inheritable` and
+//!   `PropertyKeyName::is_inheritable` enforce DFDL scoping rules by separating
+//!   inheritable format defaults from component-local framing/length/occurs/
+//!   group/calculation properties and XSD structural/constraining facets.
+//!
+//! # Normative References
+//! - [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069) — Namespaces and QNames
+//! - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071) — DFDL string literals and property syntax
+//! - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077) — `dfdl:format` and short-form/attribute-form annotations
+//! - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095) — Property scoping and combination rules
+//! - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) through [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) — Normative property categories
+//! - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221) — Expression language namespace bindings
+//! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — Constraining facets (`enumeration`, `pattern`, bounds)
 
 extern crate alloc;
 use alloc::string::String;
 
-/// Namespace classification for a known [`PropertyKey`].
+/// XML namespace and schema-attribute classification for a known `PropertyKey`.
+///
+/// Used by the schema parser and property validator to verify that a DFDL
+/// property attribute was written in a permitted XML namespace (for example,
+/// rejecting normative `dfdl:` properties miswritten as `dfdlx:`, or rejecting
+/// XSD-only attributes such as `minOccurs` if placed inside `dfdl:` annotations).
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069) — DFDL namespace (`http://www.ogf.org/dfdl/dfdl-1.0/`)
+/// - [DFDL 1.0 §7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570077) — Short-form and attribute-form property placement
+/// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) — XSD element occurrence attributes and facets
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyNamespace {
     /// Normative OGF DFDL 1.0 (`dfdl:`) property.
+    ///
+    /// Valid when written in the standard DFDL namespace or unprefixed inside
+    /// `<dfdl:format>` / `<dfdl:element>` long-form annotations.
     Dfdl,
-    /// Vendor extension (`dfdlx:` / `daf:`) property only.
+    /// Vendor extension (`dfdlx:` or `daf:`) property only.
+    ///
+    /// Covers Apache Daffodil / DFDL-extension features (such as layers,
+    /// `typeCalc`, `alignmentKind`, and `parseUnparsePolicy`) that are not part
+    /// of the core OGF DFDL 1.0 specification.
     Extension,
-    /// Accepted in both `dfdl:` and `dfdlx:`/`daf:` (`emptyElementParsePolicy`).
+    /// Accepted in both `dfdl:` and `dfdlx:` / `daf:` namespaces.
+    ///
+    /// Specifically supports `emptyElementParsePolicy`, which originated as a
+    /// `dfdlx:` extension in Apache Daffodil before standardization in DFDL 1.0.
     DfdlOrExtension,
-    /// Internal XSD facet or structural attribute (`enumeration`, `minOccurs`, `maxOccurs`) —
-    /// rejected if written as a `dfdl:` or `dfdlx:` property attribute.
+    /// Internal XSD facet or structural attribute (`enumeration`, `minOccurs`, `maxOccurs`).
+    ///
+    /// Tracked in `PropertyKey` so schema resolution can store and merge XSD
+    /// structural constraints uniformly, while rejecting any schema that writes
+    /// them as `dfdl:` or `dfdlx:` property attributes.
     XsdInternal,
 }
 
-/// Declarative single source of truth defining [`PropertyKey`] variants, canonical names,
+/// Declarative single source of truth defining `PropertyKey` variants, canonical names,
 /// inheritance participation, XML namespace membership, and DFDL expression capability.
+///
+/// # Grammar
+/// Each entry has the form:
+/// ```text
+/// (VariantName, "canonicalCamelCaseName", inh: <bool>, ns: <PropertyNamespaceVariant>, expr: <bool>)
+/// ```
+///
+/// # Design Rationale
+/// Centralizing all metadata in one macro table guarantees that `PropertyKey::parse`,
+/// `PropertyKey::as_str`, `PropertyKey::is_inheritable`, `PropertyKey::namespace`,
+/// and `PropertyKey::allows_expression` can never drift out of sync when a property
+/// is added or audited against the DFDL 1.0 specification.
 macro_rules! define_dfdl_properties {
     ($(($variant:ident, $name:literal, inh: $inh:literal, ns: $ns:ident, expr: $expr:literal)),* $(,)?) => {
-        /// Strongly typed enumeration of standard DFDL property keys.
+        /// Strongly typed enumeration of standard DFDL, Daffodil extension, and XSD-internal property keys.
         ///
         /// Organized by OGF DFDL 1.0 Specification categories (§11–§17, with §13 Simple Types)
-        /// to avoid dynamic heap allocations when storing and matching normative DFDL property keys (RUST-SCH-04).
+        /// plus Daffodil extensions (`dfdlx:`, `daf:`) and XSD structural keys.
+        /// Using a `#[repr(u8)]` enum enables compact 1-byte storage, `Copy` semantics,
+        /// `const` predicates, and zero heap allocations during parsing and resolution.
+        ///
+        /// # Normative References
+        /// - [DFDL 1.0 §11](https://daffodil.apache.org/docs/dfdl/#_Toc62570133) through [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212)
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
         pub enum PropertyKey {
@@ -40,16 +111,31 @@ macro_rules! define_dfdl_properties {
         }
 
         impl PropertyKey {
-            /// Parses a string into a normative [`PropertyKey`], stripping optional namespace prefixes.
+            /// Parses a string into a normative `PropertyKey`, stripping optional namespace prefixes.
+            ///
+            /// # Arguments
+            /// - `s`: Raw attribute or property key string, optionally prefixed with an XML
+            ///   namespace prefix such as `dfdl:`, `dfdlx:`, `daf:`, or `daffodil:`.
+            ///
+            /// # Returns
+            /// `Some(PropertyKey)` if the unprefixed local name matches a known canonical
+            /// property key (case-sensitive camelCase), or `None` for unknown/custom keys.
+            ///
+            /// # Normative References
+            /// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071)
             #[must_use]
             pub fn parse(s: &str) -> Option<Self> {
+                // Strip any XML prefix (except `repValue:`) before matching canonical names.
                 match strip_property_prefix(s) {
                     $($name => Some(Self::$variant),)*
                     _ => None,
                 }
             }
 
-            /// Returns the canonical normative string representation of the property key.
+            /// Returns the canonical normative camelCase string representation of this property key.
+            ///
+            /// # Returns
+            /// A `'static` unprefixed property name string (e.g., `"byteOrder"`, `"lengthKind"`).
             #[must_use]
             pub const fn as_str(&self) -> &'static str {
                 match self {
@@ -57,9 +143,19 @@ macro_rules! define_dfdl_properties {
                 }
             }
 
-            /// Returns `true` if this property participates in schema-default / ref format merging
-            /// (`PropertyStore::merge_parent`), excluding local component properties (length, framing skips,
-            /// delimiters, occurs, groups, layers, repr, alignment, nillables, number/calendar patterns, etc.).
+            /// Returns `true` if this property participates in schema-default / lexical format merging.
+            ///
+            /// Used by `PropertyStore` lexical inheritance (`PropertyMergePolicy::LexicalInheritance`)
+            /// to decide whether a parent scope's binding propagates to child components. Component-local
+            /// properties (length, framing skips, delimiters, occurs, groups, layers, `representation`,
+            /// alignment, nillables, number/calendar patterns, and calculated values) return `false`.
+            ///
+            /// # Returns
+            /// `true` if the property is inheritable across lexical scopes, `false` if local-only.
+            ///
+            /// # Normative References
+            /// - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095) — Property scoping and combination
+            /// - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158) — Simple type property inheritance
             #[must_use]
             pub const fn is_inheritable(&self) -> bool {
                 match self {
@@ -67,7 +163,13 @@ macro_rules! define_dfdl_properties {
                 }
             }
 
-            /// Returns the XML namespace category for this property key.
+            /// Returns the XML namespace category (`PropertyNamespace`) permitted for this key.
+            ///
+            /// # Returns
+            /// The `PropertyNamespace` variant governing valid XML attribute prefixes during parsing.
+            ///
+            /// # Normative References
+            /// - [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069)
             #[must_use]
             pub const fn namespace(&self) -> PropertyNamespace {
                 match self {
@@ -75,7 +177,17 @@ macro_rules! define_dfdl_properties {
                 }
             }
 
-            /// Returns `true` if this property accepts runtime/compile-time DFDL `{ ... }` expressions.
+            /// Returns `true` if this property accepts compile-time or runtime DFDL `{ ... }` expressions.
+            ///
+            /// Properties returning `false` require static literal values (enumerations, integers,
+            /// regex patterns, or DFDL string literals without `{ ... }` expression syntax).
+            ///
+            /// # Returns
+            /// `true` when DFDL `{ ... }` expression syntax is allowed for this property's value.
+            ///
+            /// # Normative References
+            /// - [DFDL 1.0 §6.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570073) — DFDL expression syntax in property values
+            /// - [DFDL 1.0 §18](https://daffodil.apache.org/docs/dfdl/#_Toc62570215) — DFDL expression language
             #[must_use]
             pub const fn allows_expression(&self) -> bool {
                 match self {
@@ -87,7 +199,8 @@ macro_rules! define_dfdl_properties {
 }
 
 define_dfdl_properties! {
-    // §11 Properties Common to Both Content and Framing
+    // §11 Properties Common to Both Content and Framing (DFDL 1.0 §11)
+    // `byteOrder`, `encoding`, and `outputNewLine` accept DFDL `{ ... }` expressions; all §11 properties inherit.
     (ByteOrder, "byteOrder", inh: true, ns: Dfdl, expr: true),
     (BitOrder, "bitOrder", inh: true, ns: Dfdl, expr: false),
     (Encoding, "encoding", inh: true, ns: Dfdl, expr: true),
@@ -95,7 +208,10 @@ define_dfdl_properties! {
     (EncodingErrorPolicy, "encodingErrorPolicy", inh: true, ns: Dfdl, expr: false),
     (OutputNewLine, "outputNewLine", inh: true, ns: Dfdl, expr: true),
     (IgnoreCase, "ignoreCase", inh: true, ns: Dfdl, expr: false),
-    // §12.1–§12.2 Framing & Delimiters
+    // §12.1–§12.2 Framing & Delimiters (DFDL 1.0 §12.1, §12.2)
+    // Alignment, skips, fillByte, and delimiters (`initiator`/`terminator`) are component-local (`inh: false`),
+    // whereas `alignmentKind` (`dfdlx:`), `documentFinalTerminatorCanBeMissing`, `emptyValueDelimiterPolicy`,
+    // and `emptyElementParsePolicy` (`dfdl:` or `dfdlx:`) inherit across format scopes.
     (Alignment, "alignment", inh: false, ns: Dfdl, expr: false),
     (AlignmentUnits, "alignmentUnits", inh: false, ns: Dfdl, expr: false),
     (AlignmentKind, "alignmentKind", inh: true, ns: Extension, expr: false),
@@ -107,7 +223,8 @@ define_dfdl_properties! {
     (DocumentFinalTerminatorCanBeMissing, "documentFinalTerminatorCanBeMissing", inh: true, ns: Dfdl, expr: false),
     (EmptyValueDelimiterPolicy, "emptyValueDelimiterPolicy", inh: true, ns: Dfdl, expr: false),
     (EmptyElementParsePolicy, "emptyElementParsePolicy", inh: true, ns: DfdlOrExtension, expr: false),
-    // §12.3 Length Properties
+    // §12.3 Length Properties (DFDL 1.0 §12.3)
+    // All length properties are component-local (`inh: false`); only `length` itself permits `{ ... }` expressions.
     (LengthKind, "lengthKind", inh: false, ns: Dfdl, expr: false),
     (Length, "length", inh: false, ns: Dfdl, expr: true),
     (LengthUnits, "lengthUnits", inh: false, ns: Dfdl, expr: false),
@@ -115,9 +232,12 @@ define_dfdl_properties! {
     (PrefixLengthType, "prefixLengthType", inh: false, ns: Dfdl, expr: false),
     (PrefixIncludesPrefixLength, "prefixIncludesPrefixLength", inh: false, ns: Dfdl, expr: false),
     (Floating, "floating", inh: false, ns: Dfdl, expr: false),
-    // §13.1 Properties Common to All Simple Types
+    // §13.1 Properties Common to All Simple Types (DFDL 1.0 §13.1)
+    // `representation` (`"text"` | `"binary"`) is local to the simple type/element (`inh: false`).
     (Representation, "representation", inh: false, ns: Dfdl, expr: false),
-    // §13.2 Text Common & §13.2.1 EscapeScheme
+    // §13.2 Text Common & §13.2.1 EscapeScheme (DFDL 1.0 §13.2, §13.2.1)
+    // Pad/trim rules and escape scheme properties inherit via format defaults; `escapeCharacter` and
+    // `escapeEscapeCharacter` support dynamic `{ ... }` expressions.
     (TextPadKind, "textPadKind", inh: true, ns: Dfdl, expr: false),
     (TextTrimKind, "textTrimKind", inh: true, ns: Dfdl, expr: false),
     (TextOutputMinLength, "textOutputMinLength", inh: true, ns: Dfdl, expr: false),
@@ -130,20 +250,23 @@ define_dfdl_properties! {
     (ExtraEscapedCharacters, "extraEscapedCharacters", inh: true, ns: Dfdl, expr: false),
     (EscapeCharacterPolicy, "escapeCharacterPolicy", inh: true, ns: Dfdl, expr: false),
     (GenerateEscapeBlock, "generateEscapeBlock", inh: true, ns: Dfdl, expr: false),
-    // §13.3 Properties Specific to Bidi Text
+    // §13.3 Properties Specific to Bidi Text (DFDL 1.0 §13.3)
+    // Bidirectional text ordering and numeral shaping properties all inherit across text elements.
     (TextBidi, "textBidi", inh: true, ns: Dfdl, expr: false),
     (TextBidiTextOrdering, "textBidiTextOrdering", inh: true, ns: Dfdl, expr: false),
     (TextBidiOrientation, "textBidiOrientation", inh: true, ns: Dfdl, expr: false),
     (TextBidiSymmetric, "textBidiSymmetric", inh: true, ns: Dfdl, expr: false),
     (TextBidiTextShaped, "textBidiTextShaped", inh: true, ns: Dfdl, expr: false),
     (TextBidiNumeralShapes, "textBidiNumeralShapes", inh: true, ns: Dfdl, expr: false),
-    // §13.4 Properties Specific to String
+    // §13.4 Properties Specific to String (DFDL 1.0 §13.4)
     (TextStringJustification, "textStringJustification", inh: true, ns: Dfdl, expr: false),
     (TextStringPadCharacter, "textStringPadCharacter", inh: true, ns: Dfdl, expr: false),
     (TruncateSpecifiedLengthString, "truncateSpecifiedLengthString", inh: true, ns: Dfdl, expr: false),
-    // §13.5 Properties Specific to Number (Text/Binary)
+    // §13.5 Properties Specific to Number (Text/Binary) (DFDL 1.0 §13.5)
     (DecimalSigned, "decimalSigned", inh: true, ns: Dfdl, expr: false),
-    // §13.6 Properties Specific to Number with Text Representation
+    // §13.6 Properties Specific to Number with Text Representation (DFDL 1.0 §13.6)
+    // Note: `textNumberPattern` is local (`inh: false`) because patterns are type/format-specific,
+    // while separator/exponent strings permit `{ ... }` expressions.
     (TextNumberRep, "textNumberRep", inh: true, ns: Dfdl, expr: false),
     (TextNumberPattern, "textNumberPattern", inh: false, ns: Dfdl, expr: false),
     (TextNumberCheckPolicy, "textNumberCheckPolicy", inh: true, ns: Dfdl, expr: false),
@@ -160,22 +283,25 @@ define_dfdl_properties! {
     (TextNumberRounding, "textNumberRounding", inh: true, ns: Dfdl, expr: false),
     (TextNumberRoundingMode, "textNumberRoundingMode", inh: true, ns: Dfdl, expr: false),
     (TextNumberRoundingIncrement, "textNumberRoundingIncrement", inh: true, ns: Dfdl, expr: false),
-    // §13.7 Properties Specific to Number with Binary Representation
+    // §13.7 Properties Specific to Number with Binary Representation (DFDL 1.0 §13.7)
     (BinaryNumberRep, "binaryNumberRep", inh: true, ns: Dfdl, expr: false),
     (BinaryDecimalVirtualPoint, "binaryDecimalVirtualPoint", inh: true, ns: Dfdl, expr: false),
     (BinaryPackedSignCodes, "binaryPackedSignCodes", inh: true, ns: Dfdl, expr: false),
     (BinaryNumberCheckPolicy, "binaryNumberCheckPolicy", inh: true, ns: Dfdl, expr: false),
-    // §13.8 Properties Specific to Float/Double with Binary Representation
+    // §13.8 Properties Specific to Float/Double with Binary Representation (DFDL 1.0 §13.8)
+    // `binaryFloatRep` allows `{ ... }` expressions per DFDL 1.0 §13.8.
     (BinaryFloatRep, "binaryFloatRep", inh: true, ns: Dfdl, expr: true),
-    // §13.9 Properties Specific to Boolean with Text Representation
+    // §13.9 Properties Specific to Boolean with Text Representation (DFDL 1.0 §13.9)
+    // `textBooleanTrueRep` and `textBooleanFalseRep` accept `{ ... }` expressions.
     (TextBooleanTrueRep, "textBooleanTrueRep", inh: true, ns: Dfdl, expr: true),
     (TextBooleanFalseRep, "textBooleanFalseRep", inh: true, ns: Dfdl, expr: true),
     (TextBooleanJustification, "textBooleanJustification", inh: true, ns: Dfdl, expr: false),
     (TextBooleanPadCharacter, "textBooleanPadCharacter", inh: true, ns: Dfdl, expr: false),
-    // §13.10 Properties Specific to Boolean with Binary Representation
+    // §13.10 Properties Specific to Boolean with Binary Representation (DFDL 1.0 §13.10)
     (BinaryBooleanTrueRep, "binaryBooleanTrueRep", inh: true, ns: Dfdl, expr: false),
     (BinaryBooleanFalseRep, "binaryBooleanFalseRep", inh: true, ns: Dfdl, expr: false),
-    // §13.11–§13.13 Properties Specific to Calendar
+    // §13.11–§13.13 Properties Specific to Calendar (DFDL 1.0 §13.11, §13.12, §13.13)
+    // `calendarPattern` is local (`inh: false`) while `calendarLanguage` permits `{ ... }` expressions.
     (CalendarPatternKind, "calendarPatternKind", inh: true, ns: Dfdl, expr: false),
     (CalendarPattern, "calendarPattern", inh: false, ns: Dfdl, expr: false),
     (CalendarCheckPolicy, "calendarCheckPolicy", inh: true, ns: Dfdl, expr: false),
@@ -189,33 +315,40 @@ define_dfdl_properties! {
     (BinaryCalendarEpoch, "binaryCalendarEpoch", inh: true, ns: Dfdl, expr: false),
     (TextCalendarJustification, "textCalendarJustification", inh: true, ns: Dfdl, expr: false),
     (TextCalendarPadCharacter, "textCalendarPadCharacter", inh: true, ns: Dfdl, expr: false),
-    // §13.15–§13.16 Properties for Nillable Elements
+    // §13.15–§13.16 Properties for Nillable Elements (DFDL 1.0 §13.15, §13.16)
+    // Nillable properties apply locally to the element declaration (`inh: false`).
     (NilKind, "nilKind", inh: false, ns: Dfdl, expr: false),
     (NilValue, "nilValue", inh: false, ns: Dfdl, expr: false),
     (NilValueDelimiterPolicy, "nilValueDelimiterPolicy", inh: false, ns: Dfdl, expr: false),
     (UseNilForDefault, "useNilForDefault", inh: false, ns: Dfdl, expr: false),
-    // §14 Sequence Groups
+    // §14 Sequence Groups (DFDL 1.0 §14)
+    // All sequence properties are non-inheritable (`inh: false`); `separator` supports `{ ... }` expressions.
     (SequenceKind, "sequenceKind", inh: false, ns: Dfdl, expr: false),
     (Separator, "separator", inh: false, ns: Dfdl, expr: true),
     (SeparatorPosition, "separatorPosition", inh: false, ns: Dfdl, expr: false),
     (SeparatorSuppressionPolicy, "separatorSuppressionPolicy", inh: false, ns: Dfdl, expr: false),
     (InitiatedContent, "initiatedContent", inh: false, ns: Dfdl, expr: false),
     (HiddenGroupRef, "hiddenGroupRef", inh: false, ns: Dfdl, expr: false),
-    // §15 Choice Groups
+    // §15 Choice Groups (DFDL 1.0 §15)
+    // Choice dispatch and branch keys are local (`inh: false`); `choiceDispatchKey` permits `{ ... }` expressions.
     (ChoiceLengthKind, "choiceLengthKind", inh: false, ns: Dfdl, expr: false),
     (ChoiceLength, "choiceLength", inh: false, ns: Dfdl, expr: false),
     (ChoiceDispatchKey, "choiceDispatchKey", inh: false, ns: Dfdl, expr: true),
     (ChoiceBranchKey, "choiceBranchKey", inh: false, ns: Dfdl, expr: false),
-    // §16 Arrays and Optional Elements
+    // §16 Arrays and Optional Elements (DFDL 1.0 §16) & XSD occurrence bounds
+    // `occursCount` accepts `{ ... }` expressions; `minOccurs`/`maxOccurs` are `XsdInternal`.
     (OccursCountKind, "occursCountKind", inh: false, ns: Dfdl, expr: false),
     (OccursCount, "occursCount", inh: false, ns: Dfdl, expr: true),
     (OccursStopValue, "occursStopValue", inh: false, ns: Dfdl, expr: false),
     (MinOccurs, "minOccurs", inh: false, ns: XsdInternal, expr: false),
     (MaxOccurs, "maxOccurs", inh: false, ns: XsdInternal, expr: false),
-    // §17 Calculated Value Properties
+    // §17 Calculated Value Properties (DFDL 1.0 §17)
+    // Both calculated value properties are local (`inh: false`) and require `{ ... }` expressions.
     (InputValueCalc, "inputValueCalc", inh: false, ns: Dfdl, expr: true),
     (OutputValueCalc, "outputValueCalc", inh: false, ns: Dfdl, expr: true),
-    // Extensions (dfdlx, daf) & Facets
+    // Extensions (`dfdlx:`, `daf:`) & XSD Facets
+    // Covers Daffodil layer transforms (`Layer*`), type calculators (`InputTypeCalc`, `OutputTypeCalc`,
+    // `RepType`, `RepValues`, `RepValueRanges`), choice ranges, runtime policies/diagnostics, and XSD `enumeration`.
     (AllowExpressionResultCoercion, "allowExpressionResultCoercion", inh: true, ns: Extension, expr: false),
     (CheckConstraints, "checkConstraints", inh: true, ns: Extension, expr: false),
     (ChoiceBranchKeyRanges, "choiceBranchKeyRanges", inh: false, ns: Extension, expr: false),
@@ -245,42 +378,85 @@ define_dfdl_properties! {
     (Enumeration, "enumeration", inh: false, ns: XsdInternal, expr: false),
 }
 
-/// Strips optional XML namespace prefixes (e.g. `dfdl:`, `dfdlx:`, `daf:`, `daffodil:`, or any arbitrary `prefix:`)
-/// from a property key string, while preserving internal synthetic keys such as `repValue:xxx`.
+/// Strips optional XML namespace prefixes (such as `dfdl:`, `dfdlx:`, `daf:`, `daffodil:`,
+/// or any arbitrary `prefix:`) from a property key string, while preserving synthetic
+/// enumeration keys prefixed with `repValue:`.
+///
+/// # Arguments
+/// - `s`: Raw property name or XML attribute QName slice.
+///
+/// # Returns
+/// A borrowed sub-slice of `s` with the leading `prefix:` removed, or `s` unchanged if
+/// it contains no `:` or starts with `"repValue:"`.
+///
+/// # Edge Cases
+/// - `"repValue:FOO"` is returned verbatim because the colon separates a synthetic key
+///   namespace from the enumeration value rather than an XML namespace prefix.
+/// - Multiple colons (e.g., `"ns:sub:key"`) strip only up to the first `:` (`"sub:key"`).
+/// - Trailing colon (`"dfdl:"`) returns `""`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069) — XML namespace prefixes
 #[inline]
 #[must_use]
 pub fn strip_property_prefix(s: &str) -> &str {
     if s.starts_with("repValue:") {
+        // Preserve synthetic `repValue:<enum>` bindings used by `dfdlx:repValues` / typeCalc.
         s
     } else if let Some(idx) = s.find(':') {
+        // `:` is single-byte ASCII (`0x3A`), so `idx + 1` is always a valid UTF-8 boundary;
+        // `saturating_add` + `unwrap_or(s)` guards against overflow without panicking.
         s.get(idx.saturating_add(1)..).unwrap_or(s)
     } else {
+        // Already unprefixed; return verbatim.
         s
     }
 }
 
 
 
-/// Representation of a property key: either a normative [`PropertyKey`] or a custom dynamic string.
+/// Representation of a property key: either a normative `PropertyKey` or a custom dynamic string.
+///
+/// Enables zero-allocation storage for all standard DFDL and Daffodil extension properties
+/// while accommodating dynamic synthetic keys (such as `repValue:<value>`), XSD facets
+/// (`pattern`, `minLength`, etc.), and vendor-specific custom properties.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071)
+/// - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095)
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PropertyKeyName {
-    /// Standard normative DFDL property.
+    /// Standard normative DFDL, Daffodil extension, or tracked XSD-internal property.
     Known(PropertyKey),
-    /// Custom, non-standard, or dynamic property name (e.g. `repValue:xxx`).
+    /// Custom, non-standard, XSD facet, or dynamic synthetic property name (e.g., `repValue:xxx`).
     Custom(String),
 }
 
 impl PropertyKeyName {
-    /// Wraps a normative [`PropertyKey`] as a [`PropertyKeyName`] without allocation.
+    /// Wraps a normative `PropertyKey` as a `PropertyKeyName` without heap allocation.
+    ///
+    /// # Arguments
+    /// - `key`: Known `PropertyKey` variant.
+    ///
+    /// # Returns
+    /// `PropertyKeyName::Known(key)`.
     #[inline]
     #[must_use]
     pub const fn known(key: PropertyKey) -> Self {
         Self::Known(key)
     }
 
-    /// Creates a property key from a string slice without allocating if it matches a known key.
+    /// Creates a `PropertyKeyName` from a string slice without allocating if it matches a known key.
+    ///
+    /// # Arguments
+    /// - `s`: Raw property key string, optionally prefixed (e.g., `"dfdl:byteOrder"` or `"repValue:A"`).
+    ///
+    /// # Returns
+    /// `PropertyKeyName::Known` if the prefix-stripped key matches a `PropertyKey` variant;
+    /// otherwise `PropertyKeyName::Custom` owning the normalized string.
     #[must_use]
     pub fn parse(s: &str) -> Self {
+        // Normalize once before checking `PropertyKey::parse` so `Custom` never stores redundant `dfdl:` prefixes.
         let clean = strip_property_prefix(s);
         if let Some(known) = PropertyKey::parse(clean) {
             Self::Known(known)
@@ -289,7 +465,10 @@ impl PropertyKeyName {
         }
     }
 
-    /// Returns the normative [`PropertyKey`] if this is a standard DFDL property key.
+    /// Returns the normative `PropertyKey` if this is a standard DFDL property key.
+    ///
+    /// # Returns
+    /// `Some(PropertyKey)` for `Known`, or `None` for `Custom`.
     #[inline]
     #[must_use]
     pub const fn as_known(&self) -> Option<PropertyKey> {
@@ -301,18 +480,37 @@ impl PropertyKeyName {
 
     /// Returns `true` if this key participates in DFDL lexical/format property inheritance (§13),
     /// consolidating known-key inheritance and statement/facet/internal exclusions in one place.
+    ///
+    /// # Behavior
+    /// - Known keys delegate to `PropertyKey::is_inheritable`.
+    /// - Custom keys inherit by default EXCEPT DFDL statement elements (`assert`, `discriminator`,
+    ///   `setVariable`, `newVariableInstance`, `testKind`), local length regex (`lengthPattern`),
+    ///   and XSD structural/constraining facets (`nillable`, `minLength`, `maxLength`, `xsdLength`,
+    ///   `facetLength`, `pattern`, `minInclusive`, `maxInclusive`, `minExclusive`, `maxExclusive`,
+    ///   `totalDigits`, `fractionDigits`).
+    ///
+    /// # Returns
+    /// `true` if `PropertyMergePolicy::LexicalInheritance` should propagate this key from a parent scope.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §8.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570095) — Property scoping rules
+    /// - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158) — Simple type inheritance
+    /// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) — Constraining facets
     #[must_use]
     pub fn is_inheritable(&self) -> bool {
         match self {
             Self::Known(pk) => pk.is_inheritable(),
             Self::Custom(name) => !matches!(
+                // Strip any residual prefix before testing against statement/facet exclusions.
                 strip_property_prefix(name),
+                // DFDL statement / test attributes attached to a single component.
                 "assert"
                     | "discriminator"
                     | "setVariable"
                     | "newVariableInstance"
                     | "testKind"
                     | "lengthPattern"
+                    // XSD element attribute & constraining facets local to a type/element.
                     | "nillable"
                     | "minLength"
                     | "maxLength"
@@ -329,7 +527,10 @@ impl PropertyKeyName {
         }
     }
 
-    /// Returns the string slice of this property key name.
+    /// Returns the unprefixed canonical string slice of this property key name.
+    ///
+    /// # Returns
+    /// Borrowed `&str` naming the property (e.g., `"encoding"` or `"repValue:FOO"`).
     #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
@@ -339,6 +540,7 @@ impl PropertyKeyName {
     }
 }
 
+/// Converts a `PropertyKey` by value into `PropertyKeyName::Known` without allocation.
 impl From<PropertyKey> for PropertyKeyName {
     #[inline]
     fn from(key: PropertyKey) -> Self {
@@ -346,6 +548,7 @@ impl From<PropertyKey> for PropertyKeyName {
     }
 }
 
+/// Converts a borrowed `&PropertyKey` into `PropertyKeyName::Known` without allocation.
 impl From<&PropertyKey> for PropertyKeyName {
     #[inline]
     fn from(key: &PropertyKey) -> Self {
@@ -353,6 +556,7 @@ impl From<&PropertyKey> for PropertyKeyName {
     }
 }
 
+/// Parses a borrowed `&str` into `PropertyKeyName`, stripping any XML namespace prefix.
 impl From<&str> for PropertyKeyName {
     #[inline]
     fn from(s: &str) -> Self {
@@ -360,6 +564,7 @@ impl From<&str> for PropertyKeyName {
     }
 }
 
+/// Parses a double-referenced `&&str` (common in iterator adapters) into `PropertyKeyName`.
 impl From<&&str> for PropertyKeyName {
     #[inline]
     fn from(s: &&str) -> Self {
@@ -367,6 +572,7 @@ impl From<&&str> for PropertyKeyName {
     }
 }
 
+/// Parses a borrowed `&String` into `PropertyKeyName`, allocating only for custom keys.
 impl From<&String> for PropertyKeyName {
     #[inline]
     fn from(s: &String) -> Self {
@@ -374,20 +580,25 @@ impl From<&String> for PropertyKeyName {
     }
 }
 
+/// Converts an owned `String` into `PropertyKeyName`, reusing the buffer when an unprefixed key is `Custom`.
 impl From<String> for PropertyKeyName {
     #[inline]
     fn from(s: String) -> Self {
         let clean = strip_property_prefix(&s);
         if let Some(known) = PropertyKey::parse(clean) {
+            // Known key: drop the owned `String` and store the 1-byte enum variant.
             Self::Known(known)
         } else if clean.len() == s.len() {
+            // No prefix was stripped: move `s` directly into `Custom` with zero reallocation.
             Self::Custom(s)
         } else {
+            // Prefix was stripped: allocate only the unprefixed suffix.
             Self::Custom(alloc::string::ToString::to_string(clean))
         }
     }
 }
 
+/// Clones a borrowed `&PropertyKeyName` into an owned `PropertyKeyName`.
 impl From<&PropertyKeyName> for PropertyKeyName {
     #[inline]
     fn from(key: &PropertyKeyName) -> Self {
@@ -395,6 +606,7 @@ impl From<&PropertyKeyName> for PropertyKeyName {
     }
 }
 
+/// Enables transparent `&str` method calls (e.g., `starts_with`, `eq_ignore_ascii_case`) on `PropertyKeyName`.
 impl core::ops::Deref for PropertyKeyName {
     type Target = str;
     #[inline]
@@ -403,6 +615,7 @@ impl core::ops::Deref for PropertyKeyName {
     }
 }
 
+/// Allows passing `&PropertyKeyName` to generic APIs expecting `AsRef<str>`.
 impl AsRef<str> for PropertyKeyName {
     #[inline]
     fn as_ref(&self) -> &str {
@@ -410,14 +623,17 @@ impl AsRef<str> for PropertyKeyName {
     }
 }
 
+/// Compares a `PropertyKeyName` against a `str` after stripping any optional XML prefix from `other`.
 impl PartialEq<str> for PropertyKeyName {
     #[inline]
     fn eq(&self, other: &str) -> bool {
+        // Normalize the RHS so `key == "dfdl:byteOrder"` and `key == "byteOrder"` both hold.
         let clean = strip_property_prefix(other);
         self.as_str() == clean
     }
 }
 
+/// Compares a `PropertyKeyName` against a `&str` by delegating to `PartialEq<str>`.
 impl PartialEq<&str> for PropertyKeyName {
     #[inline]
     fn eq(&self, other: &&str) -> bool {
@@ -425,6 +641,7 @@ impl PartialEq<&str> for PropertyKeyName {
     }
 }
 
+/// Compares a `PropertyKeyName` against a `PropertyKey` without string conversion (`Custom` never equals `Known`).
 impl PartialEq<PropertyKey> for PropertyKeyName {
     #[inline]
     fn eq(&self, other: &PropertyKey) -> bool {
@@ -435,6 +652,7 @@ impl PartialEq<PropertyKey> for PropertyKeyName {
     }
 }
 
+/// Symmetric comparison of `PropertyKey` against `PropertyKeyName`.
 impl PartialEq<PropertyKeyName> for PropertyKey {
     #[inline]
     fn eq(&self, other: &PropertyKeyName) -> bool {
@@ -442,36 +660,63 @@ impl PartialEq<PropertyKeyName> for PropertyKey {
     }
 }
 
+/// Formats `PropertyKeyName` as its canonical unprefixed property name.
 impl core::fmt::Display for PropertyKeyName {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}", self.as_str())
     }
 }
 
-/// Compact handle into [`super::store::PropertyStore`]'s interned lexical namespace environment table.
+/// Compact handle into `super::store::PropertyStore`'s interned lexical namespace environment table.
+///
+/// Value `0` (`NsEnvId::INHERITED`) instructs expression and QName resolution to use the
+/// owning `PropertyStore`'s `in_scope_namespaces` directly. Non-zero values `id` (`>= 1`)
+/// index into `PropertyMeta::ns_envs` at `id - 1` so bindings imported from another schema
+/// document (`dfdl:ref`, `xs:include`, or parent inheritance) retain their original XML
+/// prefix-to-URI mappings.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069) — Namespace prefix resolution
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221) — Expressions and in-scope namespaces
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct NsEnvId(pub u32);
 
 impl NsEnvId {
-    /// Sentinel indicating the binding inherits its owning store's `in_scope_namespaces`.
+    /// Sentinel (`0`) indicating the binding inherits its owning store's `in_scope_namespaces`.
     pub const INHERITED: Self = Self(0);
 }
 
-/// Individual key-value property binding with optional lexical provenance.
+/// Individual key-value property binding with optional lexical namespace and source-line provenance.
+///
+/// Stored in insertion order inside `PropertyStore::bindings`. Carries both the normalized
+/// property key/value pair and provenance metadata required for QName/XPath resolution across
+/// imported schema files and accurate line-numbered diagnostics.
+///
+/// # Normative References
+/// - [DFDL 1.0 §6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570069)
+/// - [DFDL 1.0 §6.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570071)
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertyBinding {
-    /// Property name representation (normative enum or dynamic custom string).
+    /// Property name representation (normative `PropertyKey` enum or dynamic `Custom` string).
     pub key: PropertyKeyName,
-    /// Raw string value assigned to property.
+    /// Raw string value assigned to the property (may contain DFDL entities or `{ ... }` expressions).
     pub value: String,
-    /// Interned lexical namespace environment for expression-bearing properties (§6.1, §18.4).
+    /// Interned lexical namespace environment for expression-bearing or QName-valued properties (§6.1, §18.4).
     pub ns_env: NsEnvId,
-    /// Optional 1-based XML source line where this property binding was declared.
+    /// Optional 1-based XML source line where this property binding was declared (`None` for synthetic bindings).
     pub source_line: Option<u32>,
 }
 
 impl PropertyBinding {
     /// Constructs a property binding inheriting its store's in-scope namespaces with no source line.
+    ///
+    /// # Arguments
+    /// - `key`: Normalized `PropertyKeyName` for the binding.
+    /// - `value`: Raw property value string.
+    ///
+    /// # Returns
+    /// A `PropertyBinding` with `ns_env = NsEnvId::INHERITED` and `source_line = None`.
     #[inline]
     #[must_use]
     pub const fn new(key: PropertyKeyName, value: String) -> Self {

@@ -314,8 +314,20 @@ pub(crate) fn write_bit_chunk(
 }
 
 impl<'a> UnparserEngine<'a> {
+    #[inline]
     pub(crate) fn try_make_expr_context(&mut self) -> DFDLResult<crate::expr::ExprContext<'_>> {
-        self.current_path = self.try_current_infoset_path()?;
+        self.try_make_expr_context_opt(true)
+    }
+
+    pub(crate) fn try_make_expr_context_opt(
+        &mut self,
+        needs_path: bool,
+    ) -> DFDLResult<crate::expr::ExprContext<'_>> {
+        if needs_path {
+            self.try_fill_current_infoset_path()?;
+        } else {
+            self.current_path.clear_as(true);
+        }
         if self.active_variable_map.is_none() && self.schema.has_runtime_variables() {
             self.active_variable_map = Some(self.schema.variable_map().fresh_copy());
         }
@@ -391,7 +403,7 @@ impl<'a> UnparserEngine<'a> {
                 .and_then(|eid| schema.expr_entry(eid))
                 .and_then(|e| e.ast.as_ref());
             let evaluated = if let Some(ast) = ast_opt {
-                let mut ctx = self.try_make_expr_context()?;
+                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
                 crate::expr::eval_expr(ast, &mut ctx)?
             } else {
                 DfdlValue::String(stmt.literal_value.clone().unwrap_or_default())
@@ -464,7 +476,7 @@ impl<'a> UnparserEngine<'a> {
                 .and_then(|eid| schema.expr_entry(eid))
                 .and_then(|e| e.ast.as_ref());
             let eval_res = if let Some(ast) = ast_opt {
-                let mut ctx = self.try_make_expr_context()?;
+                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
                 crate::expr::eval_expr(ast, &mut ctx).map(Some)
             } else {
                 // Without defaultValue, initialize in Undefined state (§7.8); downstream
@@ -574,7 +586,7 @@ impl<'a> UnparserEngine<'a> {
                         )
                     }
                 })?;
-                let mut ctx = self.try_make_expr_context()?;
+                let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
                 let val = crate::expr::eval_expr(&ast, &mut ctx)?;
                 Ok(alloc::borrow::Cow::Owned(alloc::format!("{}", val)))
             }

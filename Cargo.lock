@@ -256,6 +256,7 @@ name = "dfdl-core"
 version = "0.1.0"
 dependencies = [
  "dfdl-core",
+ "dfdl-encodings",
  "dfdl-layers",
  "dfdl-regex",
  "dfdl-xml",
@@ -277,6 +278,10 @@ dependencies = [
  "dfdl-layers",
  "dfdl-schema",
 ]
+
+[[package]]
+name = "dfdl-encodings"
+version = "0.1.0"
 
 [[package]]
 name = "dfdl-example"

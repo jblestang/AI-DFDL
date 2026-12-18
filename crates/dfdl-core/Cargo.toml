@@ -8,10 +8,11 @@ license = "MIT OR Apache-2.0"
 
 [features]
 default = []
-std = ["dfdl-regex/std", "dfdl-xml/std", "jiff/std"]
+std = ["dfdl-encodings/std", "dfdl-regex/std", "dfdl-xml/std", "jiff/std"]
 frontend-hir = []
 
 [dependencies]
+dfdl-encodings = { path = "../dfdl-encodings", default-features = false }
 dfdl-regex = { path = "../dfdl-regex" }
 dfdl-xml = { path = "../dfdl-xml", default-features = false }
 icu_datetime = { version = "2.4", default-features = false, features = ["compiled_data"] }

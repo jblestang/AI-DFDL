@@ -135,7 +135,7 @@ impl<'a> UnparserEngine<'a> {
         let origin = ExprOrigin::DynamicProperty("binaryFloatRep");
         if let Some(ast) = self.schema.term_expr_ast(term.id, origin) {
             let schema = self.schema;
-            let mut ctx = self.try_make_expr_context()?;
+            let mut ctx = self.try_make_expr_context_opt(ast.needs_full_current_path())?;
             ctx.in_scope_namespaces = schema.term_origin_namespaces(term.id, origin);
             let val = crate::expr::eval_expr(ast, &mut ctx)?;
             let s = alloc::format!("{}", val);
@@ -333,8 +333,17 @@ impl<'a> UnparserEngine<'a> {
                 eff_byte_order,
                 needs_byte_swap,
             ),
-            DfdlValue::DateTime(s) | DfdlValue::Date(s) | DfdlValue::Time(s) => {
-                self.unparse_binary_calendar_val(val, s, term)
+            DfdlValue::DateTime(dt) => {
+                let mut cal_buf = crate::infoset::IsoStackBuf::new();
+                self.unparse_binary_calendar_val(val, dt.as_str_in(&mut cal_buf), term)
+            }
+            DfdlValue::Date(d) => {
+                let mut cal_buf = crate::infoset::IsoStackBuf::new();
+                self.unparse_binary_calendar_val(val, d.as_str_in(&mut cal_buf), term)
+            }
+            DfdlValue::Time(t) => {
+                let mut cal_buf = crate::infoset::IsoStackBuf::new();
+                self.unparse_binary_calendar_val(val, t.as_str_in(&mut cal_buf), term)
             }
         }
     }

@@ -1,6 +1,38 @@
-//! ICU DecimalFormat pattern affixes, normalization, scaling, and grouping helpers.
+//! ICU `DecimalFormat` pattern affixes, normalization, scaling, and grouping helpers.
 //!
-//! Normative reference: [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165), [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166).
+//! # Architecture Role
+//!
+//! This module sits in the shared text-number kernel (`crates::dfdl_core::kernel::shared::numbers`)
+//! and provides direction-agnostic pattern-interpretation primitives used by both the text-number
+//! parser and unparser pipelines:
+//! - Resolving pre-compiled or fallback `CompiledNumberPattern` descriptors (`resolve_compiled_pattern`).
+//! - Matching and stripping positive/negative subpattern affixes, `*<pad_char>` padding, and signs
+//!   under `textNumberCheckPolicy="strict"` and `"lax"` (`resolve_pattern_affixes_and_sign_compiled`,
+//!   `strip_clean_affixes_and_pad`).
+//! - Splitting exponent tails, validating and stripping grouping separators (including dual primary/secondary
+//!   group intervals and `V` virtual decimal boundaries), and normalizing decimal separators into canonical
+//!   ASCII `'.'` form (`normalize_text_number_with_compiled`, `split_exponent_parts`,
+//!   `validate_and_clean_integer_grouping_dual`, `validate_and_clean_v_grouping`).
+//! - Formatting integer grouping separators (`format_grouped_integer`), applying `V` virtual decimal points
+//!   and `P` scaling factors (`apply_virtual_decimal_and_scaling_kind`), and shifting decimal strings by
+//!   powers of 10 for `%`/`‰` affixes (`scale_decimal_str_pow10`).
+//!
+//! # Key Invariants
+//!
+//! - All string slicing uses UTF-8-safe `.get(..)` / `char_indices()` boundaries and `saturating_*`
+//!   index arithmetic so arbitrary multi-byte grouping or decimal separators never panic.
+//! - Zero values normalized by `scale_decimal_str_pow10` never retain a leading `'-'` (`-0` collapses
+//!   to `"0"` or `"0E<exp>"`).
+//! - In strict mode, grouping separator positions are validated on the raw integer slice *before*
+//!   separators are stripped, and explicit decimal points are rejected whenever `V` or `P` appears in
+//!   the pattern.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (Properties for Text Numbers)
+//! - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (`dfdl:textNumberPattern`)
+//! - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Text Number Formatting & Bidirectional Semantics)
+//! - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169) (Virtual Decimal Point `V` and Scaling `P`)
 
 extern crate alloc;
 use alloc::borrow::Cow;
@@ -13,29 +45,79 @@ use crate::schema::semantic::{
 };
 use crate::schema::types::TextTrimKind;
 
-/// Result of [`extract_pattern_affixes`]: `(prefix, suffix, (primary, secondary) grouping, pad)`.
+/// Tuple returned by `extract_pattern_affixes` in unit tests.
+///
+/// Captures the raw structural components extracted from a single subpattern slice:
+/// 0. Raw prefix substring before the numeric body (excluding any `BeforePrefix` `*<pad_char>`).
+/// 1. Raw suffix substring after the numeric body (excluding any `AfterSuffix` `*<pad_char>`).
+/// 2. Optional `(primary, secondary)` integer grouping intervals if `,` appears in the body.
+/// 3. Optional `(pad_char, PatternPadPos)` describing `*<pad_char>` placement and character.
 #[cfg(test)]
 pub(crate) type PatternAffixes<'a> =
     (&'a str, &'a str, Option<(usize, usize)>, Option<(char, PatternPadPos)>);
 
-/// Resolves `compiled` if provided or leniently parses `pat_opt` with Pest as a fallback.
+/// Resolves a `CompiledNumberPattern` for runtime text-number parsing or unparsing.
+///
+/// Prefers the schema-compiled `compiled_opt` when available to avoid re-running Pest parsing
+/// on every element instance. When only a raw pattern string is supplied (for example in tests or
+/// dynamic contexts without pre-compiled IR extras), falls back to `CompiledNumberPattern::parse_lenient`.
+///
+/// # Arguments
+///
+/// - `pat_opt`: Optional raw `dfdl:textNumberPattern` string from schema properties.
+/// - `compiled_opt`: Optional pre-compiled `CompiledNumberPattern` cached in IR metadata.
+///
+/// # Returns
+///
+/// - `Some(Cow::Borrowed(c))` when `compiled_opt` is `Some(c)`.
+/// - `Some(Cow::Owned(...))` when `compiled_opt` is `None` and `pat_opt` is `Some(p)`.
+/// - `None` when both `compiled_opt` and `pat_opt` are `None`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
 #[inline]
 pub(crate) fn resolve_compiled_pattern<'a>(
     pat_opt: Option<&'a str>,
     compiled_opt: Option<&'a CompiledNumberPattern>,
 ) -> Option<Cow<'a, CompiledNumberPattern>> {
+    // Fast path: reuse schema-compiled pattern metadata with zero allocation.
     if let Some(c) = compiled_opt {
         return Some(Cow::Borrowed(c));
     }
+    // Fallback path: leniently compile the raw pattern string when pre-compiled IR is absent.
     pat_opt.map(|p| Cow::Owned(CompiledNumberPattern::parse_lenient(p)))
 }
 
-/// Shifts the decimal point of a signed decimal string by `shift` powers of 10
-/// (positive multiplies by `10^shift`; negative divides by `10^(-shift)`).
+/// Shifts the decimal point of a signed decimal or scientific-notation string by `shift` powers of 10.
+///
+/// Positive `shift` multiplies the value by `10^shift` (used when unparsing `%` (`+2`) or `‰` (`+3`)
+/// patterns), while negative `shift` divides the value by `10^(-shift)` (used when parsing `%` (`-2`)
+/// or `‰` (`-3`) patterns so the logical value reflects the affix scaling).
+///
+/// # Arguments
+///
+/// - `s`: Canonical ASCII numeric string, optionally prefixed with `'+'` or `'-'`, optionally
+///   containing a single `'.'` decimal separator and/or an `'E'`/`'e'` integer exponent tail.
+/// - `shift`: Signed base-10 exponent delta (`> 0` shifts right / multiplies; `< 0` shifts left / divides;
+///   `0` returns `s` verbatim).
+///
+/// # Returns
+///
+/// A normalized decimal or scientific string with leading integer zeros and trailing fractional zeros
+/// trimmed (preserving `"0"` for zero magnitudes), and with negative zero normalized to `"0"` (or
+/// `"0E<exp>"` for scientific notation). If `s` is malformed (non-ASCII digits or unparseable exponent),
+/// returns `s` unchanged.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (Percentage `%` and per-mille `‰` pattern scaling)
 pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
+    // Identity shift requires no parsing or reformatting.
     if shift == 0 {
         return String::from(s);
     }
+    // Strip at most one leading sign while remembering whether the magnitude was negative.
     let (neg, unsigned) = if let Some(rest) = s.strip_prefix('-') {
         (true, rest)
     } else if let Some(rest) = s.strip_prefix('+') {
@@ -43,19 +125,23 @@ pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
     } else {
         (false, s)
     };
+    // Scientific notation fast path: adjust the exponent directly without moving mantissa digits.
     if let Some(e_idx) = unsigned.find(['E', 'e']) {
         let mant = unsigned.get(..e_idx).unwrap_or("");
         let exp_s = unsigned.get(e_idx.saturating_add(1)..).unwrap_or("");
+        // Leave non-numeric or unparseable exponent strings untouched.
         let Ok(exp_val) = exp_s.parse::<i64>() else {
             return String::from(s);
         };
         let (int_p, frac_p) = mant.split_once('.').unwrap_or((mant, ""));
+        // Validate that the mantissa contains at least one digit and only ASCII digits around at most one '.'.
         if (int_p.is_empty() && frac_p.is_empty())
             || !int_p.bytes().all(|b| b.is_ascii_digit())
             || !frac_p.bytes().all(|b| b.is_ascii_digit())
         {
             return String::from(s);
         }
+        // Collapse signed zero (-0E...) to unsigned zero while shifting non-zero exponents saturatingly.
         let is_zero = int_p.bytes().all(|b| b == b'0') && frac_p.bytes().all(|b| b == b'0');
         let new_exp = exp_val.saturating_add(shift as i64);
         return if neg && !is_zero {
@@ -64,6 +150,7 @@ pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
             alloc::format!("{}E{}", mant, new_exp)
         };
     }
+    // Plain fixed-point path: split integer and fractional digits around optional '.'.
     let (int_p, frac_p) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     if (int_p.is_empty() && frac_p.is_empty())
         || !int_p.bytes().all(|b| b.is_ascii_digit())
@@ -71,11 +158,13 @@ pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
     {
         return String::from(s);
     }
+    // Concatenate all mantissa digits and compute the new 0-based decimal-point offset.
     let mut all = String::with_capacity(int_p.len().saturating_add(frac_p.len()));
     all.push_str(int_p);
     all.push_str(frac_p);
     let point = (int_p.len() as isize).saturating_add(shift as isize);
     let shifted = if point <= 0 {
+        // Decimal point moved at or before the first digit: prepend "0." and `|point|` leading zeros.
         let zeros = point.unsigned_abs();
         let mut out = String::with_capacity(zeros.saturating_add(all.len()).saturating_add(2));
         out.push_str("0.");
@@ -85,6 +174,7 @@ pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
         out.push_str(&all);
         out
     } else if point as usize >= all.len() {
+        // Decimal point moved at or past the final digit: append trailing zeros to form an integer.
         let zeros = (point as usize).saturating_sub(all.len());
         let mut out = String::with_capacity(all.len().saturating_add(zeros));
         out.push_str(&all);
@@ -93,10 +183,12 @@ pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
         }
         out
     } else {
+        // Decimal point lands strictly inside the digit sequence: split into integer and fraction parts.
         let p = point as usize;
         let (hi, lo) = all.split_at(p);
         alloc::format!("{}.{}", hi, lo)
     };
+    // Canonicalize the shifted result by trimming redundant leading integer zeros and trailing fraction zeros.
     let (res_int_raw, res_frac_raw) = shifted.split_once('.').unwrap_or((&shifted, ""));
     let res_int_trimmed = res_int_raw.trim_start_matches('0');
     let res_int = if res_int_trimmed.is_empty() {
@@ -107,6 +199,7 @@ pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
     let res_frac = res_frac_raw.trim_end_matches('0');
     let is_zero = res_int == "0" && res_frac.is_empty();
     let mut out = String::new();
+    // Preserve minus sign only for non-zero results so `-0` becomes `"0"`.
     if neg && !is_zero {
         out.push('-');
     }
@@ -118,6 +211,24 @@ pub(crate) fn scale_decimal_str_pow10(s: &str, shift: i32) -> String {
     out
 }
 
+/// Strips a single leading or trailing `'+'` or `'-'` sign in lax parsing mode.
+///
+/// Used when `textNumberCheckPolicy="lax"` and the matched positive subpattern carries empty affixes
+/// or allows an optional leading/trailing sign. Precedence checks leading `'-'`, trailing `'-'`,
+/// leading `'+'`, then trailing `'+'`.
+///
+/// # Arguments
+///
+/// - `s`: Trimmed candidate numeric slice with affixes already stripped or absent.
+///
+/// # Returns
+///
+/// `(is_neg, body)` where `is_neg` is `true` if a `'-'` sign was stripped and `body` is the remaining
+/// unsigned slice (or `(false, s)` if no outer sign character was present).
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (`textNumberCheckPolicy="lax"`)
 #[inline]
 fn strip_lax_outer_sign(s: &str) -> (bool, &str) {
     if let Some(stripped) = s.strip_prefix('-') {
@@ -133,16 +244,55 @@ fn strip_lax_outer_sign(s: &str) -> (bool, &str) {
     }
 }
 
-/// Metadata extracted while resolving pattern subpattern affixes for parse.
+/// Output of `resolve_pattern_affixes_and_sign_compiled` describing the stripped body and pattern metadata.
+///
+/// Carries the resolved sign polarity, the un-affixed numeric body slice, and pattern-level grouping
+/// and scaling constraints needed by downstream normalization steps.
 pub(crate) struct ResolvedPatternMatch<'a> {
+    /// `true` when the negative subpattern or a negative sign matched; `false` otherwise.
     pub(crate) is_neg: bool,
+    /// Inner numeric body slice after stripping matched prefix/suffix affixes, `*<pad_char>` padding,
+    /// and any resolved outer sign character.
     pub(crate) body_str: &'a str,
+    /// Optional `(primary, secondary)` grouping interval sizes from the compiled positive subpattern,
+    /// used in strict mode to validate grouping separator placement before stripping.
     pub(crate) strict_grp_size: Option<(usize, usize)>,
+    /// Base-10 scaling exponent implied by `%` (`2`) or `‰` (`3`) in the pattern, or `0` when absent.
     pub(crate) scale_pow10: i32,
 }
 
-/// Resolves positive/negative subpattern affixes, padding, and leading/trailing `+`/`-` signs
+/// Resolves positive/negative subpattern affixes, `*<pad_char>` padding, and leading/trailing `+`/`-` signs
 /// against an already trimmed number string `clean` using pre-compiled pattern metadata.
+///
+/// Handles both two-subpattern (`pos;neg`) and single-subpattern (`pos`) `dfdl:textNumberPattern`
+/// forms under both `textNumberCheckPolicy="strict"` and `"lax"`:
+/// - Rejects unallowed outer whitespace in strict mode when neither pattern affixes/padding nor
+///   DFDL space-trimming account for it.
+/// - In two-subpattern mode, tries matching both negative and positive affixes; resolves ties by
+///   preferring positive when affixes are identical or positive affixes are strictly longer, and
+///   rejects `-` signs when the negative subpattern uses parentheses `( ... )` in lax mode.
+/// - In single-subpattern mode, handles unquoted `+` affixes (allowing `-` via `clean_negate_plus`),
+///   `BeforePrefix` pad preceding `-` (e.g. `***-123`), and lax optional prefix/suffix fallbacks
+///   when `scale_pow10 == 0`.
+///
+/// # Arguments
+///
+/// - `clean`: Input string after initial outer whitespace/pad trimming appropriate to `strict`.
+/// - `compiled`: Pre-compiled `CompiledNumberPattern` descriptor.
+/// - `had_outer_ws`: `true` if the original raw field value had leading or trailing whitespace.
+/// - `trim_kind`: Active `dfdl:textTrimKind` (`None`, `PadChar`, `Head`, `Tail`, or `Both`).
+/// - `pad_char`: Optional `dfdl:textPadChar` string used with `trim_kind`.
+/// - `strict`: `true` for `textNumberCheckPolicy="strict"`, `false` for `"lax"`.
+///
+/// # Returns
+///
+/// `Some(ResolvedPatternMatch)` containing polarity, stripped body slice, grouping sizes, and
+/// `%`/`‰` power-of-10 scaling; or `None` if affixes or signs violate the pattern policy.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (`textNumberCheckPolicy`)
+/// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (`textNumberPattern` subpatterns, affixes, and `*<pad_char>`)
 pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
     clean: &'a str,
     compiled: &CompiledNumberPattern,
@@ -151,6 +301,8 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
     pad_char: Option<&str>,
     strict: bool,
 ) -> Option<ResolvedPatternMatch<'a>> {
+    // In strict mode, reject outer whitespace unless a subpattern explicitly permits whitespace
+    // (via affix whitespace or `*<pad_char>`) or DFDL trimming is configured with a space pad char.
     if strict
         && had_outer_ws
         && !compiled.any_subpat_allows_ws
@@ -164,6 +316,8 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
     let scale_pow10 = compiled.scale_pow10;
 
     let (is_neg, body_str) = if let Some(neg) = compiled.negative.as_ref() {
+        // Two-subpattern form (`pos;neg`): per ICU DecimalFormat, the pad character comes from the
+        // positive subpattern while the negative subpattern may override pad position.
         let effective_neg_pad = pos_pad.map(|(pos_ch, pos_pos)| {
             if let Some((_, neg_pos)) = neg.pad {
                 (pos_ch, neg_pos)
@@ -181,6 +335,8 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
         let pos_match =
             strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad);
         match (neg_match, pos_match) {
+            // Tie-break when both affixes match: prefer positive if affixes are identical or
+            // positive affixes are strictly more specific (longer) than negative affixes.
             (Some(_neg_inner), Some(pos_inner))
                 if (neg_pre_clean, neg_suf_clean, effective_neg_pad)
                     == (pos_pre_clean, pos_suf_clean, pos_pad)
@@ -193,7 +349,9 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                     (false, pos_inner)
                 }
             }
+            // Negative subpattern matched unambiguously (or won tie-break).
             (Some(neg_inner), _) => (true, neg_inner),
+            // In lax mode, reject a bare '-' sign when the negative subpattern mandates parentheses.
             (None, _)
                 if !strict
                     && (clean.starts_with('-') || clean.ends_with('-'))
@@ -201,6 +359,7 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
             {
                 return None;
             }
+            // Positive subpattern matched; in lax mode with empty positive affixes, allow outer '+'/'-'.
             (None, Some(pos_inner)) => {
                 if !strict && pos_pre_clean.is_empty() && pos_suf_clean.is_empty() {
                     strip_lax_outer_sign(pos_inner.trim())
@@ -208,7 +367,10 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                     (false, pos_inner)
                 }
             }
+            // Strict mode requires one of the two subpatterns to match verbatim.
             (None, None) if strict => return None,
+            // Lax fallback when neither subpattern matched directly: try omitting an unquoted '+'
+            // or stripping an outer '+'/'-' around positive affixes.
             (None, None) => {
                 let pos_has_plus = pos.prefix.has_unquoted_plus || pos.suffix.has_unquoted_plus;
                 let no_plus_match = if pos_has_plus {
@@ -224,6 +386,8 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                 if let Some(inner) = no_plus_match {
                     (false, inner)
                 } else {
+                    // Strip at most one leading or trailing '+'/'-', still forbidding '-' when
+                    // the negative subpattern requires parenthesized negatives.
                     let (is_neg_sign, trimmed_sign) = if let Some(stripped) = clean.strip_prefix('-')
                     {
                         if neg_pre_clean.contains('(') || neg_suf_clean.contains(')') {
@@ -253,6 +417,7 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                         && pos.prefix.lax_optional_allow_plus
                         && pos.suffix.lax_optional_allow_plus
                     {
+                        // Unscaled patterns whose affixes are marked optional in lax mode accept bare numbers.
                         (is_neg_sign, trimmed_sign)
                     } else {
                         return None;
@@ -261,6 +426,7 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
             }
         }
     } else {
+        // Single-subpattern form (`pos` only): negative representation is derived from `pos`.
         let pos_has_plus = pos.prefix.has_unquoted_plus || pos.suffix.has_unquoted_plus;
         let has_pos_affix =
             !pos.prefix.raw.is_empty() || !pos.suffix.raw.is_empty() || pos_pad.is_some();
@@ -270,6 +436,8 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
         if strict {
             if has_pos_affix {
                 if pos_has_plus {
+                    // Explicit '+' in positive subpattern: match '+' for positive or '-' at the same
+                    // affix slot (`clean_negate_plus`) for negative.
                     if let Some(inner) =
                         strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)
                     {
@@ -286,8 +454,10 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                 } else if let Some(inner) = clean.strip_prefix('-').and_then(|rest| {
                     strip_clean_affixes_and_pad(rest, pos_pre_clean, pos_suf_clean, pos_pad)
                 }) {
+                    // Negative sign placed before the positive prefix/pad (e.g. "-$100").
                     (true, inner)
                 } else if let Some(inner) = pos_pad.and_then(|(ch, pad_pos)| {
+                    // Negative sign placed after `BeforePrefix` padding (e.g. "***-$100").
                     if pad_pos == PatternPadPos::BeforePrefix && ch != '-' {
                         clean
                             .trim_start_matches(ch)
@@ -301,6 +471,8 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                 }) {
                     (true, inner)
                 } else {
+                    // Match positive affixes/pad directly; when prefix is empty (e.g. AfterPrefix pad
+                    // or suffix-only pattern), allow a leading '-' inside the pad, while rejecting '+'.
                     let inner =
                         strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)?;
                     if pos.prefix.raw.is_empty() {
@@ -316,15 +488,20 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                     }
                 }
             } else if let Some(stripped) = clean.strip_prefix('-') {
+                // No affixes/pad in pattern: strict mode accepts optional leading '-' only.
                 (true, stripped)
             } else {
+                // Strict mode rejects unpatterned leading '+' when the pattern specifies no '+'.
                 if clean.starts_with('+') {
                     return None;
                 }
                 (false, clean)
             }
         } else if has_pos_affix {
+            // Lax mode with positive affixes or pad character.
             if pos_has_plus {
+                // Try exact '+' affixes, negated '-' affixes, '+' omitted, '-' with '+' omitted,
+                // and finally bare optional-affix fallback when unscaled.
                 if let Some(inner) =
                     strip_clean_affixes_and_pad(clean, pos_pre_clean, pos_suf_clean, pos_pad)
                 {
@@ -396,6 +573,8 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                     (false, inner)
                 }
             } else {
+                // Lax fallback: strip leading/trailing '+'/'-' first, then retry affix/pad stripping
+                // or accept bare digits if affixes are optional under lax rules.
                 let (neg, trimmed_sign) = if let Some(stripped) = clean.strip_prefix('-') {
                     (true, stripped)
                 } else if let Some(stripped) = clean.strip_prefix('+') {
@@ -421,6 +600,7 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
                 }
             }
         } else {
+            // Lax mode with no pattern affixes/padding: strip any leading or trailing '+'/'-'.
             let (neg, trimmed_sign) = if let Some(stripped) = clean.strip_prefix('-') {
                 (true, stripped)
             } else if let Some(stripped) = clean.strip_prefix('+') {
@@ -444,17 +624,28 @@ pub(crate) fn resolve_pattern_affixes_and_sign_compiled<'a>(
     })
 }
 
-/// Strips pattern affixes and padding characters from a number string.
+/// Strips leading occurrences of pad character `ch` while preserving at least one digit when `ch`
+/// itself is an ASCII digit (`'0'`–`'9'`).
 ///
-/// Order of stripping depends on [`PatternPadPos`]:
-/// - BeforePrefix: pad characters stripped from head, then prefix stripped from head, then suffix from tail.
-/// - AfterPrefix: prefix stripped from head, then pad characters from head, then suffix from tail.
-/// - BeforeSuffix: suffix stripped from tail, then pad characters stripped from tail, then prefix from head.
-/// - AfterSuffix: pad characters stripped from tail, then suffix from tail, then prefix from head.
+/// Prevents a digit pad character (such as `*0`) from consuming an all-pad value like `"000"` down
+/// to an empty string: stripping stops as soon as the remaining slice would no longer start with an
+/// ASCII digit.
+///
+/// # Arguments
+///
+/// - `s`: Input slice whose leading pad characters are being stripped.
+/// - `ch`: Pattern pad character from `*<pad_char>`.
+///
+/// # Returns
+///
+/// Substring of `s` with leading `ch` characters removed, keeping a final ASCII digit if `ch` is
+/// `'0'`–`'9'` and `s` consists solely of `ch` followed by nothing (or non-digits).
 fn trim_leading_pad_preserve_digit(mut s: &str, ch: char) -> &str {
+    // Non-digit pad characters can be stripped greedily without eating the number's sole digit.
     if !ch.is_ascii_digit() {
         return s.trim_start_matches(ch);
     }
+    // For digit pad chars, only advance past `ch` if another ASCII digit remains immediately after.
     while let Some(rest) = s.strip_prefix(ch) {
         if rest.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
             s = rest;
@@ -466,6 +657,33 @@ fn trim_leading_pad_preserve_digit(mut s: &str, ch: char) -> &str {
 }
 
 /// Strips already-unquoted `pre_clean` / `suf_clean` affixes and optional `*<pad_char>` padding.
+///
+/// Order of stripping depends on `PatternPadPos`:
+/// - `BeforePrefix`: pad characters stripped from head (stopping once `pre_clean` is exposed), then
+///   `pre_clean` stripped from head, then `suf_clean` stripped from tail.
+/// - `AfterPrefix`: `pre_clean` stripped from head, then pad characters from head (preserving a
+///   final digit if `ch` is an ASCII digit), then `suf_clean` from tail.
+/// - `BeforeSuffix`: `suf_clean` stripped from tail, then non-digit pad characters from tail, then
+///   `pre_clean` from head.
+/// - `AfterSuffix`: pad characters stripped from tail (stopping once `suf_clean` is exposed), then
+///   `suf_clean` from tail, then `pre_clean` from head.
+/// - `None`: `pre_clean` stripped from head and `suf_clean` stripped from tail.
+///
+/// # Arguments
+///
+/// - `input`: Candidate number string (after initial outer trimming).
+/// - `pre_clean`: Unquoted literal prefix text expected by the subpattern (empty if none).
+/// - `suf_clean`: Unquoted literal suffix text expected by the subpattern (empty if none).
+/// - `pad`: Optional `(pad_char, PatternPadPos)` specifier from the subpattern.
+///
+/// # Returns
+///
+/// `Some(inner)` when all required non-empty affixes match and are stripped; `None` if a required
+/// prefix or suffix is missing.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166) (`*<pad_char>` padding in `textNumberPattern`)
 pub(crate) fn strip_clean_affixes_and_pad<'a>(
     input: &'a str,
     pre_clean: &str,
@@ -477,6 +695,8 @@ pub(crate) fn strip_clean_affixes_and_pad<'a>(
     match pad {
         Some((ch, PatternPadPos::BeforePrefix)) => {
             if !pre_clean.is_empty() {
+                // Consume leading pad chars until `pre_clean` starts at the head; if `ch` also
+                // equals the first char of `pre_clean`, keep peeling while `rest` still exposes `pre_clean`.
                 while let Some(rest) = s.strip_prefix(ch) {
                     if !s.starts_with(pre_clean)
                         || (rest.starts_with(pre_clean)
@@ -496,6 +716,7 @@ pub(crate) fn strip_clean_affixes_and_pad<'a>(
             }
         }
         Some((ch, PatternPadPos::AfterPrefix)) => {
+            // Strip prefix first, then strip interior pad chars before the body digits, then suffix.
             if !pre_clean.is_empty() {
                 s = s.strip_prefix(pre_clean)?;
             }
@@ -505,6 +726,7 @@ pub(crate) fn strip_clean_affixes_and_pad<'a>(
             }
         }
         Some((ch, PatternPadPos::BeforeSuffix)) => {
+            // Strip suffix first, then trailing non-digit pad chars (digits could be real trailing zeros), then prefix.
             if !suf_clean.is_empty() {
                 s = s.strip_suffix(suf_clean)?;
             }
@@ -517,6 +739,7 @@ pub(crate) fn strip_clean_affixes_and_pad<'a>(
         }
         Some((ch, PatternPadPos::AfterSuffix)) => {
             if !suf_clean.is_empty() {
+                // Consume trailing pad chars until `suf_clean` aligns at the tail, handling overlap with `ch`.
                 while let Some(rest) = s.strip_suffix(ch) {
                     if !s.ends_with(suf_clean)
                         || (rest.ends_with(suf_clean)
@@ -536,6 +759,7 @@ pub(crate) fn strip_clean_affixes_and_pad<'a>(
             }
         }
         None => {
+            // No pattern pad specifier: strip literal prefix and suffix directly.
             if !pre_clean.is_empty() {
                 s = s.strip_prefix(pre_clean)?;
             }

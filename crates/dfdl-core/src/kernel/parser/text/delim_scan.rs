@@ -208,19 +208,14 @@ impl<'a> ParserEngine<'a> {
         sep_str: Option<&str>,
         term_str: Option<&str>,
     ) -> Option<[bool; 256]> {
-        if !self.reader.is_byte_aligned()
-            || !matches!(
-                self.delim_encoding,
-                crate::encoding::EncodingKind::Utf8 | crate::encoding::EncodingKind::Ascii
-            )
-        {
+        if !self.reader.is_byte_aligned() || !self.delim_encoding.is_ascii_superset() {
             return None;
         }
 
         let mut table = [false; 256];
         for s in [sep_str, term_str].into_iter().flatten() {
             if !s.is_empty() {
-                if !Self::is_simple_ascii_delimiter(s) || (self.delim_ignore_case && !s.is_ascii()) {
+                if !Self::is_simple_ascii_delimiter(s) || !s.is_ascii() {
                     return None;
                 }
                 if let Some(&b0) = s.as_bytes().first() {
@@ -238,11 +233,9 @@ impl<'a> ParserEngine<'a> {
             )
         {
             if !delim.text.is_empty() {
-                if !matches!(
-                    delim.encoding,
-                    crate::encoding::EncodingKind::Utf8 | crate::encoding::EncodingKind::Ascii
-                ) || !Self::is_simple_ascii_delimiter(&delim.text)
-                    || (delim.ignore_case && !delim.text.is_ascii())
+                if !delim.encoding.is_ascii_superset()
+                    || !Self::is_simple_ascii_delimiter(&delim.text)
+                    || !delim.text.is_ascii()
                 {
                     return None;
                 }

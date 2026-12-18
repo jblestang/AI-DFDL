@@ -1,9 +1,31 @@
 //! RFC 2045 MIME Base64 layer extension (`base64_MIME`).
 //!
-//! Provides Base64 encoding and decoding with automatic omission of MIME whitespace
-//! and standard 76-character column wrapping.
+//! Provides Base64 encoding and decoding per RFC 2045 section 6.8 with automatic omission
+//! of MIME linear whitespace and standard 76-character CRLF column wrapping.
 //!
-//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/), [RFC 4648 (Base64)](https://www.rfc-editor.org/rfc/rfc4648).
+//! # Architecture Role
+//!
+//! `Base64MimeLayer` plugs into the `dfdl_core::kernel::layer::Layer` pipeline to decode
+//! MIME-armored ASCII byte streams into raw binary bytes during parsing and re-encode binary
+//! sequence buffers into wrapped Base64 text during unparsing.
+//!
+//! # Key Invariants
+//!
+//! - Decoding ignores ASCII MIME whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) anywhere in the
+//!   stream, including between `'='` padding characters in a terminal `'=='` pair.
+//! - Decoding halts immediately after a valid padded quantum (`xxx=` or `xx==`), returning the
+//!   exact consumed byte offset so trailing delimiters or outer framing remain untouched.
+//! - Decoded output is bounded by `max_bytes` (default `MAX_BASE64_DECODED_BYTES` = 64 MiB) to
+//!   prevent unbounded memory allocation on malformed or adversarial inputs.
+//! - Encoding emits CRLF (`"\r\n"`) line breaks before any 4-character quantum that would
+//!   exceed the 76-column limit required by RFC 2045 section 6.8.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) (Framing and Layering)
+//! - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
+//! - [RFC 4648 (Base64)](https://www.rfc-editor.org/rfc/rfc4648)
+//! - [RFC 2045 §6.8](https://www.rfc-editor.org/rfc/rfc2045#section-6.8) (MIME Base64 Content-Transfer-Encoding)
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -12,15 +34,48 @@ use dfdl_core::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
 /// Maximum decoded output size permitted from a single MIME Base64 layer (64 MiB).
+///
+/// Acts as a memory-safety bound (`64 * 1024 * 1024` bytes) for `decode_base64_mime` and
+/// `Base64MimeLayer::parse_wrap` so oversized or pathological Base64 payloads fail with
+/// `DFDLErrorKind::ImplementationLimit` rather than exhausting heap memory.
 pub const MAX_BASE64_DECODED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Decodes a MIME Base64-encoded byte slice according to RFC 2045 section 6.8 with validation,
 /// padding termination, output-size bounds, and consumed-byte tracking.
 ///
-/// Returns `(decoded_bytes, consumed_input_bytes)`.
+/// Skips ASCII MIME whitespace (`' '`, `'\t'`, `'\r'`, `'\n'`) between Base64 symbols and stops
+/// cleanly at the end of the first valid padded quantum (`xxx=` or `xx==`), allowing outer
+/// DFDL framing (such as MIME boundaries) to resume immediately after the padding.
+///
+/// # Arguments
+///
+/// - `input`: Raw Base64 byte slice to decode (0-based byte indexing).
+/// - `max_bytes`: Maximum allowed length in bytes of the decoded binary output.
+///
+/// # Returns
+///
+/// `Ok((decoded_bytes, consumed_input_bytes))` where `consumed_input_bytes` is the 0-based
+/// byte index immediately past the last consumed non-whitespace Base64 or `'='` character
+/// (trailing unpadded whitespace after the final quantum is not counted as consumed).
+///
+/// # Errors
+///
+/// - `DFDLErrorKind::ImplementationLimit` if initial reservation fails or decoded length
+///   would exceed `max_bytes`.
+/// - `DFDLErrorKind::Parse` on invalid non-Base64 characters, premature `'='` padding at
+///   quantum index 0 or 1, missing second `'='` in `'=='` padding, or a truncated final quantum.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
+/// - [RFC 4648 (Base64)](https://www.rfc-editor.org/rfc/rfc4648)
+/// - [RFC 2045 §6.8](https://www.rfc-editor.org/rfc/rfc2045#section-6.8)
 pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<(Vec<u8>, usize)> {
+    // Estimate decoded capacity (3/4 of input plus 1 quantum slack), capped at max_bytes.
     let cap = (input.len().saturating_mul(3) / 4).saturating_add(3);
     let mut decoded = Vec::new();
+    // Reserve upfront without risking OOM panic on maliciously large input lengths.
     decoded.try_reserve(cap.min(max_bytes)).map_err(|_| {
         DFDLError::new_static(
             DFDLErrorKind::ImplementationLimit,
@@ -28,28 +83,35 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
         )
     })?;
 
+    // Staging buffer for a 4-character Base64 quantum (values 0..=63, or 0xFE sentinel for '=').
     let mut quantum = [0u8; 4];
     let mut q_len = 0usize;
+    // Tracks the end offset of the last consumed Base64 symbol or terminal '=' pad.
     let mut consumed = 0usize;
 
     let mut i = 0usize;
     while i < input.len() {
         let b = input.get(i).copied().unwrap_or(0);
+        // RFC 2045 §6.8 permits line breaks and linear whitespace anywhere inside the encoded stream.
         if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
             i = i.saturating_add(1);
             continue;
         }
+        // '=' terminates the Base64 stream at the 3rd (xx==) or 4th (xxx=) position of a quantum.
         if b == b'=' {
+            // Positions 0 and 1 cannot carry '=' because at least 2 symbols (12 bits) are needed for 1 byte.
             if q_len < 2 {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::Parse,
                     "Parse Error: Invalid Base64 padding '=' at start of quantum",
                 ));
             }
+            // Mark this quantum slot with the 0xFE padding sentinel.
             if let Some(slot) = quantum.get_mut(q_len) {
                 *slot = 0xFE;
             }
             q_len = q_len.saturating_add(1);
+            // If '=' appeared at index 2 (q_len is now 3), a second '=' is mandatory to complete 'xx=='.
             if q_len == 3 {
                 // Consume optional MIME whitespace before second '='
                 let mut j = i.saturating_add(1);
@@ -64,10 +126,12 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
                             *slot = 0xFE;
                         }
                         q_len = 4;
+                        // Consumed span ends right after the closing '=' pad character.
                         consumed = j.saturating_add(1);
                     }
                     break;
                 }
+                // Reject dangling single '=' at quantum position 2 without a matching 4th '='.
                 if q_len != 4 {
                     return Err(DFDLError::new_static(
                         DFDLErrorKind::Parse,
@@ -75,26 +139,33 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
                     ));
                 }
             } else {
+                // Single trailing '=' at quantum position 3 completes 'xxx='.
                 consumed = i.saturating_add(1);
             }
 
+            // Emit 1 byte for 'xx==' (3rd slot is 0xFE) or 2 bytes for 'xxx='.
             let d0 = quantum.first().copied().unwrap_or(0) as u32;
             let d1 = quantum.get(1).copied().unwrap_or(0) as u32;
             let out_len = if quantum.get(2).copied() == Some(0xFE) { 1 } else { 2 };
+            // Enforce decoded byte limit before pushing the final partial quantum bytes.
             if decoded.len().saturating_add(out_len) > max_bytes {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::ImplementationLimit,
                     "Implementation Limit: Base64 decoded output exceeded maximum limit",
                 ));
             }
+            // Pack top 6 bits of d0 and upper 2 bits of d1 into byte 0.
             decoded.push(((d0 << 2) | (d1 >> 4)) as u8);
             if out_len == 2 {
+                // Pack lower 4 bits of d1 and upper 4 bits of d2 into byte 1.
                 let d2 = quantum.get(2).copied().unwrap_or(0) as u32;
                 decoded.push((((d1 & 0x0f) << 4) | (d2 >> 2)) as u8);
             }
+            // Stop immediately upon valid padding termination without scanning trailing data.
             return Ok((decoded, consumed));
         }
 
+        // Decode standard RFC 4648 / RFC 2045 6-bit Base64 alphabet character.
         let val = match b {
             b'A'..=b'Z' => b.saturating_sub(b'A'),
             b'a'..=b'z' => b.saturating_sub(b'a').saturating_add(26),
@@ -109,6 +180,7 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
             }
         };
 
+        // Store 6-bit value into the current quantum slot and advance input/consumed cursors.
         if let Some(slot) = quantum.get_mut(q_len) {
             *slot = val;
         }
@@ -116,7 +188,9 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
         i = i.saturating_add(1);
         consumed = i;
 
+        // Flush full 4-symbol (24-bit) quantum into 3 decoded bytes.
         if q_len == 4 {
+            // Check output limit before writing 3 bytes.
             if decoded.len().saturating_add(3) > max_bytes {
                 return Err(DFDLError::new_static(
                     DFDLErrorKind::ImplementationLimit,
@@ -135,6 +209,7 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
         }
     }
 
+    // Any leftover 1..=3 unpadded symbols at EOF represent a truncated Base64 stream.
     if q_len != 0 {
         return Err(DFDLError::new_static(
             DFDLErrorKind::Parse,
@@ -146,33 +221,78 @@ pub fn decode_base64_mime_checked(input: &[u8], max_bytes: usize) -> DFDLResult<
 }
 
 /// Decodes a MIME Base64-encoded byte slice according to RFC 2045 section 6.8.
+///
+/// Convenience wrapper around `decode_base64_mime_checked` using `MAX_BASE64_DECODED_BYTES`
+/// as the upper bound. Returns an empty `Vec<u8>` if decoding fails.
+///
+/// # Arguments
+///
+/// - `input`: Raw MIME Base64-encoded byte slice.
+///
+/// # Returns
+///
+/// Decoded binary bytes, or an empty `Vec<u8>` on parse or limit error.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [RFC 2045 §6.8](https://www.rfc-editor.org/rfc/rfc2045#section-6.8)
 #[must_use]
 pub fn decode_base64_mime(input: &[u8]) -> Vec<u8> {
+    // Discard consumed byte count and fall back to empty vector on error.
     decode_base64_mime_checked(input, MAX_BASE64_DECODED_BYTES)
         .map(|(v, _)| v)
         .unwrap_or_default()
 }
 
 /// Encodes raw bytes into MIME Base64 according to RFC 2045 section 6.8 with checked allocation.
+///
+/// Emits standard RFC 4648 Base64 output with `'='` padding when `input.len()` is not a
+/// multiple of 3 and inserts `"\r\n"` line breaks after every 76 output characters.
+///
+/// # Arguments
+///
+/// - `input`: Raw binary byte slice to encode.
+///
+/// # Returns
+///
+/// `Ok(Vec<u8>)` containing the MIME Base64-encoded ASCII bytes.
+///
+/// # Errors
+///
+/// - `DFDLErrorKind::ImplementationLimit` if output `Vec<u8>` capacity reservation fails.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
+/// - [RFC 4648 (Base64)](https://www.rfc-editor.org/rfc/rfc4648)
+/// - [RFC 2045 §6.8](https://www.rfc-editor.org/rfc/rfc2045#section-6.8)
 pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
+    // Standard 64-symbol Base64 alphabet lookup table (indices 0..=63).
     const B64_CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    // Estimate output length (4/3 of input plus CRLF/padding headroom).
     let cap = (input.len().saturating_mul(4) / 3).saturating_add(64);
     let mut out = Vec::new();
+    // Guard against OOM panic on very large input slices.
     out.try_reserve(cap).map_err(|_| {
         DFDLError::new_static(
             DFDLErrorKind::ImplementationLimit,
             "Implementation Limit: Memory allocation failed encoding base64_MIME layer",
         )
     })?;
+    // Current character column on the active MIME line (wrapped at 76 per RFC 2045 §6.8).
     let mut col: usize = 0;
 
     for chunk in input.chunks(3) {
+        // Wrap before emitting the next 4-character quantum once the line reaches 76 columns.
         if col >= 76 {
             out.push(b'\r');
             out.push(b'\n');
             col = 0;
         }
         match chunk.len() {
+            // Full 3-byte (24-bit) input group -> 4 Base64 characters, no padding.
             3 => {
                 if let (Some(&c0), Some(&c1), Some(&c2)) = (chunk.first(), chunk.get(1), chunk.get(2)) {
                     let n = ((c0 as u32) << 16) | ((c1 as u32) << 8) | (c2 as u32);
@@ -190,6 +310,7 @@ pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
                     }
                 }
             }
+            // 2-byte (16-bit) trailing group -> 3 Base64 characters + single '=' pad.
             2 => {
                 if let (Some(&c0), Some(&c1)) = (chunk.first(), chunk.get(1)) {
                     let n = ((c0 as u32) << 16) | ((c1 as u32) << 8);
@@ -206,6 +327,7 @@ pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
                     }
                 }
             }
+            // 1-byte (8-bit) trailing group -> 2 Base64 characters + double '==' pad.
             1 => {
                 if let Some(&c0) = chunk.first() {
                     let n = (c0 as u32) << 16;
@@ -221,6 +343,7 @@ pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
                     }
                 }
             }
+            // Unreachable for slice::chunks(3), kept to satisfy exhaustive integer match.
             _ => {}
         }
     }
@@ -229,25 +352,59 @@ pub fn try_encode_base64_mime(input: &[u8]) -> DFDLResult<Vec<u8>> {
 }
 
 /// Encodes raw bytes into MIME Base64 according to RFC 2045 section 6.8.
+///
+/// Convenience wrapper around `try_encode_base64_mime` that returns an empty `Vec<u8>`
+/// if memory reservation fails.
+///
+/// # Arguments
+///
+/// - `input`: Raw binary byte slice to encode.
+///
+/// # Returns
+///
+/// MIME Base64-encoded ASCII bytes, or an empty `Vec<u8>` on allocation failure.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [RFC 2045 §6.8](https://www.rfc-editor.org/rfc/rfc2045#section-6.8)
 #[must_use]
 pub fn encode_base64_mime(input: &[u8]) -> Vec<u8> {
+    // Fall back to empty vector if allocation fails.
     try_encode_base64_mime(input).unwrap_or_default()
 }
 
-/// Layer implementation for MIME Base64 encoding and decoding.
+/// Layer implementation for MIME Base64 encoding and decoding (`base64_MIME`).
+///
+/// Registered in `dfdl_core::kernel::layer::LayerRegistry` to process DFDL `dfdlx:layer`
+/// sequences configured with `base64_MIME`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
+/// - [RFC 4648 (Base64)](https://www.rfc-editor.org/rfc/rfc4648)
 #[derive(Default)]
 pub struct Base64MimeLayer;
 
 impl Layer for Base64MimeLayer {
+    /// Returns the canonical layer name `"base64_MIME"`.
     fn name(&self) -> &'static str {
         "base64_MIME"
     }
 
+    /// Matches `"base64_MIME"` case-insensitively after stripping any XML namespace prefix.
     fn matches_name(&self, name: &str) -> bool {
+        // Strip optional QName prefix (e.g. "dfdlx:base64_MIME" -> "base64_MIME").
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("base64_mime")
     }
 
+    /// Decodes `raw_bytes` using `decode_base64_mime_checked` up to `MAX_BASE64_DECODED_BYTES`.
+    ///
+    /// Returns `LayerParseInput::Transformed` with `orig_consumed_bytes` set to `Some(consumed)`
+    /// so the outer reader advances exactly past the decoded Base64 payload (and its terminal
+    /// padding, if present) without consuming subsequent delimiter bytes.
     fn parse_wrap(
         &self,
         raw_bytes: &[u8],
@@ -262,11 +419,13 @@ impl Layer for Base64MimeLayer {
         })
     }
 
+    /// Encodes the unparsed inner binary `buffer` in-place into 76-column CRLF-wrapped Base64.
     fn unparse_transform(
         &self,
         buffer: &mut Vec<u8>,
         _ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
+        // Replace raw binary buffer with MIME Base64 bytes prior to outer stream emission.
         *buffer = try_encode_base64_mime(buffer)?;
         Ok(())
     }

@@ -3,7 +3,31 @@
 //! Delimits variable-length bitstreams using an explicit boundary marker string
 //! without consuming or retaining trailing delimiters in the infoset.
 //!
-//! Normative reference: [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143), [Apache Daffodil Layers](https://daffodil.apache.org/layers/).
+//! # Architecture Role
+//!
+//! `BoundaryMarkLayer` implements `dfdl_core::kernel::layer::Layer` using in-place framing
+//! (`LayerParseInput::InPlace`) on parse and trailing marker appending on unparse. It relies on
+//! the DFDL variables `boundaryMark` (required non-empty string) and `layerEncoding` (optional
+//! encoding name, defaulting to UTF-8).
+//!
+//! # Key Invariants
+//!
+//! - `boundaryMark` must be present as a non-empty `DfdlValue::String` and encode to at least
+//!   one byte under `layerEncoding`; otherwise a `DFDLErrorKind::SchemaDefinition` error is raised.
+//! - `layerEncoding` must be a `DfdlValue::String` naming a byte-oriented encoding (absent/blank
+//!   defaults to UTF-8); non-string values and sub-byte encodings fail with `SchemaDefinition`.
+//! - Parsing scans the input stream at `code_unit_bytes` alignment (`2` for UTF-16BE/LE, `4` for
+//!   UTF-32BE/LE, `1` for single-byte/UTF-8 encodings) so a multi-byte sequence cannot match across
+//!   character code-unit boundaries.
+//! - On match at byte offset `offset`, `bit_limit` restricts the inner sequence to `offset * 8`
+//!   bits and `post_skip_bits` skips the `mark_bytes.len() * 8` delimiter bits afterward.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134) (Encoding and Character Sets)
+//! - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) (Framing and Layering)
+//! - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) (Length Properties)
+//! - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -14,8 +38,34 @@ use dfdl_core::expr::variables::VariableMap;
 use dfdl_core::infoset::value::DfdlValue;
 use dfdl_core::kernel::layer::{Layer, LayerParseContext, LayerParseInput, LayerUnparseContext};
 
-/// Extracts `boundaryMark` and optional `layerEncoding`, returning `(mark_bytes, code_unit_bytes)`.
+/// Extracts `boundaryMark` and optional `layerEncoding` from `variable_map`, returning
+/// `(mark_bytes, code_unit_bytes)`.
+///
+/// Encodes the boundary marker string into raw bytes according to `layerEncoding` (defaulting to
+/// UTF-8) and determines the minimum byte-step alignment (`code_unit_bytes`) required to scan
+/// encoded streams without splitting multi-byte code units.
+///
+/// # Arguments
+///
+/// - `variable_map`: Active DFDL `VariableMap` for the current layer sequence scope.
+///
+/// # Returns
+///
+/// `Ok((mark_bytes, code_unit_bytes))` where `mark_bytes` is guaranteed non-empty and
+/// `code_unit_bytes` is `1`, `2`, or `4`.
+///
+/// # Errors
+///
+/// - `DFDLErrorKind::SchemaDefinition` if `boundaryMark` is missing, not a string, empty,
+///   encodes to 0 bytes, or if `layerEncoding` names an unrecognized encoding.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570134)
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<(Vec<u8>, usize)> {
+    // Require a non-empty string value for the `boundaryMark` DFDL layer variable.
     let mark = match variable_map.get_variable("boundaryMark") {
         Some(DfdlValue::String(s)) if !s.is_empty() => s.as_str(),
         _ => {
@@ -25,6 +75,8 @@ fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<(Vec<u8
             ));
         }
     };
+    // Resolve optional `layerEncoding`, defaulting to UTF-8 when absent or blank,
+    // and rejecting non-string values cleanly.
     let enc = match variable_map.get_variable("layerEncoding") {
         Some(DfdlValue::String(enc_name)) if !enc_name.trim().is_empty() => {
             EncodingKind::try_parse_name(enc_name).ok_or_else(|| {
@@ -37,14 +89,23 @@ fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<(Vec<u8
                 )
             })?
         }
-        _ => EncodingKind::Utf8,
+        Some(DfdlValue::String(_)) | None => EncodingKind::Utf8,
+        Some(_) => {
+            return Err(DFDLError::new(
+                DFDLErrorKind::SchemaDefinition,
+                "Schema Definition Error: layerEncoding for boundaryMark layer must be a string",
+            ));
+        }
     };
-    let code_unit_bytes = match enc {
-        EncodingKind::Utf16Be | EncodingKind::Utf16Le => 2,
-        EncodingKind::Utf32Be | EncodingKind::Utf32Le => 4,
-        _ => 1,
-    };
-    let bytes = encode_text_string(mark, &enc);
+    // Align scan stride to the fixed code-unit width; sub-byte encodings are unsupported.
+    let code_unit_bytes = enc.code_unit_bytes().ok_or_else(|| {
+        DFDLError::new(
+            DFDLErrorKind::SchemaDefinition,
+            "Schema Definition Error: boundaryMark layer does not support sub-byte layerEncoding",
+        )
+    })?;
+    // Encode the delimiter string to wire bytes and guard against zero-length encodings.
+    let bytes = encode_text_string(mark, enc);
     if bytes.is_empty() {
         return Err(DFDLError::new_static(
             DFDLErrorKind::SchemaDefinition,
@@ -54,20 +115,41 @@ fn resolve_boundary_mark_bytes(variable_map: &VariableMap) -> DFDLResult<(Vec<u8
     Ok((bytes, code_unit_bytes))
 }
 
-/// Layer implementation for stream limiting by explicit boundary mark.
+/// Layer implementation for stream limiting by explicit boundary mark (`boundaryMark`).
+///
+/// Registered in `dfdl_core::kernel::layer::LayerRegistry` to frame DFDL `dfdlx:layer`
+/// sequences delimited by an explicit string marker.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143)
+/// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/)
 #[derive(Default)]
 pub struct BoundaryMarkLayer;
 
 impl Layer for BoundaryMarkLayer {
+    /// Returns the canonical layer name `"boundaryMark"`.
     fn name(&self) -> &'static str {
         "boundaryMark"
     }
 
+    /// Matches `"boundaryMark"` case-insensitively after stripping any XML namespace prefix.
     fn matches_name(&self, name: &str) -> bool {
+        // Strip optional QName prefix (e.g. "dfdlx:boundaryMark" -> "boundaryMark").
         let clean = name.split(':').next_back().unwrap_or(name);
         clean.eq_ignore_ascii_case("boundarymark")
     }
 
+    /// Locates the first `code_unit_bytes`-aligned occurrence of `boundaryMark` in `raw_bytes`.
+    ///
+    /// Returns `LayerParseInput::InPlace` with `bit_limit` set to the bit offset immediately before
+    /// the marker and `post_skip_bits` set to the marker's bit length so the delimiter is skipped
+    /// after parsing the bounded inner sequence.
+    ///
+    /// # Errors
+    ///
+    /// - `DFDLErrorKind::SchemaDefinition` if `boundaryMark` or `layerEncoding` is invalid.
+    /// - `DFDLErrorKind::Parse` if the encoded boundary marker does not appear in `raw_bytes`.
     fn parse_wrap(
         &self,
         raw_bytes: &[u8],
@@ -75,11 +157,13 @@ impl Layer for BoundaryMarkLayer {
     ) -> DFDLResult<LayerParseInput> {
         let (mark_bytes, code_unit_bytes) = resolve_boundary_mark_bytes(ctx.variable_map)?;
 
+        // Scan raw_bytes in code_unit_bytes increments until the encoded delimiter matches.
         let mut offset = 0usize;
         while offset.saturating_add(mark_bytes.len()) <= raw_bytes.len() {
             if raw_bytes.get(offset..offset.saturating_add(mark_bytes.len()))
                 == Some(mark_bytes.as_slice())
             {
+                // Limit inner sequence to [0..offset*8) bits and skip the marker bits afterward.
                 return Ok(LayerParseInput::InPlace {
                     bit_limit: Some(offset.saturating_mul(8)),
                     post_skip_bits: Some(mark_bytes.len().saturating_mul(8)),
@@ -88,17 +172,24 @@ impl Layer for BoundaryMarkLayer {
             offset = offset.saturating_add(code_unit_bytes);
         }
 
+        // Fail if the input stream ends before encountering the expected boundary mark.
         Err(DFDLError::new_static(
             DFDLErrorKind::Parse,
             "Parse Error: Expected boundaryMark delimiter not found in input stream",
         ))
     }
 
+    /// Appends the encoded `boundaryMark` bytes to the end of the unparsed `buffer`.
+    ///
+    /// # Errors
+    ///
+    /// - `DFDLErrorKind::SchemaDefinition` if `boundaryMark` or `layerEncoding` is invalid.
     fn unparse_transform(
         &self,
         buffer: &mut Vec<u8>,
         ctx: &mut LayerUnparseContext<'_>,
     ) -> DFDLResult<()> {
+        // Resolve the delimiter bytes using the active layer variables and emit after sequence data.
         let (mark_bytes, _) = resolve_boundary_mark_bytes(ctx.variable_map)?;
         buffer.extend_from_slice(&mark_bytes);
         Ok(())

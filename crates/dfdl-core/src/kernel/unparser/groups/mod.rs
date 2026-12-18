@@ -568,9 +568,15 @@ out_segs,)?;
             let empty = alloc::string::String::new();
             match m_simple_type {
                 Some(st) => match st {
-                    crate::infoset::DfdlSimpleType::Date => DfdlValue::Date(empty),
-                    crate::infoset::DfdlSimpleType::Time => DfdlValue::Time(empty),
-                    crate::infoset::DfdlSimpleType::DateTime => DfdlValue::DateTime(empty),
+                    crate::infoset::DfdlSimpleType::Date => {
+                        DfdlValue::Date(crate::infoset::CalendarDate::from(empty))
+                    }
+                    crate::infoset::DfdlSimpleType::Time => {
+                        DfdlValue::Time(crate::infoset::CalendarTime::from(empty))
+                    }
+                    crate::infoset::DfdlSimpleType::DateTime => {
+                        DfdlValue::DateTime(crate::infoset::CalendarDateTime::from(empty))
+                    }
                     _ => crate::kernel::shared::coercion::parse_typed_literal_token_with_positive(
                         &empty,
                         st,
@@ -629,9 +635,15 @@ out_segs,)?;
             }
             match m_simple_type {
                 Some(st) => match st {
-                    crate::infoset::DfdlSimpleType::Date => DfdlValue::Date(stop_str),
-                    crate::infoset::DfdlSimpleType::Time => DfdlValue::Time(stop_str),
-                    crate::infoset::DfdlSimpleType::DateTime => DfdlValue::DateTime(stop_str),
+                    crate::infoset::DfdlSimpleType::Date => {
+                        DfdlValue::Date(crate::infoset::CalendarDate::from(stop_str))
+                    }
+                    crate::infoset::DfdlSimpleType::Time => {
+                        DfdlValue::Time(crate::infoset::CalendarTime::from(stop_str))
+                    }
+                    crate::infoset::DfdlSimpleType::DateTime => {
+                        DfdlValue::DateTime(crate::infoset::CalendarDateTime::from(stop_str))
+                    }
                     _ => crate::kernel::shared::coercion::parse_typed_literal_token_with_positive(
                         &stop_str,
                         st,

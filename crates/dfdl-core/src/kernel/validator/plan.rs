@@ -130,8 +130,17 @@ pub struct ScalarCheckOp {
 pub enum ChoiceTagSource {
     /// Tag read from a retained prior scalar element's [`ValueSlotId`].
     Slot(ValueSlotId),
-    /// 8-bit unsigned lookahead tag at `bit_offset` (`dfdlx:lookAhead(0, 8)`).
-    LookAheadByte(usize),
+    /// Bounded unsigned lookahead tag (`dfdlx:lookAhead(offset, bit_count)`).
+    LookAheadBits {
+        /// Bit offset relative to current wire cursor.
+        bit_offset: usize,
+        /// Bit width (`1..=64`).
+        bit_count: u8,
+        /// Bit order governing bit extraction.
+        bit_order: BitOrder,
+        /// Byte order in scope on the choice term.
+        byte_order: ByteOrder,
+    },
 }
 
 /// One statically planned choice branch in a [`ValidatorOp::TaggedChoice`].
@@ -601,9 +610,14 @@ fn lower_term(
 
             let tag_source = match &choice_plan.parse_dispatch {
                 ChoiceParseDispatch::Direct {
-                    is_jit_single_byte_lookahead: true,
+                    lookahead: Some(la),
                     ..
-                } => ChoiceTagSource::LookAheadByte(*cursor),
+                } => ChoiceTagSource::LookAheadBits {
+                    bit_offset: (*cursor).saturating_add(la.offset_bits),
+                    bit_count: la.bit_count,
+                    bit_order: la.bit_order,
+                    byte_order: la.byte_order,
+                },
                 ChoiceParseDispatch::Direct { .. } => {
                     let target_id = schema
                         .expr_plan(node_id)

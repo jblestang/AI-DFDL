@@ -19,7 +19,7 @@ Each dependency entry documents:
 
 | Crate | Locked Version | Target Crates | Purpose | `no_std` (`thumbv7m-none-eabi`) | Direct Untrusted Input | Audit Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `core` / `alloc` | rustc stdlib | All core crates | Language primitives & fallible alloc (`try_reserve`) | Yes | Yes | Builtin |
+| `core` / `alloc` | rustc stdlib | All core crates (`dfdl-encodings` has zero third-party deps) | Language primitives & fallible alloc (`try_reserve`) | Yes | Yes | Builtin |
 | `xmlparser` | `0.13.6` | `dfdl-xml`, `dfdl-core` | Streaming XML tokenization & `stringAsXml` check | Yes (`default-features = false`) | Yes (raw XML & string payloads) | Build-verified `no_std`; source panic-audit pending re-verification for `0.13.6` |
 | `pest` / `pest_derive` | `2.9.2` | `dfdl-core` | PEG parser for DFDL expressions, entities, number & calendar patterns | Yes (`default-features = false`) | Yes (runtime dynamic expressions/patterns) | Build-verified `no_std`; third-party source panic-audit **pending** |
 | `jiff` (with `jiff-core`, `jiff-tzdb`) | `1.1.1` (`jiff-core` `1.1.1`, `jiff-tzdb` `1.0.0`) | `dfdl-core` | Bundled IANA rearguard TZDB & DST offset resolution (`calendarTimeZone`, `calendarObserveDST`); `Unlicense OR MIT` | Yes (`default-features = false`, `alloc`, `tzdb-bundle-always`; optional `std` cache) | Yes (timezone identifiers & calendar dates) | Build-verified `no_std` (`thumbv7m-none-eabi`); third-party source panic-audit **pending** |
@@ -38,7 +38,7 @@ Each dependency entry documents:
 
 ## 4. Third-Party Dependency Policy
 
-Production core crates (`dfdl-core`, `dfdl-xml`, `dfdl-schema`, `dfdl-regex`, `dfdl-layers`) MUST:
+Production core crates (`dfdl-encodings`, `dfdl-core`, `dfdl-xml`, `dfdl-schema`, `dfdl-regex`, `dfdl-layers`) MUST:
 - Disable `std` default features (`default-features = false`) so `--no-default-features` compiles cleanly on `thumbv7m-none-eabi`.
 - Enforce permissive-only licenses (`MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `Unicode-3.0`, `Zlib`) via `deny.toml` (`cargo deny check licenses bans sources`), and reject unmaintained/yanked/vulnerable crates (`cargo audit --deny warnings`).
 - Track any new third-party dependency in this table before release, distinguishing build-verified `no_std` status from completed source-level panic audits.

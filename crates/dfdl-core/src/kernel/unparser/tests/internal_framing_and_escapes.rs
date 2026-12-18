@@ -1128,7 +1128,7 @@ fn test_wave_pu32_domain3_unparser() {
         ];
         let doc = InfosetDocument::with_root(root_el);
         let wire = run_u(&sch, &doc).unwrap();
-        assert_eq!(wire, crate::encoding::encode_text_string("a/,k,z", &EncodingKind::Ebcdic));
+        assert_eq!(wire, crate::encoding::encode_text_string("a/,k,z", EncodingKind::Ebcdic));
         let mut rd = crate::io::bitstream::BitReader::new(
             crate::io::SliceByteSource::new(&wire),
             BitOrder::MostSignificantBitFirst,

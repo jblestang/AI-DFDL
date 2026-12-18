@@ -1,6 +1,26 @@
 //! Infoset path navigation and strict/loose element query helpers.
 //!
-//! Normative reference: [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051), [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221).
+//! Provides XPath 2.0 / DFDL path expression traversal over both finalized
+//! `InfosetDocument` trees and in-progress `InfosetBuilder` element stacks.
+//!
+//! # Key Responsibilities
+//! - **Namespace & Policy Resolution**: Evaluates `StepTarget` variants (`Wildcard`,
+//!   `Clark`, `Prefixed`, `Unprefixed`) against `UnqualifiedPathStepPolicy` and lexical
+//!   `in_scope_namespaces` bindings.
+//! - **1-Based Predicate Indexing**: Validates explicit `[N]` predicates (`1..=match_len`)
+//!   and `occurs_index` array context, emitting `DFDLErrorCode::ArrayIndexOutOfRange` or
+//!   empty node sequences depending on `TreeLookupMode`.
+//! - **In-Flight Builder Integration**: Splices `open_stack` active elements onto committed
+//!   parent `children` using pointer identity (`core::ptr::eq`) with zero cloning.
+//! - **Query-Style Ambiguity Enforcement**: Rejects unpredicated multi-match steps in single
+//!   evaluation mode as schema definition errors per DFDL path semantics.
+//!
+//! # Normative References
+//! - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051) (Element Information Item)
+//! - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221) (Path Expressions)
+//! - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) (Expression Evaluation)
+//! - [DFDL 1.0 §23](https://daffodil.apache.org/docs/dfdl/#_Toc62570233) (Expression Language)
+//! - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 
 extern crate alloc;
 use alloc::vec::Vec;
@@ -11,30 +31,80 @@ use crate::util::try_push;
 use super::{InfosetDocument, InfosetElement, InfosetNode};
 
 impl InfosetDocument {
-    /// Finds an [`InfosetElement`] by path navigation.
+    /// Finds an `InfosetElement` by path navigation from the document root.
+    ///
+    /// Convenience wrapper over `find_element_with_context` with `occurs_index = 0`
+    /// (first-occurrence / unindexed context). Any ambiguity or index-bounds error is
+    /// mapped to `None`.
+    ///
+    /// # Arguments
+    /// - `path`: Parsed `InfosetPath` to resolve against `self.root`.
+    ///
+    /// # Returns
+    /// `Some(&InfosetElement)` if a unique element resolves along `path`, or `None` if absent
+    /// or if resolution errors occur.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
     pub fn find_element<'a>(&'a self, path: &InfosetPath) -> Option<&'a InfosetElement> {
+        // Delegate with default `occurs_index = 0` (no array element index override).
         self.find_element_with_context(path, 0)
     }
 
-    /// Finds an [`InfosetElement`] by path navigation using `occurs_index` for array elements.
+    /// Finds an `InfosetElement` by path navigation using `occurs_index` for array elements.
+    ///
+    /// Wraps `find_element_with_context_checked` with `is_self_ref = true` and converts any
+    /// `DFDLError` (such as an out-of-range predicate or ambiguous multi-match) into `None`.
+    ///
+    /// # Arguments
+    /// - `path`: Parsed `InfosetPath` to evaluate.
+    /// - `occurs_index`: 1-based array occurrence index on the final step, or `0` when unused.
+    ///
+    /// # Returns
+    /// `Some(&InfosetElement)` when found without error, or `None`.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
     pub fn find_element_with_context<'a>(
         &'a self,
         path: &InfosetPath,
         occurs_index: usize,
     ) -> Option<&'a InfosetElement> {
+        // Treat context lookups as potential self-references and collapse errors to `None`.
         self.find_element_with_context_checked(path, occurs_index, true)
             .ok()
             .flatten()
     }
 
-    /// Finds an [`InfosetElement`] by path navigation using `occurs_index` for array elements,
-    /// returning a [`DFDLError`] if a query-style path returns multiple elements without an index predicate.
+    /// Finds an `InfosetElement` by path navigation using `occurs_index` for array elements,
+    /// returning a `DFDLError` if a query-style path returns multiple elements without an index predicate.
+    ///
+    /// Uses `UnqualifiedPathStepPolicy::PreferDefaultNamespace` with an empty in-scope
+    /// namespace table.
+    ///
+    /// # Arguments
+    /// - `path`: Parsed `InfosetPath` to resolve.
+    /// - `occurs_index`: 1-based array occurrence index for the final step, or `0` if none.
+    /// - `is_self_ref`: Whether the path targets a self-referencing array context where
+    ///   `occurs_index > 0` disambiguates multiple final matches.
+    ///
+    /// # Returns
+    /// `Ok(Some(&InfosetElement))` if matched, or `Ok(None)` if no element exists at `path`.
+    ///
+    /// # Errors
+    /// Returns `DFDLError` on ambiguous multi-element matches without an index predicate,
+    /// non-integer predicates, out-of-bounds `[N]` indices, or allocation failure.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+    /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
     pub fn find_element_with_context_checked<'a>(
         &'a self,
         path: &InfosetPath,
         occurs_index: usize,
         is_self_ref: bool,
     ) -> DFDLResult<Option<&'a InfosetElement>> {
+        // Default to `PreferDefaultNamespace` with no explicit namespace declarations.
         self.find_element_with_policy_checked(
             path,
             occurs_index,
@@ -46,12 +116,33 @@ impl InfosetDocument {
 
     /// Resolves all matching elements along `path` without raising query-style ambiguity
     /// or out-of-range index errors on the final step (used by XPath node-sequence functions).
+    ///
+    /// Intended for functions like `fn:count` or `fn:exists` that accept an entire node
+    /// sequence rather than a single scalar item.
+    ///
+    /// # Arguments
+    /// - `path`: Parsed `InfosetPath` to evaluate.
+    /// - `policy`: `UnqualifiedPathStepPolicy` controlling unprefixed step matching.
+    /// - `in_scope_namespaces`: Lexical `(prefix, uri)` bindings; an empty prefix `""` denotes
+    ///   the default namespace.
+    ///
+    /// # Returns
+    /// A `Vec<&InfosetElement>` containing all matching elements at the final step (possibly empty).
+    ///
+    /// # Errors
+    /// Returns `DFDLError` on invalid non-integer step predicates, out-of-range indices on
+    /// intermediate steps, or internal stack allocation failure.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
+    /// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
     pub fn find_elements_sequence<'a>(
         &'a self,
         path: &InfosetPath,
         policy: crate::types::UnqualifiedPathStepPolicy,
         in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
     ) -> DFDLResult<Vec<&'a InfosetElement>> {
+        // Query finalized document without an `open_stack` in `Sequence` lookup mode.
         find_elements_in_tree_impl(
             self.root.as_ref(),
             None,
@@ -62,8 +153,25 @@ impl InfosetDocument {
         )
     }
 
-    /// Finds an [`InfosetElement`] by path navigation, matching namespaces and respecting
-    /// the [`crate::types::UnqualifiedPathStepPolicy`] for unqualified path steps.
+    /// Finds an `InfosetElement` by path navigation, matching namespaces and respecting
+    /// the `UnqualifiedPathStepPolicy` for unqualified path steps.
+    ///
+    /// # Arguments
+    /// - `path`: Parsed `InfosetPath` to resolve from `self.root`.
+    /// - `occurs_index`: 1-based array occurrence index on the final step (`0` when unset).
+    /// - `is_self_ref`: `true` if `occurs_index` may disambiguate a multi-match final step.
+    /// - `policy`: `UnqualifiedPathStepPolicy` governing unprefixed step resolution.
+    /// - `in_scope_namespaces`: Lexical `(prefix, uri)` bindings in scope at the expression site.
+    ///
+    /// # Returns
+    /// `Ok(Some(&InfosetElement))` when found, or `Ok(None)` when absent.
+    ///
+    /// # Errors
+    /// Returns `DFDLError` on ambiguous unpredicated multi-match steps, non-integer predicates,
+    /// out-of-range indices (`ArrayIndexOutOfRange`), or allocation failure.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
     pub fn find_element_with_policy_checked<'a>(
         &'a self,
         path: &InfosetPath,
@@ -72,6 +180,7 @@ impl InfosetDocument {
         policy: crate::types::UnqualifiedPathStepPolicy,
         in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
     ) -> DFDLResult<Option<&'a InfosetElement>> {
+        // Evaluate strictly against the committed `InfosetDocument` root (`open_stack = None`).
         find_element_in_tree(
             self.root.as_ref(),
             None,
@@ -84,19 +193,42 @@ impl InfosetDocument {
     }
 }
 
+/// Controls cardinality, ambiguity enforcement, and index-bounds strictness during tree lookup.
 #[derive(Clone, Copy)]
 pub(crate) enum TreeLookupMode {
+    /// Resolves to at most one `InfosetElement`, failing on ambiguous unpredicated multi-matches
+    /// and out-of-bounds `[N]` predicates.
     Single {
+        /// 1-based occurrence index used to select among array matches on the final step (`0` if unset).
         occurs_index: usize,
+        /// Whether `occurs_index > 0` disambiguates a multi-element final step for self-references.
         is_self_ref: bool,
     },
+    /// Resolves to all matching `InfosetElement`s on the final step (`allow_multi_final = true`),
+    /// returning an empty sequence rather than erroring on out-of-range final indices.
     Sequence,
 }
 
-/// Traverses an element tree or in-progress builder stack to resolve an [`InfosetPath`].
+/// Traverses an element tree or in-progress builder stack to resolve an `InfosetPath` to a single element.
 ///
 /// If `open_stack` is provided, elements currently open on the stack are treated as active
 /// children of their parent stack elements without needing to clone or reconstruct the tree.
+///
+/// # Arguments
+/// - `root`: Root `InfosetElement` of the document or active stack bottom, or `None` if empty.
+/// - `open_stack`: Optional slice of open `InfosetElement`s from root toward current leaf.
+/// - `path`: Parsed `InfosetPath` to navigate.
+/// - `occurs_index`: 1-based final-step array occurrence index (`0` if unset).
+/// - `is_self_ref`: `true` if `occurs_index` disambiguates self-referential array matches.
+/// - `policy`: `UnqualifiedPathStepPolicy` for unprefixed steps.
+/// - `in_scope_namespaces`: Lexical `(prefix, uri)` bindings in scope (`""` prefix = default ns).
+///
+/// # Returns
+/// `Ok(Some(&InfosetElement))` on match, or `Ok(None)` if no element matches `path`.
+///
+/// # Errors
+/// Propagates `DFDLError` from `find_elements_in_tree_impl` on invalid predicates, out-of-range
+/// indices, query-style ambiguity, or allocation failure.
 pub(crate) fn find_element_in_tree<'a>(
     root: Option<&'a InfosetElement>,
     open_stack: Option<&'a [InfosetElement]>,
@@ -106,6 +238,7 @@ pub(crate) fn find_element_in_tree<'a>(
     policy: crate::types::UnqualifiedPathStepPolicy,
     in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
 ) -> DFDLResult<Option<&'a InfosetElement>> {
+    // Run the unified resolver in `Single` mode and pop the at-most-one matched element.
     find_elements_in_tree_impl(
         root,
         open_stack,
@@ -121,8 +254,20 @@ pub(crate) fn find_element_in_tree<'a>(
 }
 
 /// Fast-paths plain ASCII local element names without invoking `QNameRef::parse`'s whitespace/char searchers.
+///
+/// Checks whether `s` consists solely of printable non-delimiter ASCII bytes (`0x21..=0x7F`
+/// excluding `:` and `{`). When true, `s` is already a bare local name and is returned directly;
+/// otherwise delegates to `QNameRef::parse(s).local`.
+///
+/// # Arguments
+/// - `s`: Raw element name string (bare local, `prefix:local`, or `{uri}local`).
+///
+/// # Returns
+/// Borrowed slice containing only the local-name portion of `s`.
 #[inline]
 pub(super) fn bare_local_name(s: &str) -> &str {
+    // Fast-path: no prefix delimiter (`:`), Clark brace (`{`), whitespace/control (`<= ' '`),
+    // or multi-byte UTF-8 (`>= 0x80`), so the whole slice is already the local name.
     if !s
         .as_bytes()
         .iter()
@@ -130,9 +275,25 @@ pub(super) fn bare_local_name(s: &str) -> &str {
     {
         return s;
     }
+    // Slow-path: strip prefix, Clark namespace URI, or surrounding whitespace via `QNameRef`.
     crate::types::QNameRef::parse(s).local
 }
 
+/// Checks whether an `InfosetElement` matches an unprefixed path step under the active
+/// `UnqualifiedPathStepPolicy`.
+///
+/// # Arguments
+/// - `elem`: Candidate `InfosetElement` whose `QName` is tested.
+/// - `clean_elem`: Pre-extracted local name of `elem`.
+/// - `local_target`: Unprefixed target local name from `StepTarget::Unprefixed`.
+/// - `policy`: `UnqualifiedPathStepPolicy` governing namespace binding of unprefixed steps.
+/// - `default_ns`: Optional default namespace URI (`xmlns="..."`) in scope at the expression site.
+///
+/// # Returns
+/// `true` if `clean_elem == local_target` and `elem.name` satisfies `policy` relative to `default_ns`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
 fn non_prefixed_step_matches(
     elem: &InfosetElement,
     clean_elem: &str,
@@ -140,13 +301,16 @@ fn non_prefixed_step_matches(
     policy: crate::types::UnqualifiedPathStepPolicy,
     default_ns: Option<&str>,
 ) -> bool {
+    // Reject immediately if the local names differ before inspecting namespace policy.
     if clean_elem != local_target {
         return false;
     }
     match policy {
+        // Strict no-namespace policy: only elements with neither namespace URI nor prefix match.
         crate::types::UnqualifiedPathStepPolicy::NoNamespace => {
             elem.name.namespace.is_none() && elem.name.prefix.is_none()
         }
+        // Default-namespace policy: require `default_ns` when declared, else unnamespaced.
         crate::types::UnqualifiedPathStepPolicy::DefaultNamespace => {
             if let Some(def_uri) = default_ns {
                 elem.name.namespace.as_deref() == Some(def_uri)
@@ -154,6 +318,8 @@ fn non_prefixed_step_matches(
                 elem.name.namespace.is_none() && elem.name.prefix.is_none()
             }
         }
+        // Prefer-default policy: match either `default_ns` or no-namespace elements here;
+        // caller later narrows to `default_ns` if any default-namespace sibling matched.
         crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace => {
             if let Some(def_uri) = default_ns {
                 elem.name.namespace.as_deref() == Some(def_uri)
@@ -165,6 +331,25 @@ fn non_prefixed_step_matches(
     }
 }
 
+/// Evaluates whether a candidate `InfosetElement` satisfies a single `PathStep`'s node test.
+///
+/// Handles wildcard (`*`), Clark notation (`{uri}local`), prefixed (`pfx:local`), and
+/// unprefixed (`local`) targets. Axis-only steps (`.` / `..`) return `false` because they
+/// are handled directly by stack manipulation in `find_elements_in_tree_impl`.
+///
+/// # Arguments
+/// - `elem`: Candidate `InfosetElement` to test.
+/// - `step`: `PathStep` whose `target` specifies the node test.
+/// - `policy`: `UnqualifiedPathStepPolicy` for unprefixed targets.
+/// - `default_ns`: Optional default namespace URI in scope.
+/// - `in_scope_namespaces`: Lexical `(prefix, uri)` bindings searched from innermost to outermost.
+///
+/// # Returns
+/// `true` if `elem` matches `step.target`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn step_matches_elem(
     elem: &InfosetElement,
     step: &crate::types::PathStep,
@@ -172,43 +357,87 @@ fn step_matches_elem(
     default_ns: Option<&str>,
     in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
 ) -> bool {
+    // Normalize element local name once across all `StepTarget` match arms.
     let clean_elem = bare_local_name(&elem.name.local_name);
     match &step.target {
+        // `*` matches every child element regardless of name or namespace.
         StepTarget::Wildcard => true,
+        // Clark notation `{uri}local` requires exact local-name and namespace URI equality.
         StepTarget::Clark { uri, local, .. } => {
             clean_elem == local.as_str() && elem.name.namespace.as_deref() == Some(uri.as_str())
         }
+        // Compiled/infoset `QName`: match strictly when namespaced, or via unqualified policy otherwise.
+        StepTarget::QName(q) => match q.namespace.as_deref() {
+            Some(uri) => {
+                clean_elem == bare_local_name(&q.local_name)
+                    && elem.name.namespace.as_deref() == Some(uri)
+            }
+            None => non_prefixed_step_matches(
+                elem,
+                clean_elem,
+                bare_local_name(&q.local_name),
+                policy,
+                default_ns,
+            ),
+        },
+        // Prefixed target `pfx:local` requires a matching local name and namespace-qualified element.
         StepTarget::Prefixed { prefix, local, .. } => {
             if clean_elem != local.as_str()
                 || (elem.name.namespace.is_none() && elem.name.prefix.is_none())
             {
                 return false;
             }
+            // Search `in_scope_namespaces` in reverse so innermost prefix shadowing wins.
             if let Some(uri) = in_scope_namespaces
                 .iter()
                 .rev()
                 .find(|(p, _)| p == prefix)
                 .map(|(_, u)| u.as_str())
             {
+                // When the prefix resolves to a URI, match by resolved namespace URI (prefix-agnostic).
                 elem.name.namespace.as_deref() == Some(uri)
             } else {
+                // Fallback when no namespace table binding exists: compare lexical prefixes directly.
                 elem.name.prefix.as_deref() == Some(prefix.as_str())
             }
         }
+        // Unprefixed name delegates to `UnqualifiedPathStepPolicy` matching rules.
         StepTarget::Unprefixed(unpref) => {
             non_prefixed_step_matches(elem, clean_elem, unpref.as_str(), policy, default_ns)
         }
+        // Self (`.`) and parent (`..`) axis steps never match child elements directly.
         StepTarget::SelfNode | StepTarget::ParentNode => false,
     }
 }
 
+/// Validates a 1-based XPath step index predicate against the number of matched elements.
+///
+/// # Arguments
+/// - `idx_i64`: Parsed 1-based XPath index (`<= 0` or `> match_len` is out of range).
+/// - `match_len`: Total number of sibling elements matched at the current step.
+/// - `allow_multi_final`: When `true` (`TreeLookupMode::Sequence`), out-of-range indices
+///   yield `Ok(None)` (empty node sequence) instead of an expression error.
+/// - `clean_step`: Local step name used for diagnostic formatting.
+///
+/// # Returns
+/// - `Ok(Some(idx))`: Validated 1-based index within `1..=match_len`.
+/// - `Ok(None)`: Out-of-range index suppressed in sequence lookup mode.
+///
+/// # Errors
+/// Returns `DFDLErrorKind::ExpressionError` (`DFDLErrorCode::ArrayIndexOutOfRange`) when
+/// `allow_multi_final` is `false` and `idx_i64` falls outside `1..=match_len`.
+///
+/// # Normative References
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn check_index_bounds(
     idx_i64: i64,
     match_len: usize,
     allow_multi_final: bool,
     clean_step: &str,
 ) -> DFDLResult<Option<usize>> {
+    // XPath predicates are 1-based; zero, negative, or past-the-end indices are out of range.
     if idx_i64 <= 0 || (idx_i64 as usize) > match_len {
+        // In sequence mode (`fn:exists`, `fn:count`, etc.), out-of-bounds predicates produce empty `()`.
         if allow_multi_final {
             return Ok(None);
         }
@@ -221,24 +450,49 @@ fn check_index_bounds(
         return Err(DFDLError::new(DFDLErrorKind::ExpressionError, &msg)
             .with_code(crate::error::DFDLErrorCode::ArrayIndexOutOfRange));
     }
+    // Safe cast: `idx_i64 > 0` and `<= match_len` (which fits in `usize`).
     Ok(Some(idx_i64 as usize))
 }
 
+/// Extracts and validates an optional numeric `[N]` predicate from a `PathStep`.
+///
+/// Inspects pre-parsed `step.index_predicate` first, then falls back to parsing
+/// `step.predicate_expr` as a signed 64-bit integer.
+///
+/// # Arguments
+/// - `step`: `PathStep` potentially carrying an index or string predicate.
+/// - `match_len`: Number of candidate elements matched at this step.
+/// - `allow_multi_final`: Passed through to `check_index_bounds` to suppress OOB errors in
+///   sequence mode.
+/// - `clean_step`: Step local name for error messages.
+///
+/// # Returns
+/// - `Ok(None)`: An index predicate was out of bounds in `Sequence` mode; caller should return
+///   an empty result vector immediately.
+/// - `Ok(Some(None))`: The step has no predicate.
+/// - `Ok(Some(Some(idx)))`: Validated 1-based index `idx` within `1..=match_len`.
+///
+/// # Errors
+/// Returns `DFDLErrorKind::SchemaDefinition` if `predicate_expr` is not a valid integer, or
+/// `DFDLErrorCode::ArrayIndexOutOfRange` from `check_index_bounds` in single-element mode.
 fn resolve_step_index(
     step: &crate::types::PathStep,
     match_len: usize,
     allow_multi_final: bool,
     clean_step: &str,
 ) -> DFDLResult<Option<Option<usize>>> {
+    // Fast-path: step already carries a pre-parsed `usize` index predicate.
     if let Some(idx_usize) = step.index_predicate {
         let Some(checked) = check_index_bounds(idx_usize as i64, match_len, allow_multi_final, clean_step)? else {
             return Ok(None);
         };
         return Ok(Some(Some(checked)));
     }
+    // Fallback: parse raw predicate expression string as an integer literal.
     if let Some(ref pred_str) = step.predicate_expr {
         let trimmed = pred_str.trim();
         let Ok(idx_i64) = trimmed.parse::<i64>() else {
+            // Non-numeric predicates (e.g. arbitrary boolean filters) are rejected as SDEs here.
             let msg = alloc::format!(
                 "Schema Definition Error: Non-integer path predicate '[{}]' on step '{}'",
                 trimmed,
@@ -251,9 +505,45 @@ fn resolve_step_index(
         };
         return Ok(Some(Some(checked)));
     }
+    // No predicate present on this step.
     Ok(Some(None))
 }
 
+/// Core path-resolution engine over committed `InfosetElement` trees and optional `open_stack`s.
+///
+/// Traverses `path` step-by-step from `root` (for absolute paths) or from `root` as the
+/// starting context element (for relative paths), supporting `.` (`self`), `..` (`parent`),
+/// wildcard/qualified/unqualified child steps, 1-based `[N]` predicates, and in-flight
+/// builder children via `open_stack`.
+///
+/// # Arguments
+/// - `root`: Starting `InfosetElement` (`InfosetDocument::root` or bottom of `open_stack`),
+///   or `None` if no document root exists yet.
+/// - `open_stack`: Optional slice of currently open builder elements ordered root-to-leaf.
+///   For any stack element `curr`, the next element `open_stack[pos + 1]` (matched by pointer
+///   identity `core::ptr::eq`) is included as its active uncommitted child.
+/// - `path`: Parsed `InfosetPath` to evaluate.
+/// - `mode`: `TreeLookupMode::Single` (strict single-item lookup) or `TreeLookupMode::Sequence`
+///   (collects all final-step matches without ambiguity/OOB errors).
+/// - `policy`: `UnqualifiedPathStepPolicy` for unprefixed steps.
+/// - `in_scope_namespaces`: Lexical `(prefix, uri)` bindings; `""` prefix defines `default_ns`.
+///
+/// # Returns
+/// A `Vec<&InfosetElement>` containing zero or one element in `Single` mode, or zero or
+/// more elements in `Sequence` mode.
+///
+/// # Errors
+/// Returns `DFDLError` when:
+/// - A step predicate is non-integer (`SchemaDefinition`).
+/// - An index predicate is out of `1..=matches.len()` in `Single` mode (`ArrayIndexOutOfRange`).
+/// - Multiple elements match an unpredicated step in `Single` mode (unless `is_self_ref` with
+///   `occurs_index > 0` disambiguates the final step) (`SchemaDefinition`).
+/// - Internal traversal `Vec` allocation fails under resource limits.
+///
+/// # Normative References
+/// - [DFDL 1.0 §4.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570051)
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
 pub(crate) fn find_elements_in_tree_impl<'a>(
     root: Option<&'a InfosetElement>,
     open_stack: Option<&'a [InfosetElement]>,
@@ -262,6 +552,7 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
     policy: crate::types::UnqualifiedPathStepPolicy,
     in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
 ) -> DFDLResult<Vec<&'a InfosetElement>> {
+    // Unpack cardinality, self-reference disambiguation, and sequence-mode flags.
     let (occurs_index, is_self_ref, allow_multi_final) = match mode {
         TreeLookupMode::Single {
             occurs_index,
@@ -269,18 +560,22 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
         } => (occurs_index, is_self_ref, false),
         TreeLookupMode::Sequence => (0, false, true),
     };
+    // Empty tree has no elements to match.
     let root = match root {
         Some(r) => r,
         None => return Ok(Vec::new()),
     };
     let steps = path.steps();
+    // Empty step list (e.g. `/` root path) resolves directly to `root`.
     if steps.is_empty() {
         return Ok(alloc::vec![root]);
     }
 
+    // Maintain ancestor trail for `..` (`parent::`) navigation using fallible pushes.
     let mut stack: Vec<&'a InfosetElement> = Vec::new();
     try_push(&mut stack, root)?;
 
+    // Resolve innermost default namespace (`prefix == ""`) if declared in scope.
     let default_ns = in_scope_namespaces
         .iter()
         .rev()
@@ -288,11 +583,13 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
         .map(|(_, u)| u.as_str());
 
     let mut idx: usize = 0;
+    // Absolute paths (`/root/...`) must match `root` against step 0 before descending.
     if path.is_absolute() {
         if let Some(first_step) = steps.first() {
             if !step_matches_elem(root, first_step, policy, default_ns, in_scope_namespaces) {
                 return Ok(Vec::new());
             }
+            // Root element only has occurrence index 1; any other explicit `[N]` yields empty.
             if let Some(req_idx) = first_step.index_predicate {
                 if req_idx != 1 {
                     return Ok(Vec::new());
@@ -302,21 +599,25 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
                     return Ok(Vec::new());
                 }
             }
+            // Consume step 0 so the main loop starts at step 1 (children of `root`).
             idx = 1;
         }
     }
 
+    // Walk remaining path steps left-to-right, updating `stack` as the current focus moves.
     while idx < steps.len() {
         let step = match steps.get(idx) {
             Some(s) => s,
             None => break,
         };
 
+        // `.` (`self::`) leaves the traversal stack unchanged.
         if step.is_self() {
             idx = idx.saturating_add(1);
             continue;
         }
 
+        // `..` (`parent::`) pops the active element while clamping at `root` (`stack.len() == 1`).
         if step.is_parent() {
             if stack.len() > 1 {
                 let _ = stack.pop();
@@ -333,6 +634,8 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
         let mut matches = Vec::new();
         let clean_step = step.local_name();
 
+        // If traversing an in-progress `InfosetBuilder`, find whether `curr` is on `open_stack`
+        // and splice its immediately following open child (`pos + 1`) after committed `curr.children`.
         let active_child = if let Some(open) = open_stack {
             open.iter().position(|e| core::ptr::eq(e, curr)).and_then(|pos| {
                 open.get(pos.saturating_add(1))
@@ -341,6 +644,7 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
             None
         };
 
+        // Iterate over all finalized children followed by the optional active in-flight child.
         let child_elements = curr
             .children
             .iter()
@@ -349,6 +653,7 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
             })
             .chain(active_child);
 
+        // Collect every child element matching the current step's node test.
         for elem in child_elements {
             if step_matches_elem(elem, step, policy, default_ns, in_scope_namespaces) {
                 try_push(&mut matches, elem)?;
@@ -356,7 +661,8 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
         }
         // Single-pass PreferDefaultNamespace resolution: prefer default-ns matches when any exist.
         if policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
-            && matches!(step.target, StepTarget::Unprefixed(_))
+            && (matches!(step.target, StepTarget::Unprefixed(_))
+                || matches!(&step.target, StepTarget::QName(q) if q.namespace.is_none()))
         {
             if let Some(def_uri) = default_ns {
                 if matches.iter().any(|e| e.name.namespace.as_deref() == Some(def_uri)) {
@@ -365,16 +671,20 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
             }
         }
 
+        // No matching child at this step means the path does not resolve.
         if matches.is_empty() {
             return Ok(Vec::new());
         }
         let is_last_step = idx == steps.len().saturating_sub(1);
+        // Validate any `[N]` index predicate; `None` signals OOB suppressed in `Sequence` mode.
         let Some(explicit_index) =
             resolve_step_index(step, matches.len(), allow_multi_final, clean_step)?
         else {
             return Ok(Vec::new());
         };
 
+        // In `Sequence` mode on the final step, return either the single indexed element
+        // or the entire matched sibling sequence without raising an ambiguity error.
         if allow_multi_final && is_last_step {
             if let Some(exp_idx) = explicit_index {
                 return Ok(matches.get(exp_idx.saturating_sub(1)).copied().into_iter().collect());
@@ -382,8 +692,11 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
             return Ok(matches);
         }
 
+        // Self-referential array expressions may rely on `occurs_index` on the final step.
         let is_self_instance = is_self_ref && is_last_step && occurs_index > 0;
+        // Reject unpredicated multi-match steps in `Single` mode as query-style ambiguity SDEs.
         if matches.len() > 1 && explicit_index.is_none() && !is_self_instance {
+            // Format QName context (`prefix:{uri}local`, `{uri}local`, or `local`) for diagnostics.
             let qname_desc = if let Some(first_match) = matches.first() {
                 if let Some(ref ns) = first_match.name.namespace {
                     if let Some(ref pfx) = first_match.name.prefix {
@@ -408,6 +721,10 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
             return Err(DFDLError::new(DFDLErrorKind::SchemaDefinition, &msg));
         }
 
+        // Select the concrete element to descend into for the next step (or final return):
+        // 1) Explicit 1-based `[N]` predicate takes precedence.
+        // 2) On the final step, use 1-based `occurs_index` when valid, else the first match.
+        // 3) On intermediate steps, pick `last()` (safe since ambiguity already ruled out >1).
         let chosen_elem = if let Some(exp_idx) = explicit_index {
             if exp_idx > 0 && exp_idx <= matches.len() {
                 matches.get(exp_idx.saturating_sub(1)).copied().unwrap_or(curr)
@@ -423,10 +740,256 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
         } else {
             matches.last().copied().unwrap_or(curr)
         };
+        // Push selected node onto traversal stack and advance to the next step.
         try_push(&mut stack, chosen_elem)?;
         idx = idx.saturating_add(1);
     }
 
+    // Return the final focus element at the top of the traversal stack.
     Ok(stack.pop().into_iter().collect())
+}
+
+/// Counts non-`Absent` direct children of the target ancestor resolved from a simple
+/// relative `InfosetPath` (`local`, `./local`, or `../local`) with zero heap allocation.
+///
+/// Avoids `InfosetPath::clone` and `Vec<&InfosetElement>` in hot `fn:count` and `fn:exists`
+/// loops. Returns `None` if `current_path` or `rel_path` falls outside the simple unambiguous
+/// shape so callers fall back seamlessly to [`normalize_infoset_path`](crate::expr::eval::navigation).
+///
+/// # Arguments
+/// - `doc`: Finalized [`InfosetDocument`] being queried.
+/// - `current_path`: Active evaluation context path (must be absolute and non-empty).
+/// - `rel_path`: Relative path expression AST (`local`, `./local`, or `../local`).
+/// - `policy`: Active [`UnqualifiedPathStepPolicy`](crate::types::UnqualifiedPathStepPolicy).
+/// - `in_scope_namespaces`: Active lexical `(prefix, uri)` bindings.
+///
+/// # Returns
+/// `Some(count)` of matching non-`Absent` siblings when resolved unambiguously; `None` otherwise.
+pub(crate) fn count_simple_relative_siblings(
+    doc: &InfosetDocument,
+    current_path: &InfosetPath,
+    rel_path: &InfosetPath,
+    policy: crate::types::UnqualifiedPathStepPolicy,
+    in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
+) -> Option<usize> {
+    if rel_path.is_absolute() || !current_path.is_absolute() {
+        return None;
+    }
+    let rel_steps = rel_path.steps();
+    let (parent_levels, target_local): (usize, &str) = match rel_steps {
+        [s0] => {
+            if s0.axis != crate::types::PathAxis::Child
+                || s0.index_predicate.is_some()
+                || s0.predicate_expr.is_some()
+            {
+                return None;
+            }
+            let local = bare_target_local(&s0.target)?;
+            (0, local)
+        }
+        [s0, s1] => {
+            if s0.index_predicate.is_some()
+                || s0.predicate_expr.is_some()
+                || s1.axis != crate::types::PathAxis::Child
+                || s1.index_predicate.is_some()
+                || s1.predicate_expr.is_some()
+            {
+                return None;
+            }
+            let levels = if s0.is_self() && s0.target == StepTarget::SelfNode {
+                0
+            } else if s0.is_parent() && s0.target == StepTarget::ParentNode {
+                1
+            } else {
+                return None;
+            };
+            let local = bare_target_local(&s1.target)?;
+            (levels, local)
+        }
+        _ => return None,
+    };
+
+    let ctx_steps = current_path.steps();
+    if ctx_steps.len() <= parent_levels {
+        return None;
+    }
+    let target_depth = ctx_steps.len().saturating_sub(parent_levels);
+    let root = doc.root.as_ref()?;
+    let default_ns = in_scope_namespaces
+        .iter()
+        .rev()
+        .find(|(p, _)| p.is_empty())
+        .map(|(_, u)| u.as_str());
+
+    // Match root step (`ctx_steps[0]`) without allocating.
+    let first = ctx_steps.first()?;
+    if first.is_self()
+        || first.is_parent()
+        || (first.predicate_expr.is_some() && first.index_predicate.is_none())
+        || !step_matches_elem(root, first, policy, default_ns, in_scope_namespaces)
+    {
+        return None;
+    }
+    if first.index_predicate.is_some_and(|i| i != 1) {
+        return None;
+    }
+
+    // Descend step-by-step down to the target container element.
+    let mut curr = root;
+    for step in ctx_steps.get(1..target_depth)? {
+        if step.is_self()
+            || step.is_parent()
+            || step.axis != crate::types::PathAxis::Child
+            || (step.predicate_expr.is_some() && step.index_predicate.is_none())
+        {
+            return None;
+        }
+        let use_pref = policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
+            && default_ns.is_some()
+            && (matches!(step.target, StepTarget::Unprefixed(_))
+                || matches!(&step.target, StepTarget::QName(q) if q.namespace.is_none()));
+        let mut all_count: usize = 0;
+        let mut pref_count: usize = 0;
+        for InfosetNode::Element(child) in &curr.children {
+            if step_matches_elem(child, step, policy, default_ns, in_scope_namespaces) {
+                all_count = all_count.saturating_add(1);
+                if use_pref && child.name.namespace.as_deref() == default_ns {
+                    pref_count = pref_count.saturating_add(1);
+                }
+            }
+        }
+        let use_def = use_pref && pref_count > 0;
+        let eff_count = if use_def { pref_count } else { all_count };
+        let want_idx = match step.index_predicate {
+            Some(i) if i >= 1 && i <= eff_count => i.saturating_sub(1),
+            None if eff_count == 1 => 0,
+            _ => return None,
+        };
+        let mut seen: usize = 0;
+        let mut chosen: Option<&InfosetElement> = None;
+        for InfosetNode::Element(child) in &curr.children {
+            if step_matches_elem(child, step, policy, default_ns, in_scope_namespaces)
+                && (!use_def || child.name.namespace.as_deref() == default_ns)
+            {
+                if seen == want_idx {
+                    chosen = Some(child);
+                    break;
+                }
+                seen = seen.saturating_add(1);
+            }
+        }
+        curr = chosen?;
+    }
+
+    // Count non-Absent direct children matching `target_local` with `PreferDefaultNamespace` fidelity.
+    let mut all_present: usize = 0;
+    let mut pref_present: usize = 0;
+    let mut any_pref_total = false;
+    for InfosetNode::Element(elem) in &curr.children {
+        let clean_elem = bare_local_name(&elem.name.local_name);
+        if non_prefixed_step_matches(elem, clean_elem, target_local, policy, default_ns) {
+            let is_absent = matches!(elem.state, crate::infoset::state::ElementState::Absent);
+            if elem.name.namespace.as_deref() == default_ns {
+                any_pref_total = true;
+                if !is_absent {
+                    pref_present = pref_present.saturating_add(1);
+                }
+            }
+            if !is_absent {
+                all_present = all_present.saturating_add(1);
+            }
+        }
+    }
+    if policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
+        && default_ns.is_some()
+        && any_pref_total
+    {
+        Some(pref_present)
+    } else {
+        Some(all_present)
+    }
+}
+
+/// Returns the bare unnamespaced local name from `target` if simple and prefix/colon-free.
+#[inline]
+fn bare_target_local(target: &StepTarget) -> Option<&str> {
+    match target {
+        StepTarget::Unprefixed(s) if !s.contains(':') => Some(s.as_str()),
+        StepTarget::QName(q) if q.namespace.is_none() && !q.local_name.contains(':') => {
+            Some(q.local_name.as_str())
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::infoset::{DfdlValue, ElementState};
+    use crate::types::{QName, UnqualifiedPathStepPolicy};
+
+    fn make_simple(name: &str, state: ElementState) -> InfosetElement {
+        InfosetElement {
+            name: QName::local(name),
+            state,
+            children: Vec::new(),
+            is_hidden: false,
+            nil_attribute: None,
+            location: None,
+        }
+    }
+
+    #[test]
+    fn test_count_simple_relative_siblings_parent_and_self_and_absent() {
+        let mut ack_id = make_simple("ackID", ElementState::NoValue);
+        ack_id.children.push(InfosetNode::Element(make_simple(
+            "count",
+            ElementState::Value(DfdlValue::UnsignedShort(2)),
+        )));
+        ack_id.children.push(InfosetNode::Element(make_simple(
+            "item",
+            ElementState::Value(DfdlValue::Int(10)),
+        )));
+        ack_id.children.push(InfosetNode::Element(make_simple(
+            "item",
+            ElementState::Value(DfdlValue::Int(20)),
+        )));
+        ack_id
+            .children
+            .push(InfosetNode::Element(make_simple("item", ElementState::Absent)));
+        let mut root = make_simple("root", ElementState::NoValue);
+        root.children.push(InfosetNode::Element(ack_id));
+        let doc = InfosetDocument {
+            root: Some(root),
+            total_nodes: 6,
+        };
+
+        let cur_on_count = InfosetPath::parse("/root/ackID/count");
+        let rel_parent_item = InfosetPath::parse("../item");
+        assert_eq!(
+            count_simple_relative_siblings(
+                &doc,
+                &cur_on_count,
+                &rel_parent_item,
+                UnqualifiedPathStepPolicy::PreferDefaultNamespace,
+                &[],
+            ),
+            Some(2)
+        );
+
+        let cur_on_ack_id = InfosetPath::parse("/root/ackID");
+        let rel_self_item = InfosetPath::parse("./item");
+        assert_eq!(
+            count_simple_relative_siblings(
+                &doc,
+                &cur_on_ack_id,
+                &rel_self_item,
+                UnqualifiedPathStepPolicy::PreferDefaultNamespace,
+                &[],
+            ),
+            Some(2)
+        );
+    }
 }
 
