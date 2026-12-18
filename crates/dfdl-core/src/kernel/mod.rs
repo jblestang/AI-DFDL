@@ -136,9 +136,9 @@ pub mod unparser;
 /// directly against structural and XSD constraints without building an infoset tree.
 pub mod validator;
 
-/// Re-export the primary streaming parser entry point (`ParserEngine`) and its
-/// schema-validation strictness selector (`ValidationMode`).
-pub use parser::{ParserEngine, ValidationMode};
+/// Re-export the primary streaming parser entry point (`ParserEngine`), stateless direct
+/// arena parser (`parse_into_arena`), and schema-validation strictness selector (`ValidationMode`).
+pub use parser::{parse_into_arena, ParserEngine, ValidationMode};
 /// Re-export runtime value-state traits, slot identifiers, scope tokens, and error types:
 /// - `SemanticValueView` and `InfosetBuilderView` / `IndexedValueStore` implementations;
 /// - `ValueSlotId`, `ScopeId`, `ScopeToken`, `SlotBinding`, and `SlotScopeFilter` for scoped lookup;
@@ -150,8 +150,9 @@ pub use state::{
     SemanticValueView, SlotBinding, SlotError, SlotScopeFilter, SlotValue, StoreLimits,
     ValueSlotId,
 };
-/// Re-export the primary streaming unparser entry point (`UnparserEngine`).
-pub use unparser::UnparserEngine;
+/// Re-export the primary streaming unparser entry point (`UnparserEngine`) and stateless direct
+/// arena unparser (`unparse_arena`).
+pub use unparser::{unparse_arena, UnparserEngine};
 /// Re-export portable validator types, compiled plan structures, and outcome/failure diagnostics:
 /// - `PortableValidator` and `ValidatorPlan` for execution and compiled checks;
 /// - `ValidatorConfig`, `ValidationOutcome`, `ProcessingFailure`, and `ProcessingFailureKind`.

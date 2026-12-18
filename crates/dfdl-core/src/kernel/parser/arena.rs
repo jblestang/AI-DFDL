@@ -22,12 +22,14 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use super::element;
-use super::ParserEngine;
+use super::{check_eof_leftover, ParserEngine};
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use crate::infoset::{
     ArenaElementState, ArenaNodeId, ArenaValue, CalendarDate, CalendarDateTime, CalendarTime,
     DfdlSimpleType, DfdlValue, InfosetArena,
 };
+use crate::io::bitstream::BitReader;
+use crate::io::traits::ByteSource;
 use crate::io::{BitOrder, ByteOrder};
 use crate::kernel::shared::binary_scalar::{
     decode_aligned_int_slice, decode_aligned_raw_u64, decode_bcd_layout_strict,
@@ -46,7 +48,7 @@ use crate::schema::semantic::{
     SemanticTerm, SemanticTermKind,
 };
 use crate::schema::types::{
-    BinaryBooleanRep, BinaryCalendarRep, CalendarCheckPolicy, LengthUnits, NodeId, OccursCountKind,
+    BinaryBooleanRep, BinaryCalendarRep, CalendarCheckPolicy, NodeId, OccursCountKind,
     TextJustification, TextTrimKind,
 };
 
@@ -161,19 +163,50 @@ pub(crate) fn extract_bool_reps(
     (t, f)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Mutable validation diagnostic collector borrowed when `ValidationMode != Off`.
+struct DirectArenaParseValidation<'v> {
+    /// Active validation strictness (`Limited` or `Full`).
+    mode: ValidationMode,
+    /// Diagnostic list accumulating non-fatal validation errors.
+    errors: &'v mut Vec<DFDLError>,
+    /// Counter tracking diagnostics dropped on allocation failure.
+    dropped: &'v mut usize,
+}
+
+/// Lightweight, stack-only direct arena parser (~48 B, zero `Vec`/`BTreeMap`/`RegexScratch`).
+///
+/// Generic over `B: ByteSource + ?Sized` so [`parse_into_arena`] executes with monomorphized I/O
+/// while [`ParserEngine::parse_into_arena`] reuses the exact same implementation over `dyn ByteSource`.
+struct DirectArenaParser<'a, 'v, B: ByteSource + ?Sized> {
+    /// Immutable lowered Semantic IR schema.
+    schema: &'a SemanticSchema,
+    /// Borrowed bit-level input stream.
+    reader: &'a mut BitReader<B>,
+    /// Whether XPath expression results may be implicitly coerced (`!disallow_expression_result_coercion`).
+    allow_expression_result_coercion: bool,
+    /// Forces member-by-member execution instead of fixed-binary fusion when `true`.
+    force_general_exec: bool,
+    /// Whether dynamic calendar overrides were configured on an enclosing `ParserEngine`.
+    has_calendar_overrides: bool,
+    /// Counter incremented for each sequence executed via `FixedBinarySequencePlan`.
+    fused_sequence_hits: usize,
+    /// Optional validation state (`None` on fast `ValidationMode::Off` stateless runs).
+    validation: Option<DirectArenaParseValidation<'v>>,
+}
+
 /// Emits facet and `@fixed` validation diagnostics for an `ArenaValue` when validation is enabled.
 fn push_arena_scalar_validation(
     schema: &SemanticSchema,
-    validation_mode: ValidationMode,
-    validation_errors: &mut Vec<DFDLError>,
-    validation_errors_dropped: &mut usize,
+    validation: &mut Option<DirectArenaParseValidation<'_>>,
     term: &SemanticTerm,
     arena: &InfosetArena,
     val: &ArenaValue,
     end_byte: usize,
 ) {
-    if validation_mode == ValidationMode::Off {
+    let Some(val_state) = validation.as_mut() else {
+        return;
+    };
+    if val_state.mode == ValidationMode::Off {
         return;
     }
     let Some(vplan) = schema.validation_plan(term.id) else {
@@ -191,9 +224,9 @@ fn push_arena_scalar_validation(
             &dfdl_val,
             &term.name,
             Some(end_byte),
-            validation_errors,
+            val_state.errors,
         );
-        *validation_errors_dropped = validation_errors_dropped.saturating_add(dropped);
+        *val_state.dropped = val_state.dropped.saturating_add(dropped);
     }
     if check_fixed {
         if let Some(st) = term.simple_type() {
@@ -203,12 +236,53 @@ fn push_arena_scalar_validation(
                 st,
                 &term.name,
                 Some(end_byte),
-                validation_errors,
+                val_state.errors,
             ) {
-                *validation_errors_dropped = validation_errors_dropped.saturating_add(1);
+                *val_state.dropped = val_state.dropped.saturating_add(1);
             }
         }
     }
+}
+
+/// Parses an entire input bitstream into a reusable [`InfosetArena`] without constructing a
+/// full [`ParserEngine`] when the schema supports direct arena execution.
+///
+/// Resets `arena` in-place (preserving allocated node and byte-slab capacity) so steady-state
+/// iterations perform zero heap allocations on direct-arena-eligible schemas, with validation
+/// disabled (`ValidationMode::Off`) and static monomorphized I/O over `BitReader<B>`.
+/// Ineligible schemas automatically delegate to [`ParserEngine::parse_into_arena_checked`].
+///
+/// # Arguments
+/// - `schema`: Compiled schema (`&SemanticSchema` or wrapper implementing `AsRef<SemanticSchema>`).
+/// - `reader`: Mutable [`BitReader`] positioned at the start of the input payload.
+/// - `arena`: Reusable destination [`InfosetArena`] reset in-place prior to parsing.
+///
+/// # Errors
+/// Returns any fatal parse, decode, EOF, leftover-data, or schema definition error.
+pub fn parse_into_arena<B: ByteSource, S: AsRef<SemanticSchema> + ?Sized>(
+    schema: &S,
+    reader: &mut BitReader<B>,
+    arena: &mut InfosetArena,
+) -> DFDLResult<()> {
+    let schema = schema.as_ref();
+    if !schema_supports_direct_arena(schema) {
+        let mut engine = ParserEngine::new(schema, reader);
+        return engine.parse_into_arena_checked(arena);
+    }
+
+    arena.reset();
+    let root_id = schema.root_element_id();
+    let mut runner = DirectArenaParser {
+        schema,
+        reader,
+        allow_expression_result_coercion: !schema.tunables().disallow_expression_result_coercion,
+        force_general_exec: false,
+        has_calendar_overrides: false,
+        fused_sequence_hits: 0,
+        validation: None,
+    };
+    runner.arena_parse_term(root_id, arena, None)?;
+    check_eof_leftover(schema, runner.reader, root_id)
 }
 
 impl<'a> ParserEngine<'a> {
@@ -230,7 +304,34 @@ impl<'a> ParserEngine<'a> {
         }
 
         let root_id = self.schema.root_element_id();
-        self.arena_parse_term(root_id, arena, None)?;
+        let has_calendar_overrides = self.dynamic_overrides.calendar_language.is_some()
+            || self.dynamic_overrides.calendar_time_zone.is_some();
+        let validation = if self.validation_mode != ValidationMode::Off {
+            Some(DirectArenaParseValidation {
+                mode: self.validation_mode,
+                errors: &mut self.validation_errors,
+                dropped: &mut self.validation_errors_dropped,
+            })
+        } else {
+            None
+        };
+        let res = {
+            let mut runner = DirectArenaParser {
+                schema: self.schema,
+                reader: self.reader,
+                allow_expression_result_coercion: self.allow_expression_result_coercion,
+                force_general_exec: self.force_general_exec,
+                has_calendar_overrides,
+                fused_sequence_hits: 0,
+                validation,
+            };
+            let parse_res = runner.arena_parse_term(root_id, arena, None);
+            self.fused_sequence_hits = self
+                .fused_sequence_hits
+                .saturating_add(runner.fused_sequence_hits);
+            parse_res
+        };
+        res?;
         self.finish_document_parse(root_id)
     }
 
@@ -249,12 +350,26 @@ impl<'a> ParserEngine<'a> {
         }
         Ok(())
     }
+}
+
+impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
+    /// Validates byte-boundary alignment before switching `dfdl:bitOrder` (§11.3, §11.4).
+    #[inline]
+    fn ensure_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
+        if self.reader.bit_order() != target {
+            crate::kernel::shared::framing::check_bit_order_byte_boundary(
+                self.reader.position().0,
+            )?;
+            self.reader.set_bit_order(target);
+        }
+        Ok(())
+    }
 
     /// Aligns the bitstream reader forward to a multiple of `align_bits` (when `align_bits > 1`).
     #[inline]
     fn arena_align_to(&mut self, align_bits: usize) -> DFDLResult<()> {
         if align_bits > 1 {
-            let bit_pos = self.alignment_bit_position();
+            let bit_pos = self.reader.position().0;
             let rem = bit_pos.checked_rem(align_bits).unwrap_or(0);
             if rem != 0 {
                 self.reader.skip_bits(align_bits.saturating_sub(rem))?;
@@ -547,24 +662,26 @@ impl<'a> ParserEngine<'a> {
         parent_id: Option<ArenaNodeId>,
     ) -> DFDLResult<()> {
         let count = self.arena_resolve_occurs_count(term, occ, arena, parent_id)?;
-        if self.validation_mode != ValidationMode::Off
-            && occ.occurs_count_kind == OccursCountKind::Expression
-            && (count < occ.min_occurs || occ.max_occurs.is_some_and(|m| count > m))
-        {
-            let msg = match occ.max_occurs {
-                Some(max) => alloc::format!(
-                    "Validation Error: Invalid content: element '{}' occurs {} times, expected between '{}' and '{}'",
-                    term.name.local_name, count, occ.min_occurs, max
-                ),
-                None => alloc::format!(
-                    "Validation Error: Invalid content: element '{}' occurs {} times, less than minOccurs {}",
-                    term.name.local_name, count, occ.min_occurs
-                ),
-            };
-            let _ = crate::util::try_push(
-                &mut self.validation_errors,
-                DFDLError::new(DFDLErrorKind::Validation, &msg),
-            );
+        if let Some(ref mut val_state) = self.validation {
+            if occ.occurs_count_kind == OccursCountKind::Expression
+                && (count < occ.min_occurs || occ.max_occurs.is_some_and(|m| count > m))
+            {
+                let msg = match occ.max_occurs {
+                    Some(max) => alloc::format!(
+                        "Validation Error: Invalid content: element '{}' occurs {} times, expected between '{}' and '{}'",
+                        term.name.local_name, count, occ.min_occurs, max
+                    ),
+                    None => alloc::format!(
+                        "Validation Error: Invalid content: element '{}' occurs {} times, less than minOccurs {}",
+                        term.name.local_name, count, occ.min_occurs
+                    ),
+                };
+                if crate::util::try_push(val_state.errors, DFDLError::new(DFDLErrorKind::Validation, &msg))
+                    .is_err()
+                {
+                    *val_state.dropped = val_state.dropped.saturating_add(1);
+                }
+            }
         }
 
         for _ in 0..count {
@@ -579,9 +696,7 @@ impl<'a> ParserEngine<'a> {
             let end_bit = start_bit.saturating_add(bit_len);
             push_arena_scalar_validation(
                 self.schema,
-                self.validation_mode,
-                &mut self.validation_errors,
-                &mut self.validation_errors_dropped,
+                &mut self.validation,
                 term,
                 arena,
                 &arena_val,
@@ -853,12 +968,9 @@ impl<'a> ParserEngine<'a> {
         arena: &mut InfosetArena,
     ) -> DFDLResult<()> {
         self.ensure_bit_order(fb.bit_order)?;
-        if !self
-            .alignment_bit_position()
-            .is_multiple_of(fb.required_alignment_bits)
-        {
-            let rem = self
-                .alignment_bit_position()
+        let start_pos = self.reader.position().0;
+        if !start_pos.is_multiple_of(fb.required_alignment_bits) {
+            let rem = start_pos
                 .checked_rem(fb.required_alignment_bits)
                 .unwrap_or(0);
             if rem != 0 {
@@ -878,11 +990,10 @@ impl<'a> ParserEngine<'a> {
         }
 
         self.fused_sequence_hits = self.fused_sequence_hits.saturating_add(1);
-        let validate = self.validation_mode != ValidationMode::Off;
+        let validate = self.validation.is_some();
         let can_use_aligned_slice = fb.all_byte_aligned
             && self.reader.is_byte_aligned()
-            && self.dynamic_overrides.calendar_language.is_none()
-            && self.dynamic_overrides.calendar_time_zone.is_none()
+            && !self.has_calendar_overrides
             && fb.steps.iter().all(|s| match s.codec {
                 FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => self
                     .schema
@@ -1067,9 +1178,7 @@ impl<'a> ParserEngine<'a> {
                             let end_bit = start_bit.saturating_add(step.bits_per_occ);
                             push_arena_scalar_validation(
                                 self.schema,
-                                self.validation_mode,
-                                &mut self.validation_errors,
-                                &mut self.validation_errors_dropped,
+                                &mut self.validation,
                                 sterm,
                                 arena,
                                 &arena_val,
@@ -1180,9 +1289,9 @@ impl<'a> ParserEngine<'a> {
                         ArenaValue::String(span)
                     }
                     FixedBinaryScalarCodec::BinaryBcdCalendar {
-                        simple_type,
                         byte_len,
                         calendar_id,
+                        ..
                     } => {
                         let Ok(len_usize) = usize::try_from(byte_len) else {
                             return Err(DFDLError::new_static(
@@ -1190,37 +1299,25 @@ impl<'a> ParserEngine<'a> {
                                 "Fixed BCD calendar field length exceeds addressable usize",
                             ));
                         };
-                        if let Some(layout) = self
+                        let Some(layout) = self
                             .schema
                             .calendar(calendar_id)
                             .and_then(|c| c.bcd_layout.as_ref())
-                        {
-                            let dv = self.arena_decode_bcd_slice(layout, len_usize)?;
-                            scalar_dfdl_to_arena(&dv)
-                                .ok_or_else(|| DFDL_INTERNAL_ERR("BCD non-scalar"))?
-                        } else {
-                            let step_term = self
-                                .schema
-                                .semantic_term(step.term_id)
-                                .ok_or_else(|| DFDL_INTERNAL_ERR("Missing BCD SemanticTerm"))?;
-                            let dv = self.parse_binary_calendar(
-                                simple_type,
-                                step_term,
-                                Some(len_usize),
-                                LengthUnits::Bytes,
-                                false,
-                            )?;
-                            arena.push_dfdl_value(&dv)?
-                        }
+                        else {
+                            return Err(DFDL_INTERNAL_ERR(
+                                "Missing BcdNumericLayout on direct arena BCD step",
+                            ));
+                        };
+                        let dv = self.arena_decode_bcd_slice(layout, len_usize)?;
+                        scalar_dfdl_to_arena(&dv)
+                            .ok_or_else(|| DFDL_INTERNAL_ERR("BCD non-scalar"))?
                     }
                 };
                 if let Some(sterm) = step_term {
                     let end_bit = start_bit.saturating_add(step.bits_per_occ);
                     push_arena_scalar_validation(
                         self.schema,
-                        self.validation_mode,
-                        &mut self.validation_errors,
-                        &mut self.validation_errors_dropped,
+                        &mut self.validation,
                         sterm,
                         arena,
                         &arena_val,
@@ -1257,7 +1354,7 @@ mod tests {
         CompiledChoice, CompiledElement, CompiledSequence, CompiledType, DfdlProp,
         ResolvedProperties, TermKind,
     };
-    use crate::schema::types::{LengthKind, Representation};
+    use crate::schema::types::{LengthKind, LengthUnits, Representation};
     use crate::schema::SchemaBuilder;
     use crate::types::QName;
 
@@ -1502,6 +1599,15 @@ mod tests {
             .unwrap();
         assert_eq!(arena.to_document().unwrap(), expected);
 
+        // Stateless entry point matches `ParserEngine` on choice + lookahead + expression occurs.
+        let mut r3 = BitReader::new(
+            SliceByteSource::new(&data),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        crate::parse_into_arena(&schema, &mut r3, &mut arena).unwrap();
+        assert_eq!(arena.to_document().unwrap(), expected);
+
         // Wrong lookahead dispatch byte must error strictly.
         let bad = [b'Z', 1, 0, 1, 0, 0, 0, 0];
         let mut r_bad = BitReader::new(
@@ -1585,5 +1691,139 @@ mod tests {
             .parse_into_arena_checked(&mut arena)
             .unwrap();
         assert_eq!(arena.to_document().unwrap(), expected);
+    }
+
+    #[test]
+    fn test_stateless_parse_into_arena_layout_parity_and_leftover() {
+        assert!(core::mem::size_of::<DirectArenaParser<'_, '_, SliceByteSource<'_>>>() <= 64);
+
+        // Fixed-binary eligible schema parity + leftover error.
+        let mut sb = SchemaBuilder::new();
+        let props = bin_props();
+        let elem_v = sb
+            .add_term_with_props(
+                QName::local("v"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("v"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props.clone(),
+            )
+            .unwrap();
+        let seq = sb
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![elem_v],
+                }),
+                props.clone(),
+            )
+            .unwrap();
+        let root = sb
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props,
+            )
+            .unwrap();
+        sb.set_root(root);
+        let schema = sb.build_semantic().unwrap();
+
+        let data: [u8; 4] = [0x01, 0x02, 0x03, 0x04];
+        let mut r1 = BitReader::new(
+            SliceByteSource::new(&data),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        let expected = ParserEngine::new(&schema, &mut r1).parse_document().unwrap();
+
+        let mut arena = InfosetArena::new();
+        let mut r2 = BitReader::new(
+            SliceByteSource::new(&data),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        crate::parse_into_arena(&schema, &mut r2, &mut arena).unwrap();
+        assert_eq!(arena.to_document().unwrap(), expected);
+
+        // Trailing unconsumed byte must fail DFDL §9.1/§9.3 leftover check.
+        let extra: [u8; 5] = [0x01, 0x02, 0x03, 0x04, 0xFF];
+        let mut r_extra = BitReader::new(
+            SliceByteSource::new(&extra),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        assert!(crate::parse_into_arena(&schema, &mut r_extra, &mut arena).is_err());
+
+        // Ineligible delimited-text schema delegates cleanly via `crate::parse_into_arena`.
+        let mut sb2 = SchemaBuilder::new();
+        let txt_p = ResolvedProperties {
+            representation: Representation::Text,
+            encoding: EncodingKind::Utf8,
+            length_kind: LengthKind::Delimited,
+            occurs_count_kind: OccursCountKind::Fixed,
+            ..Default::default()
+        };
+        let t1 = sb2
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                txt_p.clone(),
+            )
+            .unwrap();
+        let mut seq_p = txt_p.clone();
+        seq_p.separator_prop = Some(DfdlProp::Constant(alloc::string::String::from(",")));
+        let tseq = sb2
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![t1],
+                }),
+                seq_p,
+            )
+            .unwrap();
+        let troot = sb2
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(tseq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                txt_p,
+            )
+            .unwrap();
+        sb2.set_root(troot);
+        let delim_schema = sb2.build_semantic().unwrap();
+        assert!(!schema_supports_direct_arena(&delim_schema));
+        let mut r_delim = BitReader::new(
+            SliceByteSource::new(b"hello"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        crate::parse_into_arena(&delim_schema, &mut r_delim, &mut arena).unwrap();
+        let doc = arena.to_document().unwrap();
+        assert_eq!(doc.total_nodes, 2);
     }
 }

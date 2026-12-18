@@ -60,8 +60,8 @@ pub mod util;
 
 // Re-export diagnostic error types and result alias at the crate root.
 pub use error::{DFDLError, DFDLErrorCode, DFDLErrorKind, DFDLResult, ErrorMessage};
-// Re-export top-level parsing and unparsing engine entry points.
-pub use kernel::{ParserEngine, UnparserEngine};
+// Re-export top-level parsing, unparsing, and stateless direct-arena entry points.
+pub use kernel::{parse_into_arena, unparse_arena, ParserEngine, UnparserEngine};
 // Re-export execution resource limits configuration.
 pub use limits::ResourceLimits;
 // Re-export normative DFDL specification baseline and conformance profile types.

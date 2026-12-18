@@ -456,8 +456,7 @@ fn parse_bytes_arena(
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut engine = ParserEngine::new(schema, &mut reader);
-    engine.parse_into_arena_checked(arena)
+    dfdl_core::parse_into_arena(schema, &mut reader, arena)
 }
 
 /// Unparses directly from a populated [`InfosetArena`] into a cleared reusable [`VecByteSink`].
@@ -472,8 +471,7 @@ fn unparse_arena_reused(
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut engine = UnparserEngine::new(schema, &mut writer);
-    engine.unparse_arena(arena)
+    dfdl_core::unparse_arena(schema, &mut writer, arena)
 }
 
 /// Parses `bytes` using the default fused-enabled [`ParserEngine`] configuration.

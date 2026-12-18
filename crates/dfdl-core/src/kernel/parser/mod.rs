@@ -56,6 +56,7 @@ use crate::schema::types::{LengthUnits, NodeId};
 
 // Direct zero-allocation parsing into flat `InfosetArena`.
 pub(crate) mod arena;
+pub use arena::parse_into_arena;
 // Binary scalar and byte-array element parsing helpers.
 pub(crate) mod binary;
 // Calendar (`xs:date`, `xs:time`, `xs:dateTime`) text and binary parsing helpers.
@@ -307,6 +308,85 @@ pub struct ParserEngine<'a> {
     pub(crate) fused_sequence_hits: usize,
     /// Number of sequence entries handled by general execution instead of a fused plan.
     pub(crate) fused_sequence_fallbacks: usize,
+}
+
+/// Enforces DFDL §9.1 / §9.3 full-input consumption (`reader.is_eof()`), formatting a diagnostic
+/// leftover-data preview when unconsumed bits remain after parsing `root_id`.
+#[inline]
+pub(crate) fn check_eof_leftover<B: ByteSource + ?Sized>(
+    schema: &SemanticSchema,
+    reader: &mut BitReader<B>,
+    root_id: NodeId,
+) -> DFDLResult<()> {
+    if reader.is_eof() {
+        return Ok(());
+    }
+    let pos = reader.position().0;
+    let rem = reader.available_bits();
+    let root_enc = schema.term_encoding(root_id);
+    let mut dump_preview = alloc::string::String::new();
+    // Decode up to 64 leftover bytes for diagnostic context when root uses a byte-aligned encoding.
+    if rem >= 8 && crate::encoding::encoding_char_bits(root_enc).is_none() {
+        let cp = reader.checkpoint();
+        // Align down to a 2-byte boundary for UTF-16 so preview decoding does not split code units.
+        if matches!(
+            root_enc,
+            crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
+        ) {
+            let aligned_byte = (pos / 8) & !1;
+            let mut aligned_cp = cp;
+            aligned_cp.bit_position = crate::types::BitOffset(aligned_byte.saturating_mul(8));
+            let _ = reader.rollback(aligned_cp);
+        }
+        let avail_bytes = (reader.available_bits() / 8).min(64);
+        let mut rem_bytes = Vec::with_capacity(avail_bytes);
+        for _ in 0..avail_bytes {
+            if let Ok(v) = reader.read_bits(8) {
+                rem_bytes.push(v as u8);
+            } else {
+                break;
+            }
+        }
+        // Restore reader position after peeking diagnostic bytes.
+        let _ = reader.rollback(cp);
+        if let Ok(decoded) =
+            <crate::encoding::EncodingKind as crate::encoding::Encoding>::decode_text_bytes(
+                root_enc,
+                &rem_bytes,
+            )
+        {
+            // Map ASCII C0 controls and DEL to Unicode Control Pictures (U+2400..U+241F, U+2421)
+            // for readable single-line diagnostics matching Daffodil's leftover-data format.
+            for ch in decoded.chars() {
+                let u = ch as u32;
+                if u <= 0x1F {
+                    if let Some(pic) = char::from_u32(0x2400u32.saturating_add(u)) {
+                        dump_preview.push(pic);
+                    }
+                } else if u == 0x7F {
+                    dump_preview.push('\u{2421}');
+                } else {
+                    dump_preview.push(ch);
+                }
+            }
+        }
+    }
+    let msg = if dump_preview.is_empty() {
+        alloc::format!(
+            "Parse Error: Left over data. Consumed {} bit(s) with {} bit(s) remaining.",
+            pos,
+            rem
+        )
+    } else {
+        alloc::format!(
+            "Parse Error: Left over data. Consumed {} bit(s) with {} bit(s) remaining. Left over data ({}): '{}'",
+            pos,
+            rem,
+            root_enc,
+            dump_preview
+        )
+    };
+    Err(DFDLError::new(DFDLErrorKind::Parse, &msg))
 }
 
 impl<'a> ParserEngine<'a> {
@@ -575,7 +655,7 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn eff_binary_float_rep_sir(
         &self,
         term: &SemanticTerm,
-    ) -> crate::schema::ir::BinaryFloatRep {
+    ) -> crate::schema::types::BinaryFloatRep {
         self.dynamic_overrides.binary_float_rep.unwrap_or_else(|| {
             term.binary_format(self.schema)
                 .map_or_else(Default::default, |b| b.binary_float_rep)
@@ -1078,75 +1158,7 @@ impl<'a> ParserEngine<'a> {
         root_id: NodeId,
     ) -> DFDLResult<Vec<DFDLError>> {
         // DFDL §9.1 / §9.3: top-level parsing must consume the entire input stream.
-        if !self.reader.is_eof() {
-            let pos = self.reader.position().0;
-            let rem = self.reader.available_bits();
-            let root_enc = self.schema.term_encoding(root_id);
-            let mut dump_preview = alloc::string::String::new();
-            // Decode up to 64 leftover bytes for diagnostic context when root uses a byte-aligned encoding.
-            if rem >= 8 && crate::encoding::encoding_char_bits(root_enc).is_none() {
-                let cp = self.reader.checkpoint();
-                // Align down to a 2-byte boundary for UTF-16 so preview decoding does not split code units.
-                if matches!(
-                    root_enc,
-                    crate::encoding::EncodingKind::Utf16Be | crate::encoding::EncodingKind::Utf16Le
-                ) {
-                    let aligned_byte = (pos / 8) & !1;
-                    let mut aligned_cp = cp;
-                    aligned_cp.bit_position =
-                        crate::types::BitOffset(aligned_byte.saturating_mul(8));
-                    let _ = self.reader.rollback(aligned_cp);
-                }
-                let avail_bytes = (self.reader.available_bits() / 8).min(64);
-                let mut rem_bytes = Vec::with_capacity(avail_bytes);
-                for _ in 0..avail_bytes {
-                    if let Ok(v) = self.reader.read_bits(8) {
-                        rem_bytes.push(v as u8);
-                    } else {
-                        break;
-                    }
-                }
-                // Restore reader position after peeking diagnostic bytes.
-                let _ = self.reader.rollback(cp);
-                if let Ok(decoded) =
-                    <crate::encoding::EncodingKind as crate::encoding::Encoding>::decode_text_bytes(
-                        root_enc,
-                        &rem_bytes,
-                    )
-                {
-                    // Map ASCII C0 controls and DEL to Unicode Control Pictures (U+2400..U+241F, U+2421)
-                    // for readable single-line diagnostics matching Daffodil's leftover-data format.
-                    for ch in decoded.chars() {
-                        let u = ch as u32;
-                        if u <= 0x1F {
-                            if let Some(pic) = char::from_u32(0x2400u32.saturating_add(u)) {
-                                dump_preview.push(pic);
-                            }
-                        } else if u == 0x7F {
-                            dump_preview.push('\u{2421}');
-                        } else {
-                            dump_preview.push(ch);
-                        }
-                    }
-                }
-            }
-            let msg = if dump_preview.is_empty() {
-                alloc::format!(
-                    "Parse Error: Left over data. Consumed {} bit(s) with {} bit(s) remaining.",
-                    pos,
-                    rem
-                )
-            } else {
-                alloc::format!(
-                    "Parse Error: Left over data. Consumed {} bit(s) with {} bit(s) remaining. Left over data ({}): '{}'",
-                    pos,
-                    rem,
-                    root_enc,
-                    dump_preview
-                )
-            };
-            return Err(DFDLError::new(DFDLErrorKind::Parse, &msg));
-        }
+        check_eof_leftover(self.schema, self.reader, root_id)?;
 
         // In Full validation mode, Daffodil reports validation errors relative to document completion byte.
         if self.validation_mode == ValidationMode::Full && !self.validation_errors.is_empty() {
@@ -1454,7 +1466,7 @@ impl<'a> ParserEngine<'a> {
         if !text.is_empty() {
             let _ = crate::util::try_push(
                 &mut self.in_scope_delimiters,
-                crate::schema::ir::InScopeDelimiter::new(text, ignore_case, encoding),
+                crate::schema::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
             );
         }
     }
@@ -1484,8 +1496,8 @@ impl<'a> ParserEngine<'a> {
             return;
         }
         // Compile the delimiter matcher once, then share its `compiled` matcher across both stacks.
-        let delim_entry = crate::schema::ir::InScopeDelimiter::new(text, ignore_case, encoding);
-        let term_entry = crate::schema::ir::InScopeDelimiter {
+        let delim_entry = crate::schema::semantic::InScopeDelimiter::new(text, ignore_case, encoding);
+        let term_entry = crate::schema::semantic::InScopeDelimiter {
             text: delim_entry.text.clone(),
             ignore_case,
             mirrored_in_delimiters: true,
@@ -1508,7 +1520,7 @@ impl<'a> ParserEngine<'a> {
         if !text.is_empty() {
             let _ = crate::util::try_push(
                 &mut self.in_scope_terminators,
-                crate::schema::ir::InScopeDelimiter::new(text, ignore_case, encoding),
+                crate::schema::semantic::InScopeDelimiter::new(text, ignore_case, encoding),
             );
         }
     }
@@ -1526,7 +1538,7 @@ impl<'a> ParserEngine<'a> {
     ///
     /// `true` if `delim` matches at the current bitstream offset; `false` otherwise.
     #[cfg(test)]
-    pub(crate) fn peek_in_scope_delimiter(&mut self, delim: &crate::schema::ir::InScopeDelimiter) -> bool {
+    pub(crate) fn peek_in_scope_delimiter(&mut self, delim: &crate::schema::semantic::InScopeDelimiter) -> bool {
         // Dispatch to precompiled automaton when available, else fallback to literal matcher.
         match delim.compiled {
             Some(ref compiled) => Self::peek_compiled_delimiter_bits_on(
@@ -1595,9 +1607,9 @@ impl<'a> ParserEngine<'a> {
     pub(crate) fn enforce_mandatory_text_alignment(
         &mut self,
         encoding: &crate::encoding::EncodingKind,
-        alignment_kind: crate::schema::ir::AlignmentKind,
+        alignment_kind: crate::schema::types::AlignmentKind,
     ) -> DFDLResult<()> {
-        if alignment_kind == crate::schema::ir::AlignmentKind::Automatic {
+        if alignment_kind == crate::schema::types::AlignmentKind::Automatic {
             self.align_mandatory_text(encoding)
         } else {
             self.check_mandatory_alignment(encoding)

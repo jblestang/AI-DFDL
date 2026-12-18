@@ -30,7 +30,9 @@ use crate::infoset::{
     ArenaElementState, ArenaNode, ArenaNodeId, ArenaValue, ARENA_NONE, DfdlSimpleType,
     InfosetArena,
 };
-use crate::io::BitOrder;
+use crate::io::bitstream::BitWriter;
+use crate::io::traits::ByteSink;
+use crate::io::{BitOrder, ByteOrder};
 use crate::kernel::parser::arena::{arena_value_to_usize, extract_bool_reps};
 use crate::kernel::shared::binary_scalar::{
     encode_aligned_int_slice, encode_bcd_layout_arena, encode_binary_boolean_bits,
@@ -229,6 +231,75 @@ fn count_parent_siblings(arena: &InfosetArena, parent_id: ArenaNodeId, local: &s
     n
 }
 
+/// Mutable validation diagnostic collector borrowed when `ValidationMode != Off`.
+struct DirectArenaUnparseValidation<'v> {
+    /// Diagnostic list accumulating non-fatal validation errors.
+    errors: &'v mut Vec<DFDLError>,
+    /// Counter tracking diagnostics dropped on allocation failure.
+    dropped: &'v mut usize,
+}
+
+/// Lightweight, stack-only direct arena unparser (~40 B, zero `UndoMap`/`BTreeMap`/`RefCell`/`Vec`).
+///
+/// Generic over `BS: ByteSink + ?Sized` so [`unparse_arena`] executes with monomorphized I/O
+/// while [`UnparserEngine::unparse_arena_with_diagnostics`] reuses the exact same runner over `dyn ByteSink`.
+struct DirectArenaUnparser<'a, 'v, BS: ByteSink + ?Sized> {
+    /// Immutable lowered Semantic IR schema.
+    schema: &'a SemanticSchema,
+    /// Borrowed bit-level output stream.
+    writer: &'a mut BitWriter<BS>,
+    /// Forces member-by-member execution instead of fixed-binary fusion when `true`.
+    force_general_exec: bool,
+    /// Counter incremented for each sequence executed via `FixedBinarySequencePlan`.
+    fused_sequence_hits: usize,
+    /// Optional validation collector (`None` on fast `ValidationMode::Off` stateless runs).
+    validation: Option<DirectArenaUnparseValidation<'v>>,
+}
+
+/// Unparses directly from a populated [`InfosetArena`] into `writer` without constructing a full
+/// [`UnparserEngine`] when the schema supports direct arena unparsing.
+///
+/// Executes with validation disabled (`ValidationMode::Off`) and static monomorphized I/O over
+/// `BitWriter<BS>`, performing zero steady-state heap allocations when paired with a reused
+/// [`VecByteSink`](crate::io::VecByteSink) or [`FixedSliceByteSink`](crate::io::FixedSliceByteSink).
+/// Ineligible schemas automatically delegate to [`UnparserEngine::unparse_arena`].
+///
+/// # Arguments
+/// - `schema`: Compiled schema (`&SemanticSchema` or wrapper implementing `AsRef<SemanticSchema>`).
+/// - `writer`: Mutable [`BitWriter`] receiving encoded wire bits.
+/// - `arena`: Populated source [`InfosetArena`] containing a valid root element.
+///
+/// # Errors
+/// Returns any fatal unparse, type mismatch, BCD, frame overflow, or missing-element error.
+pub fn unparse_arena<BS: ByteSink, S: AsRef<SemanticSchema> + ?Sized>(
+    schema: &S,
+    writer: &mut BitWriter<BS>,
+    arena: &InfosetArena,
+) -> DFDLResult<()> {
+    let schema = schema.as_ref();
+    if !schema_supports_direct_arena_unparse(schema) {
+        let mut engine = UnparserEngine::new(schema, writer);
+        return engine.unparse_arena(arena);
+    }
+
+    let Some(root_arena_id) = arena.root() else {
+        return Err(DFDLError::new_static(
+            DFDLErrorKind::Unparse,
+            "Unparse Error: InfosetArena is empty (no root element)",
+        ));
+    };
+    let root_term_id = schema.root_element_id();
+    let mut runner = DirectArenaUnparser {
+        schema,
+        writer,
+        force_general_exec: false,
+        fused_sequence_hits: 0,
+        validation: None,
+    };
+    runner.arena_unparse_root(root_term_id, arena, root_arena_id)?;
+    runner.writer.flush()
+}
+
 impl<'a> UnparserEngine<'a> {
     /// Unparses directly from a reusable [`InfosetArena`], returning validation diagnostics.
     ///
@@ -281,7 +352,31 @@ impl<'a> UnparserEngine<'a> {
             ));
         };
         let root_term_id = self.schema.root_element_id();
-        self.arena_unparse_root(root_term_id, arena, root_arena_id)?;
+        let validation = if self.validation_mode != ValidationMode::Off
+            && !self.suppress_stop_value_side_effects
+        {
+            Some(DirectArenaUnparseValidation {
+                errors: &mut self.validation_errors,
+                dropped: &mut self.validation_errors_dropped,
+            })
+        } else {
+            None
+        };
+        let unparse_res = {
+            let mut runner = DirectArenaUnparser {
+                schema: self.schema,
+                writer: self.writer,
+                force_general_exec: self.force_general_exec,
+                fused_sequence_hits: 0,
+                validation,
+            };
+            let res = runner.arena_unparse_root(root_term_id, arena, root_arena_id);
+            self.fused_sequence_hits = self
+                .fused_sequence_hits
+                .saturating_add(runner.fused_sequence_hits);
+            res
+        };
+        unparse_res?;
         self.writer.flush()?;
 
         if self.validation_mode != ValidationMode::Off {
@@ -303,6 +398,82 @@ impl<'a> UnparserEngine<'a> {
             return Err(errs.remove(0));
         }
         Ok(())
+    }
+}
+
+impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
+    /// Validates byte-boundary alignment before switching `writer`'s `dfdl:bitOrder` (§11.3, §11.4).
+    #[inline]
+    fn ensure_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
+        if self.writer.bit_order() != target {
+            crate::kernel::shared::framing::check_bit_order_byte_boundary(
+                self.writer.position().0,
+            )?;
+            self.writer.set_bit_order(target);
+        }
+        Ok(())
+    }
+
+    /// Writes a multi-bit binary integer using canonical byte swapping when requested.
+    #[inline]
+    fn write_ordered_binary_int(
+        &mut self,
+        raw_u64: u64,
+        bits: usize,
+        needs_byte_swap: bool,
+    ) -> DFDLResult<()> {
+        let val_u64 = if needs_byte_swap {
+            crate::util::order_integer_bytes_unparse(raw_u64, bits, ByteOrder::LittleEndian)
+        } else {
+            raw_u64
+        };
+        self.writer.write_bits(val_u64, bits)
+    }
+
+    /// Records facet and `@fixed` validation diagnostics for an `ArenaValue` when validation is enabled.
+    fn validate_unparse_scalar(
+        &mut self,
+        term: &SemanticTerm,
+        arena: &InfosetArena,
+        av: &ArenaValue,
+        elem_name: &QName,
+    ) {
+        let Some(ref mut val_state) = self.validation else {
+            return;
+        };
+        let Some(vplan) = self.schema.validation_plan(term.id) else {
+            return;
+        };
+        let check_facets = vplan.has_facet_constraints || vplan.string_as_xml;
+        let check_fixed = vplan.has_fixed_constraint;
+        if !check_facets && !check_fixed {
+            return;
+        }
+        let val = arena.to_dfdl_value(av);
+        if check_facets {
+            let dropped = self.schema.push_facet_validation_errors(
+                term,
+                &val,
+                elem_name,
+                None,
+                val_state.errors,
+            );
+            *val_state.dropped = val_state.dropped.saturating_add(dropped);
+        }
+        if check_fixed {
+            if let Some(st) = term.simple_type() {
+                if !self.schema.push_fixed_value_validation_error(
+                    term,
+                    &val,
+                    st,
+                    elem_name,
+                    None,
+                    val_state.errors,
+                ) {
+                    *val_state.dropped = val_state.dropped.saturating_add(1);
+                }
+            }
+        }
     }
 
     /// Aligns the bitstream writer forward to a multiple of `align_bits` using `fill_byte`.
@@ -742,10 +913,7 @@ impl<'a> UnparserEngine<'a> {
         arena: &InfosetArena,
         av: ArenaValue,
     ) -> DFDLResult<()> {
-        if self.validation_mode != ValidationMode::Off {
-            let val = arena.to_dfdl_value(&av);
-            self.validate_unparse_facets_and_fixed(term, &val, &term.name, false)?;
-        }
+        self.validate_unparse_scalar(term, arena, &av, &term.name);
         self.ensure_bit_order(term.framing.bit_order)?;
         self.arena_align_writer(term.framing.alignment_bits, term.framing.fill_byte)?;
         if matches!(codec, PhysicalCodecPlan::TextString { .. }) {
@@ -921,7 +1089,7 @@ impl<'a> UnparserEngine<'a> {
         }
         self.arena_align_writer(fb.required_alignment_bits, b'\0')?;
 
-        let validate = self.validation_mode != ValidationMode::Off;
+        let validate = self.validation.is_some();
         let bytes_slab = arena.bytes_slab();
 
         // Fast zero-allocation chunked slice path when byte-aligned (supports arbitrary sizes).
@@ -1078,8 +1246,7 @@ impl<'a> UnparserEngine<'a> {
                     ));
                 }
                 if let Some(sterm) = step_term {
-                    let dfdl_val = arena.to_dfdl_value(&av);
-                    self.validate_unparse_facets_and_fixed(sterm, &dfdl_val, &step.name, false)?;
+                    self.validate_unparse_scalar(sterm, arena, &av, &step.name);
                 }
                 self.arena_write_unbuffered_step(fb, &step.codec, step.bits_per_occ, arena, av)?;
             }
@@ -1633,6 +1800,18 @@ mod tests {
         assert_eq!(arena_sink.as_slice(), gen_sink.as_slice());
         assert_eq!(arena_sink.as_slice(), &data);
 
+        // Stateless entry point matches choice + OVC unparsing.
+        let mut stateless_sink = VecByteSink::new();
+        {
+            let mut w = BitWriter::new(
+                &mut stateless_sink,
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            crate::unparse_arena(&schema, &mut w, &arena).unwrap();
+        }
+        assert_eq!(stateless_sink.as_slice(), &data);
+
         // Wrong root element must error strictly (no silent fallback).
         let mut bad_arena = InfosetArena::new();
         bad_arena
@@ -1739,5 +1918,153 @@ mod tests {
         }
         assert_eq!(actual_sink.as_slice(), expected_sink.as_slice());
         assert_eq!(actual_sink.as_slice(), b"hello");
+    }
+
+    #[test]
+    fn test_stateless_unparse_arena_layout_parity_and_empty_err() {
+        assert!(core::mem::size_of::<DirectArenaUnparser<'_, '_, VecByteSink>>() <= 64);
+
+        // Eligible fixed-binary schema parity + empty arena error.
+        let mut sb = SchemaBuilder::new();
+        let props = bin_props();
+        let elem_v = sb
+            .add_term_with_props(
+                QName::local("v"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("v"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::UnsignedInt),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props.clone(),
+            )
+            .unwrap();
+        let seq = sb
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![elem_v],
+                }),
+                props.clone(),
+            )
+            .unwrap();
+        let root = sb
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(seq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                props,
+            )
+            .unwrap();
+        sb.set_root(root);
+        let schema = sb.build_semantic().unwrap();
+
+        let empty_arena = InfosetArena::new();
+        let mut err_sink = VecByteSink::new();
+        {
+            let mut w = BitWriter::new(
+                &mut err_sink,
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            assert!(crate::unparse_arena(&schema, &mut w, &empty_arena).is_err());
+        }
+
+        let wire: [u8; 4] = [0xAA, 0xBB, 0xCC, 0xDD];
+        let mut arena = InfosetArena::new();
+        let mut r = BitReader::new(
+            SliceByteSource::new(&wire),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        crate::parse_into_arena(&schema, &mut r, &mut arena).unwrap();
+
+        let mut sink = VecByteSink::new();
+        {
+            let mut w = BitWriter::new(
+                &mut sink,
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            crate::unparse_arena(&schema, &mut w, &arena).unwrap();
+        }
+        assert_eq!(sink.as_slice(), &wire);
+
+        // Ineligible delimited-text schema delegates cleanly via `crate::unparse_arena`.
+        let mut sb2 = SchemaBuilder::new();
+        let txt_p = ResolvedProperties {
+            representation: Representation::Text,
+            encoding: EncodingKind::Utf8,
+            length_kind: LengthKind::Delimited,
+            occurs_count_kind: OccursCountKind::Fixed,
+            ..Default::default()
+        };
+        let t1 = sb2
+            .add_term_with_props(
+                QName::local("a"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("a"),
+                    type_ir: CompiledType::Simple(DfdlSimpleType::String),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                txt_p.clone(),
+            )
+            .unwrap();
+        let mut seq_p = txt_p.clone();
+        seq_p.separator_prop = Some(DfdlProp::Constant(alloc::string::String::from(",")));
+        let tseq = sb2
+            .add_term_with_props(
+                QName::local("seq"),
+                TermKind::Sequence(CompiledSequence {
+                    members: alloc::vec![t1],
+                }),
+                seq_p,
+            )
+            .unwrap();
+        let troot = sb2
+            .add_term_with_props(
+                QName::local("root"),
+                TermKind::Element(CompiledElement {
+                    name: QName::local("root"),
+                    type_ir: CompiledType::Complex(tseq),
+                    min_occurs: 1,
+                    max_occurs: Some(1),
+                    is_nillable: false,
+                    default_value: None,
+                }),
+                txt_p,
+            )
+            .unwrap();
+        sb2.set_root(troot);
+        let delim_schema = sb2.build_semantic().unwrap();
+        assert!(!schema_supports_direct_arena_unparse(&delim_schema));
+        let mut delim_arena = InfosetArena::new();
+        let mut r_delim = BitReader::new(
+            SliceByteSource::new(b"world"),
+            BitOrder::MostSignificantBitFirst,
+            ByteOrder::BigEndian,
+        );
+        crate::parse_into_arena(&delim_schema, &mut r_delim, &mut delim_arena).unwrap();
+        let mut delim_sink = VecByteSink::new();
+        {
+            let mut w_delim = BitWriter::new(
+                &mut delim_sink,
+                BitOrder::MostSignificantBitFirst,
+                ByteOrder::BigEndian,
+            );
+            crate::unparse_arena(&delim_schema, &mut w_delim, &delim_arena).unwrap();
+        }
+        assert_eq!(delim_sink.as_slice(), b"world");
     }
 }

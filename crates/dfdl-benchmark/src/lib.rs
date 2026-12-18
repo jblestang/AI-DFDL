@@ -304,7 +304,7 @@ pub fn roundtrip_faketdl(
 /// - `arena`: Reusable destination [`InfosetArena`] cleared in-place while preserving capacity.
 ///
 /// # Errors
-/// Propagates any [`DFDLError`] from [`ParserEngine::parse_into_arena_checked`].
+/// Propagates any [`DFDLError`] from [`dfdl_core::parse_into_arena`].
 pub fn parse_faketdl_arena(
     schema: &SemanticSchema,
     data: &[u8],
@@ -316,8 +316,7 @@ pub fn parse_faketdl_arena(
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut parser = ParserEngine::new(schema, &mut reader);
-    parser.parse_into_arena_checked(arena)
+    dfdl_core::parse_into_arena(schema, &mut reader, arena)
 }
 
 /// Unparses directly from a populated [`InfosetArena`] into a reused [`VecByteSink`].
@@ -330,7 +329,7 @@ pub fn parse_faketdl_arena(
 /// - `sink`: Reusable output byte sink cleared before serialization.
 ///
 /// # Errors
-/// Propagates any [`DFDLError`] from [`UnparserEngine::unparse_arena`].
+/// Propagates any [`DFDLError`] from [`dfdl_core::unparse_arena`].
 pub fn unparse_faketdl_arena(
     schema: &SemanticSchema,
     arena: &InfosetArena,
@@ -342,8 +341,7 @@ pub fn unparse_faketdl_arena(
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
-    let mut unparser = UnparserEngine::new(schema, &mut writer);
-    unparser.unparse_arena(arena)
+    dfdl_core::unparse_arena(schema, &mut writer, arena)
 }
 
 /// Performs a zero-allocation parse-then-unparse roundtrip using a reusable [`InfosetArena`] and [`VecByteSink`].

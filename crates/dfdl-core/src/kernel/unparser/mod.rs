@@ -39,6 +39,7 @@ use crate::schema::types::{
     Representation, TextPadKind, Utf16Width,
 };
 
+pub use arena::unparse_arena;
 pub use element::measure_element_content_bits;
 pub use framing::decode_unparse_delimiter;
 pub(crate) use framing::{fill_byte_value_sir, write_fill_padding};

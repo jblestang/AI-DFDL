@@ -94,8 +94,8 @@ fn fill_low_bits(fill_byte: u8, count: usize) -> u8 {
 
 /// Writes `pad_bits` bits of `fillByte` padding, splitting at byte boundaries and streaming full
 /// bytes in 64-byte chunks via [`BitWriter::write_bytes`].
-pub(crate) fn write_fill_padding(
-    writer: &mut BitWriter<dyn ByteSink + '_>,
+pub(crate) fn write_fill_padding<BS: ByteSink + ?Sized>(
+    writer: &mut BitWriter<BS>,
     fill: u64,
     pad_bits: usize,
 ) -> DFDLResult<()> {
