@@ -115,10 +115,12 @@ pub(crate) fn step_matches_qname(
         }
         // Compiled/infoset `QName`: match strictly when namespaced, or via unqualified policy when unnamespaced.
         StepTarget::QName(q) => match q.namespace.as_deref() {
+            // Explicit namespace URI on the step: strip any `"prefix:"` from `q.local_name` and require exact URI equality.
             Some(uri) => {
                 let q_local = q.local_name.split(':').next_back().unwrap_or(&q.local_name);
                 q_local == elem_local && name.namespace.as_deref() == Some(uri)
             }
+            // No explicit namespace URI on the step: delegate to the active `UnqualifiedPathStepPolicy`.
             None => unprefixed_local_matches(
                 q.local_name.as_str(),
                 elem_local,
@@ -161,7 +163,32 @@ pub(crate) fn step_matches_qname(
     }
 }
 
-/// Evaluates an unprefixed step `local` name against an element's local name and namespace URI.
+/// Evaluates an unprefixed step `local` name against an element's local name and namespace URI
+/// according to the active `in_scope_namespaces` default binding and `UnqualifiedPathStepPolicy`.
+///
+/// # Arguments
+///
+/// - `local`: Expected local name from the unprefixed path step (must already be stripped of any
+///   prefix).
+/// - `elem_local`: Candidate element's normalized local name.
+/// - `elem_ns`: Candidate element's target namespace URI, or `None` if the element is in no
+///   namespace.
+/// - `in_scope_namespaces`: Stack-ordered `(prefix, uri)` bindings active at the expression
+///   origin; an empty slice bypasses namespace validation and falls back to local-name equality,
+///   while `""` identifies the default `xmlns="..."` binding.
+/// - `policy`: Daffodil `UnqualifiedPathStepPolicy` (`NoNamespace`, `DefaultNamespace`, or
+///   `PreferDefaultNamespace`) controlling whether unprefixed steps match namespaced elements.
+///
+/// # Returns
+///
+/// `true` if `local == elem_local` and `elem_ns` satisfies `policy` relative to the innermost
+/// non-empty default namespace in `in_scope_namespaces`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [DFDL 1.0 §18.5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570224)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn unprefixed_local_matches(
     local: &str,
     elem_local: &str,
@@ -282,7 +309,8 @@ pub(crate) fn collect_direct_child_element_ids(
     match &term.kind {
         TermKind::Element(el) => {
             // Only enter a complex element's model group from the root of this step query;
-            // recursive traversal handles child elements directly inside Sequence/Choice arms.
+            // recursive traversal handles child elements directly inside Sequence/Choice arms,
+            // and simple elements have no child model group to descend into.
             if descend_into_element {
                 if let CompiledType::Complex(cid) = el.type_ir {
                     // Pass `descend_into_element = false` so nested elements are not entered.

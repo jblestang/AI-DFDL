@@ -126,6 +126,8 @@ pub(crate) fn resolve_semantic_term_encoding(
                         crate::schema::semantic::ExprOrigin::DynamicProperty("byteOrder"),
                     ) {
                         // Derive a child context at `current_path` so relative paths resolve locally.
+                        // Unrecognized or failing `byteOrder` evaluations are ignored so static
+                        // `term.framing.byte_order` remains as a safe fallback.
                         let mut sub_ctx = c.derive_for_path(current_path);
                         if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
                             let s = alloc::format!("{}", v);
@@ -142,6 +144,7 @@ pub(crate) fn resolve_semantic_term_encoding(
                     ) {
                         // Evaluate dynamic `dfdl:encoding` and combine it with the resolved byte order
                         // for multi-byte UTF encodings lacking an explicit BE/LE suffix.
+                        // Unrecognized encoding names fall through to the static schema encoding below.
                         let mut sub_ctx = c.derive_for_path(current_path);
                         if let Ok(v) = eval_expr(ast, &mut sub_ctx) {
                             let s = alloc::format!("{}", v);
@@ -312,6 +315,8 @@ pub(crate) fn apply_escape_scheme_for_elem(
                             esc_key: &'static str|
      -> Option<String> {
         // Try SIR-compiled expression AST first (from either scheme or schema map).
+        // `ExprOrigin::EscapeScheme` attaches the lexical namespace scope of the escape
+        // scheme definition itself, which may differ from the referencing element's scope.
         let raw = raw_opt?;
         let origin = crate::schema::semantic::ExprOrigin::EscapeScheme(esc_key);
         let sir_ast = ast_opt.or_else(|| sch.term_expr_ast(term.id, origin));
@@ -805,6 +810,8 @@ pub(crate) fn calc_elem_value_length_bits(
             if let Some(sch) = schema {
                 if let Some(term) = find_elem_term(sch, elem, current_path) {
                     let eff_enc = resolve_semantic_term_encoding(sch, term, ctx, current_path);
+                    // `nil_kind` defaults to `LiteralValue` when `term_nil_plan` is absent;
+                    // unparsing always emits the first whitespace-separated token of `nilValue`.
                     let nil_kind = sch
                         .term_nil_plan(term.id)
                         .map_or_else(crate::schema::types::NilKind::default, |n| n.nil_kind);
@@ -970,6 +977,7 @@ pub(crate) fn calc_elem_value_length_bits(
                     if term.framing.representation == crate::schema::types::Representation::Text {
                         // Text representation: format numbers, booleans, and calendars according
                         // to `TextFormat` and `CalendarPlan` properties before measuring encoding bits.
+                        // Enumerating numeric variants avoids formatting strings/booleans/calendars as numbers.
                         let is_numeric = matches!(
                             v,
                             DfdlValue::Float(_)
@@ -1361,6 +1369,8 @@ pub(crate) fn calc_elem_value_length_bits(
                                     total = total.saturating_add(prefix_bytes.saturating_mul(8));
                                 }
                                 // Child terminator and initiator bytes lie within the parent's content.
+                                // Dynamic delimiters fall back to raw introspection string byte width
+                                // when static delimiter metadata is absent.
                                 if let Some(term_str) = sch.static_delim_raw(term.framing.terminator).or_else(|| {
                                     sch.term_property_introspection(term.id)
                                         .and_then(|p| p.terminator_dyn_raw.as_deref())
@@ -2373,6 +2383,8 @@ pub(crate) fn normalize_infoset_path(
                 // no indexing on `.` / `..`, and target must permit array occurrences.
                 let pred_display = if let Some(pred_str) = pred_opt {
                     // Prefer AST inspection when precompiled; fall back to substring scan.
+                    // AST inspection avoids false positives when `@` or `attribute::` appears
+                    // inside a string literal rather than as a path step axis.
                     let has_attr_axis = if let Some(pred_ast) = step.predicate_ast.as_deref() {
                         ast_has_attribute_axis(pred_ast)
                     } else {
@@ -2512,6 +2524,8 @@ pub(crate) fn normalize_infoset_path(
                             DfdlValue::UnsignedByte(0) => (None, Some(alloc::string::String::from("0"))),
                             DfdlValue::Decimal(ref s) => {
                                 // Accept xs:decimal only when its fractional part is all zeros.
+                                // Lexical parsing preserves exact arbitrary-precision values like
+                                // `"1.00"` or `"-0.0"` without IEEE-754 floating-point rounding.
                                 let trimmed = s.trim();
                                 if let Some((neg, int_part, frac_part)) =
                                     super::helpers::parse_decimal_lexical(trimmed)
@@ -3090,6 +3104,8 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
     }
 
     // Fast path: direct self `.` resolution in active InfosetBuilder (never bypass for sibling names).
+    // Guarded on `ctx.ovc_values.is_none()` so precomputed OVC entries always take precedence
+    // over unmaterialized or placeholder nodes in the builder.
     if ctx.ovc_values.is_none() && !path.is_absolute() {
         if let [step] = path.steps() {
             if matches!(step.target, crate::types::StepTarget::SelfNode)
@@ -3188,6 +3204,7 @@ pub fn resolve_path(path: &InfosetPath, ctx: &ExprContext) -> DFDLResult<DfdlVal
             check_truncate_length_circularity(ctx, &norm)?;
             if !ctx.is_parsing {
                 // Unparser infosets may store calendar values as strings; re-tag them by schema type.
+                // During parsing, the parser already populates typed `Date`/`Time`/`DateTime` values.
                 if let DfdlValue::String(s) = val {
                     if let Some(sch) = ctx.schema {
                         // Resolve element's semantic term by path first, falling back to local name.

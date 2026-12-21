@@ -11,6 +11,15 @@
 //! graphs and inspecting either the resulting `InfosetBuilder` tree, `BitReader` cursor
 //! offset (`reader_position`), `VariableMap` mutations, or `DFDLError` diagnostics.
 //!
+//! # Error Classification Exercised
+//! - **Schema Definition Errors (SDE / RSDE)**: configuration or framing violations detected
+//!   at parse time, such as changing `bitOrder` off a byte boundary or `stlBombOutLayer`
+//!   configured with `bombHow = "RSDE"`.
+//! - **Processing / Parse Errors (`DFDLErrorKind::Parse`)**: data-driven failures such as
+//!   insufficient input bytes for explicit lengths, `IPv4Checksum` / `checkDigit` / `twoByteSwap`
+//!   layer preconditions, `trailingEmptyStrict` violations, exhausted `Choice` alternatives,
+//!   or invalid packed/BCD calendar digits.
+//!
 //! # Harness Data Flow
 //! ```text
 //!   SchemaBuilder + ResolvedProperties
@@ -128,6 +137,8 @@ fn wrap_term_root(
     term_id: crate::schema::ir::NodeId,
 ) -> crate::schema::semantic::SemanticSchema {
     // Register a mandatory non-nillable `<doc>` complex element pointing at `term_id`.
+    // Using `add_term` (rather than `add_term_with_props`) assigns default framing
+    // properties (`alignment = 1 Byte`, `BitOrder::MostSignificantBitFirst`) to `<doc>`.
     // Setting `min_occurs = 1` and `max_occurs = Some(1)` matches a standard root document
     // wrapper and avoids optional-root occurrence branches during semantic compilation.
     let doc_id = b
@@ -220,6 +231,8 @@ fn wrap_term_root(
         let mut b_seq = SchemaBuilder::new();
         // Configure the child sequence with `alignment = 1` bit so the parser does not
         // implicitly align to the next byte boundary before checking the `bitOrder` transition.
+        // Without `alignment_units = Bits` and `alignment = 1`, default byte alignment would
+        // advance `r` from bit 5 to bit 8 and mask the misaligned `bitOrder` error.
         let seq_props = ResolvedProperties {
             bit_order: BitOrder::LeastSignificantBitFirst, // reader is at bit 5 (rem = 5 != 0)
             alignment: 1,
@@ -256,11 +269,14 @@ fn wrap_term_root(
         let mut eng_sde = ParserEngine::new(&schema_sde, &mut r);
         let mut tree_builder = InfosetBuilder::new();
         // Calling `parse_term_inner` directly skips `<doc>`'s default byte alignment and hits `seq_id`.
+        // Because `<doc>` uses default `AlignmentUnits::Bytes`, `parse_document()` would align
+        // before entering `child_seq`; direct invocation exercises the inner framing guard directly.
         let err_bit_order = eng_sde.parse_term_inner(seq_id, &mut tree_builder).unwrap_err();
         // Confirm the error explicitly cites the byte-boundary invariant.
         assert!(err_bit_order.message.as_str().contains("Can only change bitOrder on a byte boundary"));
 
         // 3. Sequence `leadingSkip` in `Bytes`: `leading_skip = 1` with `Bytes` advances 8 bits.
+        // Per DFDL §12.1, `leadingSkip` executes after implicit alignment and before initiators/content.
         let mut b_skip = SchemaBuilder::new();
         // Configure an empty sequence whose only framing work is `leadingSkip = 1` byte.
         let skip_props = ResolvedProperties {
@@ -290,9 +306,12 @@ fn wrap_term_root(
         // 4. Missing `NodeId` from compiled schema graph returns a clean error instead of panicking.
         // Passing an out-of-bounds `NodeId(999999)` verifies defensive schema lookup handling
         // when callers supply a synthetic or stale term identifier.
+        // The engine must convert the missing graph entry into a structured `DFDLError` rather
+        // than indexing unchecked into `SemanticSchema`'s term table.
         assert!(eng_skip.parse_term_inner(crate::schema::ir::NodeId(999999), &mut b_out).is_err());
 
         // 5. Sequence `leadingSkip` in `Bits`: `leading_skip = 5` with `Bits` advances 5 bits.
+        // Unlike case 3 where `alignment_units = Bytes` scales by 8, `Bits` advances bit-for-bit.
         let mut b_skip_bits = SchemaBuilder::new();
         // Configure `alignment_units = Bits` so `leading_skip = 5` skips 5 bits rather than 5 bytes (40 bits).
         let skip_bits_props = ResolvedProperties {
@@ -321,7 +340,8 @@ fn wrap_term_root(
         // 6. `IPv4Checksum` layer insufficient data: IPv4 header requires at least 20 bytes; 2 bytes fails.
         let mut b_ipv4 = SchemaBuilder::new();
         // Attach the `IPv4Checksum` layer extension property (`dfdlx:layerTransform`) to an empty sequence.
-        // The checksum layer reads the raw header bytes from the underlying stream directly.
+        // The checksum layer reads the raw 20-byte IPv4 header from the underlying stream directly
+        // and computes the RFC 791 16-bit one's-complement header checksum.
         let mut ipv4_props = ResolvedProperties::default();
         ipv4_props.ext_mut().layer = Some("IPv4Checksum".into());
         let ipv4_seq = TermKind::Sequence(crate::schema::ir::CompiledSequence {
@@ -344,6 +364,7 @@ fn wrap_term_root(
         // 7. `twoByteSwap` layer requires whole 2-byte words when `requireLengthInWholeWords = "yes"`.
         let mut b_swap = SchemaBuilder::new();
         // Attach the `twoByteSwap` layer transform to an empty sequence term.
+        // `twoByteSwap` swaps adjacent 2-byte pairs (16-bit word endianness swap) across the layer stream.
         let mut swap_props = ResolvedProperties::default();
         swap_props.ext_mut().layer = Some("twoByteSwap".into());
         let swap_seq = TermKind::Sequence(crate::schema::ir::CompiledSequence {
@@ -371,6 +392,8 @@ fn wrap_term_root(
 
         // 8. In-scope delimiter stack: push `,` delimiter and `;` terminator, then peek `,`.
         // Verify `peek_in_scope_delimiter` matches the leading `,` without consuming input bytes.
+        // Delimiter peeks must be side-effect-free on `reader_position()` so enclosing sequences
+        // can still match and consume the delimiter when terminating the current element.
         let bytes_peek = *b",;";
         let src_peek = SliceByteSource::new(&bytes_peek);
         let mut r_peek = BitReader::new(src_peek, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -388,6 +411,8 @@ fn wrap_term_root(
         // 9. `checkDigit` layer: insufficient data (< 10 default bytes) vs explicit 4-byte `length`.
         let mut b_cd = SchemaBuilder::new();
         // Attach the `checkDigit` layer transform to an empty sequence.
+        // `checkDigit` inspects a byte window (default 10 bytes, or `length` if bound) and computes
+        // a Luhn-style / weighted check digit into `urn:org.apache.daffodil.layers.checkDigit:checkDigit`.
         let mut cd_props = ResolvedProperties::default();
         cd_props.ext_mut().layer = Some("checkDigit".into());
         let cd_seq = TermKind::Sequence(crate::schema::ir::CompiledSequence {
@@ -408,6 +433,8 @@ fn wrap_term_root(
         assert!(err_cd.message.as_str().contains("Insufficient data for checkDigit layer"));
 
         // Case 9b: Valid `checkDigit` run with `length = 4` (`xs:int`) and output `checkDigit` variable bound.
+        // The `checkDigit` layer reads `length` from the default/local scope and writes its computed
+        // `xs:unsignedShort` check digit into the Daffodil `checkDigit` layer namespace variable.
         let bytes_cd_ok = [0x01, 0x02, 0x03, 0x04];
         let src_cd_ok = SliceByteSource::new(&bytes_cd_ok);
         let mut r_cd_ok = BitReader::new(src_cd_ok, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -436,6 +463,8 @@ fn wrap_term_root(
         // 10. `boundaryMark` layer: consumes up to default `//` mark, clears `bit_limit`, ends at bit 40.
         let mut b_bm = SchemaBuilder::new();
         // Attach `boundaryMark` with no `boundaryMark` variable so it falls back to `"//"`.
+        // The layer scans forward for the boundary string, narrows `BitReader::bit_limit` to the
+        // payload preceding the mark for the inner term, consumes the mark, and restores `bit_limit`.
         let mut bm_props = ResolvedProperties::default();
         bm_props.ext_mut().layer = Some("boundaryMark".into());
         let bm_seq = TermKind::Sequence(crate::schema::ir::CompiledSequence {
@@ -454,10 +483,13 @@ fn wrap_term_root(
         // Execute `boundaryMark` layer over `"abc//def"`.
         assert!(eng_bm.parse_term_inner(bm_id, &mut b_out_bm).is_ok());
         // Confirm `bit_limit()` is restored to unbounded (`None`) and cursor sits right after `"abc//"`.
+        // Leaving a stale `bit_limit` active after layer exit would falsely truncate downstream terms.
         assert_eq!(eng_bm.reader.bit_limit(), None);
         assert_eq!(eng_bm.reader_position(), 40);
 
         // 11. `stlBombOutLayer`: triggers configurable Processing Error (`PE`) or `RSDE` at `read`.
+        // `stlBombOutLayer` is Daffodil's Standard Test Layer (STL) fault-injection fixture for
+        // verifying that layer errors at `init`/`read`/`close` map to the right DFDL error severity.
         let mut b_bomb = SchemaBuilder::new();
         // Attach the STL diagnostic layer `stlBombOutLayer` to an empty sequence.
         let mut bomb_props = ResolvedProperties::default();
@@ -474,6 +506,8 @@ fn wrap_term_root(
         let mut r_bomb1 = BitReader::new(src_bomb1, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_bomb1 = ParserEngine::new(&schema_bomb, &mut r_bomb1);
         // Bind `bombWhere` and `bombHow` to request a Parse Error on the first layer read.
+        // `stlBombOutLayer` reads these local control variables to decide which lifecycle hook
+        // (`init`, `read`, `close`) fails and whether it emits a `PE` or `RSDE` diagnostic.
         eng_bomb1.variable_map_mut().define_variable(
             QName::local("bombWhere"),
             crate::infoset::value::DfdlSimpleType::String,
@@ -522,6 +556,7 @@ fn wrap_term_root(
         let schema_b64 = wrap_term_root(b_b64, b64_id);
 
         // Parse valid Base64 input (`"Hello"` encoded as `"SGVsbG8="`) and verify layer completion.
+        // `"SGVsbG8="` decodes to 5 ASCII bytes (`0x48 0x65 0x6c 0x6c 0x6f` = `"Hello"`).
         // Because the inner sequence is empty, the layer only validates/decodes the outer MIME stream.
         let src_b64 = SliceByteSource::new(b"SGVsbG8=");
         let mut r_b64 = BitReader::new(src_b64, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -542,6 +577,7 @@ fn wrap_term_root(
 
         // Case 13a: Insufficient bytes (< 20 bytes minimum IPv4 header).
         // A 10-byte zero buffer cannot supply the mandatory 20-byte fixed IPv4 header.
+        // Even before verifying the IPv4 IHL field or checksum sum, the layer must reject < 20B.
         let src_ipv4_err = SliceByteSource::new(&[0u8; 10]);
         let mut r_ipv4_err = BitReader::new(src_ipv4_err, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_ipv4_err = ParserEngine::new(&schema_ipv4, &mut r_ipv4_err);
@@ -553,6 +589,7 @@ fn wrap_term_root(
         // Case 13b: Standard 20-byte IPv4 header with `IPv4Checksum` output variable bound.
         // Header fields: version=4, IHL=5 (20B), total len=0x003c, proto=6 (TCP), checksum=0xb1e6,
         // src=172.16.10.99 (`0xac100a63`), dst=172.16.10.12 (`0xac100a0c`).
+        // With the 10 big-endian 16-bit header words summed in one's complement, `0xb1e6` validates cleanly.
         let src_ipv4_ok = SliceByteSource::new(&[0x45, 0x00, 0x00, 0x3c, 0x1c, 0x46, 0x40, 0x00, 0x40, 0x06, 0xb1, 0xe6, 0xac, 0x10, 0x0a, 0x63, 0xac, 0x10, 0x0a, 0x0c]);
         let mut r_ipv4_ok = BitReader::new(src_ipv4_ok, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_ipv4_ok = ParserEngine::new(&schema_ipv4, &mut r_ipv4_ok);
@@ -596,6 +633,7 @@ fn wrap_term_root(
 
         // Case 14b: Exact 10-byte input `"0123456789"` populates the `checkDigit` output variable.
         // Both `length` (input parameter) and `checkDigit` (output result) variables must be defined.
+        // Unlike Case 9b (`length = 4`), this exercises the standard 10-byte check-digit window explicitly.
         let src_cd_ok = SliceByteSource::new(b"0123456789");
         let mut r_cd_ok = BitReader::new(src_cd_ok, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_cd_ok = ParserEngine::new(&schema_cd, &mut r_cd_ok);
@@ -628,6 +666,8 @@ fn wrap_term_root(
 
         // Bind `requireLengthInWholeWords = "yes"` and verify the odd-length error message.
         // A 3-byte ASCII string `"odd"` cannot be partitioned into 16-bit byte-swapped pairs.
+        // With `requireLengthInWholeWords = "yes"`, odd byte counts are rejected at layer validation
+        // rather than passing a trailing unswapped byte through to the inner term.
         let src_tbs = SliceByteSource::new(b"odd");
         let mut r_tbs = BitReader::new(src_tbs, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_tbs = ParserEngine::new(&schema_tbs, &mut r_tbs);
@@ -655,6 +695,8 @@ fn wrap_term_root(
 
         // Bind explicit `boundaryMark` variable and verify the layer stops cleanly at `"//"`.
         // Here `"hello"` (5 bytes) precedes `"//"` while `"world"` remains unread afterward.
+        // Unlike scenario 10 (which relied on the default `"//"`), this explicitly populates
+        // `boundaryMark` in `VariableMap` to exercise dynamic layer parameter resolution.
         let src_bm = SliceByteSource::new(b"hello//world");
         let mut r_bm = BitReader::new(src_bm, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_bm = ParserEngine::new(&schema_bm, &mut r_bm);
@@ -671,6 +713,7 @@ fn wrap_term_root(
         // 17. Pushing empty delimiter/terminator strings is safely ignored (no-op on stack).
         // Empty strings must not be treated as zero-width matches on every read position,
         // which would otherwise terminate delimited field scans prematurely at 0 bytes.
+        // Guarding at push time guarantees `in_scope_delimiters` never holds zero-length needles.
         eng_bm.push_in_scope_delimiter("".into(), false, EncodingKind::Utf8);
         eng_bm.push_in_scope_terminator("".into(), false, EncodingKind::Utf8);
 
@@ -689,7 +732,8 @@ fn wrap_term_root(
         let schema_tes = wrap_term_root(b_tes, tes_id);
 
         // Empty sequence with `separator=","` on `",,,"` hits trailing separator violation.
-        // Under `trailingEmptyStrict`, trailing separators for omitted elements are forbidden.
+        // Under `trailingEmptyStrict`, trailing separators for omitted elements are forbidden;
+        // an empty sequence has zero member slots to consume the 3 comma separators in `b",,,"`.
         let src_tes = SliceByteSource::new(b",,,");
         let mut r_tes = BitReader::new(src_tes, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_tes = ParserEngine::new(&schema_tes, &mut r_tes);
@@ -701,6 +745,8 @@ fn wrap_term_root(
         // 19. `stlBombOutLayer` without `bombWhere`/`bombHow` doubles `urn:STL:stringVar` (`"val"` -> `"val val"`).
         // Exercise the non-erroring side-effect path of `stlBombOutLayer` that mutates `stringVar`
         // when no bomb trigger variables are configured.
+        // This validates bidirectional variable mutation: the layer reads the initial `"val"`,
+        // transforms it, and commits `"val val"` back into `ParserEngine::variable_map()`.
         let src_bomb3 = SliceByteSource::new(b"data");
         let mut r_bomb3 = BitReader::new(src_bomb3, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_bomb3 = ParserEngine::new(&schema_bomb, &mut r_bomb3);
@@ -718,6 +764,8 @@ fn wrap_term_root(
         assert_eq!(doubled, &DfdlValue::String("val val".into()));
 
         // 20. `stlOk1` minimal STL smoke-test layer succeeds on `"ok"`.
+        // `stlOk1` performs no input consumption or variable mutation; it tests that the
+        // layer registry resolves and executes a minimal valid STL layer cleanly.
         let mut b_ok1 = SchemaBuilder::new();
         // Attach `stlOk1` to an empty sequence to verify registration and dispatch.
         let mut ok1_props = ResolvedProperties::default();
@@ -739,6 +787,7 @@ fn wrap_term_root(
         let mut grp_props = ResolvedProperties::default();
         // Attach a `fn:true()` expression assertion to the `GroupRef` itself (not its target group)
         // to ensure group-reference annotations execute even when the target sequence is unannotated.
+        // Per DFDL §7.3 and §14.3, assertions on a `<xs:group ref="..."/>` evaluate in the caller's scope.
         grp_props.asserts.push(crate::schema::ir::CompiledAssert {
             test_kind: crate::schema::ir::TestKind::Expression,
             test_expr: "fn:true()".into(),
@@ -751,6 +800,7 @@ fn wrap_term_root(
         let child_seq = TermKind::Sequence(crate::schema::ir::CompiledSequence { members: alloc::vec![] });
         let child_seq_id = b_grp.add_term_with_props(QName::local("child"), child_seq, ResolvedProperties::default()).unwrap();
         // Wrap `child_seq_id` inside a `GroupRef` term carrying `grp_props`.
+        // Keeping `child` unannotated ensures the passing assertion came strictly from `grp_id`.
         let grp_term = TermKind::GroupRef(child_seq_id);
         let grp_id = b_grp.add_term_with_props(QName::local("grp"), grp_term, grp_props).unwrap();
         let schema_grp = wrap_term_root(b_grp, grp_id);
@@ -769,6 +819,7 @@ fn wrap_term_root(
         cho_props.choice_length = Some(8); // 8 bits allowed
         cho_props.choice_length_kind = crate::schema::ir::LengthKind::Explicit;
         // Define a 16-bit binary `xs:short` branch whose natural width exceeds the 8-bit `choiceLength` budget.
+        // Even though `xs:short` is a valid fixed-width scalar, its 16-bit extent exceeds `choiceLength = 8`.
         let branch_elem = TermKind::Element(crate::schema::ir::CompiledElement {
             name: QName::local("elem"),
             type_ir: crate::schema::ir::CompiledType::Simple(DfdlSimpleType::Short),
@@ -796,6 +847,8 @@ fn wrap_term_root(
         let mut eng_cho = ParserEngine::new(&schema_cho, &mut r_cho);
         let mut b_out_cho = InfosetBuilder::new();
         // Expect the choice to reject the overflowing branch, backtrack, and report `"All Choice Alternatives Failed"`.
+        // Because `elem` reads 16 bits (`xs:short`) inside an 8-bit `choiceLength` box, the branch
+        // violates the explicit choice budget, rolls back the reader, and leaves zero valid branches.
         let err_cho = eng_cho.parse_term_inner(cho_id, &mut b_out_cho).unwrap_err();
         assert!(err_cho.message.as_str().contains("All Choice Alternatives Failed"));
     }
@@ -828,6 +881,8 @@ fn wrap_term_root(
 
         // 1. Binary packed decimal delimited by literal terminator `;`:
         //    `[0x12, 0x34, 0x5C]` encodes `+12345` with positive sign nibble `0xC`, followed by `;`.
+        //    Each byte stores two 4-bit BCD digits except the final byte, whose low nibble (`0xC`)
+        //    encodes the IBM Comp-3 positive sign (`0xC`/`0xF` = `+`, `0xD`/`0xB` = `-`).
         let num_delim_data = [0x12, 0x34, 0x5C, b';'];
         // Initialize an MSB-first BigEndian `BitReader` positioned at byte 0.
         let src_nd = SliceByteSource::new(&num_delim_data);
@@ -864,6 +919,7 @@ fn wrap_term_root(
 
         // 2. Delimited `xs:hexBinary` with no terminator reads remaining bytes until EOF.
         // Opaque bytes `[0xAA, 0xBB, 0xCC]` must be returned verbatim without byte-swapping.
+        // Per DFDL §13.15, `xs:hexBinary` ignores `byteOrder` and copies octets MSB-to-LSB.
         let hex_eof_data = [0xAA, 0xBB, 0xCC];
         let src_he = SliceByteSource::new(&hex_eof_data);
         let mut r_he = BitReader::new(src_he, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -881,6 +937,8 @@ fn wrap_term_root(
         // 3. UTF-8 binary string with invalid lead byte `0xFF` (`> 0xF7`) uses replacement fallback cleanly.
         // Under `LengthUnits::Characters` with `len = 1`, invalid UTF-8 lead `0xFF` must not panic
         // or loop infinitely when advancing the character decoder.
+        // In UTF-8 (RFC 3629), valid leading bytes never exceed `0xF4` (or `0xF7` in older specs);
+        // `0xFF` must consume 1 byte and emit U+FFFD rather than stalling at byte offset 0.
         let u8_inv_lead = [0xFF];
         let src_u8 = SliceByteSource::new(&u8_inv_lead);
         let mut r_u8 = BitReader::new(src_u8, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -898,6 +956,8 @@ fn wrap_term_root(
 
         // 4. Delimited packed `xs:date`: `[0x02, 0x02, 0x61, 0x00, 0x7C]` encodes `020261007` (`20261007`) + `;`.
         // Enable explicit `calendarPattern="yyyyMMdd"` alongside `BinaryCalendarRep::Packed`.
+        // The 9 digit nibbles (`0,2,0,2,6,1,0,0,7`) represent unsigned `020261007`, matching 8-digit
+        // `2026-10-07` after stripping the leading zero pad nibble before `0x7C`.
         let cal_delim_data = [0x02, 0x02, 0x61, 0x00, 0x7C, b';'];
         let src_cd = SliceByteSource::new(&cal_delim_data);
         let mut r_cd = BitReader::new(src_cd, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -919,6 +979,7 @@ fn wrap_term_root(
 
         // 5. Negative packed calendar sign nibble (`0x0D`) is invalid for `xs:dateTime` and `xs:time`.
         // Calendar values cannot carry negative packed decimal sign nibbles (`0xB` / `0xD`).
+        // Per DFDL §13.13, packed binary calendar representations must be non-negative.
         let cal_neg_data = [0x02, 0x02, 0x61, 0x00, 0x7D]; // 0x0D negative
         let src_cneg = SliceByteSource::new(&cal_neg_data);
         let mut r_cneg = BitReader::new(src_cneg, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -945,6 +1006,7 @@ fn wrap_term_root(
 
         // 6. Packed calendar rejects non-decimal data nibbles (`0xF`, `0xA` > 9) per DFDL §13.13.
         // Byte `0xFA` contains two hex digits > 9 in the digit payload before sign nibble `0xC`.
+        // Both high (`0xF = 15`) and low (`0xA = 10`) nibbles in byte 0 violate decimal digit bounds (`0..=9`).
         let cal_nibble_data = [0xFA, 0x02, 0x02, 0x61, 0x00, 0x7C];
         let src_cnib = SliceByteSource::new(&cal_nibble_data);
         let mut r_cnib = BitReader::new(src_cnib, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -971,6 +1033,8 @@ fn wrap_term_root(
 
         // Strict BCD mode (`CalendarCheckPolicy::Strict`) also rejects impossible month `99`.
         // Unlike packed decimal, BCD has no trailing sign nibble, so 4 bytes encode the 8 digits `20269901`.
+        // Every nibble in `BinaryCalendarRep::Bcd` carries a decimal digit `0..=9`, making 4 bytes
+        // exact for `yyyyMMdd`; `CalendarCheckPolicy::Strict` enforces calendar range (`MM` in `01..=12`).
         let bcd_inv_month = [0x20, 0x26, 0x99, 0x01];
         let src_bcd = SliceByteSource::new(&bcd_inv_month);
         let mut r_bcd = BitReader::new(src_bcd, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -985,6 +1049,7 @@ fn wrap_term_root(
 
         // 8. `xs:hexBinary` exceeding `max_hex_binary_length_in_bytes` (2 bytes) fails with a length error.
         // Guards against unbounded memory growth on delimited `xs:hexBinary` payloads.
+        // Tunable `max_hex_binary_length_in_bytes` acts as a security cap during streaming/delimited reads.
         let max_hex_schema = dummy_schema_with_max_hex(Some(2));
 
         // Provide 3 bytes (`0xAA, 0xBB, 0xCC`) against the 2-byte ceiling and assert failure.
@@ -998,6 +1063,8 @@ fn wrap_term_root(
 
         // 9. Negative packed `xs:dateTime` with full `yyyyMMddHHmmss` pattern is rejected.
         // 8 bytes encode `20261007120000` followed by negative sign nibble `0xD`.
+        // Nibbles: `2,0,2,6` (year) `1,0` (month) `0,7` (day) `1,2` (hour) `0,0` (min) `0,0` (sec)
+        // plus pad nibble `0` and sign nibble `0xD` (`-`), which calendar parsing must reject.
         let dt_neg_packed = [0x20, 0x26, 0x10, 0x07, 0x12, 0x00, 0x00, 0x0D];
         let src_dt_neg = SliceByteSource::new(&dt_neg_packed);
         let mut r_dt_neg = BitReader::new(src_dt_neg, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1055,16 +1122,19 @@ fn wrap_term_root(
 
         // Read `UnsignedShort` (2 bytes: `0x1234`) from offset 0..16 bits.
         // Passing `dynamic_len = None` falls back to the implicit 16-bit width of `xs:unsignedShort`.
+        // In BigEndian order, `[0x12, 0x34]` shifts `0x12` to bits 15..8 and `0x34` to bits 7..0.
         let v_ushort = eng_int.parse_binary_value(DfdlSimpleType::UnsignedShort, &props_int, None).unwrap();
         assert_eq!(v_ushort, DfdlValue::UnsignedShort(0x1234));
 
         // Read `UnsignedInt` (4 bytes: `0x56789ABC`) sequentially from offset 16..48 bits.
         // Reusing `eng_int` verifies cursor advancement across consecutive fixed-width reads.
+        // Leaves the trailing 2 bytes (`0xDE, 0xF0` at bits 48..64) untouched in the stream.
         let v_uint = eng_int.parse_binary_value(DfdlSimpleType::UnsignedInt, &props_int, None).unwrap();
         assert_eq!(v_uint, DfdlValue::UnsignedInt(0x5678_9ABC));
 
         // Read `UnsignedLong` (8 bytes: `0x0123456789ABCDEF`) from a dedicated 8-byte buffer.
         // Implicit width for `xs:unsignedLong` is 64 bits (8 bytes).
+        // Asserts full 64-bit big-endian assembly without sign-extension or 32-bit truncation.
         let long_bytes = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
         let src_long = SliceByteSource::new(&long_bytes);
         let mut r_long = BitReader::new(src_long, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1074,6 +1144,8 @@ fn wrap_term_root(
 
         // 2. Binary Boolean variants: 16-bit true (`1`), 32-bit false (`0`), and mismatch error (`2`).
         // Buffer layout: `[0x0001 (16b)]`, `[0x00000000 (32b)]`, `[0x0002 (16b)]`.
+        // Per DFDL §13.10, `binaryBooleanTrueRep` and `binaryBooleanFalseRep` compare decoded unsigned
+        // integers of `length` bits against schema-configured integer literals.
         let bool_bytes = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02];
         let src_bool = SliceByteSource::new(&bool_bytes);
         let mut r_bool = BitReader::new(src_bool, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1110,11 +1182,15 @@ fn wrap_term_root(
         };
         // 12 bits (`0xAB` + high nibble `0xC`) left-aligns the partial octet and zero-pads
         // the unused low 4 bits to produce `[0xAB, 0xC0]`.
+        // Per DFDL §13.15, non-byte-multiple bit-length `xs:hexBinary` places the final partial
+        // nibble in the high-order bits of the last output byte and pads trailing bits with 0.
         let v_hb_bits = eng_hb.parse_binary_value(DfdlSimpleType::HexBinary, &props_hb, Some(12)).unwrap();
         assert_eq!(v_hb_bits, DfdlValue::HexBinary(alloc::vec![0xAB, 0xC0]));
 
         // Delimited `HexBinary` stops before the `;` terminator registered on `in_scope_delimiters`.
         // `in_scope_delimiters` must contain `;` because delimited scanning peeks active stack entries.
+        // Note `eng_hb` previously consumed 12 bits; here we construct a fresh reader from byte 0
+        // (`[0xAB, 0xCD, b';']`) so both full octets precede the `;` terminator.
         let src_hb_delim = SliceByteSource::new(&hex_bits);
         let mut r_hb_delim = BitReader::new(src_hb_delim, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_hb_delim = ParserEngine::new(&schema, &mut r_hb_delim);
@@ -1139,6 +1215,8 @@ fn wrap_term_root(
 
         // 4. Sub-byte 7-bit packed ASCII string (`Packed7Bit`) and UTF-8 strings in bits/bytes.
         // `Packed7Bit` packs 7-bit septets in `LeastSignificantBitFirst` + `LittleEndian` bit order.
+        // With `len = 3` characters (`LengthUnits::Characters`), `3 * 7 = 21` bits are read across
+        // the 3-byte (24-bit) buffer, leaving the upper 3 bits of byte 2 unconsumed.
         let packed_ascii = [0b1100_0011, 0b1000_1011, 0b0001_1000];
         let src_pascii = SliceByteSource::new(&packed_ascii);
         let mut r_pascii = BitReader::new(src_pascii, BitOrder::LeastSignificantBitFirst, ByteOrder::LittleEndian);
@@ -1162,6 +1240,7 @@ fn wrap_term_root(
 
         // Binary UTF-8 string with `LengthUnits::Bits` (40 bits = 5 bytes = `"Hello"`).
         // Tests bit-granular length conversion (`40 / 8 = 5` bytes) on binary-rep strings.
+        // Byte-aligned 40-bit reads must decode identically to explicit 5-byte reads.
         let str_bits = b"Hello, World!";
         let src_sb = SliceByteSource::new(str_bits);
         let mut r_sb = BitReader::new(src_sb, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1177,7 +1256,8 @@ fn wrap_term_root(
         assert_eq!(v_sb, DfdlValue::String("Hello".into()));
 
         // Binary UTF-8 string with `LengthUnits::Bytes` (5 bytes = `"Hello"`).
-        // Confirms byte-measured binary strings consume only the requested 5-byte prefix.
+        // Confirms byte-measured binary strings consume only the requested 5-byte prefix
+        // and stop before `", World!"` when `length_units = Bytes`.
         let src_sbytes = SliceByteSource::new(str_bits);
         let mut r_sbytes = BitReader::new(src_sbytes, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut eng_sbytes = ParserEngine::new(&schema, &mut r_sbytes);
@@ -1193,6 +1273,7 @@ fn wrap_term_root(
 
         // 5. Packed Calendar with positive sign nibble `0xC` (`[0x20, 0x26, 0x10, 0x1C]` -> `2026101`).
         // Pattern `"yyyyMMd"` matches the 7-digit positive packed date `2026-10-1` without leading zero on day.
+        // Nibbles `2,0,2,6` = year `2026`, `1,0` = month `10`, `1` = day `1`, followed by positive sign `0xC`.
         let packed_cal_pos = [0x20, 0x26, 0x10, 0x1C];
         let src_cpos = SliceByteSource::new(&packed_cal_pos);
         let mut r_cpos = BitReader::new(src_cpos, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
@@ -1249,6 +1330,8 @@ fn wrap_term_root(
 
         // Act: parse a 4-byte input slice (`b"abcd"`) against the 1 GB explicit-length requirement.
         // Because `remaining_bytes = 4 < 1_000_000_000`, the bounds check must trigger immediately.
+        // Note the error kind must be `DFDLErrorKind::Parse` (insufficient runtime data) rather than
+        // `SchemaDefinition`, because a 1 GB `dfdl:length` is valid in schema IR if input supplies 1 GB.
         let src = SliceByteSource::new(b"abcd");
         let mut reader = BitReader::new(src, BitOrder::MostSignificantBitFirst, ByteOrder::BigEndian);
         let mut engine = ParserEngine::new(&schema, &mut reader);
@@ -1284,6 +1367,8 @@ fn wrap_term_root(
 
         // (a) Optional zero-length simple scalar with `treatAsEmpty` must produce an empty parent.
         // Build `<root><seq><opt/></seq></root>` where `<opt>` has `minOccurs = 0` and explicit `length = 0`.
+        // Under DFDL §9.4.2, `EmptyElementParsePolicy::TreatAsEmpty` treats a zero-length non-nillable
+        // string with no default value as absent when `minOccurs = 0`, skipping infoset insertion.
         let mut sb = SchemaBuilder::new();
         // Configure explicit zero-byte text representation with `EmptyElementParsePolicy::TreatAsEmpty`.
         let opt_props = ResolvedProperties {
@@ -1348,6 +1433,10 @@ fn wrap_term_root(
 
         // (b) Separated array with `Infix` `/` and `AnyEmpty` on `"/a//"`:
         //     `minOccurs = 1` keeps required slot 1 (`""`), while `minOccurs = 0` drops all empty slots.
+        //     Slot trace on `"/a//"`:
+        //     - Slot 1 (before 1st `/`): `""` — kept when `minOccurs = 1` (required), suppressed when `minOccurs = 0`.
+        //     - Slot 2 (between 1st and 2nd `/`): `"a"` — non-empty, always materialized.
+        //     - Slots 3 & 4 (empty segments around 3rd `/`): beyond `minOccurs`, suppressed by `AnyEmpty`.
         for (min_occurs, expected) in [(1usize, alloc::vec!["", "a"]), (0usize, alloc::vec!["a"])] {
             let mut sb_arr = SchemaBuilder::new();
             // Array item `<value>` is delimited text with `TreatAsEmpty` and implicit occurs count.
@@ -1432,6 +1521,9 @@ fn wrap_term_root(
         }
 
         // (c) Enclosing `occursIndex()` is preserved when scalar child `<idx>` evaluates `{ dfdl:occursIndex() }`.
+        // `<item>` is a complex array (`3..3`), while `<idx>` is a non-array child (`1..1`).
+        // The engine's occurrence-index stack must push/update per repeating element (`<item>`)
+        // without resetting when entering non-repeating scalar descendants (`<idx>`).
         let mut sb_idx = SchemaBuilder::new();
         // `<data>` consumes 1 byte per `<item>` occurrence so 3 items consume `"abc"`.
         let data_id = sb_idx
@@ -1488,6 +1580,8 @@ fn wrap_term_root(
             .unwrap();
         // Enclosing complex array `<item>` repeats 3 times (`OccursCountKind::Fixed`).
         // Each iteration sets `occursIndex()` to `1`, `2`, then `3` while `<itemSeq>` runs.
+        // Because `min_occurs = max_occurs = 3` under `Fixed`, the engine executes exactly 3 iterations
+        // consuming `'a'`, `'b'`, and `'c'` into `<data>` and computing `1`, `2`, and `3` into `<idx>`.
         let item_id = sb_idx
             .add_term_with_props(
                 QName::local("item"),
@@ -1538,6 +1632,7 @@ fn wrap_term_root(
         let mut eng_idx = ParserEngine::new(&schema_idx, &mut r_idx);
         let doc_idx = eng_idx.parse_document().unwrap();
         // Walk each `<item>`'s second child (`<idx>`) and assert the 1-based sequence `[1, 2, 3]`.
+        // Verify `dfdl:occursIndex()` did not get reset to `1` by `<idx>`'s own `minOccurs=1, maxOccurs=1` bounds.
         let idxs: alloc::vec::Vec<i64> = doc_idx
             .root
             .unwrap()
@@ -1575,6 +1670,7 @@ fn wrap_term_root(
         let schema = dummy_schema();
         // Helper closure to parse a single ASCII delimited `xs:float` with an optional pattern.
         // Uses a dummy `InfosetBuilder` solely to satisfy the `parse_text_value` context argument.
+        // Each invocation constructs an isolated `SliceByteSource` and `BitReader` starting at bit 0.
         let parse_flt = |bytes: &[u8], pattern: Option<&str>| {
             // Wrap raw ASCII bytes in a fresh `BitReader` and `ParserEngine`.
             let src = SliceByteSource::new(bytes);
@@ -1597,13 +1693,18 @@ fn wrap_term_root(
         };
 
         // Unexpected currency prefix `$` must be rejected by pattern `#,##0.###`.
+        // Pattern `#,##0.###` permits grouping commas and fractional digits but contains no `¤`
+        // currency literal/placeholder, so leading `'$'` fails pattern matching.
         assert!(parse_flt(b"$40", Some("#,##0.###")).is_err());
         // Special IEEE-754 values `INF` and `NaN` remain valid regardless of digit grouping pattern.
+        // Per DFDL §13.6, `textStandardInfinityRep` (`"INF"`) and `textStandardNaNRep` (`"NaN"`)
+        // bypass numeric digit/grouping pattern rules during float/double parsing.
         assert_eq!(
             parse_flt(b"INF", Some("#,##0.###")).unwrap(),
             DfdlValue::Float(f32::INFINITY)
         );
         // `f32::NAN != f32::NAN` under IEEE-754 equality, so check `is_nan()` on the unwrapped float.
+        // Matching the `DfdlValue::Float` variant directly avoids false negatives from partial equality.
         match parse_flt(b"NaN", Some("#,##0.###")).unwrap() {
             DfdlValue::Float(v) => assert!(v.is_nan()),
             other => panic!("expected Float(NaN), got {:?}", other),
@@ -1627,7 +1728,8 @@ fn wrap_term_root(
 
         let schema = dummy_schema();
         // Helper closure that parses `"oregano"` as ASCII delimited text with pad char `'o'`.
-        // `"oregano"` intentionally begins and ends with `'o'` so Left/Right/Center produce distinct outputs.
+        // `"oregano"` intentionally begins and ends with `'o'` (with no internal `'o'` characters)
+        // so Left, Right, and Center trimming produce three distinct, unambiguous output strings.
         let parse_with_just = |just: TextJustification| {
             // Reset input to `"oregano"` for each justification variant.
             let src = SliceByteSource::new(b"oregano");
@@ -1650,9 +1752,12 @@ fn wrap_term_root(
                 .unwrap()
         };
 
-        // Assert pad-character removal side matches Left / Right / Center justification rules:
-        // Left strips trailing `'o'` -> `"oregan"`; Right strips leading `'o'` -> `"regano"`;
-        // Center strips both ends -> `"regan"`.
+        // Assert `textStringJustification` determines which end(s) of `"oregano"` lose `'o'` padding:
+        // - `Left` justification strips trailing `'o'` (`"oregan"`).
+        // - `Right` justification strips leading `'o'` (`"regano"`).
+        // - `Center` justification strips both ends (`"regan"`).
+        // Per DFDL §13.2.1, left-justified text is padded on the right, right-justified text is
+        // padded on the left, and center-justified text is padded symmetrically on both sides.
         assert_eq!(parse_with_just(TextJustification::Left), DfdlValue::String("oregan".into()));
         assert_eq!(parse_with_just(TextJustification::Right), DfdlValue::String("regano".into()));
         assert_eq!(parse_with_just(TextJustification::Center), DfdlValue::String("regan".into()));

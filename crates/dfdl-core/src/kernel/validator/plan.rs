@@ -1,9 +1,55 @@
-//! Validator execution plan compiler ([`ValidatorPlan`]) lowered from Semantic IR.
+//! Validator execution plan compiler (`ValidatorPlan`) lowered from Semantic IR.
 //!
-//! Enforces [`BackendProfile::PortableBinaryValidator`] before planning, assigns dense
-//! [`ValueSlotId`] indices solely to scalar elements needed by downstream `choiceDispatchKey`
-//! expressions, and safely skips decoding unconstrained, unreferenced fixed binary fields
-//! while still bounds-checking every skipped bit.
+//! # Module Purpose
+//!
+//! Compiles a validated `SemanticSchema` subtree into a flat, self-contained sequence
+//! of `ValidatorOp` instructions executed by the portable fixed-binary validator kernel.
+//! Unlike the general interpreter, this planner pre-computes exact bit offsets, wire
+//! decoders, XSD facet constants, and integer-keyed choice dispatch tables ahead of time
+//! so runtime validation performs no schema graph traversal, no heap allocation for
+//! unreferenced fields, and no dynamic property evaluation.
+//!
+//! # Architecture Role
+//!
+//! 1. **Capability gating**: `ValidatorPlan::compile_subtree` first invokes
+//!    `SemanticSchema::check_subtree_capability` with
+//!    `BackendProfile::PortableBinaryValidator` to reject schemas containing dynamic
+//!    expressions (other than `choiceDispatchKey`), assertions, variables, hidden groups,
+//!    or variable-length framing.
+//! 2. **Slot liveness analysis**: `collect_live_dispatch_slots` scans `expr_inventory`
+//!    for parsed `ChoiceDispatchKey` path dependencies and assigns dense 0-based
+//!    `ValueSlotId` indices strictly to scalar fields referenced by downstream choices.
+//! 3. **Static layout lowering**: `lower_term` walks the semantic term tree with a
+//!    running 0-based `cursor` (in bits), enforcing `leadingSkip` and alignment rules,
+//!    collapsing unreferenced, unconstrained fixed binary integer/hex fields into
+//!    `ValidatorOp::SkipCheckedBits`, and lowering fixed-count scalar arrays into
+//!    `ValidatorOp::FixedArrayLoop`.
+//! 4. **Bounds synthesis**: `compute_wire_bounds` computes the minimum required wire
+//!    bits (`min_wire_bits`) and optional exact bit length (`exact_wire_bits`) across
+//!    all execution paths.
+//!
+//! # Key Invariants
+//!
+//! - Every `bit_offset`, `bit_length`, `elem_bit_stride`, and `end_bit_offset` is
+//!   expressed in **bits** (0-based from the start of the active subtree buffer).
+//! - Cursor arithmetic uses saturating addition (`saturating_add`) and subtraction
+//!   (`saturating_sub`) to prevent silent `usize` wraparound on pathological schemas.
+//! - Skipping an unconstrained scalar or array (`ValidatorOp::SkipCheckedBits`) still
+//!   checks exact wire bounds at runtime; no out-of-bounds read can be elided.
+//! - Choice branches start from the same post-alignment `cursor`; after lowering all
+//!   branches, the parent cursor advances to the minimum branch exit offset so
+//!   subsequent sibling offsets remain conservative, while `exact_wire_bits` is `None`
+//!   whenever branch lengths differ.
+//!
+//! # Normative References
+//!
+//! - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058) (Simple types and facets)
+//! - [DFDL 1.0 §9.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570121) (Element validation semantics)
+//! - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Alignment, leadingSkip, byteOrder, bitOrder)
+//! - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Binary numbers)
+//! - [DFDL 1.0 §15.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570194) (Choices and dispatch keys)
+//! - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (`xs:element/@fixed`)
+//! - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Simple type constraining facets)
 
 extern crate alloc;
 use alloc::collections::BTreeMap;
@@ -23,68 +69,113 @@ use crate::schema::types::{
 };
 
 /// Wire decoding strategy for a validated scalar field.
+///
+/// Maps a `PhysicalCodecPlan` (or the physical representation under a `dfdlx:repType`
+/// alias) onto the closed set of fixed-width wire encodings supported by the portable
+/// binary validator kernel.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165) (Strings)
+/// - [DFDL 1.0 §13.7.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570169) (Binary integers)
+/// - [DFDL 1.0 §13.10](https://daffodil.apache.org/docs/dfdl/#_Toc62570172) (Binary booleans)
+/// - [DFDL 1.0 §13.15](https://daffodil.apache.org/docs/dfdl/#_Toc62570179) (Opaque `xs:hexBinary`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireKind {
-    /// Two's-complement (`signed: true`) or unsigned binary integer (1..=64 bits).
+    /// Two's-complement (`signed: true`) or unsigned binary integer (`1..=64` bits).
+    ///
+    /// Signed values are sign-extended from `bit_length` bits into `i128` at runtime
+    /// before comparison against `ScalarConst::Int`, `ScalarRange`, or `rep_values`.
     Int {
         /// Whether the physical wire value uses two's-complement sign extension.
         signed: bool,
     },
-    /// IEEE 754 32-bit binary float.
+    /// IEEE 754 single-precision 32-bit binary floating-point number (`xs:float`).
     Float32,
-    /// IEEE 754 64-bit binary double.
+    /// IEEE 754 double-precision 64-bit binary floating-point number (`xs:double`).
     Float64,
-    /// Fixed-width binary boolean with configured true/false integer reps.
+    /// Fixed-width binary boolean (`xs:boolean`) decoded via configured integer bit patterns.
+    ///
+    /// Both `true_rep` and `false_rep` encode `BinaryBooleanRep` rules (`Value(i64)`,
+    /// `Empty` meaning any non-matching value, or `NotSpecified`).
     Bool {
-        /// Representation value(s) interpreted as `true`.
+        /// Representation value(s) interpreted as logical `true`.
         true_rep: BinaryBooleanRep,
-        /// Representation value(s) interpreted as `false`.
+        /// Representation value(s) interpreted as logical `false`.
         false_rep: BinaryBooleanRep,
     },
-    /// Byte-aligned fixed-length opaque `xs:hexBinary`.
+    /// Byte-aligned fixed-length opaque `xs:hexBinary` payload.
+    ///
+    /// `bit_length` is always a multiple of 8 bits.
     HexBinary,
-    /// Byte-aligned fixed-length `US-ASCII` string (validates 7-bit ASCII invariant).
+    /// Byte-aligned fixed-length `US-ASCII` string (`xs:string`).
+    ///
+    /// Runtime validation verifies that every byte in the fixed span is a valid 7-bit
+    /// ASCII code point (`<= 0x7F`) in addition to any `fixed` or `enumeration` checks.
     AsciiString,
 }
 
 /// Precompiled scalar constant used for `fixed`, `enumeration`, and `repValues` checks.
+///
+/// Values are normalized at plan-compile time to match the `WireKind` of their owning
+/// `ScalarCheckOp` so runtime validation can perform direct slice or numeric equality
+/// without lexical parsing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScalarConst {
-    /// Integer or bit-pattern constant.
+    /// Signed or unsigned integer constant widened to `i128` to cover full 64-bit signed
+    /// and unsigned ranges uniformly.
     Int(i128),
-    /// IEEE 754 floating-point constant.
+    /// IEEE 754 floating-point constant widened to `f64`.
     Float(f64),
-    /// Boolean constant.
+    /// Logical boolean constant (`true` or `false`).
     Bool(bool),
-    /// Exact byte constant for fixed `xs:hexBinary`.
+    /// Exact raw byte sequence for `xs:hexBinary` `fixed` or `enumeration` matching.
     Bytes(Vec<u8>),
-    /// Exact ASCII byte constant for fixed `xs:string`.
+    /// Exact `US-ASCII` byte sequence for `xs:string` `fixed` or `enumeration` matching.
     Text(Vec<u8>),
 }
 
 /// Precompiled inclusive/exclusive numeric bounds extracted from XSD restriction facets.
+///
+/// Stores integer (`i128`) and floating-point (`f64`) bounds in separate optional fields
+/// according to the owning element's `WireKind` (`WireKind::Int` vs
+/// `WireKind::Float32`/`WireKind::Float64`). Multiple bounds may be active simultaneously
+/// (e.g., both `minInclusive` and `maxExclusive`).
+///
+/// # Normative References
+///
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (`minInclusive`,
+///   `maxInclusive`, `minExclusive`, `maxExclusive` facets)
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ScalarRange {
-    /// Integer inclusive lower bound (`xs:minInclusive`).
+    /// Integer inclusive lower bound (`xs:minInclusive`, requires `value >= bound`).
     pub min_i128_inc: Option<i128>,
-    /// Integer inclusive upper bound (`xs:maxInclusive`).
+    /// Integer inclusive upper bound (`xs:maxInclusive`, requires `value <= bound`).
     pub max_i128_inc: Option<i128>,
-    /// Integer exclusive lower bound (`xs:minExclusive`).
+    /// Integer exclusive lower bound (`xs:minExclusive`, requires `value > bound`).
     pub min_i128_exc: Option<i128>,
-    /// Integer exclusive upper bound (`xs:maxExclusive`).
+    /// Integer exclusive upper bound (`xs:maxExclusive`, requires `value < bound`).
     pub max_i128_exc: Option<i128>,
-    /// Float inclusive lower bound (`xs:minInclusive`).
+    /// Float inclusive lower bound (`xs:minInclusive`, requires `value >= bound`).
     pub min_f64_inc: Option<f64>,
-    /// Float inclusive upper bound (`xs:maxInclusive`).
+    /// Float inclusive upper bound (`xs:maxInclusive`, requires `value <= bound`).
     pub max_f64_inc: Option<f64>,
-    /// Float exclusive lower bound (`xs:minExclusive`).
+    /// Float exclusive lower bound (`xs:minExclusive`, requires `value > bound`).
     pub min_f64_exc: Option<f64>,
-    /// Float exclusive upper bound (`xs:maxExclusive`).
+    /// Float exclusive upper bound (`xs:maxExclusive`, requires `value < bound`).
     pub max_f64_exc: Option<f64>,
 }
 
 impl ScalarRange {
     /// Returns `true` when at least one numeric bound is active.
+    ///
+    /// Used by `compile_scalar_range` to collapse an all-`None` `ScalarRange` into
+    /// `None` so `ScalarCheckOp` avoids unnecessary range checks and skip-eligibility
+    /// remains trivial to test.
+    ///
+    /// # Returns
+    ///
+    /// `true` if any of the eight `Option` bound fields is `Some(_)`; `false` otherwise.
     #[must_use]
     pub const fn is_active(&self) -> bool {
         self.min_i128_inc.is_some()
@@ -99,143 +190,240 @@ impl ScalarRange {
 }
 
 /// Self-contained scalar extraction and constraint check plan.
+///
+/// Captures every physical framing parameter (`bit_offset`, `bit_length`, `byte_order`,
+/// `bit_order`), wire decoder (`wire_kind`), slot retention (`retain_slot`), and
+/// precompiled validation constraint (`fixed`, `enumeration`, `range`, `rep_values`)
+/// needed to validate one scalar element without consulting `SemanticSchema` at runtime.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScalarCheckOp {
-    /// Owning schema element `NodeId`.
+    /// Owning schema element `NodeId` (used for diagnostics and error reporting).
     pub term_id: NodeId,
-    /// Exact 0-based start bit offset in the active layout.
+    /// Exact 0-based start bit offset in the active layout, or `0` when used as an
+    /// occurrence-relative `elem_op` template inside `ValidatorOp::FixedArrayLoop`.
     pub bit_offset: usize,
-    /// Fixed wire width in bits.
+    /// Fixed wire width in bits (`>= 1` for integers/booleans, `32`/`64` for floats,
+    /// multiple of 8 for `HexBinary` and `AsciiString`).
     pub bit_length: usize,
-    /// Wire byte order (`BigEndian` or `LittleEndian`).
+    /// Static wire byte order (`BigEndian` or `LittleEndian`).
     pub byte_order: ByteOrder,
-    /// Wire bit order (`MostSignificantBitFirst` or `LeastSignificantBitFirst`).
+    /// Static wire bit order (`MostSignificantBitFirst` or `LeastSignificantBitFirst`).
     pub bit_order: BitOrder,
     /// Physical wire representation decoder kind.
     pub wire_kind: WireKind,
-    /// Optional slot where decoded value must be retained for downstream `choiceDispatchKey`.
+    /// Optional runtime slot index where the decoded integer value must be stored for a
+    /// downstream `dfdl:choiceDispatchKey` expression.
     pub retain_slot: Option<ValueSlotId>,
-    /// Precompiled `xs:element/@fixed` constraint.
+    /// Precompiled `xs:element/@fixed` constraint, if present.
     pub fixed: Option<ScalarConst>,
-    /// Precompiled `xs:enumeration` allowed values.
+    /// Precompiled `xs:enumeration` allowed values (omitted for `RepType` elements where
+    /// physical validity is governed by `rep_values`).
     pub enumeration: Option<Vec<ScalarConst>>,
-    /// Precompiled numeric range facet constraints.
+    /// Precompiled numeric range facet constraints (`minInclusive`/`maxInclusive`/etc.).
     pub range: Option<ScalarRange>,
-    /// Normative `dfdlx:repValues` allowed integer wire codes (`InvalidRepValue` processing error).
+    /// Normative `dfdlx:repValues` allowed integer wire codes (`InvalidRepValue`
+    /// processing error when a decoded `RepType` code is absent from this list).
     pub rep_values: Option<Vec<i128>>,
 }
 
-/// Choice discriminator value source for [`ValidatorOp::TaggedChoice`].
+/// Choice discriminator value source for `ValidatorOp::TaggedChoice`.
+///
+/// Direct choices dispatch either on a previously decoded scalar retained in a
+/// `ValueSlotId` or on a bounded lookahead read directly from the input bitstream.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) (`dfdl:choiceDispatchKey`)
+/// - [DFDL 1.0 §18.5.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570226) (`dfdlx:lookAhead` extension)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChoiceTagSource {
-    /// Tag read from a retained prior scalar element's [`ValueSlotId`].
+    /// Tag read from a retained prior scalar element's `ValueSlotId`.
+    ///
+    /// The referenced scalar must appear earlier in parse order and have been compiled
+    /// with `retain_slot: Some(slot)`.
     Slot(ValueSlotId),
     /// Bounded unsigned lookahead tag (`dfdlx:lookAhead(offset, bit_count)`).
+    ///
+    /// Reads `bit_count` bits as an unsigned integer without advancing the wire cursor.
     LookAheadBits {
-        /// Bit offset relative to current wire cursor.
+        /// Absolute 0-based bit offset in the active wire buffer (`choice_cursor + offset_bits`).
         bit_offset: usize,
-        /// Bit width (`1..=64`).
+        /// Bit width of the lookahead unsigned integer (`1..=64`).
         bit_count: u8,
-        /// Bit order governing bit extraction.
+        /// Bit order governing bit extraction within bytes.
         bit_order: BitOrder,
         /// Byte order in scope on the choice term.
         byte_order: ByteOrder,
     },
 }
 
-/// One statically planned choice branch in a [`ValidatorOp::TaggedChoice`].
+/// One statically planned choice branch in a `ValidatorOp::TaggedChoice`.
+///
+/// Holds the exact integer dispatch keys and inclusive integer ranges targeting this
+/// branch, the lowered sequence of validation operations for the branch body, and the
+/// cumulative bit cursor upon exiting the branch.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) (`dfdl:choiceBranchKey`)
+/// - [DFDL 1.0 §15.1.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570197) (`dfdl:choiceBranchKeyRanges`)
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoiceBranchOps {
-    /// Exact integer dispatch keys mapped to this branch.
+    /// Deduplicated integer dispatch keys (`dfdl:choiceBranchKey` tokens or fallback
+    /// `single_byte_tag`) mapped to this branch.
     pub exact_keys: Vec<i128>,
-    /// Inclusive integer key ranges (`[min, max]`) mapped to this branch.
+    /// Inclusive integer key ranges (`[min, max]`) from `dfdl:choiceBranchKeyRanges`
+    /// mapped to this branch.
     pub key_ranges: Vec<(i128, i128)>,
-    /// Sequential operations validating this branch.
+    /// Sequential `ValidatorOp` instructions validating this branch's body.
     pub ops: Vec<ValidatorOp>,
-    /// Total consumed wire bit cursor at branch exit (before alignment/skip beyond branch).
+    /// Total consumed 0-based wire bit cursor at branch exit (used to compute
+    /// `min_wire_bits` and `exact_wire_bits` across all candidate branches).
     pub end_bit_offset: usize,
 }
 
-/// High-speed validation instruction generated by [`ValidatorPlan::compile_subtree`].
+/// High-speed validation instruction generated by `ValidatorPlan::compile_subtree`.
+///
+/// Each variant represents a flattened, allocation-free validation step with static bit
+/// offsets and precompiled constraints.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ValidatorOp {
-    /// Unreferenced, unconstrained fixed binary integer/hex field: verify wire bounds only.
+    /// Unreferenced, unconstrained fixed binary integer or `xs:hexBinary` field.
+    ///
+    /// At runtime, only checks that `bit_offset + bit_length` lies within the available
+    /// wire buffer length without decoding or validating field contents.
     SkipCheckedBits {
         /// Owning element `NodeId`.
         term_id: NodeId,
-        /// Exact 0-based start bit offset.
+        /// Exact 0-based start bit offset in the active layout.
         bit_offset: usize,
-        /// Exact bit span checked against input buffer length.
+        /// Exact bit span checked against input buffer length (may cover a full
+        /// contiguous fixed array when every element is skip-eligible and aligned).
         bit_length: usize,
     },
-    /// Decode/check one scalar field and optionally store it into `retain_slot`.
+    /// Decode and validate a single scalar field, optionally storing its integer value
+    /// into `ScalarCheckOp::retain_slot`.
     CheckScalar(ScalarCheckOp),
-    /// Validate a fixed-count scalar array in a tight loop.
+    /// Validate a fixed-count scalar array (`count >= 2`) in a tight loop.
+    ///
+    /// Occurrence `i` (0-based, `0 <= i < count`) starts at
+    /// `start_bit_offset + i * elem_bit_stride` bits.
     FixedArrayLoop {
         /// Owning element `NodeId`.
         term_id: NodeId,
         /// Exact fixed occurrence count (`>= 2`).
         count: usize,
-        /// Starting 0-based bit offset of element 0.
+        /// Starting 0-based bit offset of element `0`.
         start_bit_offset: usize,
-        /// Fixed stride in bits between consecutive array occurrences.
+        /// Fixed stride in bits between consecutive array occurrences, including any
+        /// per-element automatic alignment padding.
         elem_bit_stride: usize,
-        /// Per-element check template (`bit_offset` relative to occurrence start).
+        /// Per-element check template (`bit_offset` is `0`, relative to each
+        /// occurrence's starting bit offset).
         elem_op: ScalarCheckOp,
     },
-    /// Dispatch across statically analyzed choice branches via retained slot or 1-byte lookahead.
+    /// Dispatch across statically analyzed choice branches via retained slot or lookahead.
     TaggedChoice {
         /// Owning choice `NodeId`.
         choice_term_id: NodeId,
         /// Source of integer branch discriminator tag.
         tag_source: ChoiceTagSource,
-        /// Candidate branches evaluated for key match.
+        /// Candidate branches evaluated in schema declaration order for a matching key.
         branches: Vec<ChoiceBranchOps>,
     },
 }
 
 /// Compiled fixed-binary validation plan derived from validated Semantic IR.
+///
+/// Produced by `ValidatorPlan::compile` or `ValidatorPlan::compile_subtree` and
+/// consumed by the portable binary validator runtime. Encapsulates the flat operation
+/// stream, static wire length bounds, slot budget, and compile-time skip/check counts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidatorPlan {
+    /// Root complex element `NodeId` from which this plan was compiled.
     root_term_id: NodeId,
+    /// Ordered top-level validation operations covering the entire subtree.
     ops: Vec<ValidatorOp>,
+    /// Minimum number of wire bits required across all execution paths.
     min_wire_bits: usize,
+    /// Exact wire bit length when every execution path consumes the same number of bits,
+    /// or `None` when a `TaggedChoice` has branches of differing bit lengths.
     exact_wire_bits: Option<usize>,
+    /// Total number of dense `ValueSlotId` slots allocated for `choiceDispatchKey` use.
     slot_count: usize,
+    /// Count of scalar or array operations lowered to `ValidatorOp::SkipCheckedBits`.
     skipped_field_count: usize,
+    /// Count of scalar or array operations lowered to `CheckScalar` or `FixedArrayLoop`.
     checked_field_count: usize,
 }
 
 impl ValidatorPlan {
     /// Compiles a validation plan for the schema's root element.
     ///
+    /// Delegates directly to `ValidatorPlan::compile_subtree` using
+    /// `schema.root_element_id()`.
+    ///
+    /// # Arguments
+    ///
+    /// * `schema` - Lowered `SemanticSchema` whose root element is to be compiled.
+    ///
+    /// # Returns
+    ///
+    /// A compiled `ValidatorPlan` ready for streaming or whole-buffer validation.
+    ///
     /// # Errors
-    /// Returns [`CapabilityReport`] if the root subtree uses constructs outside the
-    /// [`BackendProfile::PortableBinaryValidator`] capability subset.
+    ///
+    /// Returns `CapabilityReport` if the root subtree uses constructs outside the
+    /// `BackendProfile::PortableBinaryValidator` capability subset.
     pub fn compile(schema: &SemanticSchema) -> Result<Self, CapabilityReport> {
         Self::compile_subtree(schema, schema.root_element_id())
     }
 
     /// Compiles a validation plan for the complex element subtree rooted at `root_id`.
     ///
+    /// Performs capability verification, live dispatch-slot allocation, recursive term
+    /// lowering, and wire-bound synthesis.
+    ///
+    /// # Arguments
+    ///
+    /// * `schema` - Lowered `SemanticSchema` containing all semantic terms and plans.
+    /// * `root_id` - `NodeId` of the root `ComplexElement` to compile.
+    ///
+    /// # Returns
+    ///
+    /// A compiled `ValidatorPlan` with static bit offsets and precompiled constraints.
+    ///
     /// # Errors
-    /// Returns [`CapabilityReport`] if `root_id` or its descendants cannot be lowered safely.
+    ///
+    /// Returns `CapabilityReport` if `root_id` is not a `ComplexElement`, is missing from
+    /// `schema`, or contains descendants outside `BackendProfile::PortableBinaryValidator`.
     pub fn compile_subtree(
         schema: &SemanticSchema,
         root_id: NodeId,
     ) -> Result<Self, CapabilityReport> {
+        // Gate planning on the static PortableBinaryValidator capability analysis first
+        // so unsupported DFDL features (e.g., delimiters, variables, assertions) fail early.
         let report = schema.check_subtree_capability(root_id, BackendProfile::PortableBinaryValidator);
         if !report.is_supported() {
             return Err(report);
         }
 
+        // Assign dense ValueSlotIds only to scalar nodes referenced by parsed
+        // ChoiceDispatchKey expressions; unreferenced scalars need no slot storage.
         let live_slots = collect_live_dispatch_slots(schema);
         let root_term = schema
             .semantic_term(root_id)
             .ok_or_else(|| single_reason_report(root_id, "<missing>", UnsupportedReason::MissingTerm(root_id)))?;
+        // A validator plan requires a complex root element wrapping a model group child.
+        // Simple-only roots or non-element terms cannot be lowered as a structured plan.
         let child_id = match &root_term.kind {
+            // A complex root's model-group child is lowered directly; its own leadingSkip
+            // and alignment are handled as part of its framing if nested, whereas top-level
+            // root elements begin at cursor 0.
             SemanticTermKind::ComplexElement { child_id, .. } => *child_id,
             SemanticTermKind::SimpleElement { .. } => {
+                // Simple-element roots cannot host child sequences or choices in this plan;
+                // report the root's length kind as the diagnostic reason.
                 let root_len_kind = schema
                     .framing_plan(root_id)
                     .map_or(LengthKind::Implicit, |f| f.length_kind);
@@ -246,6 +434,7 @@ impl ValidatorPlan {
                 ));
             }
             _ => {
+                // Groups, group refs, and choices are not valid standalone plan roots.
                 return Err(single_reason_report(
                     root_id,
                     &root_term.name.local_name,
@@ -255,6 +444,7 @@ impl ValidatorPlan {
         };
 
         let mut ops = Vec::new();
+        // Track running 0-based bit offset and compilation telemetry across the subtree.
         let mut cursor = 0usize;
         let mut skipped_field_count = 0usize;
         let mut checked_field_count = 0usize;
@@ -277,6 +467,8 @@ impl ValidatorPlan {
             reasons: alloc::vec![diag],
         })?;
 
+        // Derive conservative minimum and exact wire bit lengths from the top-level ops
+        // and final exit cursor.
         let (min_wire_bits, exact_wire_bits) = compute_wire_bounds(&ops, cursor);
 
         Ok(Self {
@@ -290,49 +482,85 @@ impl ValidatorPlan {
         })
     }
 
-    /// Root complex element `NodeId` of this validation plan.
+    /// Returns the root complex element `NodeId` of this validation plan.
+    ///
+    /// # Returns
+    ///
+    /// The `NodeId` passed to (or resolved by) `compile_subtree`.
     #[inline]
     #[must_use]
     pub const fn root_term_id(&self) -> NodeId {
         self.root_term_id
     }
 
-    /// Compiled top-level validation operations.
+    /// Returns the compiled top-level validation operations in execution order.
+    ///
+    /// # Returns
+    ///
+    /// Slice of `ValidatorOp` instructions representing the flattened subtree plan.
     #[inline]
     #[must_use]
     pub fn ops(&self) -> &[ValidatorOp] {
         &self.ops
     }
 
-    /// Minimum number of bits required across all execution paths.
+    /// Returns the minimum number of bits required across all execution paths.
+    ///
+    /// Runtime validation can reject inputs shorter than `min_wire_bits()` up front
+    /// before executing individual operations.
+    ///
+    /// # Returns
+    ///
+    /// Minimum required wire length in bits.
     #[inline]
     #[must_use]
     pub const fn min_wire_bits(&self) -> usize {
         self.min_wire_bits
     }
 
-    /// Exact bit length when the message has fixed layout across every path.
+    /// Returns the exact bit length when the message has a fixed layout across every path.
+    ///
+    /// # Returns
+    ///
+    /// `Some(bits)` when no choice alters total wire length; `None` when at least one
+    /// `TaggedChoice` has branches with differing exit bit offsets.
     #[inline]
     #[must_use]
     pub const fn exact_wire_bits(&self) -> Option<usize> {
         self.exact_wire_bits
     }
 
-    /// Number of runtime [`ValueSlotId`] slots needed by `choiceDispatchKey` consumers.
+    /// Returns the number of runtime `ValueSlotId` slots needed by `choiceDispatchKey` consumers.
+    ///
+    /// Callers allocate a fixed slice/vector of this length for slot retention during
+    /// plan execution.
+    ///
+    /// # Returns
+    ///
+    /// Dense slot count (`0` when no `choiceDispatchKey` reads a prior element slot).
     #[inline]
     #[must_use]
     pub const fn slot_count(&self) -> usize {
         self.slot_count
     }
 
-    /// Number of scalar/array operations compiled to skip-only bounds checks (`SkipCheckedBits`).
+    /// Returns the number of scalar/array operations compiled to skip-only bounds checks
+    /// (`ValidatorOp::SkipCheckedBits`).
+    ///
+    /// # Returns
+    ///
+    /// Count of lowered `SkipCheckedBits` operations (useful for telemetry and tests).
     #[inline]
     #[must_use]
     pub const fn skipped_field_count(&self) -> usize {
         self.skipped_field_count
     }
 
-    /// Number of scalar/array operations requiring value extraction or validation.
+    /// Returns the number of scalar/array operations requiring value extraction or validation.
+    ///
+    /// # Returns
+    ///
+    /// Count of lowered `CheckScalar` and `FixedArrayLoop` operations.
     #[inline]
     #[must_use]
     pub const fn checked_field_count(&self) -> usize {
@@ -340,6 +568,20 @@ impl ValidatorPlan {
     }
 }
 
+/// Builds a single-diagnostic `CapabilityReport` marking `term_id` unsupported under
+/// `BackendProfile::PortableBinaryValidator`.
+///
+/// Used for top-level structural errors detected before or outside `lower_term`.
+///
+/// # Arguments
+///
+/// * `term_id` - Schema `NodeId` of the failing term (also recorded as `root_term_id`).
+/// * `name` - Local schema name of the term (or `"<missing>"` if unresolved).
+/// * `reason` - Specific `UnsupportedReason` explaining why compilation failed.
+///
+/// # Returns
+///
+/// A `CapabilityReport` with `status: CapabilityStatus::Unsupported` and one diagnostic.
 fn single_reason_report(
     term_id: NodeId,
     name: &str,
@@ -359,12 +601,33 @@ fn single_reason_report(
     }
 }
 
+/// Scans the schema expression inventory and assigns dense `ValueSlotId` indices to all
+/// scalar target nodes referenced by parsed `choiceDispatchKey` expressions.
+///
+/// # Arguments
+///
+/// * `schema` - Lowered `SemanticSchema` whose `expr_inventory()` lists all expressions
+///   and resolved path dependencies.
+///
+/// # Returns
+///
+/// A `BTreeMap` mapping target `NodeId.0` (`u32`) to dense 0-based `ValueSlotId`s in
+/// first-seen inventory order.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §15.1.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570196) (`dfdl:choiceDispatchKey`)
 fn collect_live_dispatch_slots(schema: &SemanticSchema) -> BTreeMap<u32, ValueSlotId> {
     let mut map = BTreeMap::new();
+    // Iterate deterministically over the schema's expression inventory.
     for entry in schema.expr_inventory() {
+        // Only parsed choiceDispatchKey expressions require runtime slot retention;
+        // unparsed/constant or non-choice expressions do not allocate slots.
         if entry.origin == ExprOrigin::ChoiceDispatchKey && entry.parsed {
             for pref in &entry.deps.path_refs {
                 for &tid in &pref.target_nodes {
+                    // Deduplicate shared targets so a node read by multiple choices gets
+                    // a single stable ValueSlotId.
                     if !map.contains_key(&tid.0) {
                         let slot = ValueSlotId(map.len() as u32);
                         map.insert(tid.0, slot);
@@ -376,6 +639,21 @@ fn collect_live_dispatch_slots(schema: &SemanticSchema) -> BTreeMap<u32, ValueSl
     map
 }
 
+/// Computes `(min_wire_bits, exact_wire_bits)` from the lowered top-level `ops` and
+/// final `exit_cursor`.
+///
+/// Scans top-level `ValidatorOp::TaggedChoice` operations to detect whether any choice
+/// branch exits at a different bit offset than `exit_cursor` or another sibling branch.
+///
+/// # Arguments
+///
+/// * `ops` - Top-level lowered `ValidatorOp` slice.
+/// * `exit_cursor` - Cumulative bit offset reached after lowering the root model group.
+///
+/// # Returns
+///
+/// `(min_bits, exact_bits)` in bits, where `exact_bits` is `Some(min_bits)` if there
+/// are no choices or every branch ends at `exit_cursor`, and `None` otherwise.
 fn compute_wire_bounds(ops: &[ValidatorOp], exit_cursor: usize) -> (usize, Option<usize>) {
     let mut min_bits = exit_cursor;
     let mut has_choice = false;
@@ -385,10 +663,13 @@ fn compute_wire_bounds(ops: &[ValidatorOp], exit_cursor: usize) -> (usize, Optio
             has_choice = true;
             let mut b_min = usize::MAX;
             let mut b_max = 0usize;
+            // Track the narrowest and widest branch exit offsets for this choice.
             for br in branches {
                 b_min = b_min.min(br.end_bit_offset);
                 b_max = b_max.max(br.end_bit_offset);
             }
+            // Empty branch lists leave bounds untouched; non-empty choices narrow
+            // min_bits and invalidate exact_wire_bits if branch lengths diverge.
             if !branches.is_empty() {
                 min_bits = min_bits.min(b_min);
                 if b_min != b_max || b_min != exit_cursor {
@@ -397,6 +678,7 @@ fn compute_wire_bounds(ops: &[ValidatorOp], exit_cursor: usize) -> (usize, Optio
             }
         }
     }
+    // Exact length exists only when no choice exists or all branches align with exit_cursor.
     let exact = if !has_choice || all_equal {
         Some(min_bits)
     } else {
@@ -405,17 +687,45 @@ fn compute_wire_bounds(ops: &[ValidatorOp], exit_cursor: usize) -> (usize, Optio
     (min_bits, exact)
 }
 
+/// Applies `dfdl:alignment` / `dfdl:alignmentKind` rules to the running bit `cursor`.
+///
+/// Under `AlignmentKind::Automatic`, advances `cursor` by `alignment_pad_bits(*cursor)`
+/// bits. Under `AlignmentKind::Manual`, verifies that `*cursor` is already a multiple
+/// of `framing.alignment_bits`, rejecting unaligned layouts at compile time.
+///
+/// # Arguments
+///
+/// * `cursor` - Mutable 0-based bit offset updated in place on automatic alignment.
+/// * `framing` - Term `FramingPlan` providing `alignment_bits` and `alignment_kind`.
+/// * `term_id` - Owning `NodeId` for error reporting.
+/// * `name` - Local schema name for error diagnostics.
+///
+/// # Returns
+///
+/// `Ok(())` when alignment is satisfied or padding was applied.
+///
+/// # Errors
+///
+/// Returns `CapabilityDiagnostic` with `UnsupportedReason::UnalignedFramingOrSkip` when
+/// `AlignmentKind::Manual` encounters an unaligned bit cursor.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (Alignment and `alignmentKind`)
 fn apply_alignment(
     cursor: &mut usize,
     framing: &FramingPlan,
     term_id: NodeId,
     name: &str,
 ) -> Result<(), CapabilityDiagnostic> {
+    // 1-bit alignment is always trivially satisfied at any bit boundary.
     if framing.alignment_bits <= 1 {
         return Ok(());
     }
     match framing.alignment_kind {
         AlignmentKind::Manual => {
+            // Manual alignment asserts the preceding layout already landed on the boundary;
+            // fail compilation rather than emitting runtime alignment errors.
             if framing.is_aligned(*cursor) {
                 Ok(())
             } else {
@@ -427,6 +737,7 @@ fn apply_alignment(
             }
         }
         AlignmentKind::Automatic => {
+            // Advance the bit cursor by the deterministic alignment pad bits.
             let pad = framing.alignment_pad_bits(*cursor);
             *cursor = cursor.saturating_add(pad);
             Ok(())
@@ -434,6 +745,41 @@ fn apply_alignment(
     }
 }
 
+/// Recursively lowers a semantic term (`Sequence`, `GroupRef`, `ComplexElement`,
+/// `SimpleElement`, or `Choice`) into flat `ValidatorOp` instructions.
+///
+/// Advances `cursor` (0-based bit offset) as framing skips, alignment padding, scalar
+/// fields, arrays, and choice branches are lowered. Unreferenced, unconstrained
+/// fixed integer/`xs:hexBinary` scalars (and aligned arrays thereof) are collapsed into
+/// `ValidatorOp::SkipCheckedBits`.
+///
+/// # Arguments
+///
+/// * `schema` - Lowered `SemanticSchema` containing terms and expression plans.
+/// * `node_id` - `NodeId` of the term currently being lowered.
+/// * `live_slots` - Map from `NodeId.0` to retained `ValueSlotId` for `choiceDispatchKey`.
+/// * `cursor` - Mutable 0-based bit offset updated as fields and framing are consumed.
+/// * `out_ops` - Output instruction buffer appended in parse order.
+/// * `skipped_count` - Counter incremented for each `SkipCheckedBits` op emitted.
+/// * `checked_count` - Counter incremented for each `CheckScalar` or `FixedArrayLoop` op.
+///
+/// # Returns
+///
+/// `Ok(())` once `node_id` and its descendants have been lowered into `out_ops`.
+///
+/// # Errors
+///
+/// Returns `CapabilityDiagnostic` if a term is missing, has dynamic occurrence bounds,
+/// violates manual alignment, uses unsupported choice dispatch, or has an unsupported
+/// simple type / facet / dynamic property.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §12.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570144) (`leadingSkip`, alignment)
+/// - [DFDL 1.0 §14](https://daffodil.apache.org/docs/dfdl/#_Toc62570181) (Sequence groups)
+/// - [DFDL 1.0 §14.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570192) (Group references)
+/// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193) (Choice groups)
+/// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Fixed-count arrays)
 fn lower_term(
     schema: &SemanticSchema,
     node_id: NodeId,
@@ -450,6 +796,8 @@ fn lower_term(
     })?;
     let framing = &term.framing;
 
+    // Resolve static occurrence count: only required singletons (1..=1) and fixed-count
+    // arrays (min == max > 1 with Fixed or Implicit occursCountKind) are supported.
     let count_for_occ = |occ: &crate::schema::semantic::OccurrencePlan| -> Result<usize, CapabilityDiagnostic> {
         if occ.min_occurs == 1 && occ.max_occurs == Some(1) {
             Ok(1usize)
@@ -472,6 +820,7 @@ fn lower_term(
 
     match &term.kind {
         SemanticTermKind::Sequence(seq_plan) => {
+            // Apply sequence-level alignment before lowering members sequentially.
             apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
             for mp in &seq_plan.members {
                 lower_term(
@@ -487,6 +836,8 @@ fn lower_term(
             Ok(())
         }
         SemanticTermKind::GroupRef(gref) => {
+            // Transparent group references bypass intermediate wrapper alignment and jump
+            // directly to `ultimate_target`; non-transparent refs align first.
             let target = if gref.is_transparent {
                 gref.ultimate_target
             } else {
@@ -510,8 +861,11 @@ fn lower_term(
             occurrence,
             ..
         } => {
+            // Unroll fixed-count complex elements in place so each occurrence applies
+            // its own leadingSkip, alignment, and child offsets statically.
             let count = count_for_occ(occurrence)?;
             for _ in 0..count {
+                // DFDL §12.1: leadingSkip precedes alignment fill on each element.
                 if framing.leading_skip_bits > 0 {
                     *cursor = cursor.saturating_add(framing.leading_skip_bits);
                 }
@@ -536,11 +890,13 @@ fn lower_term(
             ..
         } => {
             let count = count_for_occ(occurrence)?;
+            // Apply leadingSkip and alignment before the first occurrence (occurrence 0).
             if framing.leading_skip_bits > 0 {
                 *cursor = cursor.saturating_add(framing.leading_skip_bits);
             }
             apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
 
+            // Check whether a downstream choiceDispatchKey requires retaining this field.
             let retain_slot = live_slots.get(&node_id.0).copied();
             let scalar_template = build_scalar_op(
                 term,
@@ -552,6 +908,8 @@ fn lower_term(
                 retain_slot,
             )?;
             let bit_len = scalar_template.bit_length;
+            // Only unreferenced, unconstrained Int and HexBinary scalars can be skipped
+            // safely; Float/Bool/AsciiString have bit-pattern/encoding invariants to check.
             let can_skip = retain_slot.is_none()
                 && matches!(
                     scalar_template.wire_kind,
@@ -563,6 +921,7 @@ fn lower_term(
                 && scalar_template.rep_values.is_none();
 
             if count == 1 {
+                // Singleton scalar: emit SkipCheckedBits if skip-eligible, else CheckScalar.
                 if can_skip {
                     out_ops.push(ValidatorOp::SkipCheckedBits {
                         term_id: node_id,
@@ -577,6 +936,8 @@ fn lower_term(
                 *cursor = cursor.saturating_add(bit_len);
                 Ok(())
             } else if can_skip && framing.is_aligned((*cursor).saturating_add(bit_len)) {
+                // Fixed array where every element is skip-eligible and has zero inter-element
+                // padding: collapse the entire array into one contiguous SkipCheckedBits op.
                 let total_bits = bit_len.saturating_mul(count);
                 out_ops.push(ValidatorOp::SkipCheckedBits {
                     term_id: node_id,
@@ -587,10 +948,13 @@ fn lower_term(
                 *cursor = cursor.saturating_add(total_bits);
                 Ok(())
             } else {
+                // Fixed array requiring per-element checks or inter-element alignment padding.
                 // Compute uniform per-element stride matching alignment if automatic.
                 let mut elem_end = (*cursor).saturating_add(bit_len);
                 apply_alignment(&mut elem_end, framing, node_id, &term.name.local_name)?;
                 let elem_stride = elem_end.saturating_sub(*cursor);
+                // Store 0 as the relative offset in elem_op; the runtime adds i * elem_stride
+                // to start_bit_offset on each iteration.
                 let mut rel_template = scalar_template;
                 rel_template.bit_offset = 0;
                 out_ops.push(ValidatorOp::FixedArrayLoop {
@@ -606,8 +970,11 @@ fn lower_term(
             }
         }
         SemanticTermKind::Choice(choice_plan) => {
+            // Align the cursor before evaluating lookahead offsets or branch starts.
             apply_alignment(cursor, framing, node_id, &term.name.local_name)?;
 
+            // Resolve the integer discriminator source: either a bounded lookahead or a
+            // previously retained scalar slot referenced by choiceDispatchKey.
             let tag_source = match &choice_plan.parse_dispatch {
                 ChoiceParseDispatch::Direct {
                     lookahead: Some(la),
@@ -619,6 +986,8 @@ fn lower_term(
                     byte_order: la.byte_order,
                 },
                 ChoiceParseDispatch::Direct { .. } => {
+                    // Locate the first parsed ChoiceDispatchKey target node and verify it
+                    // was assigned a live ValueSlotId.
                     let target_id = schema
                         .expr_plan(node_id)
                         .into_iter()
@@ -642,6 +1011,7 @@ fn lower_term(
                     ChoiceTagSource::Slot(slot)
                 }
                 ChoiceParseDispatch::Sequential { .. } => {
+                    // Speculative sequential choice backtracking is not supported by this plan.
                     return Err(CapabilityDiagnostic {
                         term_id: node_id,
                         term_name: term.name.local_name.clone(),
@@ -650,6 +1020,7 @@ fn lower_term(
                 }
             };
 
+            // Extract the direct-dispatch key map and key-range list.
             let mut branch_ops = Vec::with_capacity(choice_plan.branches.len());
             let (exact_key_map, key_ranges_list) = match &choice_plan.parse_dispatch {
                 ChoiceParseDispatch::Direct {
@@ -667,6 +1038,7 @@ fn lower_term(
             };
 
             for bp in &choice_plan.branches {
+                // Collect and parse every exact integer key targeting this branch.
                 let mut exact_keys = Vec::new();
                 for (k_str, &target_bid) in exact_key_map {
                     if target_bid == bp.branch_id {
@@ -680,11 +1052,13 @@ fn lower_term(
                         }
                     }
                 }
+                // Fall back to the pre-extracted single-byte tag if no exact_keys matched.
                 if exact_keys.is_empty() {
                     if let Some(tag) = bp.single_byte_tag {
                         exact_keys.push(i128::from(tag));
                     }
                 }
+                // Gather inclusive [min, max] integer key ranges targeting this branch.
                 let mut key_ranges = Vec::new();
                 for kr in key_ranges_list {
                     if kr.branch_id == bp.branch_id {
@@ -692,6 +1066,7 @@ fn lower_term(
                     }
                 }
 
+                // Lower each branch starting from the shared choice entry cursor.
                 let mut sub_ops = Vec::new();
                 let mut branch_cursor = *cursor;
                 lower_term(
@@ -711,6 +1086,8 @@ fn lower_term(
                 });
             }
 
+            // Advance the parent cursor by the shortest branch exit offset; any divergence
+            // across branches causes `compute_wire_bounds` to set `exact_wire_bits = None`.
             let common_end = branch_ops
                 .iter()
                 .map(|b| b.end_bit_offset)
@@ -727,6 +1104,40 @@ fn lower_term(
     }
 }
 
+/// Lowers a single scalar element's physical codec and XSD/DFDL validation constraints
+/// into a self-contained `ScalarCheckOp`.
+///
+/// Unwraps `PhysicalCodecPlan::RepType` wrappers so the underlying wire decoder is used
+/// for bit extraction while `dfdlx:repValues` and logical `fixed` constraints are
+/// compiled alongside it.
+///
+/// # Arguments
+///
+/// * `term` - Owning `SemanticTerm` (used for diagnostics and `term.id`).
+/// * `logical_type` - Logical `DfdlSimpleType` of the element.
+/// * `framing` - Term `FramingPlan` providing `length_kind`, `byte_order`, and `bit_order`.
+/// * `codec` - Lowered `PhysicalCodecPlan` for the element or its `repType`.
+/// * `vplan` - Compiled validation plan holding `fixed_value` and restriction facets.
+/// * `bit_offset` - Exact 0-based start bit offset in the active wire layout.
+/// * `retain_slot` - Optional `ValueSlotId` if a downstream choice reads this scalar.
+///
+/// # Returns
+///
+/// A fully precompiled `ScalarCheckOp` ready for direct runtime execution.
+///
+/// # Errors
+///
+/// Returns `CapabilityDiagnostic` when:
+/// - `byteOrder` is a dynamic expression rather than `RuntimeValue::Static`.
+/// - `BinaryHex` or `TextString` lacks a static fixed bit length.
+/// - The codec or logical facet values cannot be represented under the resolved `WireKind`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §5.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570058) (Simple types and facets)
+/// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (Binary numbers)
+/// - [XML Schema 1.0 Part 1](https://www.w3.org/TR/xmlschema-1/) (`xs:element/@fixed`)
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Facet constraints)
 fn build_scalar_op(
     term: &SemanticTerm,
     logical_type: DfdlSimpleType,
@@ -737,6 +1148,7 @@ fn build_scalar_op(
     retain_slot: Option<ValueSlotId>,
 ) -> Result<ScalarCheckOp, CapabilityDiagnostic> {
     let label = term.name.local_name.as_str();
+    // Unwrap dfdlx:repType aliases to inspect the physical wire codec and wire simple type.
     let (wire_plan, wire_st) = match codec {
         PhysicalCodecPlan::RepType {
             rep_simple_type,
@@ -746,6 +1158,7 @@ fn build_scalar_op(
         other => (other, logical_type),
     };
 
+    // Resolve bit width, static byte/bit ordering, and runtime WireKind decoder.
     let (bit_length, byte_order, bit_order, wire_kind) = match wire_plan {
         PhysicalCodecPlan::BinaryStandardInt {
             simple_type,
@@ -756,6 +1169,7 @@ fn build_scalar_op(
             bit_order,
             ..
         } => {
+            // Portable validator plans require a statically resolved byte order.
             let RuntimeValue::Static(bo) = *byte_order else {
                 return Err(CapabilityDiagnostic {
                     term_id: term.id,
@@ -763,8 +1177,10 @@ fn build_scalar_op(
                     reason: UnsupportedReason::DynamicPropertyOrExpression("byteOrder"),
                 });
             };
+            // `simple_type` is unused because width/signedness are already resolved.
             let _ = simple_type;
             (
+                // Prefer explicit dfdl:length bit width; fall back to intrinsic type width.
                 explicit_bits.unwrap_or(usize::from(*implicit_bits)),
                 bo,
                 *bit_order,
@@ -784,6 +1200,7 @@ fn build_scalar_op(
                     reason: UnsupportedReason::DynamicPropertyOrExpression("byteOrder"),
                 });
             };
+            // IEEE 754 binary64 uses 64 bits; binary32 uses 32 bits.
             let (bits, wk) = if *is_double {
                 (64usize, WireKind::Float64)
             } else {
@@ -806,6 +1223,7 @@ fn build_scalar_op(
                     reason: UnsupportedReason::DynamicPropertyOrExpression("byteOrder"),
                 });
             };
+            // DFDL §13.10: implicit binary boolean width defaults to 32 bits.
             (
                 explicit_bits.unwrap_or(32),
                 bo,
@@ -821,6 +1239,7 @@ fn build_scalar_op(
             byte_order,
             ..
         } => {
+            // HexBinary requires an explicit static bit length in portable validator mode.
             let bits = explicit_bits.ok_or_else(|| CapabilityDiagnostic {
                 term_id: term.id,
                 term_name: alloc::string::String::from(label),
@@ -838,6 +1257,7 @@ fn build_scalar_op(
         PhysicalCodecPlan::TextString {
             fixed_bit_length, ..
         } => {
+            // Fixed-length plain ASCII strings require a statically known bit width.
             let bits = fixed_bit_length.ok_or_else(|| CapabilityDiagnostic {
                 term_id: term.id,
                 term_name: alloc::string::String::from(label),
@@ -860,6 +1280,7 @@ fn build_scalar_op(
     };
 
     let constraints = vplan.constraints.as_deref();
+    // Precompile `xs:element/@fixed` against the resolved WireKind.
     let fixed = constraints
         .and_then(|c| c.fixed_value.as_ref())
         .map(|dv| dfdl_val_to_scalar_const(dv, wire_kind))
@@ -870,6 +1291,9 @@ fn build_scalar_op(
             reason: UnsupportedReason::UnsupportedSimpleType(logical_type),
         })?;
 
+    // For dfdlx:repType elements, precompile the allowed integer wire codes (`repValues`).
+    // Prefer pre-parsed numeric pairs (`rep_values_numeric`), falling back to parsing
+    // raw string wire tokens when only lexical pairs are populated.
     let rep_values = if matches!(codec, PhysicalCodecPlan::RepType { .. }) {
         let mut rv = Vec::new();
         if let Some(c) = constraints {
@@ -902,6 +1326,7 @@ fn build_scalar_op(
     let enumeration = if !matches!(codec, PhysicalCodecPlan::RepType { .. }) {
         if let Some(raw_enums) = constraints.map(|c| c.enumeration()).filter(|e| !e.is_empty()) {
             let mut enums = Vec::with_capacity(raw_enums.len());
+            // Parse each lexical enumeration member into a WireKind-typed ScalarConst.
             for raw in raw_enums {
                 enums.push(parse_facet_const(raw, wire_kind).map_err(|()| CapabilityDiagnostic {
                     term_id: term.id,
@@ -917,6 +1342,8 @@ fn build_scalar_op(
         None
     };
 
+    // Precompile inclusive/exclusive numeric facets if present; `.transpose().flatten()`
+    // propagates facet parse errors while collapsing absent range facets to None.
     let range = constraints
         .map(|c| compile_scalar_range(c, wire_kind))
         .transpose()
@@ -942,9 +1369,26 @@ fn build_scalar_op(
     })
 }
 
+/// Converts a pre-parsed `DfdlValue` (such as `xs:element/@fixed`) into a `ScalarConst`
+/// compatible with `wire_kind`.
+///
+/// # Arguments
+///
+/// * `val` - Typed or lexical `DfdlValue` extracted from schema constraints.
+/// * `wire_kind` - Target physical `WireKind` used to normalize the constant.
+///
+/// # Returns
+///
+/// `Ok(ScalarConst)` matching `wire_kind`.
+///
+/// # Errors
+///
+/// Returns `Err(())` if `val` cannot be coerced or parsed into the target `wire_kind`
+/// (e.g., non-hex string for `HexBinary` or mismatched variant).
 fn dfdl_val_to_scalar_const(val: &DfdlValue, wire_kind: WireKind) -> Result<ScalarConst, ()> {
     match wire_kind {
         WireKind::Int { .. } => match val {
+            // Widen all signed and unsigned integer DfdlValue variants losslessly to i128.
             DfdlValue::Byte(v) => Ok(ScalarConst::Int(i128::from(*v))),
             DfdlValue::UnsignedByte(v) => Ok(ScalarConst::Int(i128::from(*v))),
             DfdlValue::Short(v) => Ok(ScalarConst::Int(i128::from(*v))),
@@ -957,6 +1401,7 @@ fn dfdl_val_to_scalar_const(val: &DfdlValue, wire_kind: WireKind) -> Result<Scal
             _ => Err(()),
         },
         WireKind::Float32 | WireKind::Float64 => match val {
+            // Widen f32 losslessly to f64 for uniform float comparison.
             DfdlValue::Float(v) => Ok(ScalarConst::Float(f64::from(*v))),
             DfdlValue::Double(v) => Ok(ScalarConst::Float(*v)),
             DfdlValue::String(s) => s.trim().parse::<f64>().map(ScalarConst::Float).map_err(|_| ()),
@@ -964,6 +1409,7 @@ fn dfdl_val_to_scalar_const(val: &DfdlValue, wire_kind: WireKind) -> Result<Scal
         },
         WireKind::Bool { .. } => match val {
             DfdlValue::Boolean(b) => Ok(ScalarConst::Bool(*b)),
+            // XML Schema boolean lexical space accepts both "true"/"false" and "1"/"0".
             DfdlValue::String(s) => match s.trim() {
                 "true" | "1" => Ok(ScalarConst::Bool(true)),
                 "false" | "0" => Ok(ScalarConst::Bool(false)),
@@ -977,31 +1423,75 @@ fn dfdl_val_to_scalar_const(val: &DfdlValue, wire_kind: WireKind) -> Result<Scal
             _ => Err(()),
         },
         WireKind::AsciiString => match val {
+            // Preserve exact string bytes without trimming so whitespace-sensitive fixed
+            // strings compare identically to wire bytes.
             DfdlValue::String(s) => Ok(ScalarConst::Text(s.as_bytes().to_vec())),
             _ => Err(()),
         },
     }
 }
 
+/// Parses a raw XSD `enumeration` facet lexical string into a `ScalarConst` matching
+/// `wire_kind`.
+///
+/// Trims leading/trailing whitespace for numeric, boolean, and hex types, while
+/// preserving exact raw bytes for `WireKind::AsciiString`.
+///
+/// # Arguments
+///
+/// * `raw` - Raw lexical facet string from `LoweredValidationConstraints::enumeration()`.
+/// * `wire_kind` - Target physical `WireKind` governing lexical parsing.
+///
+/// # Returns
+///
+/// `Ok(ScalarConst)` when `raw` is valid in the target lexical space.
+///
+/// # Errors
+///
+/// Returns `Err(())` if parsing fails for integers, floats, booleans, or hex strings.
 fn parse_facet_const(raw: &str, wire_kind: WireKind) -> Result<ScalarConst, ()> {
     let s = raw.trim();
     match wire_kind {
         WireKind::Int { .. } => s.parse::<i128>().map(ScalarConst::Int).map_err(|_| ()),
         WireKind::Float32 | WireKind::Float64 => s.parse::<f64>().map(ScalarConst::Float).map_err(|_| ()),
         WireKind::Bool { .. } => match s {
+            // Support both canonical ("true"/"false") and numeric ("1"/"0") XSD boolean tokens.
             "true" | "1" => Ok(ScalarConst::Bool(true)),
             "false" | "0" => Ok(ScalarConst::Bool(false)),
             _ => Err(()),
         },
         WireKind::HexBinary => decode_hex_str(s).map(ScalarConst::Bytes),
+        // Preserve exact untrimmed bytes for string enumeration matching.
         WireKind::AsciiString => Ok(ScalarConst::Text(raw.as_bytes().to_vec())),
     }
 }
 
+/// Compiles XSD inclusive/exclusive numeric range facets (`minInclusive`,
+/// `maxInclusive`, `minExclusive`, `maxExclusive`) into a `ScalarRange`.
+///
+/// # Arguments
+///
+/// * `facets` - Lowered XSD/DFDL validation constraints for the scalar element.
+/// * `wire_kind` - Physical `WireKind` (`Int`, `Float32`, or `Float64` when bounds exist).
+///
+/// # Returns
+///
+/// `Ok(Some(range))` when at least one numeric bound is active, or `Ok(None)` when no
+/// range facets are declared.
+///
+/// # Errors
+///
+/// Returns `Err(())` if range facets are attached to a non-numeric `WireKind` or if any
+/// bound string fails `i128`/`f64` parsing.
+///
+/// # Normative References
+///
+/// - [XML Schema 1.0 Part 2](https://www.w3.org/TR/xmlschema-2/) (Numeric range facets)
 fn compile_scalar_range(
     facets: &LoweredValidationConstraints,
     wire_kind: WireKind,
 ) -> Result<Option<ScalarRange>, ()> {
+    // Fast path: skip allocation/parsing when no range facets are declared.
     if facets.min_inclusive().is_none()
         && facets.max_inclusive().is_none()
         && facets.min_exclusive().is_none()
@@ -1012,6 +1502,7 @@ fn compile_scalar_range(
     let mut range = ScalarRange::default();
     match wire_kind {
         WireKind::Int { .. } => {
+            // Trim whitespace around lexical integer bounds and parse into signed i128.
             if let Some(v) = facets.min_inclusive() {
                 range.min_i128_inc = Some(v.trim().parse::<i128>().map_err(|_| ())?);
             }
@@ -1026,6 +1517,7 @@ fn compile_scalar_range(
             }
         }
         WireKind::Float32 | WireKind::Float64 => {
+            // Parse lexical floating-point bounds as IEEE 754 binary64 values.
             if let Some(v) = facets.min_inclusive() {
                 range.min_f64_inc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
             }
@@ -1039,16 +1531,35 @@ fn compile_scalar_range(
                 range.max_f64_exc = Some(v.trim().parse::<f64>().map_err(|_| ())?);
             }
         }
+        // Range facets on non-numeric wire types (Bool, HexBinary, AsciiString) are unsupported.
         _ => return Err(()),
     }
+    // Collapse back to None if no bound survived parsing.
     Ok(range.is_active().then_some(range))
 }
 
+/// Decodes an even-length hexadecimal string (case-insensitive) into raw bytes.
+///
+/// Used when compiling `xs:hexBinary` `fixed` and `enumeration` facet constants.
+///
+/// # Arguments
+///
+/// * `s` - Trimmed hexadecimal string (must have even byte length).
+///
+/// # Returns
+///
+/// `Ok(Vec<u8>)` containing the decoded octets (high nibble first per byte pair).
+///
+/// # Errors
+///
+/// Returns `Err(())` if `s` has an odd length or contains any non-hexadecimal byte.
 fn decode_hex_str(s: &str) -> Result<Vec<u8>, ()> {
+    // Split into 2-byte pairs; reject odd-length hex strings via remainder check.
     let (chunks, remainder) = s.as_bytes().as_chunks::<2>();
     if !remainder.is_empty() {
         return Err(());
     }
+    // Decode each two-character hex pair into one big-endian nibble-ordered byte.
     let mut out = Vec::with_capacity(chunks.len());
     for &[c0, c1] in chunks {
         let hi = hex_nibble(c0)?;
@@ -1058,8 +1569,23 @@ fn decode_hex_str(s: &str) -> Result<Vec<u8>, ()> {
     Ok(out)
 }
 
+/// Converts a single ASCII hexadecimal byte (`0-9`, `a-f`, `A-F`) into its 4-bit value
+/// in `0..=15`.
+///
+/// # Arguments
+///
+/// * `b` - Single ASCII byte from a hexadecimal string.
+///
+/// # Returns
+///
+/// `Ok(u8)` in `0..=15` for valid hex digits.
+///
+/// # Errors
+///
+/// Returns `Err(())` for any non-hexadecimal ASCII byte.
 #[inline]
 const fn hex_nibble(b: u8) -> Result<u8, ()> {
+    // Use saturating arithmetic so the const helper stays panic-free under all inputs.
     match b {
         b'0'..=b'9' => Ok(b.saturating_sub(b'0')),
         b'a'..=b'f' => Ok(b.saturating_sub(b'a').saturating_add(10)),

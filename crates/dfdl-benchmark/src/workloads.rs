@@ -9,7 +9,8 @@
 //! - **Gate E (Fused vs. General Execution & Allocation Telemetry)**: compares the
 //!   compiled fused semantic fast path (`force_general = false`) against member-by-member
 //!   general execution (`force_general = true`), collecting speedup ratios, fused
-//!   hit/fallback counts, and global-allocator call/byte telemetry via `with_alloc_tracking`.
+//!   hit/fallback counts, global-allocator call/byte telemetry via `with_alloc_tracking`,
+//!   and reusable `InfosetArena` steady-state zero-allocation verification.
 //!
 //! # Covered Workload Archetypes
 //! - **W1**: Fixed binary sequence (`fakeTDL` 64-byte Track message)
@@ -23,8 +24,11 @@
 //! - Every workload fixture compiled in `build_all_workloads` must satisfy strict
 //!   parse-then-unparse wire byte identity (`roundtrip == input`).
 //! - Controlled comparisons in `run_qualification` enforce differential equivalence
-//!   between general and fused engines on both parsed `InfosetDocument` trees and
-//!   unparsed byte streams before recording speedup or allocation metrics.
+//!   between general, fused, and `InfosetArena` direct engines on both parsed
+//!   `InfosetDocument` trees and unparsed byte streams before recording speedup or
+//!   allocation metrics.
+//! - Reusable `InfosetArena` execution on fixed-schema binary targets (`W1`, `W2a`, `W2b`)
+//!   must exhibit zero steady-state heap allocations once buffers are warmed up.
 //! - Allocation telemetry assumes single-threaded benchmark execution around
 //!   `ALLOC_TRACKING`, because the global allocator counters are process-wide.
 //!
@@ -444,63 +448,109 @@ fn unparse_doc_mode(
     Ok((writer.into_sink().into_vec(), stats))
 }
 
-/// Parses `bytes` directly into a reusable [`InfosetArena`].
+/// Parses `bytes` directly into a reusable `InfosetArena` without building a heap `InfosetDocument`.
+///
+/// Wraps `bytes` in a `SliceByteSource` and an MSB-first big-endian `BitReader`, then
+/// invokes `dfdl_core::parse_into_arena` so repeated parses reuse `arena`'s existing
+/// node and value slabs without per-parse tree allocations.
+///
+/// # Arguments
+/// - `schema`: Compiled immutable `SemanticSchema` describing the input wire format.
+/// - `bytes`: Canonical 0-based byte slice to parse from bit offset 0.
+/// - `arena`: Pre-allocated mutable `InfosetArena` reset and populated in place.
+///
+/// # Returns
+/// `Ok(())` when `bytes` is completely parsed into `arena` without errors.
+///
+/// # Errors
+/// Propagates any `DFDLError` produced while decoding bit fields, evaluating expressions,
+/// or populating `arena`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (Parsing overview)
+/// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (Bit order and byte order defaults)
 fn parse_bytes_arena(
     schema: &SemanticSchema,
     bytes: &[u8],
     arena: &mut InfosetArena,
 ) -> DFDLResult<()> {
+    // Wrap input bytes in an MSB-first big-endian BitReader matching DFDL schema defaults.
     let source = SliceByteSource::new(bytes);
     let mut reader = BitReader::new(
         source,
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
+    // Reset and populate the caller-owned arena directly to avoid heap tree allocations.
     dfdl_core::parse_into_arena(schema, &mut reader, arena)
 }
 
-/// Unparses directly from a populated [`InfosetArena`] into a cleared reusable [`VecByteSink`].
+/// Unparses directly from a populated `InfosetArena` into a cleared reusable `VecByteSink`.
+///
+/// Clears `sink` (retaining its existing heap capacity), wraps it in an MSB-first
+/// big-endian `BitWriter`, and invokes `dfdl_core::unparse_arena` to serialize `arena`
+/// without allocating a new output vector in steady state.
+///
+/// # Arguments
+/// - `schema`: Compiled immutable `SemanticSchema` governing wire serialization.
+/// - `arena`: Populated `InfosetArena` produced by a prior `parse_bytes_arena` call.
+/// - `sink`: Caller-owned `VecByteSink` cleared to length 0 before writing emitted bytes.
+///
+/// # Returns
+/// `Ok(())` once all nodes in `arena` have been serialized into `sink`.
+///
+/// # Errors
+/// Propagates any `DFDLError` raised during field encoding, alignment, or suspension
+/// resolution.
+///
+/// # Normative References
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (Unparsing overview)
+/// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (Bit order and byte order defaults)
 fn unparse_arena_reused(
     schema: &SemanticSchema,
     arena: &InfosetArena,
     sink: &mut VecByteSink,
 ) -> DFDLResult<()> {
+    // Clear logical length while preserving backing Vec capacity for zero-alloc reuse.
     sink.clear();
     let mut writer = BitWriter::new(
         sink,
         BitOrder::MostSignificantBitFirst,
         ByteOrder::BigEndian,
     );
+    // Serialize directly from the flat arena into the reused sink buffer.
     dfdl_core::unparse_arena(schema, &mut writer, arena)
 }
 
-/// Parses `bytes` using the default fused-enabled [`ParserEngine`] configuration.
+/// Parses `bytes` using the default fused-enabled `ParserEngine` configuration.
 ///
 /// # Arguments
-/// - `schema`: Compiled [`SemanticSchema`] for the workload.
-/// - `bytes`: Canonical input byte slice.
+/// - `schema`: Compiled `SemanticSchema` for the workload.
+/// - `bytes`: Canonical 0-based input byte slice.
 ///
 /// # Returns
-/// The parsed [`InfosetDocument`], discarding fused-sequence telemetry.
+/// The parsed `InfosetDocument`, discarding fused-sequence hit/fallback telemetry.
 ///
 /// # Errors
-/// Propagates any [`DFDLError`](dfdl_core::error::DFDLError) returned by [`parse_bytes_mode`].
+/// Propagates any `DFDLError` returned by `parse_bytes_mode`.
 fn parse_bytes(schema: &SemanticSchema, bytes: &[u8]) -> DFDLResult<InfosetDocument> {
+    // Delegate to `parse_bytes_mode` with `force_general = false` and drop telemetry stats.
     parse_bytes_mode(schema, bytes, false).map(|(doc, _)| doc)
 }
 
-/// Unparses `doc` using the default fused-enabled [`UnparserEngine`] configuration.
+/// Unparses `doc` using the default fused-enabled `UnparserEngine` configuration.
 ///
 /// # Arguments
-/// - `schema`: Compiled [`SemanticSchema`] for the workload.
-/// - `doc`: Pre-parsed [`InfosetDocument`] to serialize.
+/// - `schema`: Compiled `SemanticSchema` for the workload.
+/// - `doc`: Pre-parsed `InfosetDocument` to serialize.
 ///
 /// # Returns
-/// The serialized wire bytes as a `Vec<u8>`, discarding fused-sequence telemetry.
+/// The serialized wire bytes as a `Vec<u8>`, discarding fused-sequence hit/fallback telemetry.
 ///
 /// # Errors
-/// Propagates any [`DFDLError`](dfdl_core::error::DFDLError) returned by [`unparse_doc_mode`].
+/// Propagates any `DFDLError` returned by `unparse_doc_mode`.
 fn unparse_doc(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec<u8>> {
+    // Delegate to `unparse_doc_mode` with `force_general = false` and drop telemetry stats.
     unparse_doc_mode(schema, doc, false).map(|(bytes, _)| bytes)
 }
 
@@ -511,7 +561,12 @@ fn unparse_doc(schema: &SemanticSchema, doc: &InfosetDocument) -> DFDLResult<Vec
 ///
 /// # Returns
 /// A 256-byte `Vec<u8>` (`64 * 4` bytes).
+///
+/// # Normative References
+/// - [DFDL 1.0 §13](https://daffodil.apache.org/docs/dfdl/#_Toc62570158) (Binary unsigned integer encoding)
+/// - [DFDL 1.0 §16](https://daffodil.apache.org/docs/dfdl/#_Toc62570198) (Fixed-count arrays)
 fn build_w2b_payload() -> Vec<u8> {
+    // Pre-allocate exact 256-byte payload capacity (64 elements x 4 bytes each).
     let mut out = Vec::with_capacity(256);
     // Emit 64 deterministic 32-bit big-endian integers starting at 1000.
     for idx in 0u32..64 {
@@ -527,6 +582,10 @@ fn build_w2b_payload() -> Vec<u8> {
 ///
 /// # Returns
 /// An 85-byte `Vec<u8>` conforming to `W3_DELIMITED_XSD`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (`lengthKind="delimited"`)
+/// - [DFDL 1.0 §14.2.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570184) (Sequence separators and terminators)
 fn build_w3_payload() -> Vec<u8> {
     b"alpha,1,bravo,2,charlie,3,delta,4,echo,5,foxtrot,6,golf,7,hotel,8,india,9,juliet,10\n"
         .to_vec()
@@ -541,7 +600,12 @@ fn build_w3_payload() -> Vec<u8> {
 ///
 /// # Returns
 /// A 34-byte `Vec<u8>` (`2 + 8 * 4` bytes) conforming to `W4_DYNAMIC_EXPR_XSD`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §12.3.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570151) (Expression-driven explicit length)
+/// - [DFDL 1.0 §16.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570199) (Expression-driven `occursCount`)
 fn build_w4_payload() -> Vec<u8> {
+    // Pre-allocate exact 34-byte payload capacity (2-byte header + 8 x 4-byte payloads).
     let mut out = Vec::with_capacity(34);
     out.push(4); // len = 4
     out.push(8); // cnt = 8
@@ -562,7 +626,12 @@ fn build_w4_payload() -> Vec<u8> {
 ///
 /// # Returns
 /// A 16-byte `Vec<u8>` (`4 * 4` bytes).
+///
+/// # Normative References
+/// - [DFDL 1.0 §9.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570125) (Discriminators and backtracking)
+/// - [DFDL 1.0 §15](https://daffodil.apache.org/docs/dfdl/#_Toc62570193) (Choice groups)
 fn build_w5_payload() -> Vec<u8> {
+    // Pre-allocate exact 16-byte payload capacity (4 choice items x 4 bytes each).
     let mut out = Vec::with_capacity(16);
     for _ in 0..4 {
         // Branch 4 triggers 3 failed speculative discriminators + match on b4.
@@ -581,6 +650,10 @@ fn build_w5_payload() -> Vec<u8> {
 ///
 /// # Returns
 /// A 45-byte `Vec<u8>` conforming to `W6_FORWARD_OVC_XSD`.
+///
+/// # Normative References
+/// - [DFDL 1.0 §17](https://daffodil.apache.org/docs/dfdl/#_Toc62570212) (`dfdl:outputValueCalc`)
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222) (`dfdl:contentLength`)
 fn build_w6_payload() -> Vec<u8> {
     let msg = b"FORWARD_OVC_PAYLOAD_WITH_DELIMITER;";
     // Body content length in bytes: 4 (u32 a) + 2 (u16 b) + 35 (delimited msg with ';') = 41.
@@ -681,7 +754,10 @@ pub fn summarize_schema_footprint(
     }
 }
 
-/// Source specification used by [`build_all_workloads`] to compile a benchmark schema.
+/// Source specification used by `build_all_workloads` to compile a benchmark schema.
+///
+/// Distinguishes multi-file embedded FakeTDL schemas (resolved by root element name)
+/// from self-contained inline DFDL XML Schema documents.
 enum WorkloadSource {
     /// Embedded multi-file FakeTDL schema compiled with the named root element (`fakeTDL` or `fakeTDLFile`).
     FakeTdl(&'static str),
@@ -754,6 +830,7 @@ pub fn build_all_workloads() -> Result<Vec<CompiledWorkload>, String> {
         ),
     ];
 
+    // Pre-allocate output buffer for all 7 compiled and roundtrip-verified workloads.
     let mut out = Vec::with_capacity(specs.len());
     for (label, src, input) in specs {
         // Measure schema compilation latency before parsing so compile_ms excludes execution time.
@@ -766,12 +843,14 @@ pub fn build_all_workloads() -> Result<Vec<CompiledWorkload>, String> {
                 .compile_str(xsd)
                 .map_err(|e| format!("{label} compile failed: {e}"))?,
         };
+        // Convert elapsed compilation time to floating-point milliseconds for Gate Q tables.
         let compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // Parse the canonical input to obtain the fixture InfosetDocument for unparse benchmarks.
         let doc = parse_bytes(&schema, &input).map_err(|e| format!("{label} parse failed: {e}"))?;
         // Verify immediate parse-unparse roundtrip byte identity before accepting the fixture.
         let roundtrip =
             unparse_doc(&schema, &doc).map_err(|e| format!("{label} unparse failed: {e}"))?;
+        // Fail fast if unparsing the parsed infoset does not reproduce the canonical wire bytes.
         if roundtrip != input {
             return Err(format!(
                 "{label} roundtrip byte mismatch: expected {} bytes, got {} bytes",
@@ -791,6 +870,11 @@ pub fn build_all_workloads() -> Result<Vec<CompiledWorkload>, String> {
 }
 
 /// Aggregated Gate E comparison row contrasting General vs. Fused execution for one operation.
+///
+/// Latency means (`gen_mean`, `fused_mean`) are measured in dedicated timing loops without
+/// allocator instrumentation, while allocation counts/bytes (`gen_allocs`, `fused_allocs`,
+/// `fused_bytes`) and fused-sequence counters (`hits`, `fallbacks`) are captured in isolated
+/// single-invocation runs.
 struct ControlledComparisonRow {
     /// Operation-prefixed workload label (e.g., `"Parse: W1 Fixed Binary (64B Track)"`).
     name: String,
@@ -813,28 +897,33 @@ struct ControlledComparisonRow {
 }
 
 /// Runs Gate Q/E qualification (footprint tables, compile times, W1–W6 throughput,
-/// and controlled General vs Fused + heap allocation telemetry) and prints report.
+/// controlled General vs Fused comparison, and `InfosetArena` telemetry) and prints report.
 ///
-/// Executes four sequential reporting stages to `stdout`:
-/// 1. `[1/4]` Compile-time `size_of` table for core HIR/SIR/runtime types.
-/// 2. `[2/4]` Compiled schema term count, expression inventory size, pool deduplication, and compile time.
-/// 3. `[3/4]` Wide latency/throughput table (`mean`, `median`, `p95`, ops/s, MB/s) for parse and unparse.
-/// 4. `[4/4]` Controlled differential comparison between `force_general = true` and `force_general = false`,
+/// Executes five sequential reporting stages to `stdout`:
+/// 1. `[1/5]` Compile-time `size_of` table for core HIR/SIR/runtime types.
+/// 2. `[2/5]` Compiled schema term count, expression inventory size, pool deduplication, and compile time.
+/// 3. `[3/5]` Wide latency/throughput table (`mean`, `median`, `p95`, ops/s, MB/s) for parse and unparse.
+/// 4. `[4/5]` Controlled differential comparison between `force_general = true` and `force_general = false`,
 ///    verifying exact infoset equality (parse) and wire-byte equality (unparse) alongside allocation telemetry.
+/// 5. `[5/5]` Reusable `InfosetArena` direct parse/unparse benchmark comparing `ArenaMean` against
+///    `FusedMean`, verifying arena-to-document/wire equivalence and enforcing zero steady-state
+///    heap allocations on fixed-schema binary targets (`W1`, `W2a`, `W2b`).
 ///
 /// # Arguments
 /// - `warmup`: Number of unmeasured warmup iterations executed before each timed loop.
 /// - `iterations`: Number of measured iterations used to compute mean, median, and `p95` statistics.
 ///
 /// # Returns
-/// `Ok(())` once all four report sections succeed and differential checks pass.
+/// `Ok(())` once all five report sections succeed, differential checks pass, and zero-allocation
+/// targets meet steady-state bounds.
 ///
 /// # Errors
 /// Returns an error message if any workload fails compilation, roundtrip verification, timing,
-/// or differential infoset/wire equivalence between general and fused execution modes.
+/// differential infoset/wire equivalence, or steady-state `InfosetArena` allocation assertions.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §4](https://daffodil.apache.org/docs/dfdl/#_Toc62570049) (DFDL Information Set equivalence)
+/// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (Parsing and unparsing lifecycle)
 /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232) (Conformance)
 pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String> {
     // Stage [1/5]: Print compile-time memory footprint of key schema and runtime structs.
@@ -995,6 +1084,8 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
     println!(
         "\n[5/5] Reusable InfosetArena Direct Execution & Steady-State Allocation Telemetry:"
     );
+    // Pre-size shared arena (256 nodes, 4 KiB value slab) and 4 KiB output sink once before
+    // iterating across workloads so steady-state runs do not trigger capacity growth.
     let mut arena = InfosetArena::with_capacity(256, 4096);
     let mut arena_sink = VecByteSink::with_capacity(4096);
     let sep = "+------------------------------------------+-----------+-----------+---------+--------------+-------------+\n";
@@ -1002,6 +1093,7 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
     println!("| Workload / Op                            | FusedMean | ArenaMean | Speedup | Arena Allocs | Arena Bytes |");
     print!("{sep}");
     for (idx, w) in workloads.iter().enumerate() {
+        // Warm up arena parse and assert that materializing the arena reproduces `w.doc` exactly.
         let parse_name = format!("Parse: {}", w.label);
         parse_bytes_arena(&w.schema, &w.input, &mut arena)
             .map_err(|e| format!("{parse_name} arena warmup: {e}"))?;
@@ -1011,6 +1103,7 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
         if mat_doc != w.doc {
             return Err(format!("{parse_name} arena differential infoset mismatch"));
         }
+        // Benchmark steady-state arena parsing and separately sample single-run heap allocations.
         let b_arena_parse = benchmark_fallible_op(
             &parse_name,
             w.input.len(),
@@ -1022,12 +1115,14 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
             with_alloc_tracking(|| parse_bytes_arena(&w.schema, &w.input, &mut arena));
         p_res.map_err(|e| format!("{parse_name} arena telemetry: {e}"))?;
 
+        // Warm up arena unparse (using the arena populated above) and verify wire byte identity.
         let unparse_name = format!("Unparse: {}", w.label);
         unparse_arena_reused(&w.schema, &arena, &mut arena_sink)
             .map_err(|e| format!("{unparse_name} arena warmup: {e}"))?;
         if arena_sink.as_slice() != w.input.as_slice() {
             return Err(format!("{unparse_name} arena differential wire byte mismatch"));
         }
+        // Benchmark steady-state arena unparsing and separately sample single-run heap allocations.
         let b_arena_unparse = benchmark_fallible_op(
             &unparse_name,
             w.input.len(),
@@ -1039,6 +1134,7 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
             with_alloc_tracking(|| unparse_arena_reused(&w.schema, &arena, &mut arena_sink));
         u_res.map_err(|e| format!("{unparse_name} arena telemetry: {e}"))?;
 
+        // Enforce strict zero steady-state heap allocations on fixed-schema binary workloads (W1, W2a, W2b).
         let is_direct_target = w.label.starts_with("W1 ")
             || w.label.starts_with("W2a ")
             || w.label.starts_with("W2b ");
@@ -1049,10 +1145,12 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
             ));
         }
 
+        // Look up the corresponding Stage [4/5] fused parse mean (even index `2 * idx`) for speedup ratio.
         let fused_parse = cmp_rows
             .get(idx.saturating_mul(2))
             .map(|r| r.fused_mean)
             .unwrap_or(b_arena_parse.mean);
+        // Guard against division by zero if arena parse mean rounds to 0 nanoseconds.
         let p_speedup = if b_arena_parse.mean.as_nanos() > 0 {
             fused_parse.as_secs_f64() / b_arena_parse.mean.as_secs_f64()
         } else {
@@ -1068,10 +1166,12 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
             p_bytes
         );
 
+        // Look up the corresponding Stage [4/5] fused unparse mean (odd index `2 * idx + 1`) for speedup ratio.
         let fused_unparse = cmp_rows
             .get(idx.saturating_mul(2).saturating_add(1))
             .map(|r| r.fused_mean)
             .unwrap_or(b_arena_unparse.mean);
+        // Guard against division by zero if arena unparse mean rounds to 0 nanoseconds.
         let u_speedup = if b_arena_unparse.mean.as_nanos() > 0 {
             fused_unparse.as_secs_f64() / b_arena_unparse.mean.as_secs_f64()
         } else {
@@ -1098,7 +1198,7 @@ pub fn run_qualification(warmup: usize, iterations: usize) -> Result<(), String>
 /// and `hits/fallbacks` fused-sequence counters.
 ///
 /// # Arguments
-/// - `rows`: Slice of [`ControlledComparisonRow`] telemetry entries to render.
+/// - `rows`: Slice of `ControlledComparisonRow` telemetry entries to render.
 ///
 /// # Returns
 /// A newline-terminated ASCII table string ready for terminal output.
@@ -1133,7 +1233,7 @@ fn format_controlled_comparison_table(rows: &[ControlledComparisonRow]) -> Strin
 /// and `p95` latencies, operations per second (`o/s`), and byte bandwidth (`MB/s`).
 ///
 /// # Arguments
-/// - `results`: Slice of [`BenchmarkResult`] summaries produced by [`benchmark_fallible_op`].
+/// - `results`: Slice of `BenchmarkResult` summaries produced by `benchmark_fallible_op`.
 ///
 /// # Returns
 /// A newline-terminated ASCII table string ready for terminal output.

@@ -229,6 +229,10 @@ pub(crate) enum TreeLookupMode {
 /// # Errors
 /// Propagates `DFDLError` from `find_elements_in_tree_impl` on invalid predicates, out-of-range
 /// indices, query-style ambiguity, or allocation failure.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
 pub(crate) fn find_element_in_tree<'a>(
     root: Option<&'a InfosetElement>,
     open_stack: Option<&'a [InfosetElement]>,
@@ -475,6 +479,10 @@ fn check_index_bounds(
 /// # Errors
 /// Returns `DFDLErrorKind::SchemaDefinition` if `predicate_expr` is not a valid integer, or
 /// `DFDLErrorCode::ArrayIndexOutOfRange` from `check_index_bounds` in single-element mode.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 fn resolve_step_index(
     step: &crate::types::PathStep,
     match_len: usize,
@@ -590,6 +598,7 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
                 return Ok(Vec::new());
             }
             // Root element only has occurrence index 1; any other explicit `[N]` yields empty.
+            // Check both pre-parsed `index_predicate` and raw `predicate_expr` before descending.
             if let Some(req_idx) = first_step.index_predicate {
                 if req_idx != 1 {
                     return Ok(Vec::new());
@@ -659,7 +668,8 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
                 try_push(&mut matches, elem)?;
             }
         }
-        // Single-pass PreferDefaultNamespace resolution: prefer default-ns matches when any exist.
+        // Single-pass `PreferDefaultNamespace` resolution: if any matched child belongs to the
+        // in-scope default namespace, drop unnamespaced matches so default-ns siblings win.
         if policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
             && (matches!(step.target, StepTarget::Unprefixed(_))
                 || matches!(&step.target, StepTarget::QName(q) if q.namespace.is_none()))
@@ -695,8 +705,10 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
         // Self-referential array expressions may rely on `occurs_index` on the final step.
         let is_self_instance = is_self_ref && is_last_step && occurs_index > 0;
         // Reject unpredicated multi-match steps in `Single` mode as query-style ambiguity SDEs.
+        // Exception: a self-referential final step with `occurs_index > 0` selects its instance.
         if matches.len() > 1 && explicit_index.is_none() && !is_self_instance {
-            // Format QName context (`prefix:{uri}local`, `{uri}local`, or `local`) for diagnostics.
+            // Format QName context (`prefix:{uri}local`, `{uri}local`, or `local`) for diagnostics,
+            // preferring the element's lexical prefix and falling back to the path step's prefix.
             let qname_desc = if let Some(first_match) = matches.first() {
                 if let Some(ref ns) = first_match.name.namespace {
                     if let Some(ref pfx) = first_match.name.prefix {
@@ -726,18 +738,23 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
         // 2) On the final step, use 1-based `occurs_index` when valid, else the first match.
         // 3) On intermediate steps, pick `last()` (safe since ambiguity already ruled out >1).
         let chosen_elem = if let Some(exp_idx) = explicit_index {
+            // Convert validated 1-based predicate index to 0-based offset.
             if exp_idx > 0 && exp_idx <= matches.len() {
                 matches.get(exp_idx.saturating_sub(1)).copied().unwrap_or(curr)
             } else {
+                // Defensive fallback if bounds were suppressed; yield empty match set.
                 return Ok(Vec::new());
             }
         } else if is_last_step {
+            // Disambiguate final-step array occurrences via 1-based `occurs_index` when active.
             if occurs_index > 0 && occurs_index <= matches.len() {
                 matches.get(occurs_index.saturating_sub(1)).copied().unwrap_or(curr)
             } else {
+                // Unindexed single-match final step.
                 matches.first().copied().unwrap_or(curr)
             }
         } else {
+            // Unpredicated intermediate step (`matches.len() == 1`, guaranteed above).
             matches.last().copied().unwrap_or(curr)
         };
         // Push selected node onto traversal stack and advance to the next step.
@@ -754,17 +771,24 @@ pub(crate) fn find_elements_in_tree_impl<'a>(
 ///
 /// Avoids `InfosetPath::clone` and `Vec<&InfosetElement>` in hot `fn:count` and `fn:exists`
 /// loops. Returns `None` if `current_path` or `rel_path` falls outside the simple unambiguous
-/// shape so callers fall back seamlessly to [`normalize_infoset_path`](crate::expr::eval::navigation).
+/// shape (e.g., predicates, wildcards, prefixed steps, or multi-hop relative paths) so callers
+/// fall back seamlessly to `normalize_infoset_path`.
 ///
 /// # Arguments
-/// - `doc`: Finalized [`InfosetDocument`] being queried.
+/// - `doc`: Finalized `InfosetDocument` being queried.
 /// - `current_path`: Active evaluation context path (must be absolute and non-empty).
 /// - `rel_path`: Relative path expression AST (`local`, `./local`, or `../local`).
-/// - `policy`: Active [`UnqualifiedPathStepPolicy`](crate::types::UnqualifiedPathStepPolicy).
-/// - `in_scope_namespaces`: Active lexical `(prefix, uri)` bindings.
+/// - `policy`: Active `UnqualifiedPathStepPolicy` governing unprefixed name matching.
+/// - `in_scope_namespaces`: Active lexical `(prefix, uri)` bindings; `""` denotes default ns.
 ///
 /// # Returns
-/// `Some(count)` of matching non-`Absent` siblings when resolved unambiguously; `None` otherwise.
+/// `Some(count)` of matching non-`Absent` siblings when resolved unambiguously; `None` if any
+/// step requires general allocation-backed resolution or encounters ambiguity/missing nodes.
+///
+/// # Normative References
+/// - [DFDL 1.0 §18.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570221)
+/// - [DFDL 1.0 §18.5](https://daffodil.apache.org/docs/dfdl/#_Toc62570222)
+/// - [XPath 2.0](https://www.w3.org/TR/xpath20/)
 pub(crate) fn count_simple_relative_siblings(
     doc: &InfosetDocument,
     current_path: &InfosetPath,
@@ -772,12 +796,16 @@ pub(crate) fn count_simple_relative_siblings(
     policy: crate::types::UnqualifiedPathStepPolicy,
     in_scope_namespaces: &[(alloc::string::String, alloc::string::String)],
 ) -> Option<usize> {
+    // Fast-path applies only to relative queries evaluated from an absolute context path.
     if rel_path.is_absolute() || !current_path.is_absolute() {
         return None;
     }
     let rel_steps = rel_path.steps();
+    // Parse supported relative shapes: 1-step (`local`) or 2-step (`./local` or `../local`),
+    // extracting `(parent_levels_to_pop, bare_local_name)`.
     let (parent_levels, target_local): (usize, &str) = match rel_steps {
         [s0] => {
+            // Reject non-child axes or any predicate on the single relative step.
             if s0.axis != crate::types::PathAxis::Child
                 || s0.index_predicate.is_some()
                 || s0.predicate_expr.is_some()
@@ -788,6 +816,7 @@ pub(crate) fn count_simple_relative_siblings(
             (0, local)
         }
         [s0, s1] => {
+            // Reject predicates on either step and require a child axis on the leaf step.
             if s0.index_predicate.is_some()
                 || s0.predicate_expr.is_some()
                 || s1.axis != crate::types::PathAxis::Child
@@ -796,6 +825,7 @@ pub(crate) fn count_simple_relative_siblings(
             {
                 return None;
             }
+            // Only `.` (0 hops up) and `..` (1 hop up) are supported without stack traversal.
             let levels = if s0.is_self() && s0.target == StepTarget::SelfNode {
                 0
             } else if s0.is_parent() && s0.target == StepTarget::ParentNode {
@@ -806,15 +836,18 @@ pub(crate) fn count_simple_relative_siblings(
             let local = bare_target_local(&s1.target)?;
             (levels, local)
         }
+        // Longer relative paths or empty relative paths fall back to general resolution.
         _ => return None,
     };
 
     let ctx_steps = current_path.steps();
+    // Ensure popping `parent_levels` still leaves at least the root step (`target_depth >= 1`).
     if ctx_steps.len() <= parent_levels {
         return None;
     }
     let target_depth = ctx_steps.len().saturating_sub(parent_levels);
     let root = doc.root.as_ref()?;
+    // Look up the innermost default namespace (`prefix == ""`) if declared in scope.
     let default_ns = in_scope_namespaces
         .iter()
         .rev()
@@ -830,6 +863,7 @@ pub(crate) fn count_simple_relative_siblings(
     {
         return None;
     }
+    // Root element only exists at 1-based index 1.
     if first.index_predicate.is_some_and(|i| i != 1) {
         return None;
     }
@@ -837,6 +871,7 @@ pub(crate) fn count_simple_relative_siblings(
     // Descend step-by-step down to the target container element.
     let mut curr = root;
     for step in ctx_steps.get(1..target_depth)? {
+        // Bail out to full evaluator on axis steps or unparsed string predicates.
         if step.is_self()
             || step.is_parent()
             || step.axis != crate::types::PathAxis::Child
@@ -844,10 +879,12 @@ pub(crate) fn count_simple_relative_siblings(
         {
             return None;
         }
+        // Check whether `PreferDefaultNamespace` disambiguation applies to this context step.
         let use_pref = policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
             && default_ns.is_some()
             && (matches!(step.target, StepTarget::Unprefixed(_))
                 || matches!(&step.target, StepTarget::QName(q) if q.namespace.is_none()));
+        // Pass 1: count all matching children and default-namespace matching children.
         let mut all_count: usize = 0;
         let mut pref_count: usize = 0;
         for InfosetNode::Element(child) in &curr.children {
@@ -858,13 +895,16 @@ pub(crate) fn count_simple_relative_siblings(
                 }
             }
         }
+        // Narrow to default-namespace siblings if at least one default-ns match exists.
         let use_def = use_pref && pref_count > 0;
         let eff_count = if use_def { pref_count } else { all_count };
+        // Convert 1-based predicate (or unique unpredicated match) into a 0-based offset.
         let want_idx = match step.index_predicate {
             Some(i) if i >= 1 && i <= eff_count => i.saturating_sub(1),
             None if eff_count == 1 => 0,
             _ => return None,
         };
+        // Pass 2: select the `want_idx`-th matching child under the active filter.
         let mut seen: usize = 0;
         let mut chosen: Option<&InfosetElement> = None;
         for InfosetNode::Element(child) in &curr.children {
@@ -882,6 +922,8 @@ pub(crate) fn count_simple_relative_siblings(
     }
 
     // Count non-Absent direct children matching `target_local` with `PreferDefaultNamespace` fidelity.
+    // Note: `any_pref_total` tracks *all* default-ns matches (including `Absent`) so that an absent
+    // default-ns sibling still prevents falling back to unnamespaced matches of the same local name.
     let mut all_present: usize = 0;
     let mut pref_present: usize = 0;
     let mut any_pref_total = false;
@@ -900,6 +942,7 @@ pub(crate) fn count_simple_relative_siblings(
             }
         }
     }
+    // Return default-namespace count when `PreferDefaultNamespace` found any default-ns match.
     if policy == crate::types::UnqualifiedPathStepPolicy::PreferDefaultNamespace
         && default_ns.is_some()
         && any_pref_total
@@ -910,18 +953,31 @@ pub(crate) fn count_simple_relative_siblings(
     }
 }
 
-/// Returns the bare unnamespaced local name from `target` if simple and prefix/colon-free.
+/// Extracts the bare unnamespaced local name from `target` if simple and colon-free.
+///
+/// Rejects prefixed, Clark-notated, wildcard, self/parent axis targets, and namespaced
+/// `QName`s because those require namespace table resolution in `step_matches_elem`.
+///
+/// # Arguments
+/// - `target`: `StepTarget` from a relative path leaf step.
+///
+/// # Returns
+/// `Some(&str)` containing the bare local name, or `None` if namespace-aware matching is needed.
 #[inline]
 fn bare_target_local(target: &StepTarget) -> Option<&str> {
     match target {
+        // Plain unprefixed step without a colon.
         StepTarget::Unprefixed(s) if !s.contains(':') => Some(s.as_str()),
+        // Unnamespaced `QName` step without a colon in its local name.
         StepTarget::QName(q) if q.namespace.is_none() && !q.local_name.contains(':') => {
             Some(q.local_name.as_str())
         }
+        // Any prefixed, Clark, wildcard, or axis target falls back to the general path engine.
         _ => None,
     }
 }
 
+/// Unit tests for fast-path relative sibling counting and absent-element exclusion.
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -929,6 +985,14 @@ mod tests {
     use crate::infoset::{DfdlValue, ElementState};
     use crate::types::{QName, UnqualifiedPathStepPolicy};
 
+    /// Constructs a leaf `InfosetElement` with no children, location, or nil attribute for tests.
+    ///
+    /// # Arguments
+    /// - `name`: Local element name.
+    /// - `state`: Initial `ElementState` (`NoValue`, `Value`, or `Absent`).
+    ///
+    /// # Returns
+    /// Minimal `InfosetElement` suitable for constructing synthetic test trees.
     fn make_simple(name: &str, state: ElementState) -> InfosetElement {
         InfosetElement {
             name: QName::local(name),
@@ -940,8 +1004,10 @@ mod tests {
         }
     }
 
+    /// Verifies `count_simple_relative_siblings` for `../item` and `./item` while skipping `Absent` nodes.
     #[test]
     fn test_count_simple_relative_siblings_parent_and_self_and_absent() {
+        // Arrange: build `/root/ackID` with `count`, two present `item`s, and one `Absent` `item`.
         let mut ack_id = make_simple("ackID", ElementState::NoValue);
         ack_id.children.push(InfosetNode::Element(make_simple(
             "count",
@@ -965,6 +1031,7 @@ mod tests {
             total_nodes: 6,
         };
 
+        // Act & Assert (parent hop `../item` from `/root/ackID/count`): only 2 present items count.
         let cur_on_count = InfosetPath::parse("/root/ackID/count");
         let rel_parent_item = InfosetPath::parse("../item");
         assert_eq!(
@@ -978,6 +1045,7 @@ mod tests {
             Some(2)
         );
 
+        // Act & Assert (self hop `./item` from `/root/ackID`): only 2 present items count.
         let cur_on_ack_id = InfosetPath::parse("/root/ackID");
         let rel_self_item = InfosetPath::parse("./item");
         assert_eq!(

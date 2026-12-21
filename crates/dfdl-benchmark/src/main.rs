@@ -4,23 +4,30 @@
 //! This binary is the top-level CLI entry point for the `dfdl-benchmark` crate and operates in
 //! two mutually exclusive modes selected via command-line arguments:
 //! 1. **Standard FakeTDL Benchmark (default)**: Compiles the embedded FakeTDL schemas, verifies
-//!    binary roundtrip identity and reference XML infoset conformance across three engine tiers,
-//!    and measures p50/p99/mean latency and throughput over `BENCH_ITERS` (default `10_000`) runs.
-//! 2. **Gate Q / Gate E Qualification (`--qualify`)**: Delegates to [`workloads::run_qualification`]
+//!    binary roundtrip identity, differential infoset parity, and reference XML conformance across
+//!    four execution tiers, and measures p50/p99/mean latency and throughput over `BENCH_ITERS`
+//!    (default `10_000`) runs.
+//! 2. **Gate Q / Gate E Qualification (`--qualify`)**: Delegates to `workloads::run_qualification`
 //!    for structural memory footprint profiling and W1–W6 multi-workload throughput/allocation
 //!    telemetry using `BENCH_ITERS` (default `5_000`).
 //!
 //! # Compared Execution Tiers
 //! - **Raw DFDL (Interpreted AST Engine)**: Full schema-driven `ParserEngine` and `UnparserEngine`
-//!   constructing and serializing an `InfosetDocument` tree.
+//!   constructing and serializing an allocated `InfosetDocument` tree.
+//! - **Reusable `InfosetArena` (Direct Execution)**: Schema-driven parse/unparse operating over
+//!   preallocated flat arena node pools and a reusable `VecByteSink` to avoid per-message heap
+//!   allocations while preserving exact `InfosetDocument` parity.
 //! - **Portable Binary Validator (Gate 7A)**: Zero-infoset-tree `PortableValidator` executing a
 //!   compiled `ValidatorPlan` over fixed-layout binary messages (`512` bits for `fakeTDLTrack`).
 //! - **Native Rust Codecs**: Hand-written zero-interpretation `FakeTdlMessage` and `FakeTdlFile`
 //!   encoders/decoders serving as the theoretical lower-bound latency baseline.
 //!
 //! # Key Invariants
-//! - All benchmark assets must pass exact byte-for-byte roundtrip checks and reference XML
-//!   infoset validation before any timing loop runs.
+//! - All benchmark assets must pass exact byte-for-byte roundtrip checks, differential
+//!   `InfosetArena`-to-`InfosetDocument` parity, and reference XML infoset validation before any
+//!   timing loop runs.
+//! - `PortableValidator` must both accept the golden `512`-bit Track payload and reject a
+//!   single-byte `pointType` enumeration corruption at offset `42`.
 //! - Heap allocation tracking via `CountingAlloc` is gated by `workloads::ALLOC_TRACKING` so
 //!   untracked latency loops incur only a single relaxed atomic load per allocation.
 //!
@@ -38,13 +45,15 @@ use std::sync::atomic::Ordering;
 
 /// Lock-free pass-through global allocator recording heap allocation counts and byte volume.
 ///
-/// Wraps [`std::alloc::System`] and conditionally increments [`workloads::ALLOC_COUNT`] and
-/// [`workloads::ALLOC_BYTES`] whenever [`workloads::ALLOC_TRACKING`] is `true`.
+/// Wraps `std::alloc::System` and conditionally increments `workloads::ALLOC_COUNT` and
+/// `workloads::ALLOC_BYTES` whenever `workloads::ALLOC_TRACKING` is `true`.
 ///
 /// # Design Notes
-/// - Uses `Ordering::Relaxed` on all counter updates because [`workloads::with_alloc_tracking`]
+/// - Uses `Ordering::Relaxed` on all counter updates because `workloads::with_alloc_tracking`
 ///   synchronizes the measurement window with `Ordering::SeqCst` fences around single-threaded
 ///   benchmark closures.
+/// - Must remain non-allocating itself (no `format!`, `Vec`, or locking that allocates) so
+///   tracking hooks never re-enter `GlobalAlloc` recursively.
 /// - Deallocations (`dealloc`) are forwarded directly without decrementing counters so callers
 ///   observe total cumulative allocation pressure rather than net live bytes.
 struct CountingAlloc;
@@ -52,8 +61,14 @@ struct CountingAlloc;
 unsafe impl GlobalAlloc for CountingAlloc {
     /// Allocates memory via the system allocator and records the request when tracking is enabled.
     ///
+    /// # Arguments
+    /// - `layout`: Size (bytes, non-zero) and alignment requirements for the requested heap block.
+    ///
+    /// # Returns
+    /// Pointer to the newly allocated uninitialized block, or null if the system allocator fails.
+    ///
     /// # Safety
-    /// Caller must uphold the [`GlobalAlloc::alloc`] contract (non-zero size in `layout`).
+    /// Caller must uphold the `GlobalAlloc::alloc` contract (non-zero size in `layout`).
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // Fast-path gate: skip counter updates during untimed or latency-only benchmark loops.
         if dfdl_benchmark::workloads::ALLOC_TRACKING.load(Ordering::Relaxed) {
@@ -70,6 +85,10 @@ unsafe impl GlobalAlloc for CountingAlloc {
     /// Cumulative allocation counters are intentionally left unchanged on deallocation so
     /// total churn per operation remains observable.
     ///
+    /// # Arguments
+    /// - `ptr`: Block pointer previously returned by `alloc`, `alloc_zeroed`, or `realloc`.
+    /// - `layout`: Exact `Layout` that was used when the block at `ptr` was allocated.
+    ///
     /// # Safety
     /// `ptr` must have been allocated by this allocator with the matching `layout`.
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
@@ -79,8 +98,14 @@ unsafe impl GlobalAlloc for CountingAlloc {
 
     /// Allocates zero-initialized memory via the system allocator and records it when tracking.
     ///
+    /// # Arguments
+    /// - `layout`: Size (bytes, non-zero) and alignment requirements for the zero-filled block.
+    ///
+    /// # Returns
+    /// Pointer to the newly allocated zero-initialized block, or null on allocation failure.
+    ///
     /// # Safety
-    /// Caller must uphold the [`GlobalAlloc::alloc_zeroed`] contract (non-zero size in `layout`).
+    /// Caller must uphold the `GlobalAlloc::alloc_zeroed` contract (non-zero size in `layout`).
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // Record zeroed allocations alongside `alloc` so `Vec`/buffer growth is fully accounted.
         if dfdl_benchmark::workloads::ALLOC_TRACKING.load(Ordering::Relaxed) {
@@ -97,8 +122,16 @@ unsafe impl GlobalAlloc for CountingAlloc {
     /// Records `new_size` (rather than the delta `new_size - layout.size()`) to reflect total
     /// requested allocation volume across buffer growth steps.
     ///
+    /// # Arguments
+    /// - `ptr`: Pointer to the previously allocated block to resize.
+    /// - `layout`: Original `Layout` of the existing allocation at `ptr`.
+    /// - `new_size`: Target block size in bytes (non-zero per `GlobalAlloc::realloc` rules).
+    ///
+    /// # Returns
+    /// Pointer to the resized block (possibly relocated), or null if reallocation fails.
+    ///
     /// # Safety
-    /// `ptr`, `layout`, and `new_size` must satisfy the [`GlobalAlloc::realloc`] preconditions.
+    /// `ptr`, `layout`, and `new_size` must satisfy the `GlobalAlloc::realloc` preconditions.
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // Track the full `new_size` requested on growth/shrink while `ALLOC_TRACKING` is active.
         if dfdl_benchmark::workloads::ALLOC_TRACKING.load(Ordering::Relaxed) {
@@ -110,7 +143,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 }
 
-/// Process-wide global allocator instance wiring [`CountingAlloc`] into all Rust heap activity.
+/// Process-wide global allocator instance wiring `CountingAlloc` into all Rust heap activity.
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
 
@@ -125,7 +158,7 @@ use dfdl_schema::SchemaCompiler;
 /// Self-contained 64-byte (`512`-bit) FakeTDL Track DFDL schema for `PortableValidator` (Gate 7A).
 ///
 /// Mirrors the fixed binary wire layout of `test_msg_01.dat` without external schema imports so
-/// [`SchemaCompiler`] and [`ValidatorPlan::compile`] can lower the schema into a pure fixed-offset
+/// `SchemaCompiler` and `ValidatorPlan::compile` can lower the schema into a pure fixed-offset
 /// validation plan (`BackendProfile::PortableBinaryValidator`).
 ///
 /// # Wire Layout (64 bytes, Big-Endian, Byte-Aligned)
@@ -202,28 +235,36 @@ const VALIDATOR_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8
 /// Orchestrates the CLI benchmark workflow, returning a descriptive error on any failure.
 ///
 /// # Execution Modes & Environment Variables
-/// - If `--qualify` is present in `std::env::args()`, runs [`workloads::run_qualification`] with
+/// - If `--qualify` is present in `std::env::args()`, runs `workloads::run_qualification` with
 ///   `warmup = 500` and `BENCH_ITERS` (parsed as `usize`, defaulting to `5_000`) and exits early.
-/// - Otherwise executes the 5-stage FakeTDL benchmark pipeline with `warmup = 1_000` and
-///   `BENCH_ITERS` (parsed as `usize`, defaulting to `10_000`):
-///   1. Compile `fakeTDL` and `fakeTDLFile` schemas via [`compile_faketdl_schema`].
-///   2. Verify byte-identical roundtrips and reference XML infosets across Raw DFDL, Native Rust
-///      codecs, and [`PortableValidator`] (including a negative mutation check at byte `[42]`).
-///   3. Benchmark Raw DFDL parse, unparse, and roundtrip on 64B Track and 192B Multi-msg inputs.
-///   4. Benchmark [`PortableValidator`] and Native Rust encode/decode/roundtrip baselines.
-///   5. Print formatted latency/throughput tables and Raw-vs-Validator/Native speedup ratios.
+/// - Otherwise executes the FakeTDL benchmark pipeline with `warmup = 1_000` and `BENCH_ITERS`
+///   (parsed as `usize`, defaulting to `10_000`):
+///   1. **Stage `[1/5]`**: Compile `fakeTDL` (64B single frame) and `fakeTDLFile` (192B batch)
+///      schemas via `compile_faketdl_schema`.
+///   2. **Stage `[2/5]`**: Verify byte-identical roundtrips, `InfosetArena`-to-`InfosetDocument`
+///      differential parity, and reference XML infosets across Raw DFDL, `InfosetArena`, Native
+///      Rust codecs, and `PortableValidator` (including a negative mutation check at byte `42`).
+///   3. **Stage `[3/5]` & `[3b/5]`**: Benchmark Raw DFDL (`ParserEngine`/`UnparserEngine`) and
+///      reusable `InfosetArena` direct parse, unparse, and roundtrip on 64B Track and 192B
+///      Multi-msg inputs.
+///   4. **Stage `[4/5]`**: Benchmark `PortableValidator` (`512`-bit zero-tree validation) and
+///      Native Rust encode/decode/roundtrip baselines.
+///   5. **Stage `[5/5]`**: Print formatted latency/throughput tables and pairwise Raw-DFDL speedup
+///      ratios against `InfosetArena`, `PortableValidator`, and Native Rust codecs.
 ///
 /// # Returns
 /// `Ok(())` once schema compilation, correctness verification, benchmarking, and table output
-/// complete cleanly (or once [`workloads::run_qualification`] finishes in `--qualify` mode).
+/// complete cleanly (or once `workloads::run_qualification` finishes in `--qualify` mode).
 ///
 /// # Errors
 /// Returns `Err(String)` if `--qualify` fails, schema compilation fails, any roundtrip or
-/// XML infoset validation check fails, [`PortableValidator`] fails either the positive `512`-bit
-/// check or negative `pointType` rejection check, or any benchmark closure returns an error.
+/// `InfosetArena` differential parity or XML infoset validation check fails, `PortableValidator`
+/// fails either the positive `512`-bit check or negative `pointType` rejection check, or any
+/// fallible benchmark closure returns an error.
 ///
 /// # Normative References
 /// - [DFDL 1.0 §9](https://daffodil.apache.org/docs/dfdl/#_Toc62570103) (Infoset Validation)
+/// - [DFDL 1.0 §12.3.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570152) (Explicit Length)
 /// - [DFDL 1.0 §22](https://daffodil.apache.org/docs/dfdl/#_Toc62570232) (Validation Semantics)
 fn run() -> Result<(), String> {
     // Mode switch: `--qualify` runs Gate Q/E structural footprint and W1–W6 workload profiling.
@@ -288,11 +329,14 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("test_file_01 XML infoset validation: {e}"))?;
     println!("  [PASS] Raw DFDL: test_file_01.dat (192B Multi-msg) roundtrip & XML verified");
 
-    // Pre-warm reusable `InfosetArena` buffers and verify differential parity with Raw DFDL.
+    // Pre-allocate reusable `InfosetArena` pools and output sink sized to avoid growth during
+    // verification and timed benchmark runs (`64` nodes / `512`B text for single 64B Track;
+    // `256` nodes / `2048`B text for 192B 3-message file).
     let mut msg_arena = dfdl_core::infoset::InfosetArena::with_capacity(64, 512);
     let mut file_arena = dfdl_core::infoset::InfosetArena::with_capacity(256, 2048);
     let mut arena_sink = dfdl_core::io::VecByteSink::with_capacity(256);
 
+    // Run direct arena parse+unparse on the 64-byte Track message and reset/overwrite `arena_sink`.
     dfdl_benchmark::roundtrip_faketdl_arena(
         &msg_schema,
         data::TEST_MSG_01_DAT,
@@ -300,16 +344,20 @@ fn run() -> Result<(), String> {
         &mut arena_sink,
     )
     .map_err(|e| format!("arena roundtrip test_msg_01: {e}"))?;
+    // Verify the arena unparser emits the exact 64 input bytes bit-for-bit.
     if arena_sink.as_slice() != data::TEST_MSG_01_DAT {
         return Err(String::from("InfosetArena test_msg_01 binary roundtrip mismatch"));
     }
+    // Materialize an `InfosetDocument` view from the populated arena to check structural parity.
     let msg_arena_doc = msg_arena
         .to_document()
         .map_err(|e| format!("msg_arena to_document: {e}"))?;
+    // Differential parity gate: arena infoset tree must match the interpreted Raw DFDL tree.
     if msg_arena_doc != msg_doc {
         return Err(String::from("InfosetArena test_msg_01 infoset parity mismatch"));
     }
 
+    // Repeat direct arena roundtrip verification on the 192-byte multi-message `fakeTDLFile`.
     dfdl_benchmark::roundtrip_faketdl_arena(
         &file_schema,
         data::TEST_FILE_01_DAT,
@@ -317,12 +365,15 @@ fn run() -> Result<(), String> {
         &mut arena_sink,
     )
     .map_err(|e| format!("arena roundtrip test_file_01: {e}"))?;
+    // Verify all 192 serialized bytes match `TEST_FILE_01_DAT` verbatim.
     if arena_sink.as_slice() != data::TEST_FILE_01_DAT {
         return Err(String::from("InfosetArena test_file_01 binary roundtrip mismatch"));
     }
+    // Materialize the 3-record `InfosetDocument` from `file_arena` for differential comparison.
     let file_arena_doc = file_arena
         .to_document()
         .map_err(|e| format!("file_arena to_document: {e}"))?;
+    // Confirm the arena-backed parser produces the exact same multi-record tree as Raw DFDL.
     if file_arena_doc != file_doc {
         return Err(String::from("InfosetArena test_file_01 infoset parity mismatch"));
     }
@@ -418,7 +469,10 @@ fn run() -> Result<(), String> {
     })?;
 
     // Stage [3b/5]: Measure Reusable `InfosetArena` direct parse/unparse/roundtrip across 64B and 192B.
+    // Unlike Raw DFDL, `msg_arena`, `file_arena`, and `arena_sink` are cleared and reused in-place
+    // on every iteration to isolate schema execution speed from heap allocator overhead.
     println!("\n[3b/5] Running Reusable InfosetArena Direct Execution benchmarks ({warmup} warmup, {iterations} iters)...");
+    // 64B Track: binary -> reusable `InfosetArena` pool (parse only).
     let b_arena_msg_parse = benchmark_fallible_op(
         "InfosetArena parse (64B Track)",
         64,
@@ -426,6 +480,7 @@ fn run() -> Result<(), String> {
         iterations,
         || dfdl_benchmark::parse_faketdl_arena(&msg_schema, data::TEST_MSG_01_DAT, &mut msg_arena),
     )?;
+    // 64B Track: pre-populated `msg_arena` -> reusable `arena_sink` (unparse only).
     let b_arena_msg_unparse = benchmark_fallible_op(
         "InfosetArena unparse (64B Track)",
         64,
@@ -433,6 +488,7 @@ fn run() -> Result<(), String> {
         iterations,
         || dfdl_benchmark::unparse_faketdl_arena(&msg_schema, &msg_arena, &mut arena_sink),
     )?;
+    // 64B Track: end-to-end arena parse + arena unparse latency.
     let b_arena_msg_rt = benchmark_fallible_op(
         "InfosetArena roundtrip (64B Track)",
         64,
@@ -447,6 +503,7 @@ fn run() -> Result<(), String> {
             )
         },
     )?;
+    // 192B Multi-message file: binary -> reusable `file_arena` across all 3 records.
     let b_arena_file_parse = benchmark_fallible_op(
         "InfosetArena File parse (192B Multi)",
         192,
@@ -454,6 +511,7 @@ fn run() -> Result<(), String> {
         iterations,
         || dfdl_benchmark::parse_faketdl_arena(&file_schema, data::TEST_FILE_01_DAT, &mut file_arena),
     )?;
+    // 192B Multi-message file: pre-populated `file_arena` -> reusable `arena_sink`.
     let b_arena_file_unparse = benchmark_fallible_op(
         "InfosetArena File unparse (192B Multi)",
         192,
@@ -461,6 +519,7 @@ fn run() -> Result<(), String> {
         iterations,
         || dfdl_benchmark::unparse_faketdl_arena(&file_schema, &file_arena, &mut arena_sink),
     )?;
+    // 192B Multi-message file: end-to-end arena parse + arena unparse latency.
     let b_arena_file_rt = benchmark_fallible_op(
         "InfosetArena File roundtrip (192B Multi)",
         192,
@@ -568,16 +627,20 @@ fn run() -> Result<(), String> {
     ];
     print!("{}", format_benchmark_table(&native_results));
 
-    // Table 4: Pairwise speedup comparison mapping Raw DFDL baselines against Validator and Native targets.
+    // Table 4: Pairwise speedup comparison mapping Raw DFDL baselines (left) against
+    // PortableValidator, Native Rust, and Reusable InfosetArena targets (right).
     println!("\n--- Performance Gap Comparison (Raw DFDL vs Portable Validator / Native Rust) ---");
     let comparison_pairs = [
+        // Raw AST parse vs zero-infoset Gate 7A validation on 64B Track.
         ("Parse -> Portable Validator", &b_raw_msg_parse, &b_val_msg),
+        // Raw AST vs hand-written Native Rust codecs (64B single Track and 192B 3-record File).
         ("Parse / Decode (64B Track)", &b_raw_msg_parse, &b_native_msg_decode),
         ("Unparse / Encode (64B Track)", &b_raw_msg_unparse, &b_native_msg_encode),
         ("Roundtrip (64B Track)", &b_raw_msg_rt, &b_native_msg_rt),
         ("File Parse / Decode (192B)", &b_raw_file_parse, &b_native_file_decode),
         ("File Unparse / Encode (192B)", &b_raw_file_unparse, &b_native_file_encode),
         ("File Roundtrip (192B)", &b_raw_file_rt, &b_native_file_rt),
+        // Raw AST vs reusable `InfosetArena` direct execution across 64B and 192B workloads.
         ("Arena Parse / Raw (64B Track)", &b_raw_msg_parse, &b_arena_msg_parse),
         ("Arena Unparse / Raw (64B Track)", &b_raw_msg_unparse, &b_arena_msg_unparse),
         ("Arena Roundtrip / Raw (64B Track)", &b_raw_msg_rt, &b_arena_msg_rt),
@@ -587,14 +650,18 @@ fn run() -> Result<(), String> {
     ];
     print!("{}", format_comparison_table(&comparison_pairs));
 
+    // Confirm all 5 stages completed without validation mismatches or timing failures.
     println!("\nLatency testing, comparison, and data validation completed successfully.");
     Ok(())
 }
 
-/// Binary entry point delegating execution to [`run`] and mapping errors to [`ExitCode::FAILURE`].
+/// Binary entry point delegating execution to `run` and mapping errors to `ExitCode::FAILURE`.
 ///
-/// Prints any error returned by [`run`] to `stderr` prefixed with `"Benchmark failed: "` and
-/// exits with [`ExitCode::FAILURE`]; otherwise returns [`ExitCode::SUCCESS`].
+/// Prints any error returned by `run` to `stderr` prefixed with `"Benchmark failed: "` and
+/// exits with `ExitCode::FAILURE`; otherwise returns `ExitCode::SUCCESS`.
+///
+/// # Returns
+/// `ExitCode::SUCCESS` (`0`) on clean completion, or `ExitCode::FAILURE` (`1`) when `run` fails.
 fn main() -> ExitCode {
     // Surface validation or benchmark failures cleanly to stderr with non-zero exit status.
     if let Err(err) = run() {

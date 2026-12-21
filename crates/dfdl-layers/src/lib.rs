@@ -17,7 +17,7 @@
 //! `dfdl-core` defines the `Layer` trait, `LayerRegistry`, and global registry
 //! hooks without depending on concrete transforms, preventing circular crate
 //! dependencies. This crate implements each concrete layer and wires them into
-//! either a caller-supplied [`LayerRegistry`] (via [`register_all`]) or the
+//! either a caller-supplied `LayerRegistry` (via `register_all`) or the
 //! process-wide registry (via `init` when the `std` feature is enabled).
 //!
 //! # Usage
@@ -30,7 +30,7 @@
 //! ```
 //!
 //! In `#![no_std]` or isolated multi-tenant environments, create a local
-//! [`LayerRegistry`], populate it via [`register_all`], and pass it explicitly
+//! `LayerRegistry`, populate it via `register_all`, and pass it explicitly
 //! to the schema compiler, parser, and unparser:
 //!
 //! ```text
@@ -130,7 +130,7 @@ pub mod stl;
 
 use dfdl_core::kernel::layer::LayerRegistry;
 
-/// Registers all standard and extension layers into the given [`LayerRegistry`].
+/// Registers all standard and extension layers into the given `LayerRegistry`.
 ///
 /// Populates `registry` with every production DFDL layer implemented by this
 /// crate (byte swapping, fixed-length framing, GZIP, MIME Base64, IMF line
@@ -141,7 +141,7 @@ use dfdl_core::kernel::layer::LayerRegistry;
 ///
 /// # Arguments
 ///
-/// * `registry` - Target [`LayerRegistry`] instance that receives `Arc<dyn Layer>`
+/// * `registry` - Target `LayerRegistry` instance that receives `Arc<dyn Layer>`
 ///   handles. Callers in `#![no_std]` environments create a local registry,
 ///   pass it here, and attach it to `SchemaCompiler`, `ParserEngine`, and
 ///   `UnparserEngine`.
@@ -151,8 +151,8 @@ use dfdl_core::kernel::layer::LayerRegistry;
 /// - Registers two distinct `ByteSwapLayer` instances (`SwapWordSize::Two` and
 ///   `SwapWordSize::Four`); both respond to their own canonical names and the
 ///   2-byte instance also matches `"twoByteSwap"` / `"byteSwap"` lookups.
-/// - Safe to invoke on an empty [`LayerRegistry`]; preserves any user-defined
-///   layers previously registered in the same [`LayerRegistry`].
+/// - Safe to invoke on an empty `LayerRegistry`; preserves any user-defined
+///   layers previously registered in the same `LayerRegistry`.
 ///
 /// # Normative References
 ///
@@ -199,24 +199,24 @@ pub fn register_all(registry: &mut LayerRegistry) {
 /// Initializes the global layer registry in `dfdl-core` with all standard and extension layers.
 ///
 /// Idempotent: subsequent calls after the first return immediately without rebuilding
-/// the registry. In `#![no_std]` builds, call [`register_all`] on a local [`LayerRegistry`]
+/// the registry. In `#![no_std]` builds, call `register_all` on a local `LayerRegistry`
 /// and pass it via `SchemaCompiler::with_layer_registry`, `ParserEngine::with_layer_registry`,
 /// and `UnparserEngine::with_layer_registry`.
 ///
 /// # Concurrency & Lifecycle
 ///
 /// Uses a `static std::sync::Once` guard so concurrent initialization across
-/// worker or test threads runs exactly once. Also installs [`register_all`] as
+/// worker or test threads runs exactly once. Also installs `register_all` as
 /// `dfdl-core`'s default lazy initializer before publishing the populated
-/// global [`LayerRegistry`].
+/// global `LayerRegistry`.
 ///
 /// # Registration Behavior
 ///
 /// - Registers two distinct `ByteSwapLayer` instances (`SwapWordSize::Two` and
 ///   `SwapWordSize::Four`); both respond to their own canonical names and the
 ///   2-byte instance also matches `"twoByteSwap"` / `"byteSwap"` lookups.
-/// - Safe to invoke on an empty [`LayerRegistry`]; preserves any user-defined
-///   layers previously registered in the same [`LayerRegistry`].
+/// - Safe to invoke on an empty `LayerRegistry`; preserves any user-defined
+///   layers previously registered in the same `LayerRegistry`.
 ///
 /// # Normative References
 ///
@@ -242,8 +242,12 @@ pub fn init() {
 mod tests {
     use super::*;
 
-    /// Verifies that [`register_all`] registers every built-in and test layer name,
+    /// Verifies that `register_all` registers every built-in and test layer name,
     /// preserves each layer's `max_input_bytes` contract, and rejects unknown names.
+    ///
+    /// # Normative References
+    ///
+    /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/) — Built-in layer names and discovery
     #[test]
     fn test_layer_registration_and_lookup() {
         // Arrange: create an empty LayerRegistry and populate it via register_all.
@@ -295,6 +299,11 @@ mod tests {
         use dfdl_core::types::QName;
 
         /// Executes the end-to-end P1.3 layer checks, propagating `DFDLError` via `?`.
+        ///
+        /// # Errors
+        ///
+        /// Returns any unexpected `DFDLError` raised by a round-trip transform
+        /// or when a layer produces `LayerParseInput::InPlace` instead of `Transformed`.
         fn run() -> DFDLResult<()> {
             // 1. ByteSwapLayer 2-byte and 4-byte symmetric parse/unparse
             // Arrange: create a 2-byte ByteSwapLayer and empty VariableMap for parse/unparse testing.
@@ -551,8 +560,8 @@ mod tests {
         assert!(run_ais_and_bm().is_ok());
     }
 
-    /// Verifies that [`init`] is idempotent under `feature = "std"` and preserves
-    /// the exact same global [`LayerRegistry`] `Arc` pointer across repeated calls.
+    /// Verifies that `init` is idempotent under `feature = "std"` and preserves
+    /// the exact same global `LayerRegistry` `Arc` pointer across repeated calls.
     #[cfg(feature = "std")]
     #[test]
     fn init_is_idempotent_and_preserves_registry_handle() {
@@ -571,6 +580,11 @@ mod tests {
 
     /// Verifies that `boundaryMark` rejects non-string `layerEncoding` values
     /// and sub-byte encodings cleanly with `DFDLErrorKind::SchemaDefinition`.
+    ///
+    /// # Normative References
+    ///
+    /// - [DFDL 1.0 §12](https://daffodil.apache.org/docs/dfdl/#_Toc62570143) — Length and layering framing
+    /// - [Apache Daffodil Layers](https://daffodil.apache.org/layers/) — `boundaryMark` variable contract
     #[test]
     fn boundary_mark_rejects_non_string_and_sub_byte_layer_encoding() {
         use dfdl_core::error::DFDLErrorKind;
@@ -579,10 +593,12 @@ mod tests {
         use dfdl_core::kernel::layer::{Layer, LayerParseContext};
         use dfdl_core::types::QName;
 
+        // Shared layer variable QNames evaluated by BoundaryMarkLayer::parse_wrap.
         let bm_name = QName::local("boundaryMark");
         let enc_name = QName::local("layerEncoding");
 
         // 1. Non-string `layerEncoding` must fail with `SchemaDefinition`.
+        // Arrange: bind `boundaryMark` to a valid string but `layerEncoding` to an integer.
         let mut vmap_non_str = VariableMap::new();
         vmap_non_str.define_variable(
             bm_name.clone(),
@@ -595,6 +611,7 @@ mod tests {
             bit_limit: None,
             current_position: 0,
         };
+        // Act & Assert: parsing must fail with SchemaDefinition before delimiter scanning.
         let res_non_str = boundary_mark::BoundaryMarkLayer.parse_wrap(b"abcEND", &mut ctx_non_str);
         assert!(res_non_str.is_err());
         if let Err(err) = res_non_str {
@@ -602,6 +619,7 @@ mod tests {
         }
 
         // 2. Sub-byte `layerEncoding` (e.g. `X-DFDL-BITS`) must fail with `SchemaDefinition`.
+        // Arrange: bind `layerEncoding` to a non-byte-aligned bit encoding.
         let mut vmap_sub_byte = VariableMap::new();
         vmap_sub_byte.define_variable(
             bm_name,
@@ -618,6 +636,7 @@ mod tests {
             bit_limit: None,
             current_position: 0,
         };
+        // Act & Assert: sub-byte encodings cannot align delimiter octets and must fail with SchemaDefinition.
         let res_sub_byte = boundary_mark::BoundaryMarkLayer.parse_wrap(b"abc", &mut ctx_sub_byte);
         assert!(res_sub_byte.is_err());
         if let Err(err) = res_sub_byte {

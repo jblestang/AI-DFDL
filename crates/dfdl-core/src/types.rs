@@ -259,6 +259,19 @@ pub struct QNameInner {
     clark_name: Option<String>,
 }
 
+/// Computes the preformatted Clark-notation string `{uri}local` when `ns` is `Some`.
+///
+/// Precomputing this at `QName` construction and mutation time allows `QName::clark_or_local`
+/// and `StepTarget::QName` accessors to return `&str` in O(1) without heap allocation.
+///
+/// # Arguments
+///
+/// * `ns` - Optional resolved XML `Namespace`.
+/// * `local_name` - Local name component of the `QName`.
+///
+/// # Returns
+///
+/// `Some("{uri}local")` when `ns` is `Some`, or `None` when unnamespaced.
 #[inline]
 fn compute_clark_name(ns: Option<&Namespace>, local_name: &str) -> Option<String> {
     ns.map(|uri| alloc::format!("{{{}}}{}", uri.as_str(), local_name))
@@ -604,6 +617,13 @@ impl QName {
         }
     }
     /// Borrows precomputed `{uri}local` when namespaced, or `local_name` when unnamespaced, with zero allocation.
+    ///
+    /// Falls back to `local_name` directly when `clark_name` is `None` (no namespace),
+    /// matching `QName::Display` without emitting empty `{}` braces.
+    ///
+    /// # Returns
+    ///
+    /// Borrowed `&str` slice pointing to either `clark_name` or `local_name`.
     #[inline]
     #[must_use]
     pub fn clark_or_local(&self) -> &str {
@@ -691,15 +711,25 @@ pub enum StepTarget {
     ParentNode,
 }
 
+/// Structural equality on `StepTarget` with cross-representation matching for `StepTarget::QName`.
+///
+/// Allows compiled `StepTarget::QName` steps to compare equal symmetrically against
+/// `StepTarget::Unprefixed` (when `namespace` is `None`) and `StepTarget::Clark` (when
+/// `namespace` URI and `local_name` match). `StepTarget::Prefixed` is intentionally not
+/// equated with `StepTarget::QName` because lexical prefix equality alone is insufficient
+/// without in-scope namespace resolution.
 impl PartialEq for StepTarget {
+    /// Returns `true` when both step targets represent the same syntactic or expanded node test.
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Unprefixed(a), Self::Unprefixed(b)) => a == b,
             (Self::QName(a), Self::QName(b)) => a == b,
+            // Match unnamespaced `QName` symmetrically with `Unprefixed`.
             (Self::QName(q), Self::Unprefixed(s)) | (Self::Unprefixed(s), Self::QName(q)) => {
                 q.namespace.is_none() && q.local_name == *s
             }
+            // Match namespaced `QName` symmetrically with explicit Clark `{uri}local`.
             (Self::QName(q), Self::Clark { uri, local, .. })
             | (Self::Clark { uri, local, .. }, Self::QName(q)) => {
                 q.namespace.as_deref() == Some(uri.as_str()) && q.local_name == *local
@@ -1176,6 +1206,15 @@ impl InfosetPath {
     }
 
     /// Creates an empty `InfosetPath` with pre-allocated step capacity.
+    ///
+    /// # Arguments
+    ///
+    /// * `capacity` - Initial step capacity reserved in the backing `Vec<PathStep>`.
+    /// * `is_absolute` - `true` for root-anchored paths (`/`), `false` for relative paths.
+    ///
+    /// # Returns
+    ///
+    /// An empty `InfosetPath` capable of holding `capacity` steps before reallocating.
     #[inline]
     #[must_use]
     pub fn with_capacity(capacity: usize, is_absolute: bool) -> Self {
@@ -1186,6 +1225,13 @@ impl InfosetPath {
     }
 
     /// Clears all steps in place while retaining the backing vector allocation and setting `is_absolute`.
+    ///
+    /// Enables hot-path path builders to reuse heap buffers across sibling/element traversals
+    /// without repeated `Vec` allocations.
+    ///
+    /// # Arguments
+    ///
+    /// * `is_absolute` - New absoluteness flag (`true` for `/`-rooted, `false` for relative).
     #[inline]
     pub fn clear_as(&mut self, is_absolute: bool) {
         self.steps.clear();
@@ -1193,6 +1239,14 @@ impl InfosetPath {
     }
 
     /// Fallibly reserves capacity for at least `additional` additional steps.
+    ///
+    /// # Arguments
+    ///
+    /// * `additional` - Minimum number of extra `PathStep` elements to reserve beyond `len()`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `DFDLErrorKind::ImplementationLimit` if `Vec::try_reserve` fails under OOM.
     #[inline]
     pub fn try_reserve_steps(&mut self, additional: usize) -> DFDLResult<()> {
         self.steps.try_reserve(additional).map_err(|_| {
@@ -2101,10 +2155,13 @@ mod tests {
     /// Verifies `StepTarget::QName` equality/accessor parity and `InfosetPath::clear_as` buffer reuse.
     #[test]
     fn test_step_target_qname_and_infoset_path_reuse() {
+        // Arrange: build a namespaced `QName` step and an equivalent parsed Clark step.
         let mut qn_ns = QName::with_namespace("urn:ns", "item", Some("p"));
         assert_eq!(qn_ns.clark_or_local(), "{urn:ns}item");
         let step_qname_ns = PathStep::new(PathAxis::Child, StepTarget::QName(qn_ns.clone()), None, None);
         let step_clark = PathStep::new(PathAxis::Child, StepTarget::parse("{urn:ns}item"), None, None);
+
+        // Assert: `StepTarget::QName` compares equal symmetrically against `StepTarget::Clark` and exposes identical accessors.
         assert_eq!(step_qname_ns, step_clark);
         assert_eq!(step_clark, step_qname_ns);
         assert_eq!(step_qname_ns.raw_target(), "{urn:ns}item");
@@ -2112,11 +2169,13 @@ mod tests {
         assert_eq!(step_qname_ns.clark_uri(), Some("urn:ns"));
         assert_eq!(step_qname_ns.prefix(), None);
 
+        // Act & Assert: `set_local_name` and `set_namespace` recompute the cached `clark_name`.
         qn_ns.set_local_name("item2");
         assert_eq!(qn_ns.clark_or_local(), "{urn:ns}item2");
         qn_ns.set_namespace(None);
         assert_eq!(qn_ns.clark_or_local(), "item2");
 
+        // Arrange & Assert: unnamespaced `StepTarget::QName` compares equal symmetrically with `StepTarget::Unprefixed`.
         let qn_local = QName::local("plain");
         let step_qname_local = PathStep::new(PathAxis::Child, StepTarget::QName(qn_local), None, None);
         let step_unpref = PathStep::new(PathAxis::Child, StepTarget::Unprefixed(String::from("plain")), None, None);
@@ -2126,6 +2185,7 @@ mod tests {
         assert_eq!(step_qname_local.raw_target(), "plain");
         assert_eq!(step_qname_local.clark_uri(), None);
 
+        // Arrange, Act & Assert: `clear_as` retains the backing `Vec` allocation pointer across reuse.
         let mut path = InfosetPath::with_capacity(8, true);
         path.try_push_step(step_clark).unwrap();
         path.try_push_step(step_qname_local).unwrap();

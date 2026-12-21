@@ -1210,10 +1210,13 @@ fn eval_expr_fn_call<'a>(
             // Non-path arguments yield `None` and fall through to standard function validation.
             let target_path = match args.first() {
                 Some(first) => {
+                    // Unwrap transparent wrappers (`dfdlx:trace`, `if/then/else`) before checking path shape.
                     let target = unwrap_node_target(first, ctx)?;
                     if let ExprAst::Path(path) = target {
+                        // Normalize against `current_path` while preserving self-only status.
                         Some((path.is_self_only(), normalize_fn_path(path, ctx)?))
                     } else {
+                        // Non-path arguments fall through to standard arity/type validation.
                         None
                     }
                 }
@@ -1269,8 +1272,10 @@ fn eval_expr_fn_call<'a>(
             // Unlike `local-name`/`nilled`, a non-path explicit argument is a schema definition error.
             let target_path = match args.first() {
                 Some(first) => {
+                    // Unwrap transparent wrappers (`dfdlx:trace`, `if/then/else`) before checking path shape.
                     let target = unwrap_node_target(first, ctx)?;
                     if let ExprAst::Path(path) = target {
+                        // Normalize against `current_path` while preserving self-only status.
                         Some((path.is_self_only(), normalize_fn_path(path, ctx)?))
                     } else {
                         return Err(DFDLError::new_static(
@@ -1340,6 +1345,7 @@ fn eval_expr_fn_call<'a>(
         // `dfdl:valueLength` / `dfdl:contentLength`: delegate to dedicated length calculator.
         // Returns `Ok(None)` when the target is not a path so standard dispatch can report errors.
         (FnNamespace::Dfdl, "valueLength" | "contentLength") => {
+            // Measure bits/bytes/chars using `value_length` helper; `None` delegates non-path errors.
             if let Some(val) =
                 value_length::eval_value_or_content_length(name.local_name.as_str(), args, ctx)?
             {
@@ -1361,6 +1367,7 @@ fn eval_expr_fn_call<'a>(
                     // 0-argument `dfdl:checkConstraints()` validates the current context node `.`.
                     None => (None, None),
                     Some(first) => {
+                        // Peel `dfdlx:trace` and conditional wrappers to reach the node path AST.
                         let target = unwrap_node_target(first, ctx)?;
                         match target {
                             ExprAst::Path(path) => (Some(path), Some(target)),
@@ -1454,6 +1461,7 @@ fn eval_expr_fn_call<'a>(
     ctx.depth = ctx.depth.saturating_add(1);
     let mut evaled_args = Vec::new();
     for arg in args {
+        // Evaluate each argument sequentially left-to-right at `ctx.depth + 1`.
         let v = match eval_expr(arg, ctx) {
             Ok(val) => val,
             Err(e) => {

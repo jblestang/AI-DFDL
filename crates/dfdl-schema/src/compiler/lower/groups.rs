@@ -442,6 +442,7 @@ impl SchemaCompiler<'_> {
         /// Recursively scans `terms` for nested `<xs:choice>` particles and
         /// validates each encountered choice.
         fn scan_terms(schema: &XsdSchema, terms: &[XsdTerm]) -> DFDLResult<()> {
+            // Validate each choice's direct options before recursing into nested terms.
             for t in terms {
                 match t {
                     XsdTerm::Element(el) => scan_type(schema, &el.elem_type)?,
@@ -460,6 +461,8 @@ impl SchemaCompiler<'_> {
         /// complex types.
         fn scan_type(schema: &XsdSchema, ty: &XsdType) -> DFDLResult<()> {
             match ty {
+                // Sequences are validated when lowered; here we only look for
+                // nested `<xs:choice>` particles inside them.
                 XsdType::InlineSequence(s) => scan_terms(schema, &s.members),
                 XsdType::InlineChoice(c) => {
                     SchemaCompiler::<'_>::validate_cos_element_consistent(schema, &c.options)?;
@@ -560,11 +563,14 @@ impl SchemaCompiler<'_> {
         let mut effective_props = seq.properties.clone();
         // Validate DFDL `%...;` character entity syntax before resolving refs.
         seq.properties.validate_property_entities()?;
+        // Expand `dfdl:ref` chains on both the sequence and the schema global
+        // format prior to document/global fallback extension.
         self.resolve_ref_formats(&mut effective_props, &schema.defined_formats)?;
         let mut resolved_global_format = schema.global_format.clone();
         self.resolve_ref_formats(&mut resolved_global_format, &schema.defined_formats)?;
         // Determine whether this sequence resides in the root schema document
         // so included/imported documents do not inherit the root global format.
+        // When either doc key is unavailable, treat the sequence as root-scoped.
         let seq_doc_key = seq.properties.doc_key_or_inherited(Some(parent_props));
         let is_root_doc = match (seq_doc_key, schema.root_doc_key.as_deref()) {
             (Some(k), Some(rk)) => k == rk,
@@ -753,6 +759,8 @@ impl SchemaCompiler<'_> {
             effective_props.get_property("separator"),
         );
 
+        // Lower each sequence member using saturating depth increments so the
+        // `depth >= 128` guard cannot wrap around.
         for member in &seq.members {
             let child_id = self.lower_term_to_ir_with_state(
                 builder,
@@ -1104,7 +1112,8 @@ impl SchemaCompiler<'_> {
         self.resolve_ref_formats(&mut effective_props, &schema.defined_formats)?;
         let mut resolved_global_format = schema.global_format.clone();
         self.resolve_ref_formats(&mut resolved_global_format, &schema.defined_formats)?;
-        // Isolate included/imported schema documents from root global defaults.
+        // Isolate included/imported schema documents from root global defaults;
+        // default to root-scoped if document metadata is absent.
         let choice_doc_key = choice.properties.doc_key_or_inherited(Some(parent_props));
         let is_root_doc = match (choice_doc_key, schema.root_doc_key.as_deref()) {
             (Some(k), Some(rk)) => k == rk,
@@ -1119,6 +1128,8 @@ impl SchemaCompiler<'_> {
         apply_structural_parent_props(&mut effective_props, parent_props);
         // Validate choice-level assert/discriminator test syntax early.
         Self::validate_term_assertions(&effective_props)?;
+        // Materialize typed IR properties with only structural parent flags and
+        // configured compiler resource limits.
         let structural_parent =
             crate::compiler::lower::helpers::structural_parent_context(parent_props);
         let resolved_props = effective_props.to_resolved_properties_with_limits(
@@ -1235,6 +1246,8 @@ impl SchemaCompiler<'_> {
             };
             let eff_option_props = resolved_opt_owned.as_ref().unwrap_or(option_props);
             let key_opt = eff_option_props.get_property(PropertyKey::ChoiceBranchKey);
+            // Support both standard `dfdlx:choiceBranchKeyRanges` and its
+            // legacy `choiceBranchRanges` property alias.
             let range_opt = eff_option_props
                 .get_property_or_alternative(PropertyKey::ChoiceBranchKeyRanges, "choiceBranchRanges");
 
@@ -1493,6 +1506,7 @@ impl SchemaCompiler<'_> {
                         "Schema Definition Error: Maximum schema nesting depth exceeded (possible circular reference)",
                     ));
                 }
+                // Match global group definitions by both local name and target namespace.
                 let group_matches_qname = |n: &dfdl_core::types::QName| -> bool {
                     n.local_name == qname.local_name && n.namespace == qname.namespace
                 };
@@ -1670,6 +1684,8 @@ impl SchemaCompiler<'_> {
                         };
 
                     // Lower unwrapped choice group with active-group cycle guard.
+                    // Defer error propagation until after `active_groups.pop()`
+                    // so the stack stays balanced even on failure.
                     if let Some(inner_choice) = inner_choice_opt {
                         let mut combined_choice = inner_choice.clone();
                         combined_choice.properties =
@@ -1690,7 +1706,8 @@ impl SchemaCompiler<'_> {
                         rec_state.active_groups.pop();
                         return res;
                     }
-                    // Lower sequence group with active-group cycle guard.
+                    // Lower sequence group with active-group cycle guard, keeping
+                    // push/pop paired across error returns.
                     let mut combined_seq = group_seq.clone();
                     combined_seq.properties = resolved_seq_props;
                     combine_resolved_stores(&mut combined_seq.properties, &resolved_ref_props)?;
@@ -1804,6 +1821,7 @@ impl SchemaCompiler<'_> {
                     if let Some(val) = doc_fmt.get_property("occursCountKind") {
                         return Ok(String::from(val));
                     }
+                    // Also resolve `dfdl:ref` chained on the target document's `<dfdl:format>`.
                     if doc_fmt.get_property("ref").is_some() {
                         let mut resolved_doc = doc_fmt.clone();
                         self.resolve_ref_formats(&mut resolved_doc, &schema.defined_formats)?;
@@ -1819,6 +1837,7 @@ impl SchemaCompiler<'_> {
             if let Some(val) = doc_fmt.get_property("occursCountKind") {
                 return Ok(String::from(val));
             }
+            // Resolve `dfdl:ref` on the caller document's `<dfdl:format>` as well.
             if doc_fmt.get_property("ref").is_some() {
                 let mut resolved_doc = doc_fmt.clone();
                 self.resolve_ref_formats(&mut resolved_doc, &schema.defined_formats)?;
@@ -2193,6 +2212,7 @@ fn validate_sequence_delimiter_encodings(
     has_effective_separator: bool,
     resolved_props: &dfdl_core::schema::ir::ResolvedProperties,
 ) -> DFDLResult<()> {
+    // Reuse `leaf_buf` across sequence members to avoid per-member allocations.
     let seq_encoding = resolved_props.encoding;
     let mut leaf_buf = Vec::new();
     for (idx, &child_id) in members.iter().enumerate() {
@@ -2454,6 +2474,7 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
             // Differentiate cross-namespace collisions (ambiguous in JSON /
             // namespace-unaware infosets) from same-namespace duplicates.
             if distinct_ns.len() > 1 {
+                // Render unnamespaced members with empty Clark prefix `{}` for clarity.
                 let ns_str = distinct_ns
                     .iter()
                     .map(|ns| ns.unwrap_or("{}"))
@@ -2475,6 +2496,7 @@ fn collect_sequence_member_warnings(builder: &mut SchemaBuilder, members: &[Node
                     local, ns_str, qnames_str
                 ));
             } else {
+                // All duplicate members share a single namespace (or none).
                 let qnames_str = matches
                     .iter()
                     .map(|m| format_term_qname(m))

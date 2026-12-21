@@ -13,7 +13,7 @@
 //!
 //! # Key Invariants
 //!
-//! - Both [`GpsSpsParityLayer`] and [`GpsSpsParityHowLayer`] return
+//! - Both `GpsSpsParityLayer` and `GpsSpsParityHowLayer` return
 //!   `max_input_bytes(...) = Some(0)` so the runtime skips input buffering before
 //!   reporting the unsupported-layer error.
 //! - Both `parse_wrap` and `unparse_transform` unconditionally return

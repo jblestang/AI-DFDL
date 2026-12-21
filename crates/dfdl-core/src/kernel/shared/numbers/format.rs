@@ -2,13 +2,28 @@
 //!
 //! # Architecture Role
 //!
-//! This module sits in `kernel::shared::numbers` and provides pure, schema-direction-agnostic
-//! primitives shared by both parsing (separator lookup, exact zero detection) and unparsing
-//! (ICU/LDML pattern-driven and pattern-less text number formatting).
+//! This module sits in `kernel::shared::numbers` and provides pure, `no_std`-compatible
+//! (`alloc`-backed), schema-direction-agnostic primitives shared by both parsing (separator
+//! lookup, exact zero detection) and unparsing (ICU/LDML pattern-driven and pattern-less text
+//! number formatting).
 //!
 //! It delegates pattern resolution to `resolve_compiled_pattern`, grouping separator insertion
 //! to `format_grouped_integer`, decimal-string power-of-10 scaling to `scale_decimal_str_pow10`,
 //! and decimal-string rounding/exponent expansion to `crate::kernel::shared::rounding`.
+//!
+//! # Pattern Dispatch Overview
+//!
+//! When unparsing via `format_text_number_with_compiled`, formatting dispatches into one of
+//! six mutually exclusive structural modes based on `dfdl:textNumberPattern`:
+//!
+//! ```text
+//!   pattern absent / ""  --> Pattern-less Display formatting + optional explicit rounding
+//!   body contains '@'    --> Significant-digit mode (scientific with 'E', or decimal/grouped)
+//!   body contains 'E'    --> Explicit scientific / engineering mantissa+exponent mode
+//!   body contains 'V'    --> Virtual decimal point mode (no decimal separator emitted)
+//!   body starts/ends 'P' --> Power-of-10 scaling mode (P...0 or 0...P, no decimal separator)
+//!   otherwise            --> Standard fixed/grouped decimal mode ('0', '#', ',', '.')
+//! ```
 //!
 //! # Key Invariants
 //!
@@ -19,15 +34,16 @@
 //!   whitespace-separated alternatives with DFDL character entities (e.g. `%SP;`). Parsing
 //!   matches the earliest alternative (`find_decimal_sep_in`), while unparsing emits the first
 //!   decoded alternative (`first_decimal_sep`).
-//! - **String-space arithmetic**: Formatting operates on decimal digit strings rather than
-//!   binary `f64` values so arbitrary-precision `xs:decimal` values, exact rounding increments,
-//!   and `V`/`P` virtual-decimal or power-of-10 patterns never suffer IEEE-754 representation drift.
+//! - **String-space arithmetic**: Formatting operates on canonical decimal digit strings rather
+//!   than binary `f64` values so arbitrary-precision `xs:decimal` values, exact rounding
+//!   increments, and `V`/`P` virtual-decimal or power-of-10 patterns never suffer IEEE-754
+//!   representation drift or premature underflow in `is_numeric_zero`.
 //! - **Negative zero handling**: IEEE-754 `Float`/`Double` negative zero (`-0.0`) preserves its
 //!   leading minus sign, whereas non-zero values that round to zero drop the minus sign unless
 //!   the original value was already an IEEE-754 negative zero.
 //! - **Subpattern precedence**: The positive subpattern always governs the numeric body,
-//!   grouping, scaling, and pad character; an explicit negative subpattern supplies only its
-//!   prefix, suffix, and optional pad position.
+//!   grouping, scaling, target padding width, and pad character; an explicit negative subpattern
+//!   supplies only its prefix, suffix, and optional pad position.
 //!
 //! # Normative References
 //!
@@ -60,6 +76,12 @@ use super::{format_grouped_integer, resolve_compiled_pattern, PatternPadPos};
 /// `""` when the decimal separator is omitted or collides with `grouping_sep == "."`;
 /// otherwise returns `decimal_sep` unchanged.
 ///
+/// # Edge Cases
+///
+/// - Only `"."` collides with `grouping_sep == "."`; custom non-dot decimal separators (such as
+///   `","`) are returned verbatim even if `grouping_sep == "."`.
+/// - When `decimal_sep` is already `""`, it remains `""` regardless of `grouping_sep`.
+///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
@@ -69,6 +91,7 @@ pub(crate) fn effective_decimal_sep<'a>(decimal_sep: &'a str, grouping_sep: &str
     if decimal_sep.is_empty() || (decimal_sep == "." && grouping_sep == ".") {
         ""
     } else {
+        // Preserve configured non-colliding or multi-alternative decimal separators unchanged.
         decimal_sep
     }
 }
@@ -88,6 +111,13 @@ pub(crate) fn effective_decimal_sep<'a>(decimal_sep: &'a str, grouping_sep: &str
 /// A `Cow<'_, str>` borrowing `decimal_sep` directly when it is empty, a single character,
 /// or contains no whitespace; otherwise an owned `String` containing the entity-decoded first token.
 ///
+/// # Edge Cases
+///
+/// - Single-token strings without whitespace (including multi-byte UTF-8 characters) are
+///   borrowed directly without invoking DFDL entity decoding.
+/// - Strings containing whitespace split on Unicode whitespace boundaries, extract the first
+///   token (defaulting to `""` on whitespace-only input), and expand DFDL character entities.
+///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
@@ -102,6 +132,7 @@ pub(crate) fn first_decimal_sep(decimal_sep: &str) -> alloc::borrow::Cow<'_, str
     } else {
         // Multi-alternative list: take the first whitespace-delimited token and expand DFDL entities.
         let first = decimal_sep.split_whitespace().next().unwrap_or("");
+        // Allocate an owned String because entity expansion (e.g. `%SP;` -> `" "`) may rewrite bytes.
         alloc::borrow::Cow::Owned(crate::expr::properties::decode_dfdl_character_entities(first))
     }
 }
@@ -121,6 +152,14 @@ pub(crate) fn first_decimal_sep(decimal_sep: &str) -> alloc::borrow::Cow<'_, str
 ///
 /// `Some((byte_idx, byte_len))` for the leftmost occurring separator alternative in `haystack`,
 /// or `None` if `decimal_sep` is empty or no non-empty alternative occurs.
+///
+/// # Edge Cases
+///
+/// - Byte offsets and lengths in the returned tuple refer to UTF-8 byte positions in `haystack`
+///   of the *decoded* separator token (not the raw DFDL entity syntax length).
+/// - Tokens that decode to an empty string (such as `%ES;`) are ignored so they cannot match
+///   at byte offset 0 and shadow genuine separator occurrences later in `haystack`.
+/// - When multiple alternatives appear in `haystack`, the earliest starting byte offset wins.
 ///
 /// # Normative References
 ///
@@ -142,6 +181,7 @@ pub(crate) fn find_decimal_sep_in(haystack: &str, decimal_sep: &str) -> Option<(
         // Skip tokens that decode to empty (e.g. `%ES;`) so they do not spuriously match at offset 0.
         if !dec.is_empty() {
             if let Some(idx) = haystack.find(dec.as_str()) {
+                // Keep strictly earlier matches; equal offsets preserve configuration order.
                 if best.is_none_or(|(b_idx, _)| idx < b_idx) {
                     best = Some((idx, dec.len()));
                 }
@@ -165,6 +205,12 @@ pub(crate) fn find_decimal_sep_in(haystack: &str, decimal_sep: &str) -> Option<(
 ///
 /// `true` if `decimal_sep` is non-empty and at least one decoded alternative equals `needle`;
 /// `false` otherwise.
+///
+/// # Edge Cases
+///
+/// - An empty `decimal_sep` always returns `false`, even if `needle` is `""`.
+/// - Single-token values without whitespace compare literally without entity expansion,
+///   whereas whitespace-delimited lists decode DFDL character entities on each token.
 ///
 /// # Normative References
 ///
@@ -202,6 +248,15 @@ pub(crate) fn decimal_sep_contains(decimal_sep: &str, needle: &str) -> bool {
 /// `true` for numeric zero (`0`, `-0.0`, `"0.00E+5"`, etc.); `false` for non-zero numbers,
 /// `NaN`/`Infinity`, empty/malformed strings, and non-numeric `DfdlValue` variants.
 ///
+/// # Edge Cases
+///
+/// - Both `+0.0` and `-0.0` return `true` for `DfdlValue::Float` and `DfdlValue::Double`;
+///   `NaN`, `+inf`, and `-inf` return `false`.
+/// - For `DfdlValue::Decimal` and `DfdlValue::String`, surrounding whitespace and at most one
+///   leading `'+'`/`'-'` sign are stripped; the exponent suffix (after `'E'`/`'e'`) is ignored
+///   because zero raised/scaled by any exponent remains zero.
+/// - Strings without any `'0'` digit (such as `""`, `"."`, or `"+"`) return `false`.
+///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168)
@@ -211,6 +266,7 @@ pub(crate) fn is_numeric_zero(val: &crate::infoset::DfdlValue) -> bool {
         // IEEE-754 equality treats both +0.0 and -0.0 as zero and NaN/Inf as non-zero.
         DfdlValue::Float(f) => *f == 0.0,
         DfdlValue::Double(d) => *d == 0.0,
+        // Both Decimal and String infoset values are inspected lexically to prevent f64 underflow on tiny non-zero numbers.
         DfdlValue::Decimal(s) | DfdlValue::String(s) => {
             // Strip surrounding whitespace and an optional leading sign before checking the mantissa.
             let trimmed = s.trim();
@@ -219,6 +275,7 @@ pub(crate) fn is_numeric_zero(val: &crate::infoset::DfdlValue) -> bool {
                 .or_else(|| trimmed.strip_prefix('+'))
                 .unwrap_or(trimmed);
             // Only the mantissa determines whether the value is zero; any exponent still scales 0 to 0.
+            // Both uppercase 'E' and lowercase 'e' exponent delimiters are accepted.
             let mantissa = unsigned.split(['E', 'e']).next().unwrap_or("");
             let mut saw_digit = false;
             let mut saw_dot = false;
@@ -267,6 +324,11 @@ pub(crate) fn is_numeric_zero(val: &crate::infoset::DfdlValue) -> bool {
 ///
 /// Formatted text representation ready for encoding into the output data stream.
 ///
+/// # Notes
+///
+/// Delegates directly to `format_text_number_with_compiled` with `compiled_pattern = None`,
+/// which triggers on-demand lenient compilation of `pattern` when non-empty.
+///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570166)
@@ -280,6 +342,7 @@ pub(crate) fn format_text_number(
     exponent_rep: Option<&str>,
     rounding: crate::kernel::shared::rounding::NumberRounding<'_>,
 ) -> String {
+    // Delegate with `compiled_pattern = None` so `pattern` is parsed on demand if provided.
     format_text_number_with_compiled(
         val,
         pattern,
@@ -326,6 +389,23 @@ pub(crate) fn format_text_number(
 ///
 /// Formatted text number string with decimal/grouping separators, exponent marker, affixes, and padding.
 ///
+/// # Edge Cases and Invariants
+///
+/// - **Decimal separator resolution**: Calls `effective_decimal_sep` then `first_decimal_sep`
+///   so colliding `"."` separators are suppressed and multi-alternative separator properties emit
+///   only the first decoded alternative.
+/// - **Scaling before rounding**: Percent (`%`, `10^2`) and per-mille (`‰`, `10^3`) scaling via
+///   `c_pat.scale_pow10` runs before splitting integer/fractional digits and before rounding.
+/// - **Explicit vs. pattern increment**: When `rounding.explicit` is `true`, `rounding.increment`
+///   overrides any increment implied by the pattern (`pattern_increment`).
+/// - **IEEE-754 negative zero**: `orig_is_zero` is captured before scaling/rounding so `-0.0`
+///   (`Float` or `Double`) keeps its negative sign, while a non-zero negative value that rounds
+///   to zero drops the minus sign.
+/// - **Empty exponent marker**: When `exponent_rep` is `Some("")`, an explicit `'+'` is inserted
+///   before non-negative exponents so mantissa and exponent remain lexically separable.
+/// - **Trailing decimal dot**: Patterns ending with `'.'` and zero fractional digits (such as
+///   `"0."` or `"0.E0"`) force `decimal_sep` emission even when `frac_part` is empty.
+///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
@@ -352,6 +432,7 @@ pub(crate) fn format_text_number_with_compiled(
     let compiled_cow = resolve_compiled_pattern(pattern.filter(|p| !p.is_empty()), compiled_pattern);
     let Some(c_pat) = compiled_cow.as_deref() else {
             // Pattern-less formatting path: rely on Display output, optional explicit rounding, and separator rewriting.
+            // Without an explicit rounding increment, Display's canonical precision is preserved verbatim.
             let raw_fmt = alloc::format!("{}", val);
             let mut raw_owned: Option<String> = None;
             if rounding.explicit {
@@ -359,6 +440,7 @@ pub(crate) fn format_text_number_with_compiled(
                     // Expand scientific notation into plain decimal digits before applying increment rounding.
                     let expanded = expand_exponent(raw_fmt.trim());
                     let exp_trim = expanded.trim();
+                    // Detach optional leading sign before splitting integer and fractional digit slices.
                     let (is_neg, unsigned_raw) = if let Some(r) = exp_trim.strip_prefix('-') {
                         (true, r)
                     } else if let Some(r) = exp_trim.strip_prefix('+') {
@@ -368,6 +450,7 @@ pub(crate) fn format_text_number_with_compiled(
                     };
                     let (raw_i, raw_f) = unsigned_raw.split_once('.').unwrap_or((unsigned_raw, ""));
                     // Guard against non-finite or non-numeric strings (e.g. NaN, INF, or huge unexpanded exponents).
+                    // Values that still contain 'E'/'e' after expand_exponent fail the ASCII-digit check and fall through unrounded.
                     if !raw_i.is_empty()
                         && raw_i.bytes().all(|b| b.is_ascii_digit())
                         && raw_f.bytes().all(|b| b.is_ascii_digit())
@@ -377,6 +460,7 @@ pub(crate) fn format_text_number_with_compiled(
                         {
                             // Strip insignificant trailing fractional zeros produced by the increment scale.
                             let rf_trim = rf.trim_end_matches('0');
+                            // Distinguish an already-zero IEEE-754 float from a tiny negative number that rounded down to zero.
                             let rounded_is_zero = ri == "0" && rf_trim.is_empty();
                             let orig_is_zero = raw_i.bytes().all(|b| b == b'0')
                                 && raw_f.bytes().all(|b| b == b'0');
@@ -389,6 +473,7 @@ pub(crate) fn format_text_number_with_compiled(
                             let keep_neg =
                                 is_neg && (!rounded_is_zero || (is_ieee && orig_is_zero));
                             let sign = if keep_neg { "-" } else { "" };
+                            // Omit the decimal point entirely when no non-zero fractional digits remain.
                             let formatted = if rf_trim.is_empty() {
                                 alloc::format!("{}{}", sign, ri)
                             } else {
@@ -411,9 +496,11 @@ pub(crate) fn format_text_number_with_compiled(
             let mant_sep = if !decimal_sep.is_empty() && decimal_sep != "." && mant.contains('.') {
                 mant.replace('.', decimal_sep)
             } else {
+                // Keep Display's literal string when decimal_sep is "." or empty, or no "." exists.
                 String::from(mant)
             };
             if let Some(exp_tail) = exp_opt {
+                // Default to "E" when dfdl:textStandardExponentRep is not specified.
                 let rep = exponent_rep.unwrap_or("E");
                 // When exponent_rep is empty (""), insert an explicit '+' before unsigned exponents so mantissa and exponent remain unambiguous.
                 if rep.is_empty() && !exp_tail.starts_with(['+', '-']) {
@@ -427,6 +514,7 @@ pub(crate) fn format_text_number_with_compiled(
     // Expand any E-notation from Display into plain digits so all pattern branches work on canonical decimal strings.
     let raw_val_str = expand_exponent(&alloc::format!("{}", val));
     let raw_trimmed = raw_val_str.trim();
+    // Extract sign before scaling/splitting so all downstream digit-string helpers operate on magnitudes.
     let (is_negative, unsigned_str) = if let Some(stripped) = raw_trimmed.strip_prefix('-') {
         (true, stripped)
     } else if let Some(stripped) = raw_trimmed.strip_prefix('+') {
@@ -455,6 +543,7 @@ pub(crate) fn format_text_number_with_compiled(
         None
     };
     let effective_unsigned = scaled_unsigned_owned.as_deref().unwrap_or(unsigned_str);
+    // Split scaled magnitude into raw integer and fractional digit strings.
     let (raw_int_part, raw_frac_part) = match effective_unsigned.split_once('.') {
         Some((i, f)) => (i, f),
         None => (effective_unsigned, ""),
@@ -473,6 +562,7 @@ pub(crate) fn format_text_number_with_compiled(
         // Branch 1: Significant-digit pattern (`@` / `#`, optionally followed by `E` exponent).
         let (mant_pat, exp_pat_opt) = body.split_once('E').unwrap_or((body, ""));
         // `@` sets the minimum required significant digits (at least 1); `@` + `#` sets the maximum.
+        // Minimum of 1 guards against degenerate patterns where `@` filtering yields 0.
         let min_sig = mant_pat.chars().filter(|&c| c == '@').count().max(1);
         let max_sig = mant_pat
             .chars()
@@ -482,6 +572,7 @@ pub(crate) fn format_text_number_with_compiled(
         // Apply explicit rounding increment before counting significant digits if configured.
         if rounding.explicit {
             if let Some(inc) = rounding.increment {
+                // Pre-round to the explicit increment before locating the leading non-zero digit.
                 if let Some((i, f)) =
                     round_to_increment(&int_part, &frac_part, inc, rounding.mode, is_negative)
                 {
@@ -497,6 +588,7 @@ pub(crate) fn format_text_number_with_compiled(
             None => {
                 // Zero value: emit `0` followed by `min_sig - 1` fractional zeros and optional `E+0` tail.
                 let mut zero_body = String::from("0");
+                // Only emit the decimal separator when additional mandatory significant zero digits follow.
                 if min_sig > 1 {
                     zero_body.push_str(decimal_sep);
                     for _ in 0..min_sig.saturating_sub(1) {
@@ -512,6 +604,7 @@ pub(crate) fn format_text_number_with_compiled(
                     if show_plus {
                         zero_body.push('+');
                     }
+                    // Pad zero exponent to the minimum exponent digit count in the pattern.
                     for _ in 0..min_exp_digits {
                         zero_body.push('0');
                     }
@@ -520,18 +613,23 @@ pub(crate) fn format_text_number_with_compiled(
             }
             Some(lead) => {
                 // Compute scientific exponent relative to the decimal point after `int_part`.
+                // Example: int_part="0", frac="0045" -> all_digits="00045", lead=3 -> raw_exp = 1 - 3 - 1 = -3.
+                // Example: int_part="123" -> lead=0 -> raw_exp = 3 - 0 - 1 = 2.
                 let mut raw_exp = (int_part.len() as i64)
                     .saturating_sub(lead as i64)
                     .saturating_sub(1);
                 let sig = all_digits.get(lead..).unwrap_or("");
                 // Take up to `max_sig` significant digits (right-padding with '0' if shorter) and round against the remainder.
+                // Padding to `max_sig` ensures `round_fraction(..., 0)` sees the exact `max_sig`-digit boundary.
                 let mut sig_head: String = sig.chars().take(max_sig).collect();
                 while sig_head.len() < max_sig {
                     sig_head.push('0');
                 }
+                // Round `sig_head` using `sig_tail` at 0 fractional places so `sig_head` holds the rounded significant digits.
                 let mut sig_tail: String = sig.chars().skip(max_sig).collect();
                 round_fraction(&mut sig_head, &mut sig_tail, 0, rounding.mode, is_negative);
                 // If rounding 999... carried an extra leading '1', drop the trailing '0' and increment the exponent.
+                // Example: `999.6` with `max_sig = 3` rounds to `"1000"` -> pop `'0'` to `"100"` and bump `raw_exp`.
                 if sig_head.len() > max_sig {
                     sig_head.pop();
                     raw_exp = raw_exp.saturating_add(1);
@@ -547,9 +645,11 @@ pub(crate) fn format_text_number_with_compiled(
                     // Scientific significant-digit output: `d.dddE±exp` (first digit before decimal point).
                     let exp_rep_str = exponent_rep.unwrap_or("E");
                     let show_plus = exp_pat_opt.starts_with('+') || exp_rep_str.is_empty();
+                    // Enforce at least 1 exponent digit even if the pattern has no explicit '0' after 'E'.
                     let min_exp_digits = exp_pat_opt.chars().filter(|c| *c == '0').count().max(1);
                     let mut out = String::from(sig_head.get(..1).unwrap_or("0"));
                     let rest = sig_head.get(1..).unwrap_or("");
+                    // Only emit decimal_sep when at least one significant digit follows the leading digit.
                     if !rest.is_empty() {
                         out.push_str(decimal_sep);
                         out.push_str(rest);
@@ -574,6 +674,7 @@ pub(crate) fn format_text_number_with_compiled(
                     let zeros = raw_exp.abs().saturating_sub(1) as usize;
                     let mut out = String::from("0");
                     out.push_str(decimal_sep);
+                    // Emit leading fractional zeros between the decimal point and the first significant digit.
                     for _ in 0..zeros {
                         out.push('0');
                     }
@@ -581,9 +682,11 @@ pub(crate) fn format_text_number_with_compiled(
                     out
                 } else {
                     // Non-scientific significant-digit output with magnitude >= 1: place decimal point at `raw_exp + 1`.
+                    // `int_count` is the total number of digits before the decimal point.
                     let int_count = (raw_exp as usize).saturating_add(1);
                     if int_count >= sig_head.len() {
                         // All significant digits lie in the integer part; right-pad remaining integer positions with '0'.
+                        // Grouping separators are applied after integer zero-padding (e.g. "1200" -> "1,200").
                         let mut full_int = sig_head;
                         for _ in 0..int_count.saturating_sub(full_int.len()) {
                             full_int.push('0');
@@ -591,6 +694,7 @@ pub(crate) fn format_text_number_with_compiled(
                         format_grouped_integer(full_int, body, grouping_sep)
                     } else {
                         // Split significant digits into grouped integer prefix and fractional suffix.
+                        // Grouping applies only to `hi`; `lo` receives no grouping separators.
                         let (hi, lo) = sig_head.split_at(int_count);
                         let grouped = format_grouped_integer(hi.to_string(), body, grouping_sep);
                         alloc::format!("{}{}{}", grouped, decimal_sep, lo)
@@ -603,6 +707,7 @@ pub(crate) fn format_text_number_with_compiled(
         let mantissa_pat = body.get(..e_idx).unwrap_or("");
         let exp_pat = body.get(e_idx.saturating_add(1)..).unwrap_or("");
         let exp_rep_str = exponent_rep.unwrap_or("E");
+        // Emit '+' for non-negative exponents when requested by `E+0` or required by empty `exponent_rep`.
         let show_plus = exp_pat.starts_with('+') || exp_rep_str.is_empty();
         let min_exp_digits = exp_pat.chars().filter(|c| *c == '0').count().max(1);
 
@@ -611,6 +716,7 @@ pub(crate) fn format_text_number_with_compiled(
             Some((i, f)) => (i, Some(f)),
             None => (mantissa_pat, None),
         };
+        // `int_digits_min` counts mandatory '0' digits; `raw_max_int` also includes optional '#' slots (enabling engineering notation when > min_int).
         let int_digits_min = mantissa_int_pat.chars().filter(char::is_ascii_digit).count();
         let raw_max_int = mantissa_int_pat
             .chars()
@@ -628,6 +734,7 @@ pub(crate) fn format_text_number_with_compiled(
         let min_int = if allow_zero_int_sci {
             0
         } else {
+            // Non-zero-int scientific patterns always require at least 1 mantissa integer digit.
             int_digits_min.max(1)
         };
         let max_int = if allow_zero_int_sci {
@@ -637,6 +744,7 @@ pub(crate) fn format_text_number_with_compiled(
         };
 
         // Zero-mantissa integer width: omit leading '0' only when `.0...E0` has mandatory fractional digits.
+        // When `min_frac == 0` (e.g. `.#E0`), `zero_int_digits = 1` prevents emitting an empty mantissa for zero.
         let zero_int_digits = if allow_zero_int_sci {
             if min_frac > 0 { 0 } else { 1 }
         } else {
@@ -645,6 +753,7 @@ pub(crate) fn format_text_number_with_compiled(
 
         // Fast path when the scaled input value is exact zero.
         if int_part.chars().all(|c| c == '0') && frac_part.chars().all(|c| c == '0') {
+            // Build zero-valued fractional part with mandatory `min_frac` zeros or trailing decimal separator.
             let frac_str = if min_frac > 0 {
                 let mut f = String::with_capacity(min_frac.saturating_add(decimal_sep.len()));
                 f.push_str(decimal_sep);
@@ -662,6 +771,7 @@ pub(crate) fn format_text_number_with_compiled(
             let mut exp_str = String::with_capacity(min_exp_digits.saturating_add(exp_rep_str.len()).saturating_add(1));
             exp_str.push_str(exp_rep_str);
             exp_str.push_str(plus_str);
+            // Zero value always normalizes its exponent to 0 padded to `min_exp_digits`.
             for _ in 0..min_exp_digits {
                 exp_str.push('0');
             }
@@ -681,14 +791,17 @@ pub(crate) fn format_text_number_with_compiled(
             let (mut effective_exp, num_int_digits) = if allow_zero_int_sci {
                 (raw_exp.saturating_add(1), 0)
             } else if max_int > min_int {
+                // Euclidean remainder aligns negative exponents too (e.g. -1 mod 3 == 2 -> exp -3, 3 int digits).
                 let step = max_int as i64;
                 let rem = raw_exp.rem_euclid(step);
                 (raw_exp.saturating_sub(rem), (1i64.saturating_add(rem)) as usize)
             } else {
+                // Fixed integer width shifts exponent by `min_int - 1` so `min_int` digits precede the decimal.
                 (raw_exp.saturating_sub((min_int as i64).saturating_sub(1)), min_int)
             };
 
             // Partition significant digits into mantissa integer (`m_int`) and fraction (`m_frac`).
+            // If `sig` is shorter than `num_int_digits`, right-pad `m_int` with '0' (e.g. 1.2 under `00.0E0` -> `12E-1`).
             let mut m_int: String = sig.chars().take(num_int_digits).collect();
             while m_int.len() < num_int_digits {
                 m_int.push('0');
@@ -717,11 +830,16 @@ pub(crate) fn format_text_number_with_compiled(
                 false
             };
             // Always enforce `max_frac` precision if no increment ran or if increment left excess digits.
+            // (For instance, an explicit increment of `0.005` on a `0.0E0` pattern still needs clamping to `max_frac = 1`.)
             if !applied_inc || m_frac.len() > max_frac {
                 round_fraction(&mut m_int, &mut m_frac, max_frac, rounding.mode, is_negative);
             }
             // Rounding carried past max_int digits: shift excess digits back into mantissa fraction.
             while m_int.len() > max_int {
+                // Choose shift amount per mode:
+                // - zero-int (`max_int == 0`): move all carried digits out of `m_int`
+                // - engineering (`max_int > min_int`): step by `max_int` so `effective_exp` stays a multiple of `max_int`
+                // - fixed width: move only the overflow beyond `max_int`
                 let shift = if max_int == 0 {
                     m_int.len()
                 } else if max_int > min_int {
@@ -735,9 +853,11 @@ pub(crate) fn format_text_number_with_compiled(
                 new_frac.push_str(&m_frac);
                 m_int = String::from(m_int.get(..split_at).unwrap_or(""));
                 m_frac = new_frac;
+                // Re-round `m_frac` to `max_frac` because shifting added `shift` digits at the front.
                 round_fraction(&mut m_int, &mut m_frac, max_frac, rounding.mode, is_negative);
             }
             // Pad fixed-width integer mantissa with leading zeros if rounding/splitting shrank it.
+            // Only applies when `max_int == min_int`; engineering patterns (`max_int > min_int`) keep natural width >= 1.
             if max_int == min_int {
                 while m_int.len() < min_int {
                     m_int.insert(0, '0');
@@ -745,6 +865,7 @@ pub(crate) fn format_text_number_with_compiled(
             }
 
             // Trim trailing fractional zeros down to `min_frac`, or pad up to `min_frac`.
+            // Preserves mandatory `0` fractional slots while dropping optional `#` trailing zeros.
             let mut rounded_frac = m_frac;
             while rounded_frac.len() > min_frac && rounded_frac.ends_with('0') {
                 rounded_frac.pop();
@@ -754,6 +875,7 @@ pub(crate) fn format_text_number_with_compiled(
             }
 
             // P0-9: If mantissa rounding in scientific notation yields all zeros, reset exponent to 0.
+            // Prevents nonsensical output such as `0.00E-5` when a tiny value underflows pattern precision.
             if m_int.chars().all(|c| c == '0') && rounded_frac.chars().all(|c| c == '0') {
                 effective_exp = 0;
                 m_int = "0".repeat(zero_int_digits);
@@ -763,11 +885,13 @@ pub(crate) fn format_text_number_with_compiled(
             let final_frac_str = if !rounded_frac.is_empty() {
                 alloc::format!("{}{}", decimal_sep, rounded_frac)
             } else if mantissa_frac_pat == Some("") {
+                // Explicit trailing `.` before `E` (e.g. `0.E0`) mandates emitting `decimal_sep`.
                 String::from(decimal_sep)
             } else {
                 String::new()
             };
 
+            // Choose explicit '-' for negative exponents or '+' only when configured / exponent_rep is empty.
             let exp_sign = if effective_exp < 0 {
                 "-"
             } else if show_plus {
@@ -775,6 +899,7 @@ pub(crate) fn format_text_number_with_compiled(
             } else {
                 ""
             };
+            // Zero-pad the unsigned exponent magnitude to at least `min_exp_digits` after the sign.
             let exp_val_abs = effective_exp.abs();
             let exp_str = alloc::format!("{}{}{:0>width$}", exp_rep_str, exp_sign, exp_val_abs, width = min_exp_digits);
 
@@ -785,6 +910,7 @@ pub(crate) fn format_text_number_with_compiled(
         let before_v = body.get(..v_idx).unwrap_or("");
         let after_v = body.get(v_idx.saturating_add(1)..).unwrap_or("");
         // Count the implied fractional digit slots immediately following `V`.
+        // Stop at the first non-digit/non-`#` so any trailing literal characters are excluded.
         let v_scale = after_v
             .chars()
             .take_while(|c| c.is_ascii_digit() || *c == '#')
@@ -792,12 +918,14 @@ pub(crate) fn format_text_number_with_compiled(
         let min_int_v = before_v.chars().filter(char::is_ascii_digit).count();
 
         // Apply rounding increment first, then round/pad fractional digits to exact `v_scale` width.
+        // Passing `before_v` and `after_v` to `pattern_increment` aligns the implied increment with `V`.
         let v_inc = if rounding.explicit {
             rounding.increment.map(String::from)
         } else {
             pattern_increment(before_v, after_v)
         };
         if let Some(inc) = v_inc.as_deref() {
+            // Explicit or V-derived increment rounding runs before final `v_scale` clamping.
             if let Some((i, f)) =
                 round_to_increment(&int_part, &frac_part, inc, rounding.mode, is_negative)
             {
@@ -805,21 +933,25 @@ pub(crate) fn format_text_number_with_compiled(
                 frac_part = f;
             }
         }
+        // Round to `v_scale` fractional digits and pad shorter fractions so `frac_out` has fixed implied scale.
         round_fraction(&mut int_part, &mut frac_part, v_scale, rounding.mode, is_negative);
         while frac_part.len() < v_scale {
             frac_part.push('0');
         }
         let frac_out = frac_part.get(..v_scale).unwrap_or(&frac_part);
+        // Zero-pad integer part up to the minimum digits required before `V`.
         while int_part.len() < min_int_v {
             int_part.insert(0, '0');
         }
         // Omit leading integer "0" when `before_v` requires zero integer digits (e.g. `V00`).
+        // Grouping separators apply only to the integer portion before `V`, never to `frac_out`.
         let int_out = if min_int_v == 0 && int_part == "0" {
             String::new()
         } else {
             format_grouped_integer(int_part, before_v, grouping_sep)
         };
         // Never emit an empty string if both `int_out` and `frac_out` collapsed to empty.
+        // Guards degenerate patterns like `#V#` or `V` when formatting zero.
         let combined = alloc::format!("{}{}", int_out, frac_out);
         if combined.is_empty() {
             String::from("0")
@@ -834,10 +966,12 @@ pub(crate) fn format_text_number_with_compiled(
         let p_inc = if rounding.explicit {
             rounding.increment.map(String::from)
         } else if p_left > 0 {
+            // Prepend `p_left` zeros after the implied decimal so `pattern_increment` scales fractional weights.
             let zeros = "0".repeat(p_left);
             let after_p = body.get(p_left..).unwrap_or("");
             pattern_increment("", &alloc::format!("{}{}", zeros, after_p))
         } else {
+            // Append `p_right` zeros before the decimal so `pattern_increment` targets multiples of `10^p_right`.
             let zeros = "0".repeat(p_right);
             let before_p = body.get(..body.len().saturating_sub(p_right)).unwrap_or("");
             pattern_increment(&alloc::format!("{}{}", before_p, zeros), "")
@@ -850,6 +984,8 @@ pub(crate) fn format_text_number_with_compiled(
                 frac_part = f;
             }
         }
+        // Count mandatory (`0`-`9`) and total (`0`-`9` or `#`) digit slots excluding `P` placeholders.
+        // Always require at least 1 output digit so patterns like `PP#` or `#PP` do not collapse to `""`.
         let min_digits = body.chars().filter(char::is_ascii_digit).count().max(1);
         let digit_slots = body
             .chars()
@@ -857,6 +993,7 @@ pub(crate) fn format_text_number_with_compiled(
             .count();
         if p_left > 0 {
             // Leading `P`: shift decimal point right by `p_left` places, then round to `digit_slots` fractional digits.
+            // Example: pattern `PP00` on `0.0042` shifts right by 2 (`0.42`) and emits `"42"`.
             let scaled = scale_decimal_str_pow10(
                 &alloc::format!("{}.{}", int_part, frac_part),
                 p_left as i32,
@@ -866,6 +1003,7 @@ pub(crate) fn format_text_number_with_compiled(
                 None => (scaled, String::new()),
             };
             round_fraction(&mut s_int, &mut s_frac, digit_slots, rounding.mode, is_negative);
+            // Trim optional trailing zeros down to `min_digits`, or pad up to `min_digits`.
             while s_frac.len() > min_digits && s_frac.ends_with('0') {
                 s_frac.pop();
             }
@@ -873,6 +1011,7 @@ pub(crate) fn format_text_number_with_compiled(
                 s_frac.push('0');
             }
             // If rounding carried into `s_int` (non-zero integer overflow above P positions), prepend `s_int`.
+            // Example: pattern `PP00` on `1.23` scales to `123.00`, keeping `"12300"`.
             if s_int != "0" {
                 alloc::format!("{}{}", s_int, s_frac)
             } else {
@@ -880,17 +1019,20 @@ pub(crate) fn format_text_number_with_compiled(
             }
         } else {
             // Trailing `P`: shift `p_right` least-significant integer digits into the discarded fraction and round to integer.
+            // Example: pattern `00PP` on `4200` drops the 2 trailing zeros and emits `"42"`.
             let (mut p_int, mut p_frac) = if int_part.len() >= p_right {
                 let keep = int_part.len().saturating_sub(p_right);
                 let mut pf = String::from(int_part.get(keep..).unwrap_or(""));
                 pf.push_str(&frac_part);
                 (String::from(int_part.get(..keep).unwrap_or("")), pf)
             } else {
+                // Fewer than `p_right` integer digits: left-pad discarded fraction with zeros under integer `"0"`.
                 let mut pf = "0".repeat(p_right.saturating_sub(int_part.len()));
                 pf.push_str(&int_part);
                 pf.push_str(&frac_part);
                 (String::from("0"), pf)
             };
+            // Round to 0 fractional places so the scaled integer absorbs half/ceiling/floor carries.
             round_fraction(&mut p_int, &mut p_frac, 0, rounding.mode, is_negative);
             let trimmed_lead = p_int.trim_start_matches('0').to_string();
             let mut digits = if trimmed_lead.is_empty() {
@@ -915,6 +1057,7 @@ pub(crate) fn format_text_number_with_compiled(
             .map(|f| f.chars().filter(char::is_ascii_digit).count())
             .unwrap_or(0);
         // Only suppress the leading integer '0' when pattern has zero required integer digits and >= 1 required frac digit (e.g. `.00`).
+        // By contrast, `#` alone (`min_frac == 0`) retains `min_int = 1` so zero formats as `"0"` instead of `""`.
         let min_int = if int_digits_min == 0 && min_frac > 0 {
             0
         } else {
@@ -936,15 +1079,18 @@ pub(crate) fn format_text_number_with_compiled(
         {
             int_part = i;
             frac_part = f;
+            // Mark that increment rounding ran so `round_fraction` only runs again if `frac_part` exceeds `max_frac`.
             true
         } else {
             false
         };
+        // Clamp excess fractional digits beyond `max_frac` using the configured rounding mode.
         if !applied_inc || frac_part.len() > max_frac {
             round_fraction(&mut int_part, &mut frac_part, max_frac, rounding.mode, is_negative);
         }
         // Adjust fractional digit count to `[min_frac, max_frac]`, or clear when no fraction slots exist.
         if max_frac > 0 {
+            // Trim optional trailing zeros added by rounding while preserving mandatory `min_frac` digits.
             while frac_part.len() > min_frac && frac_part.ends_with('0') {
                 frac_part.pop();
             }
@@ -952,10 +1098,12 @@ pub(crate) fn format_text_number_with_compiled(
                 frac_part.push('0');
             }
         } else {
+            // No fractional slots in pattern (e.g. `#,##0` or `0.`): drop fractional digits after integer rounding.
             frac_part.clear();
         }
 
         // Left-pad integer digits to `min_int`, suppressing "0" when `min_int == 0`.
+        // This ensures `.50` formatted with `#.00` emits `.50` rather than `0.50`.
         while int_part.len() < min_int {
             int_part.insert(0, '0');
         }
@@ -966,6 +1114,7 @@ pub(crate) fn format_text_number_with_compiled(
         };
 
         // Insert grouping separators across the integer part when `,` is present in `int_pat`.
+        // Skip grouping when `int_out` is empty so `.00` never receives a stray separator.
         let grouped_int = if int_out.is_empty() {
             String::new()
         } else {
@@ -976,6 +1125,7 @@ pub(crate) fn format_text_number_with_compiled(
         if !frac_part.is_empty() {
             alloc::format!("{}{}{}", grouped_int, decimal_sep, frac_part)
         } else if frac_pat == Some("") {
+            // Pattern explicitly ended with `.` (e.g. `0.`): emit `decimal_sep` even without fractional digits.
             alloc::format!("{}{}", grouped_int, decimal_sep)
         } else {
             grouped_int
@@ -986,10 +1136,12 @@ pub(crate) fn format_text_number_with_compiled(
     let mant_body = if body.contains('E') {
         let exp_rep_str = exponent_rep.unwrap_or("E");
         if !exp_rep_str.is_empty() {
+            // Split from the right on `exp_rep_str` so mantissa digits are isolated cleanly.
             formatted_body
                 .rsplit_once(exp_rep_str)
                 .map_or(formatted_body.as_str(), |(m, _)| m)
         } else {
+            // Empty exponent_rep always emits '+' or '-' before the exponent digits.
             formatted_body
                 .rsplit_once(['+', '-'])
                 .map_or(formatted_body.as_str(), |(m, _)| m)
@@ -997,6 +1149,7 @@ pub(crate) fn format_text_number_with_compiled(
     } else {
         formatted_body.as_str()
     };
+    // Confirm the mantissa contains at least one `'0'` digit and no non-zero ASCII digits.
     let body_is_zero = mant_body.bytes().any(|b| b == b'0')
         && mant_body
             .bytes()
@@ -1006,6 +1159,7 @@ pub(crate) fn format_text_number_with_compiled(
         crate::infoset::DfdlValue::Float(_) | crate::infoset::DfdlValue::Double(_)
     );
     // Keep the negative sign/subpattern only if the formatted magnitude is non-zero or the input was IEEE-754 `-0.0`.
+    // Non-zero negative decimals/integers that round to zero (e.g. `-0.001` -> `0.00`) drop the negative sign.
     let eff_negative = is_negative && (!body_is_zero || (is_ieee_float && orig_is_zero));
     apply_pattern_affixes_and_pad_compiled(&formatted_body, eff_negative, c_pat)
 }
@@ -1033,6 +1187,16 @@ pub(crate) fn format_text_number_with_compiled(
 ///
 /// Complete text number string with sign, affixes, and optional padding applied.
 ///
+/// # Edge Cases
+///
+/// - Padding width is measured in Unicode scalar values (`.chars().count()`), not UTF-8 byte
+///   lengths, and `target_width` is always computed from `c_pat.positive` even when formatting
+///   a negative value with an explicit negative subpattern.
+/// - When `cur_width >= target_width`, no padding characters are inserted.
+/// - When no explicit negative subpattern exists and no unquoted `'+'` is present in the
+///   positive affixes, the implicit `"-"` sign sits immediately before `prefix` (and after any
+///   `PatternPadPos::BeforePrefix` padding).
+///
 /// # Normative References
 ///
 /// - [DFDL 1.0 §13.6](https://daffodil.apache.org/docs/dfdl/#_Toc62570165)
@@ -1046,9 +1210,11 @@ pub(crate) fn apply_pattern_affixes_and_pad_compiled(
 ) -> String {
     let pos = &c_pat.positive;
     // Select `(prefix, suffix, pad_info, is_explicit_neg)` based on effective sign and subpattern presence.
+    // `is_explicit_neg` tracks whether the sign is already encoded by a negative subpattern or a negated '+' affix.
     let (prefix, suffix, pad_info, is_explicit_neg) = if eff_negative {
         if let Some(neg) = c_pat.negative.as_ref() {
             // DFDL §13.6: Negative subpattern supplies pad position only; pad character comes from positive subpattern.
+            // If the negative subpattern omits `*`, inherit the positive subpattern's pad position as well.
             let eff_pad = pos.pad.map(|(ch, p)| (ch, neg.pad.map_or(p, |(_, np)| np)));
             (neg.prefix.clean.as_str(), neg.suffix.clean.as_str(), eff_pad, true)
         } else {
@@ -1062,16 +1228,19 @@ pub(crate) fn apply_pattern_affixes_and_pad_compiled(
                     true,
                 )
             } else {
+                // No '+' affix to negate: keep positive affixes and let `neg_sign` emit the leading '-'.
                 (pos.prefix.clean.as_str(), pos.suffix.clean.as_str(), pos.pad, false)
             }
         }
     } else {
+        // Non-negative value (or value rounded to non-IEEE zero): use positive affixes verbatim.
         (pos.prefix.clean.as_str(), pos.suffix.clean.as_str(), pos.pad, false)
     };
     // Emit a leading "-" only when negative and not already represented by an affix or negated '+'.
     let neg_sign = if eff_negative && !is_explicit_neg { "-" } else { "" };
     if let Some((pad_ch, pad_pos)) = pad_info {
         // Compute target width from the positive subpattern (in Unicode scalar values) and compare to current width.
+        // Using `pos` ensures negative values align to the same field width as positive values.
         let target_width = pos
             .prefix
             .clean
@@ -1079,6 +1248,7 @@ pub(crate) fn apply_pattern_affixes_and_pad_compiled(
             .count()
             .saturating_add(pos.body_target_len)
             .saturating_add(pos.suffix.clean.chars().count());
+        // Measure current formatted length in Unicode scalar values so multi-byte pad/affix chars count as 1 unit.
         let cur_width = neg_sign
             .chars()
             .count()
@@ -1086,6 +1256,7 @@ pub(crate) fn apply_pattern_affixes_and_pad_compiled(
             .saturating_add(formatted_body.chars().count())
             .saturating_add(suffix.chars().count());
         if cur_width < target_width {
+            // Repeat `pad_ch` for the exact remaining character-width deficit.
             let pad_count = target_width.saturating_sub(cur_width);
             let mut pad_str = String::with_capacity(pad_count.saturating_mul(pad_ch.len_utf8()));
             for _ in 0..pad_count {
@@ -1093,21 +1264,26 @@ pub(crate) fn apply_pattern_affixes_and_pad_compiled(
             }
             // Place padding at the exact slot specified by `*<pad_char>` in the active subpattern.
             return match pad_pos {
+                // Before both implicit "-" (if any) and prefix.
                 PatternPadPos::BeforePrefix => {
                     alloc::format!("{}{}{}{}{}", pad_str, neg_sign, prefix, formatted_body, suffix)
                 }
+                // Between prefix and numeric body.
                 PatternPadPos::AfterPrefix => {
                     alloc::format!("{}{}{}{}{}", neg_sign, prefix, pad_str, formatted_body, suffix)
                 }
+                // Between numeric body and suffix.
                 PatternPadPos::BeforeSuffix => {
                     alloc::format!("{}{}{}{}{}", neg_sign, prefix, formatted_body, pad_str, suffix)
                 }
+                // Trailing after suffix.
                 PatternPadPos::AfterSuffix => {
                     alloc::format!("{}{}{}{}{}", neg_sign, prefix, formatted_body, suffix, pad_str)
                 }
             };
         }
     }
+    // Unpadded assembly: implicit "-" (if any), prefix, body, and suffix.
     alloc::format!("{}{}{}{}", neg_sign, prefix, formatted_body, suffix)
 }
 
