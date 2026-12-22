@@ -8953,6 +8953,125 @@ fn test_pr3_compiled_static_delimiter_flags() {
     assert!(!tab.unparse_has_nl);
     assert!(!tab.unparse_has_raw_byte);
     assert_eq!(tab.unparse_decoded_text.as_deref(), Some("\t"));
+
+    // Verify `is_single_ascii_literal` across literals, entities, alternatives, and non-ASCII.
+    assert!(!es.is_single_ascii_literal);
+    assert!(!wsp.is_single_ascii_literal);
+    assert!(!mixed_wsp.is_single_ascii_literal);
+    assert!(!nl.is_single_ascii_literal);
+    assert!(!raw_byte.is_single_ascii_literal);
+    assert!(tab.is_single_ascii_literal);
+    assert!(CompiledStaticDelimiter::compile(":").is_single_ascii_literal);
+    assert!(CompiledStaticDelimiter::compile("%SP;").is_single_ascii_literal);
+    assert!(!CompiledStaticDelimiter::compile(", ;").is_single_ascii_literal);
+    assert!(!CompiledStaticDelimiter::compile("é").is_single_ascii_literal);
+    assert!(!CompiledStaticDelimiter::compile("").is_single_ascii_literal);
+}
+
+/// Verifies precomputed `FixedBinarySequencePlan` flags (`total_occurrences`, `has_array_steps`,
+/// `all_bcd_strict_compiled`) for scalar, array, and BCD plans.
+#[test]
+fn test_fixed_binary_plan_precomputed_flags() {
+    use dfdl_io::io::traits::BitOrder;
+    use dfdl_sir::semantic::sequence::SequencePlan;
+    use dfdl_sir::semantic::SemanticTermKind;
+    use dfdl_sir::types::{
+        AlignmentKind, AlignmentUnits, BinaryNumberRep, LengthKind, LengthUnits, OccursCountKind,
+        SequenceKind,
+    };
+
+    let base_bin = |bytes: usize, ock: OccursCountKind| ResolvedProperties {
+        representation: Representation::Binary,
+        binary_number_rep: BinaryNumberRep::Binary,
+        byte_order: ByteOrder::BigEndian,
+        byte_order_prop: DfdlProp::Constant(ByteOrder::BigEndian),
+        bit_order: BitOrder::MostSignificantBitFirst,
+        length_kind: LengthKind::Explicit,
+        length: Some(bytes),
+        length_prop: Some(DfdlProp::Constant(bytes)),
+        length_units: LengthUnits::Bytes,
+        alignment: 1,
+        alignment_kind: AlignmentKind::Automatic,
+        alignment_units: AlignmentUnits::Bits,
+        sequence_kind: SequenceKind::Ordered,
+        occurs_count_kind: ock,
+        ..Default::default()
+    };
+
+    let seq_props = ResolvedProperties {
+        sequence_kind: SequenceKind::Ordered,
+        alignment_kind: AlignmentKind::Automatic,
+        alignment: 1,
+        alignment_units: AlignmentUnits::Bits,
+        bit_order: BitOrder::MostSignificantBitFirst,
+        ..Default::default()
+    };
+
+    let e0 = simple_elem_term(
+        1,
+        "a",
+        DfdlSimpleType::Int,
+        1,
+        Some(1),
+        false,
+        base_bin(4, OccursCountKind::Implicit),
+    );
+    let e1 = simple_elem_term(
+        2,
+        "b",
+        DfdlSimpleType::Int,
+        3,
+        Some(3),
+        false,
+        base_bin(4, OccursCountKind::Fixed),
+    );
+    let seq = CompiledTerm {
+        id: NodeId(0),
+        name: QName::local("s"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: alloc::vec![NodeId(1), NodeId(2)],
+        }),
+        properties: alloc::sync::Arc::new(seq_props.clone()),
+    };
+    let sem = super::lower_terms(&[seq, e0, e1]);
+    let seq_term = sem.semantic_term(NodeId(0)).unwrap();
+    let SemanticTermKind::Sequence(_) = &seq_term.kind else {
+        panic!("expected sequence");
+    };
+    let seq_plan: &SequencePlan = sem.sequence_plan(NodeId(0)).unwrap();
+    let fb = seq_plan.fixed_binary.as_ref().unwrap();
+    assert_eq!(fb.total_occurrences, 4);
+    assert!(fb.has_array_steps);
+    assert!(fb.all_bcd_strict_compiled);
+
+    // Scalar-only plan reports `has_array_steps == false` and exact `total_occurrences == 1`.
+    let s0 = simple_elem_term(
+        1,
+        "x",
+        DfdlSimpleType::Short,
+        1,
+        Some(1),
+        false,
+        base_bin(2, OccursCountKind::Implicit),
+    );
+    let seq_s = CompiledTerm {
+        id: NodeId(0),
+        name: QName::local("ss"),
+        kind: TermKind::Sequence(CompiledSequence {
+            members: alloc::vec![NodeId(1)],
+        }),
+        properties: alloc::sync::Arc::new(seq_props),
+    };
+    let sem_s = super::lower_terms(&[seq_s, s0]);
+    let fb_s = sem_s
+        .sequence_plan(NodeId(0))
+        .unwrap()
+        .fixed_binary
+        .as_ref()
+        .unwrap();
+    assert_eq!(fb_s.total_occurrences, 1);
+    assert!(!fb_s.has_array_steps);
+    assert!(fb_s.all_bcd_strict_compiled);
 }
 
 /// Verifies `SchemaCapabilities` summary bitflags (`has_hidden_groups`,

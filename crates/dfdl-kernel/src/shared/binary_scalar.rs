@@ -40,7 +40,10 @@ extern crate alloc;
 use alloc::string::String;
 
 use dfdl_core::io::traits::{BitOrder, ByteOrder};
-use dfdl_infoset::{DfdlSimpleType, DfdlValue};
+use dfdl_infoset::{
+    ArenaValue, BinaryDate, BinaryDateTime, BinaryTime, CalendarDate, CalendarDateTime,
+    CalendarTime, DfdlSimpleType, DfdlValue,
+};
 use dfdl_sir::types::{BinaryBooleanRep, TextJustification};
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 
@@ -660,6 +663,148 @@ pub fn encode_fixed_ascii_padded(
     }
 }
 
+/// Encodes and optionally pads a fixed-width ASCII string into `dst`, honoring
+/// `dfdl:encodingErrorPolicy` (`replace_invalid = true` substitutes non-ASCII scalars with `b'?'`,
+/// matching `dfdl-encodings::ascii` and Apache Daffodil).
+///
+/// Pure 7-bit ASCII inputs delegate straight to [`encode_fixed_ascii_padded`] with zero extra
+/// work. When `replace_invalid` is `false`, non-ASCII strings return `false`.
+///
+/// # Arguments
+///
+/// - `dst`: Exact-width target byte slice.
+/// - `s`: UTF-8 string value to encode.
+/// - `pad_byte`: Optional single-byte ASCII pad character (`None` disables padding).
+/// - `justification`: Alignment side (`Left`, `Right`, `Center`, or `None`).
+/// - `replace_invalid`: `true` for `encodingErrorPolicy="replace"`, `false` for `"error"`.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §11.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570135) (`encodingErrorPolicy`)
+/// - [DFDL 1.0 §13.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570160) (`textPadKind`, `textStringJustification`)
+#[inline]
+pub fn encode_fixed_ascii_padded_with_policy(
+    dst: &mut [u8],
+    s: &str,
+    pad_byte: Option<u8>,
+    justification: TextJustification,
+    replace_invalid: bool,
+) -> bool {
+    if s.is_ascii() {
+        return encode_fixed_ascii_padded(dst, s, pad_byte, justification);
+    }
+    if !replace_invalid {
+        return false;
+    }
+    let char_len = s.chars().count();
+    let Some(pad_count) = dst.len().checked_sub(char_len) else {
+        return false;
+    };
+    let start = if pad_count == 0 {
+        0
+    } else {
+        let Some(pad) = pad_byte else {
+            return false;
+        };
+        let off = match justification {
+            TextJustification::Left => 0,
+            TextJustification::Right => pad_count,
+            TextJustification::Center => pad_count.div_ceil(2),
+            TextJustification::None => return false,
+        };
+        dst.fill(pad);
+        off
+    };
+    let end = start.saturating_add(char_len);
+    let Some(target) = dst.get_mut(start..end) else {
+        return false;
+    };
+    for (out, ch) in target.iter_mut().zip(s.chars()) {
+        *out = if ch.is_ascii() { ch as u8 } else { b'?' };
+    }
+    true
+}
+
+/// Decodes a byte-aligned `1`, `2`, `4`, or `8`-byte binary integer slice under MSB-first `bit_order`
+/// directly into an inline [`ArenaValue`] without constructing an intermediate [`DfdlValue`].
+///
+/// Bypasses `BitReader` bit-buffering overhead for fixed-binary sequences when the cursor is
+/// byte-aligned and the field width is a native power-of-two byte size.
+///
+/// # Arguments
+///
+/// - `bytes`: Exact slice of `1`, `2`, `4`, or `8` aligned wire bytes.
+/// - `simple_type`: Target XSD integer `DfdlSimpleType`.
+/// - `byte_order`: Schema `dfdl:byteOrder` (`BigEndian` or `LittleEndian`).
+///
+/// # Returns
+///
+/// `Some(ArenaValue)` for `1`, `2`, `4`, or `8`-byte slices; `None` for any other slice length
+/// (e.g., `3`, `5`, `6`, `7` bytes or empty slices).
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`dfdl:byteOrder`)
+/// - [DFDL 1.0 §13.7](https://daffodil.apache.org/docs/dfdl/#_Toc62570168) (`binaryNumberRep="binary"`)
+#[inline]
+#[must_use]
+pub fn decode_aligned_int_arena(
+    bytes: &[u8],
+    simple_type: DfdlSimpleType,
+    byte_order: ByteOrder,
+) -> Option<ArenaValue> {
+    // Decode 1/2/4/8-byte slices via native endian conversions into a sign-extended `i64`.
+    let raw_signed: i64 = match (bytes, byte_order) {
+        // 1-byte scalars are endian-invariant and return directly without masking.
+        ([b0], _) => {
+            let v = *b0;
+            return Some(match simple_type {
+                DfdlSimpleType::Byte => ArenaValue::Byte(v as i8),
+                DfdlSimpleType::Short => ArenaValue::Short(i16::from(v as i8)),
+                DfdlSimpleType::Int => ArenaValue::Int(i32::from(v as i8)),
+                DfdlSimpleType::Long => ArenaValue::Long(i64::from(v as i8)),
+                DfdlSimpleType::UnsignedByte => ArenaValue::UnsignedByte(v),
+                DfdlSimpleType::UnsignedShort => ArenaValue::UnsignedShort(u16::from(v)),
+                DfdlSimpleType::UnsignedInt => ArenaValue::UnsignedInt(u32::from(v)),
+                _ => ArenaValue::UnsignedLong(u64::from(v)),
+            });
+        }
+        (&[b0, b1], ByteOrder::BigEndian) => i64::from(i16::from_be_bytes([b0, b1])),
+        (&[b0, b1], ByteOrder::LittleEndian) => i64::from(i16::from_le_bytes([b0, b1])),
+        (&[b0, b1, b2, b3], ByteOrder::BigEndian) => {
+            i64::from(i32::from_be_bytes([b0, b1, b2, b3]))
+        }
+        (&[b0, b1, b2, b3], ByteOrder::LittleEndian) => {
+            i64::from(i32::from_le_bytes([b0, b1, b2, b3]))
+        }
+        (&[b0, b1, b2, b3, b4, b5, b6, b7], ByteOrder::BigEndian) => {
+            i64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
+        }
+        (&[b0, b1, b2, b3, b4, b5, b6, b7], ByteOrder::LittleEndian) => {
+            i64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
+        }
+        // Non-power-of-two byte widths (3, 5, 6, 7) are handled by the general bitstream path.
+        _ => return None,
+    };
+    // Mask off sign-extension bits from `raw_signed` when producing unsigned `ArenaValue` variants
+    // (especially when widening a 2-byte or 4-byte negative bit pattern into `UnsignedLong`).
+    let mask_unsigned: u64 = match bytes.len() {
+        2 => (raw_signed as u16) as u64,
+        4 => (raw_signed as u32) as u64,
+        _ => raw_signed as u64,
+    };
+    Some(match simple_type {
+        DfdlSimpleType::Byte => ArenaValue::Byte(raw_signed as i8),
+        DfdlSimpleType::Short => ArenaValue::Short(raw_signed as i16),
+        DfdlSimpleType::Int => ArenaValue::Int(raw_signed as i32),
+        DfdlSimpleType::Long => ArenaValue::Long(raw_signed),
+        DfdlSimpleType::UnsignedByte => ArenaValue::UnsignedByte(mask_unsigned as u8),
+        DfdlSimpleType::UnsignedShort => ArenaValue::UnsignedShort(mask_unsigned as u16),
+        DfdlSimpleType::UnsignedInt => ArenaValue::UnsignedInt(mask_unsigned as u32),
+        _ => ArenaValue::UnsignedLong(mask_unsigned),
+    })
+}
+
 /// Decodes a byte-aligned `1`, `2`, `4`, or `8`-byte binary integer slice under MSB-first `bit_order`.
 ///
 /// Bypasses `BitReader` bit-buffering overhead for fixed-binary sequences when the cursor is
@@ -687,56 +832,18 @@ pub fn decode_aligned_int_slice(
     simple_type: DfdlSimpleType,
     byte_order: ByteOrder,
 ) -> Option<DfdlValue> {
-    // Decode 1/2/4/8-byte slices via native endian conversions into a sign-extended `i64`.
-    let raw_signed: i64 = match (bytes, byte_order) {
-        // 1-byte scalars are endian-invariant and return directly without masking.
-        ([b0], _) => {
-            let v = *b0;
-            return Some(match simple_type {
-                DfdlSimpleType::Byte => DfdlValue::Byte(v as i8),
-                DfdlSimpleType::Short => DfdlValue::Short(i16::from(v as i8)),
-                DfdlSimpleType::Int => DfdlValue::Int(i32::from(v as i8)),
-                DfdlSimpleType::Long => DfdlValue::Long(i64::from(v as i8)),
-                DfdlSimpleType::UnsignedByte => DfdlValue::UnsignedByte(v),
-                DfdlSimpleType::UnsignedShort => DfdlValue::UnsignedShort(u16::from(v)),
-                DfdlSimpleType::UnsignedInt => DfdlValue::UnsignedInt(u32::from(v)),
-                _ => DfdlValue::UnsignedLong(u64::from(v)),
-            });
-        }
-        (&[b0, b1], ByteOrder::BigEndian) => i64::from(i16::from_be_bytes([b0, b1])),
-        (&[b0, b1], ByteOrder::LittleEndian) => i64::from(i16::from_le_bytes([b0, b1])),
-        (&[b0, b1, b2, b3], ByteOrder::BigEndian) => {
-            i64::from(i32::from_be_bytes([b0, b1, b2, b3]))
-        }
-        (&[b0, b1, b2, b3], ByteOrder::LittleEndian) => {
-            i64::from(i32::from_le_bytes([b0, b1, b2, b3]))
-        }
-        (&[b0, b1, b2, b3, b4, b5, b6, b7], ByteOrder::BigEndian) => {
-            i64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
-        }
-        (&[b0, b1, b2, b3, b4, b5, b6, b7], ByteOrder::LittleEndian) => {
-            i64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
-        }
-        // Non-power-of-two byte widths (3, 5, 6, 7) are handled by the general bitstream path.
-        _ => return None,
-    };
-    // Mask off sign-extension bits from `raw_signed` when producing unsigned `DfdlValue` variants
-    // (especially when widening a 2-byte or 4-byte negative bit pattern into `UnsignedLong`).
-    let mask_unsigned: u64 = match bytes.len() {
-        2 => (raw_signed as u16) as u64,
-        4 => (raw_signed as u32) as u64,
-        _ => raw_signed as u64,
-    };
-    Some(match simple_type {
-        DfdlSimpleType::Byte => DfdlValue::Byte(raw_signed as i8),
-        DfdlSimpleType::Short => DfdlValue::Short(raw_signed as i16),
-        DfdlSimpleType::Int => DfdlValue::Int(raw_signed as i32),
-        DfdlSimpleType::Long => DfdlValue::Long(raw_signed),
-        DfdlSimpleType::UnsignedByte => DfdlValue::UnsignedByte(mask_unsigned as u8),
-        DfdlSimpleType::UnsignedShort => DfdlValue::UnsignedShort(mask_unsigned as u16),
-        DfdlSimpleType::UnsignedInt => DfdlValue::UnsignedInt(mask_unsigned as u32),
-        _ => DfdlValue::UnsignedLong(mask_unsigned),
-    })
+    // Delegate to `decode_aligned_int_arena` so both paths share one decoding implementation.
+    match decode_aligned_int_arena(bytes, simple_type, byte_order)? {
+        ArenaValue::Byte(v) => Some(DfdlValue::Byte(v)),
+        ArenaValue::Short(v) => Some(DfdlValue::Short(v)),
+        ArenaValue::Int(v) => Some(DfdlValue::Int(v)),
+        ArenaValue::Long(v) => Some(DfdlValue::Long(v)),
+        ArenaValue::UnsignedByte(v) => Some(DfdlValue::UnsignedByte(v)),
+        ArenaValue::UnsignedShort(v) => Some(DfdlValue::UnsignedShort(v)),
+        ArenaValue::UnsignedInt(v) => Some(DfdlValue::UnsignedInt(v)),
+        ArenaValue::UnsignedLong(v) => Some(DfdlValue::UnsignedLong(v)),
+        _ => None,
+    }
 }
 
 /// Decodes a byte-aligned `1`, `2`, `4`, or `8`-byte raw unsigned `u64` integer directly in host endianness.
@@ -949,12 +1056,33 @@ pub fn decode_bcd_layout_strict(
 }
 
 /// Decodes a packed-BCD binary calendar layout strictly with an optional deterministic
-/// `reference_year` for two-digit years (`dfdl:calendarCenturyStart`, GFD.240 §13.11).
-pub fn decode_bcd_layout_strict_with_reference_year(
+/// `reference_year` for two-digit years (`dfdl:calendarCenturyStart`, GFD.240 §13.11),
+/// returning an inline [`ArenaValue`] directly without constructing an intermediate [`DfdlValue`].
+///
+/// # Arguments
+///
+/// - `layout`: Precompiled [`dfdl_sir::semantic::BcdNumericLayout`].
+/// - `bytes`: Exact packed-BCD wire bytes matching `layout.byte_len`.
+/// - `reference_year`: Optional deterministic reference year for 2-digit year resolution.
+///
+/// # Returns
+///
+/// `ArenaValue::Time`, `ArenaValue::Date`, or `ArenaValue::DateTime` on valid strict BCD input.
+///
+/// # Errors
+///
+/// Returns `DFDLErrorKind::Parse` on length mismatches, non-BCD nibbles (`0xA..=0xF`), or
+/// out-of-range calendar components.
+///
+/// # Normative References
+///
+/// - [DFDL 1.0 §13.11.1](https://daffodil.apache.org/docs/dfdl/#_Toc62570174) (Calendar Pattern Syntax)
+/// - [DFDL 1.0 §13.13](https://daffodil.apache.org/docs/dfdl/#_Toc62570177) (`binaryCalendarRep="bcd"`, `calendarCenturyStart`)
+pub fn decode_bcd_layout_arena_strict_with_reference_year(
     layout: &dfdl_sir::semantic::BcdNumericLayout,
     bytes: &[u8],
     reference_year: Option<i32>,
-) -> DFDLResult<DfdlValue> {
+) -> DFDLResult<ArenaValue> {
     use dfdl_sir::semantic::BcdFieldKind;
 
     // Shared constructor for uniform strict BCD parse errors.
@@ -1075,28 +1203,45 @@ pub fn decode_bcd_layout_strict_with_reference_year(
         }
     }
 
-    // Materialize the compact infoset calendar value for `layout.simple_type`.
+    // Materialize the compact inline arena calendar value for `layout.simple_type`.
     match layout.simple_type {
-        DfdlSimpleType::Time => Ok(DfdlValue::Time(dfdl_infoset::CalendarTime::from_hms(
-            hour, minute, second,
-        ))),
+        DfdlSimpleType::Time => Ok(ArenaValue::Time(BinaryTime::from_hms(hour, minute, second))),
         DfdlSimpleType::Date => {
             if u16::try_from(year).is_err() {
                 return Err(parse_err());
             }
-            Ok(DfdlValue::Date(dfdl_infoset::CalendarDate::from_ymd(
-                year, month, day,
-            )))
+            Ok(ArenaValue::Date(BinaryDate::from_ymd(year, month, day)))
         }
         DfdlSimpleType::DateTime => {
             if u16::try_from(year).is_err() {
                 return Err(parse_err());
             }
-            Ok(DfdlValue::DateTime(
-                dfdl_infoset::CalendarDateTime::from_ymdhms(year, month, day, hour, minute, second),
-            ))
+            Ok(ArenaValue::DateTime(BinaryDateTime::from_ymdhms(
+                year, month, day, hour, minute, second,
+            )))
         }
         _ => Err(parse_err()),
+    }
+}
+
+/// Decodes a packed-BCD binary calendar layout strictly with an optional deterministic
+/// `reference_year` for two-digit years (`dfdl:calendarCenturyStart`, GFD.240 §13.11).
+///
+/// Delegates to [`decode_bcd_layout_arena_strict_with_reference_year`] so general and
+/// direct-arena execution share one strict BCD decoder implementation.
+pub fn decode_bcd_layout_strict_with_reference_year(
+    layout: &dfdl_sir::semantic::BcdNumericLayout,
+    bytes: &[u8],
+    reference_year: Option<i32>,
+) -> DFDLResult<DfdlValue> {
+    match decode_bcd_layout_arena_strict_with_reference_year(layout, bytes, reference_year)? {
+        ArenaValue::Time(t) => Ok(DfdlValue::Time(CalendarTime::Binary(t))),
+        ArenaValue::Date(d) => Ok(DfdlValue::Date(CalendarDate::Binary(d))),
+        ArenaValue::DateTime(dt) => Ok(DfdlValue::DateTime(CalendarDateTime::Binary(dt))),
+        _ => Err(DFDLError::new_static(
+            DFDLErrorKind::Parse,
+            "Parse Error: Invalid binary BCD calendar value",
+        )),
     }
 }
 
@@ -1507,4 +1652,216 @@ pub fn extract_bool_reps(
         _ => None,
     };
     (t, f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_encode_fixed_ascii_padded_with_policy() {
+        let mut buf = [0u8; 2];
+        // `replace_invalid = false` rejects non-ASCII input.
+        assert!(!encode_fixed_ascii_padded_with_policy(
+            &mut buf,
+            "aé",
+            Some(b'_'),
+            TextJustification::Left,
+            false
+        ));
+        // `replace_invalid = true` substitutes non-ASCII scalar with `b'?'` at exact width.
+        assert!(encode_fixed_ascii_padded_with_policy(
+            &mut buf,
+            "aé",
+            None,
+            TextJustification::None,
+            true
+        ));
+        assert_eq!(&buf, b"a?");
+
+        // Padded Left, Right, and Center match `encode_fixed_ascii_padded` placement.
+        let mut buf4 = [0u8; 4];
+        assert!(encode_fixed_ascii_padded_with_policy(
+            &mut buf4,
+            "é",
+            Some(b'_'),
+            TextJustification::Left,
+            true
+        ));
+        assert_eq!(&buf4, b"?___");
+
+        assert!(encode_fixed_ascii_padded_with_policy(
+            &mut buf4,
+            "é",
+            Some(b'_'),
+            TextJustification::Right,
+            true
+        ));
+        assert_eq!(&buf4, b"___?");
+
+        assert!(encode_fixed_ascii_padded_with_policy(
+            &mut buf4,
+            "é",
+            Some(b'_'),
+            TextJustification::Center,
+            true
+        ));
+        assert_eq!(&buf4, b"__?_");
+
+        // Missing pad byte rejects under-length replacement string.
+        assert!(!encode_fixed_ascii_padded_with_policy(
+            &mut buf4,
+            "é",
+            None,
+            TextJustification::Left,
+            true
+        ));
+    }
+
+    /// Verifies exact parity between direct `ArenaValue` decoders and their `DfdlValue` wrappers
+    /// across integer widths, endianness, signedness, invalid lengths, and strict BCD calendars.
+    #[test]
+    fn test_direct_arena_scalar_decoders_parity() {
+        let int_types = [
+            DfdlSimpleType::Byte,
+            DfdlSimpleType::Short,
+            DfdlSimpleType::Int,
+            DfdlSimpleType::Long,
+            DfdlSimpleType::UnsignedByte,
+            DfdlSimpleType::UnsignedShort,
+            DfdlSimpleType::UnsignedInt,
+            DfdlSimpleType::UnsignedLong,
+        ];
+        let slices: &[&[u8]] = &[
+            &[0xFE],
+            &[0x80, 0x01],
+            &[0xFE, 0xED, 0xFA, 0xCE],
+            &[0x80, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07],
+        ];
+        for &st in &int_types {
+            for &bo in &[ByteOrder::BigEndian, ByteOrder::LittleEndian] {
+                for &raw in slices {
+                    let av = decode_aligned_int_arena(raw, st, bo);
+                    let dv = decode_aligned_int_slice(raw, st, bo);
+                    let mapped = av.and_then(|v| match v {
+                        ArenaValue::Byte(x) => Some(DfdlValue::Byte(x)),
+                        ArenaValue::Short(x) => Some(DfdlValue::Short(x)),
+                        ArenaValue::Int(x) => Some(DfdlValue::Int(x)),
+                        ArenaValue::Long(x) => Some(DfdlValue::Long(x)),
+                        ArenaValue::UnsignedByte(x) => Some(DfdlValue::UnsignedByte(x)),
+                        ArenaValue::UnsignedShort(x) => Some(DfdlValue::UnsignedShort(x)),
+                        ArenaValue::UnsignedInt(x) => Some(DfdlValue::UnsignedInt(x)),
+                        ArenaValue::UnsignedLong(x) => Some(DfdlValue::UnsignedLong(x)),
+                        _ => None,
+                    });
+                    assert!(mapped.is_some());
+                    assert_eq!(mapped, dv);
+                }
+                assert!(decode_aligned_int_arena(&[1, 2, 3], st, bo).is_none());
+                assert!(decode_aligned_int_slice(&[1, 2, 3], st, bo).is_none());
+            }
+        }
+
+        // Strict BCD Date, Time, and DateTime with deterministic 2-digit year resolution.
+        let date_pat = dfdl_sir::common::CompiledCalendarPattern::compile(
+            "yyMMdd",
+            Some(DfdlSimpleType::Date),
+        );
+        assert!(date_pat.is_ok());
+        if let Ok(pat) = date_pat {
+            let layout = dfdl_sir::semantic::BcdNumericLayout::try_compile(
+                DfdlSimpleType::Date,
+                3,
+                &pat,
+                None,
+                None,
+                50,
+            );
+            assert!(layout.is_some());
+            if let Some(date_layout) = layout {
+                assert_eq!(
+                    decode_bcd_layout_arena_strict_with_reference_year(
+                        &date_layout,
+                        &[0x26, 0x12, 0x22],
+                        Some(2026),
+                    )
+                    .ok(),
+                    Some(ArenaValue::Date(BinaryDate::from_ymd(2026, 12, 22)))
+                );
+                assert_eq!(
+                    decode_bcd_layout_strict_with_reference_year(
+                        &date_layout,
+                        &[0x26, 0x12, 0x22],
+                        Some(2026),
+                    )
+                    .ok(),
+                    Some(DfdlValue::Date(CalendarDate::from_ymd(2026, 12, 22)))
+                );
+                assert!(decode_bcd_layout_arena_strict_with_reference_year(
+                    &date_layout,
+                    &[0x26, 0x1A, 0x22],
+                    Some(2026),
+                )
+                .is_err());
+            }
+        }
+
+        let time_pat = dfdl_sir::common::CompiledCalendarPattern::compile(
+            "HHmmss",
+            Some(DfdlSimpleType::Time),
+        );
+        assert!(time_pat.is_ok());
+        if let Ok(pat) = time_pat {
+            let layout = dfdl_sir::semantic::BcdNumericLayout::try_compile(
+                DfdlSimpleType::Time,
+                3,
+                &pat,
+                None,
+                None,
+                50,
+            );
+            assert!(layout.is_some());
+            if let Some(time_layout) = layout {
+                assert_eq!(
+                    decode_bcd_layout_arena_strict_with_reference_year(
+                        &time_layout,
+                        &[0x21, 0x19, 0x13],
+                        None,
+                    )
+                    .ok(),
+                    Some(ArenaValue::Time(BinaryTime::from_hms(21, 19, 13)))
+                );
+            }
+        }
+
+        let dt_pat = dfdl_sir::common::CompiledCalendarPattern::compile(
+            "yyyyMMddHHmmss",
+            Some(DfdlSimpleType::DateTime),
+        );
+        assert!(dt_pat.is_ok());
+        if let Ok(pat) = dt_pat {
+            let layout = dfdl_sir::semantic::BcdNumericLayout::try_compile(
+                DfdlSimpleType::DateTime,
+                7,
+                &pat,
+                None,
+                None,
+                50,
+            );
+            assert!(layout.is_some());
+            if let Some(dt_layout) = layout {
+                assert_eq!(
+                    decode_bcd_layout_arena_strict_with_reference_year(
+                        &dt_layout,
+                        &[0x20, 0x26, 0x12, 0x22, 0x21, 0x19, 0x13],
+                        None,
+                    )
+                    .ok(),
+                    Some(ArenaValue::DateTime(BinaryDateTime::from_ymdhms(
+                        2026, 12, 22, 21, 19, 13
+                    )))
+                );
+            }
+        }
+    }
 }

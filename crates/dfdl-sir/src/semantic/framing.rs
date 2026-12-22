@@ -171,6 +171,8 @@ pub struct CompiledStaticDelimiter {
     pub is_whitespace_only: bool,
     /// `true` when `raw.is_empty()` or any whitespace-separated token matches empty (`%ES;`/`%WSP*;`).
     pub can_match_empty: bool,
+    /// `true` when `raw` is a single non-empty, non-epsilon, NL/raw-byte-free 7-bit ASCII literal.
+    pub is_single_ascii_literal: bool,
     /// First whitespace-separated alternative used for unparse emission.
     pub unparse_first_alt: alloc::boxed::Box<str>,
     /// `true` when [`Self::unparse_first_alt`] contains an unescaped `%NL;` entity.
@@ -244,11 +246,21 @@ impl CompiledStaticDelimiter {
             Some(decoded.into_boxed_str())
         };
 
+        let is_single_ascii_literal = !can_match_empty
+            && !is_empty
+            && !unparse_has_nl
+            && !unparse_has_raw_byte
+            && raw == first_alt
+            && unparse_decoded_text
+                .as_deref()
+                .is_some_and(|lit| !lit.is_empty() && lit.is_ascii());
+
         Self {
             raw: alloc::boxed::Box::from(raw),
             is_empty,
             is_whitespace_only,
             can_match_empty,
+            is_single_ascii_literal,
             unparse_first_alt: alloc::boxed::Box::from(first_alt),
             unparse_has_nl,
             unparse_has_raw_byte,

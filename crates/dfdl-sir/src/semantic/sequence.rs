@@ -499,10 +499,18 @@ pub struct FixedBinarySequencePlan {
     pub required_alignment_bits: usize,
     /// Exact bit length of the full flattened sequence (`sum(bits_per_occ * repeat_count)`).
     pub total_bits: usize,
+    /// Total leaf element occurrences emitted per execution (`sum(repeat_count)`).
+    pub total_occurrences: usize,
     /// `true` if any step carries XSD validation facets or `@fixed`.
     pub any_step_has_facets: bool,
     /// `true` when `bit_order` is MSB-first and every step is byte-aligned (`8/16/32/64`-bit scalars).
     pub all_byte_aligned: bool,
+    /// `true` if any step has `repeat_count > 1` and requires array-bounds enforcement.
+    pub has_array_steps: bool,
+    /// `true` when every `BinaryBcdCalendar` step references a strict, precompiled BCD layout.
+    ///
+    /// Trivially `true` when the plan contains no BCD calendar steps.
+    pub all_bcd_strict_compiled: bool,
     /// Ordered scalar steps flattened across any pure nested `GroupRef`/`Sequence` wrappers.
     pub steps: Vec<FixedBinaryFieldStep>,
 }

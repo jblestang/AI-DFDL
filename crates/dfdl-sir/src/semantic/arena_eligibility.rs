@@ -176,6 +176,7 @@ impl StackVisited {
 /// - [DFDL 1.0 §12.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570149) — Initiator delimiter
 ///   specifications and unparse first-alternative semantics
 #[doc(hidden)]
+#[inline]
 pub fn static_ascii_initiator<'s>(
     schema: &'s SemanticSchema,
     term: &SemanticTerm,
@@ -196,22 +197,11 @@ pub fn static_ascii_initiator<'s>(
                 return None;
             }
             let delim = schema.static_delim(id)?;
-            // Reject empty-matching delimiters, multi-alternative lists (`raw != first_alt`),
-            // newline entities (dependent on `dfdl:outputNewLine`), and raw-byte entities.
-            if delim.can_match_empty
-                || delim.is_empty
-                || delim.unparse_has_nl
-                || delim.unparse_has_raw_byte
-                || delim.raw.as_ref() != delim.unparse_first_alt.as_ref()
-            {
+            // Reject empty-matching, multi-alternative, NL, raw-byte, or non-ASCII delimiters.
+            if !delim.is_single_ascii_literal {
                 return None;
             }
-            // Require a pre-decoded literal composed strictly of one or more 7-bit ASCII bytes.
-            let lit = delim.unparse_decoded_text.as_deref()?;
-            if lit.is_empty() || !lit.is_ascii() {
-                return None;
-            }
-            Some(lit.as_bytes())
+            delim.unparse_decoded_text.as_deref().map(str::as_bytes)
         }
         // Expression-driven initiators (`{ expr }`) require general runtime evaluation.
         DelimiterKind::Dynamic => None,
@@ -382,18 +372,24 @@ pub fn extract_ovc_count_sibling_local(ast: &ExprAst) -> Option<&str> {
 
 /// Returns `true` iff `term` can resolve an unprefixed `../<local>` or `fn:count(../<local>)`
 /// path by local name without consulting namespaces or `unqualifiedPathStepPolicy` (`AUD-02`).
+///
+/// Mirrors `non_prefixed_step_matches` in `dfdl-core/src/infoset/tree/query.rs`: when every
+/// sibling in the sequence has `namespace == None && prefix == None` (enforced in `Sequence`),
+/// both `NoNamespace` and `PreferDefaultNamespace` resolve unprefixed steps identically by
+/// local name regardless of any in-scope default `xmlns="..."`. Under `DefaultNamespace`, an
+/// active non-empty default `xmlns` would reject `None`-namespace siblings.
 fn unprefixed_sibling_path_ok(schema: &SemanticSchema, term: &SemanticTerm) -> bool {
-    if schema.unqualified_path_step_policy() != UnqualifiedPathStepPolicy::NoNamespace {
+    if term.name.namespace.is_some() || term.name.prefix.is_some() {
         return false;
     }
-    if term.name.namespace.is_some() {
-        return false;
+    match schema.unqualified_path_step_policy() {
+        UnqualifiedPathStepPolicy::NoNamespace
+        | UnqualifiedPathStepPolicy::PreferDefaultNamespace => true,
+        UnqualifiedPathStepPolicy::DefaultNamespace => !schema
+            .term_namespaces(term.id)
+            .iter()
+            .any(|(pfx, uri)| pfx.is_empty() && !uri.is_empty()),
     }
-    // Reject if a non-empty default namespace is bound in scope of `term`.
-    !schema
-        .term_namespaces(term.id)
-        .iter()
-        .any(|(pfx, uri)| pfx.is_empty() && !uri.is_empty())
 }
 
 /// Checks whether a sequence member relies on unprefixed `../<local>` arena path lookups.
@@ -765,7 +761,8 @@ pub(crate) fn simple_codec_supported(
             ..
         } => {
             // Support strictly validated BCD calendars whose `bcd_layout.byte_len * 8` matches `FixedBits`,
-            // provided no static timezone or dynamic timezone/locale overrides are active.
+            // allowing unspecified, empty, or `"UTC"` time zones (matching `BcdNumericLayout::try_compile`)
+            // while rejecting non-UTC static zones or dynamic timezone/locale expressions.
             if let ContentBoundary::FixedBits(exp_bits) = term.framing.content_boundary {
                 term.calendar_plan(schema).is_some_and(|c| {
                     let tz_dynamic = c
@@ -777,7 +774,9 @@ pub(crate) fn simple_codec_supported(
                         .as_deref()
                         .is_some_and(|s| s.trim_start().starts_with('{'));
                     c.check_policy == CalendarCheckPolicy::Strict
-                        && c.time_zone.is_none()
+                        && c.time_zone
+                            .as_deref()
+                            .is_none_or(|tz| tz.is_empty() || tz == "UTC")
                         && !tz_dynamic
                         && !lang_dynamic
                         && c.bcd_layout
@@ -868,31 +867,31 @@ fn check_term_direct_arena_inner(
             {
                 return false;
             }
-            // Direct-arena text codecs assume strict ASCII error checking and (on unparse)
-            // do not implement `truncateSpecifiedLengthString="yes"`.
+            // Direct-arena text codecs support both `encodingErrorPolicy="error"` and `"replace"`
+            // (substituting U+FFFD on parse and `b'?'` on unparse); on unparse,
+            // `truncateSpecifiedLengthString="yes"` still delegates to the general engine.
             if let PhysicalCodecPlan::TextString { .. } = codec {
-                if !term.framing.encoding_error_policy_error
-                    || (is_unparse && term.framing.truncate_specified_length_string)
-                {
+                if is_unparse && term.framing.truncate_specified_length_string {
                     return false;
                 }
             }
             if is_unparse {
                 // Fail-closed for `TextString` padding/trim/justification forms where `DirectArenaUnparser`
-                // diverges from general `padding.rs` (`AUD-02`: `TextPadKind::None`, `TextTrimKind::Head`,
-                // `TextJustification::None`).
+                // cannot mirror general `padding.rs`: `TextTrimKind::Head`, `TextPadKind::None` without a
+                // defined `fillByte`, or `TextPadKind::PadChar` with `TextJustification::None`.
+                // Under `TextPadKind::None` with a defined `fillByte`, DFDL §13.2.1 fills trailing
+                // unused bytes with `fillByte` regardless of justification.
                 if let PhysicalCodecPlan::TextString { .. } = codec {
-                    if term.framing.text_pad_kind == TextPadKind::None
-                        || term.framing.text_trim_kind == TextTrimKind::Head
+                    if term.framing.text_trim_kind == TextTrimKind::Head
+                        || (term.framing.text_pad_kind == TextPadKind::None
+                            && !term.framing.fill_byte_defined)
                     {
                         return false;
                     }
                     if let Some(tf) = term.text_format(schema) {
-                        if tf.text_string_justification == TextJustification::None {
-                            return false;
-                        }
                         if term.framing.text_pad_kind == TextPadKind::PadChar
-                            && decode_single_ascii_pad_byte(&tf.text_pad_char).is_none()
+                            && (tf.text_string_justification == TextJustification::None
+                                || decode_single_ascii_pad_byte(&tf.text_pad_char).is_none())
                         {
                             return false;
                         }
@@ -976,11 +975,11 @@ fn check_term_direct_arena_inner(
                 {
                     return false;
                 }
-                // Fail-closed when any sibling uses `../<local>` and another sibling is namespaced (`AUD-02`).
+                // Fail-closed when any sibling uses `../<local>` and another sibling is namespaced or prefixed (`AUD-02`).
                 if any_sibling_path
                     && schema
                         .semantic_term(mp.member_id)
-                        .is_some_and(|mt| mt.name.namespace.is_some())
+                        .is_some_and(|mt| mt.name.namespace.is_some() || mt.name.prefix.is_some())
                 {
                     return false;
                 }

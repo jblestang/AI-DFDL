@@ -259,6 +259,30 @@ pub struct BinaryDate {
     pub day: u8,
 }
 
+impl BinaryDate {
+    /// Constructs a timezone-less `BinaryDate` from calendar components.
+    ///
+    /// # Arguments
+    ///
+    /// - `year`: Proleptic year (`-i32::MAX..=i32::MAX`).
+    /// - `month`: 1-based calendar month (`1..=12`).
+    /// - `day`: 1-based calendar day (`1..=31`).
+    ///
+    /// # Returns
+    ///
+    /// `BinaryDate` with `tz = CalendarTz::none()`.
+    #[inline]
+    #[must_use]
+    pub const fn from_ymd(year: i32, month: u8, day: u8) -> Self {
+        Self {
+            year,
+            tz: CalendarTz::none(),
+            month,
+            day,
+        }
+    }
+}
+
 /// Compact 12-byte `Copy` representation of an XSD `xs:time` value.
 ///
 /// Preserves exact fractional second digit count (`frac_digits` in `0..=9`) alongside
@@ -283,6 +307,32 @@ pub struct BinaryTime {
     pub second: u8,
     /// Number of fractional second digits to emit (`0..=9`; `0` omits the `'.'` separator).
     pub frac_digits: u8,
+}
+
+impl BinaryTime {
+    /// Constructs a timezone-less, whole-second `BinaryTime` from clock components.
+    ///
+    /// # Arguments
+    ///
+    /// - `hour`: Hour of day (`0..=24`; `24` requires `minute == 0 && second == 0`).
+    /// - `minute`: Minute of hour (`0..=59`).
+    /// - `second`: Second of minute (`0..=59`).
+    ///
+    /// # Returns
+    ///
+    /// `BinaryTime` with `nanos = 0`, `frac_digits = 0`, and `tz = CalendarTz::none()`.
+    #[inline]
+    #[must_use]
+    pub const fn from_hms(hour: u8, minute: u8, second: u8) -> Self {
+        Self {
+            nanos: 0,
+            tz: CalendarTz::none(),
+            hour,
+            minute,
+            second,
+            frac_digits: 0,
+        }
+    }
 }
 
 /// Compact 16-byte `Copy` representation of an XSD `xs:dateTime` value.
@@ -314,6 +364,45 @@ pub struct BinaryDateTime {
     pub second: u8,
     /// Number of fractional second digits to emit (`0..=9`; `0` omits the `'.'` separator).
     pub frac_digits: u8,
+}
+
+impl BinaryDateTime {
+    /// Constructs a timezone-less, whole-second `BinaryDateTime` from calendar and clock components.
+    ///
+    /// # Arguments
+    ///
+    /// - `year`: Proleptic year (`-i32::MAX..=i32::MAX`).
+    /// - `month`: 1-based calendar month (`1..=12`).
+    /// - `day`: 1-based calendar day (`1..=31`).
+    /// - `hour`: Hour of day (`0..=24`).
+    /// - `minute`: Minute of hour (`0..=59`).
+    /// - `second`: Second of minute (`0..=59`).
+    ///
+    /// # Returns
+    ///
+    /// `BinaryDateTime` with `nanos = 0`, `frac_digits = 0`, and `tz = CalendarTz::none()`.
+    #[inline]
+    #[must_use]
+    pub const fn from_ymdhms(
+        year: i32,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+    ) -> Self {
+        Self {
+            year,
+            nanos: 0,
+            tz: CalendarTz::none(),
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            frac_digits: 0,
+        }
+    }
 }
 
 /// Stack-allocated ASCII/UTF-8 formatting buffer (`48` bytes) for zero-allocation `&str`
@@ -633,12 +722,7 @@ impl CalendarDate {
     #[inline]
     #[must_use]
     pub const fn from_ymd(year: i32, month: u8, day: u8) -> Self {
-        Self::Binary(BinaryDate {
-            year,
-            tz: CalendarTz::none(),
-            month,
-            day,
-        })
+        Self::Binary(BinaryDate::from_ymd(year, month, day))
     }
 
     /// Fallibly allocates a boxed `str` copy for `Raw` calendar fallback values.
@@ -758,14 +842,7 @@ impl CalendarTime {
     #[inline]
     #[must_use]
     pub const fn from_hms(hour: u8, minute: u8, second: u8) -> Self {
-        Self::Binary(BinaryTime {
-            nanos: 0,
-            tz: CalendarTz::none(),
-            hour,
-            minute,
-            second,
-            frac_digits: 0,
-        })
+        Self::Binary(BinaryTime::from_hms(hour, minute, second))
     }
 
     /// Fallibly parses a lexical `xs:time` into `Binary` (zero heap allocation) or `Raw`.
@@ -876,17 +953,9 @@ impl CalendarDateTime {
         minute: u8,
         second: u8,
     ) -> Self {
-        Self::Binary(BinaryDateTime {
-            year,
-            nanos: 0,
-            tz: CalendarTz::none(),
-            month,
-            day,
-            hour,
-            minute,
-            second,
-            frac_digits: 0,
-        })
+        Self::Binary(BinaryDateTime::from_ymdhms(
+            year, month, day, hour, minute, second,
+        ))
     }
 
     /// Fallibly parses a lexical `xs:dateTime` into `Binary` (zero heap allocation) or `Raw`.

@@ -97,8 +97,8 @@ use dfdl_core::types::QName;
 use dfdl_kernel::shared::binary_scalar::extract_bool_reps;
 use dfdl_kernel::shared::binary_scalar::{
     encode_aligned_int_slice, encode_bcd_layout_arena, encode_binary_boolean_bits,
-    encode_fixed_ascii_padded, encode_ieee_float32_bits, encode_ieee_float64_bits,
-    needs_byte_swap_unparse,
+    encode_fixed_ascii_padded, encode_fixed_ascii_padded_with_policy, encode_ieee_float32_bits,
+    encode_ieee_float64_bits, needs_byte_swap_unparse,
 };
 use dfdl_sir::semantic::arena_eligibility::{
     decode_single_ascii_pad_byte, extract_ovc_count_sibling_local, static_ascii_initiator,
@@ -378,6 +378,7 @@ fn arena_value_fits_codec(
         FixedBinaryScalarCodec::Bool { .. } => matches!(val, ArenaValue::Boolean(_)),
         FixedBinaryScalarCodec::FixedAsciiString {
             byte_len,
+            replace_invalid,
             pad_byte,
             justification,
             ..
@@ -389,15 +390,22 @@ fn arena_value_fits_codec(
                 let Some(slice) = bytes_slab.get(start..end) else {
                     return false;
                 };
-                // Only pure ASCII strings fit single-byte fixed-ASCII encoding; shorter strings
-                // require an active pad byte and non-`None` justification.
-                slice.is_ascii()
-                    && usize::try_from(byte_len).ok().is_some_and(|len| {
-                        slice.len() == len
-                            || (pad_byte.is_some()
-                                && justification != TextJustification::None
-                                && slice.len() < len)
-                    })
+                let char_len = if slice.is_ascii() {
+                    slice.len()
+                } else if replace_invalid {
+                    let Some(s) = core::str::from_utf8(slice).ok() else {
+                        return false;
+                    };
+                    s.chars().count()
+                } else {
+                    return false;
+                };
+                usize::try_from(byte_len).ok().is_some_and(|len| {
+                    char_len == len
+                        || (pad_byte.is_some()
+                            && justification != TextJustification::None
+                            && char_len < len)
+                })
             }
             _ => false,
         },
@@ -789,13 +797,21 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
     /// # Normative References
     /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (`byteOrder`)
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) (`bitOrder`)
-    #[inline]
+    #[inline(always)]
     fn ensure_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
         if self.writer.bit_order() != target {
-            // Enforce byte-boundary alignment before altering `BitWriter` bit ordering.
-            dfdl_kernel::shared::framing::check_bit_order_byte_boundary(self.writer.position().0)?;
-            self.writer.set_bit_order(target);
+            return self.switch_bit_order(target);
         }
+        Ok(())
+    }
+
+    /// Switches the active `BitWriter` bit order on an 8-bit byte boundary (cold path).
+    #[cold]
+    #[inline(never)]
+    fn switch_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
+        // Enforce byte-boundary alignment before altering `BitWriter` bit ordering.
+        dfdl_kernel::shared::framing::check_bit_order_byte_boundary(self.writer.position().0)?;
+        self.writer.set_bit_order(target);
         Ok(())
     }
 
@@ -2100,13 +2116,21 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                     ),
                     // Default to space left-justification if text format metadata is absent.
                     (TextPadKind::PadChar, None) => (Some(b' '), TextJustification::Left),
-                    // `TextPadKind::None` disables padding, requiring exact byte length.
-                    _ => (None, TextJustification::Left),
+                    // `TextPadKind::None` with a defined `fillByte` fills trailing unused bytes
+                    // with `fillByte` (DFDL §13.2.1), matching general `padding.rs`.
+                    _ => (Some(term.framing.fill_byte), TextJustification::Left),
                 };
+                let replace_invalid = !term.framing.encoding_error_policy_error;
                 // Stage padded fixed ASCII in a 64-byte stack buffer; allocate only for longer fields.
                 let mut stack = [0u8; 64];
                 if let Some(dst) = stack.get_mut(..len_usize) {
-                    if !encode_fixed_ascii_padded(dst, s, pad_byte, justification) {
+                    if !encode_fixed_ascii_padded_with_policy(
+                        dst,
+                        s,
+                        pad_byte,
+                        justification,
+                        replace_invalid,
+                    ) {
                         return Err(err_mismatch(
                             "Unparse Error: ASCII string length/padding mismatch",
                         ));
@@ -2115,7 +2139,13 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 } else {
                     // Heap-allocate staging buffer only when fixed string exceeds 64 bytes.
                     let mut heap = alloc::vec![0u8; len_usize];
-                    if !encode_fixed_ascii_padded(&mut heap, s, pad_byte, justification) {
+                    if !encode_fixed_ascii_padded_with_policy(
+                        &mut heap,
+                        s,
+                        pad_byte,
+                        justification,
+                        replace_invalid,
+                    ) {
                         return Err(err_mismatch(
                             "Unparse Error: ASCII string length/padding mismatch",
                         ));
@@ -2339,13 +2369,20 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                         }
                         // Fixed-length ASCII string copied and padded directly into staging slice.
                         FixedBinaryScalarCodec::FixedAsciiString {
+                            replace_invalid,
                             pad_byte,
                             justification,
                             ..
                         } => {
                             if let ArenaValue::String(span) = av {
                                 let s = arena.str_span(span);
-                                encode_fixed_ascii_padded(dst, s, pad_byte, justification)
+                                encode_fixed_ascii_padded_with_policy(
+                                    dst,
+                                    s,
+                                    pad_byte,
+                                    justification,
+                                    replace_invalid,
+                                )
                             } else {
                                 // Non-string `ArenaValue` variant triggers unparse error below.
                                 false
@@ -2507,6 +2544,7 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
             }
             FixedBinaryScalarCodec::FixedAsciiString {
                 byte_len,
+                replace_invalid,
                 pad_byte,
                 justification,
                 ..
@@ -2532,7 +2570,13 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 // Pad into a 64-byte stack buffer when small; allocate only for longer fields.
                 let mut stack = [0u8; 64];
                 if let Some(dst) = stack.get_mut(..len_usize) {
-                    if !encode_fixed_ascii_padded(dst, s, pad_byte, justification) {
+                    if !encode_fixed_ascii_padded_with_policy(
+                        dst,
+                        s,
+                        pad_byte,
+                        justification,
+                        replace_invalid,
+                    ) {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::Unparse,
                             "Unparse Error: Invalid fixed ASCII padding",
@@ -2542,7 +2586,13 @@ impl<'a, 'v, BS: ByteSink + ?Sized> DirectArenaUnparser<'a, 'v, BS> {
                 } else {
                     // Fallback heap buffer for padded ASCII fields wider than 64 bytes.
                     let mut heap = alloc::vec![0u8; len_usize];
-                    if !encode_fixed_ascii_padded(&mut heap, s, pad_byte, justification) {
+                    if !encode_fixed_ascii_padded_with_policy(
+                        &mut heap,
+                        s,
+                        pad_byte,
+                        justification,
+                        replace_invalid,
+                    ) {
                         return Err(DFDLError::new_static(
                             DFDLErrorKind::Unparse,
                             "Unparse Error: Invalid fixed ASCII padding",

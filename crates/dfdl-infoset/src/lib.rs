@@ -30,8 +30,8 @@ pub mod tree;
 pub mod value;
 
 pub use arena::{
-    ArenaBytesSpan, ArenaCheckpoint, ArenaChildIter, ArenaElementState, ArenaNode, ArenaNodeId,
-    ArenaValue, InfosetArena, ARENA_NONE,
+    ArenaBytesSpan, ArenaCheckpoint, ArenaChildBatch, ArenaChildIter, ArenaElementState, ArenaNode,
+    ArenaNodeId, ArenaValue, InfosetArena, ARENA_NONE,
 };
 pub use calendar::{
     BinaryDate, BinaryDateTime, BinaryTime, CalendarDate, CalendarDateTime, CalendarTime,

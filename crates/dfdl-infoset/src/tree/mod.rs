@@ -150,18 +150,46 @@ impl Clone for InfosetElement {
 }
 
 impl Drop for InfosetElement {
-    /// Iteratively drops descendant `InfosetElement` nodes to avoid stack overflow on deep trees.
+    /// Iteratively drops descendant `InfosetElement` nodes without merging child vectors.
+    ///
+    /// Keeps up to 8 pending child `Vec<InfosetNode>` headers inline on the stack (spilling
+    /// deeper frontiers into a heap `Vec`) so dropping typical trees avoids `realloc` and
+    /// node copies while remaining stack-safe on arbitrarily deep infosets.
     fn drop(&mut self) {
         if self.children.is_empty() {
             return;
         }
-        let mut stack: Vec<InfosetNode> = core::mem::take(&mut self.children);
-        while let Some(node) = stack.pop() {
-            let InfosetNode::Element(mut elem) = node;
-            if !elem.children.is_empty() {
-                let mut children = core::mem::take(&mut elem.children);
-                if stack.try_reserve(children.len()).is_ok() {
-                    stack.append(&mut children);
+        // Inline stack of pending child vectors avoids heap allocation and realloc on wide trees.
+        let mut inline: [Option<Vec<InfosetNode>>; 8] = [const { None }; 8];
+        let mut inline_len: usize = 1;
+        if let Some(slot) = inline.first_mut() {
+            *slot = Some(core::mem::take(&mut self.children));
+        }
+        let mut heap_stack: Vec<Vec<InfosetNode>> = Vec::new();
+        loop {
+            // Pop the next pending child vector (preferring heap overflow first for LIFO order).
+            let mut batch = if let Some(v) = heap_stack.pop() {
+                v
+            } else if inline_len > 0 {
+                let next_len = inline_len.saturating_sub(1);
+                let Some(v) = inline.get_mut(next_len).and_then(Option::take) else {
+                    break;
+                };
+                inline_len = next_len;
+                v
+            } else {
+                break;
+            };
+            while let Some(node) = batch.pop() {
+                let InfosetNode::Element(mut elem) = node;
+                if !elem.children.is_empty() {
+                    let children = core::mem::take(&mut elem.children);
+                    if let Some(slot) = inline.get_mut(inline_len) {
+                        *slot = Some(children);
+                        inline_len = inline_len.saturating_add(1);
+                    } else if heap_stack.try_reserve(1).is_ok() {
+                        heap_stack.push(children);
+                    }
                 }
             }
         }
@@ -522,5 +550,31 @@ mod tests {
                 InfosetEvent::EndDocument,
             ]
         );
+    }
+
+    #[test]
+    fn test_infoset_element_drop_wide_and_deep() {
+        // Wide tree: root -> mid -> 64 leaf children (exercises zero-realloc inline drop path).
+        let mut mid = InfosetElement::complex(QName::local("mid"));
+        for i in 0..64i32 {
+            mid.try_add_child(InfosetNode::Element(InfosetElement::simple(
+                QName::local("leaf"),
+                ElementState::Value(DfdlValue::Int(i)),
+            )))
+            .unwrap();
+        }
+        let mut wide_root = InfosetElement::complex(QName::local("root"));
+        wide_root.try_add_child(InfosetNode::Element(mid)).unwrap();
+        drop(wide_root);
+
+        // Deep tree: 64 nested levels (exercises inline stack spill to `heap_stack`).
+        let mut cur =
+            InfosetElement::simple(QName::local("leaf"), ElementState::Value(DfdlValue::Int(1)));
+        for _ in 0..64 {
+            let mut parent = InfosetElement::complex(QName::local("wrap"));
+            parent.try_add_child(InfosetNode::Element(cur)).unwrap();
+            cur = parent;
+        }
+        drop(cur);
     }
 }

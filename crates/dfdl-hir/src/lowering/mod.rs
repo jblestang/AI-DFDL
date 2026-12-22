@@ -447,6 +447,7 @@ pub fn try_lower_with_context(
                         term,
                         seq,
                         &term_calendars,
+                        &calendars,
                         &mut fixed_binary_budget,
                     )?);
                 }

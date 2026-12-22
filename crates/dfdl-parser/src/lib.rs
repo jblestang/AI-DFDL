@@ -1301,8 +1301,11 @@ impl<'a> ParserEngine<'a> {
 
         builder.push_event(InfosetEvent::EndDocument)?;
         // Strip hidden groups before returning so direct `parse_document_into` callers
-        // receive a public DFDL 1.0 §14.5 Infoset without hidden nodes (`AUD-18`).
-        builder.strip_hidden_in_place();
+        // receive a public DFDL 1.0 §14.5 Infoset without hidden nodes (`AUD-18`), skipping
+        // the tree walk and worklist allocation when the schema has zero hidden groups.
+        if self.schema.capabilities().has_hidden_groups() {
+            builder.strip_hidden_in_place();
+        }
 
         self.finish_document_parse(root_id)
     }

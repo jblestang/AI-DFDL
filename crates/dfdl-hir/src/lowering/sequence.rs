@@ -9,14 +9,15 @@ use dfdl_core::encoding::EncodingKind;
 use dfdl_infoset::DfdlSimpleType;
 use dfdl_io::io::BitOrder;
 use dfdl_sir::semantic::{
-    CalendarPlanId, DefaultSynthesisKind, DelimiterKind, FixedBinaryFieldStep,
+    CalendarPlan, CalendarPlanId, DefaultSynthesisKind, DelimiterKind, FixedBinaryFieldStep,
     FixedBinaryIneligibilityReason, FixedBinaryScalarCodec, FixedBinarySequencePlan,
     OccurrencePlan, SequenceMemberPlan, SequencePlan, SuspensionPlan, TermAnalysis,
 };
 use dfdl_sir::types::{
-    AlignmentKind, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep, DfdlProp,
-    LengthKind, LengthUnits, NodeId, OccursCountKind, ParseUnparsePolicy, Representation,
-    SeparatorSuppressionPolicy, SequenceKind, TextJustification, TextPadKind, TextTrimKind,
+    AlignmentKind, BinaryBooleanRep, BinaryCalendarRep, BinaryFloatRep, BinaryNumberRep,
+    CalendarCheckPolicy, DfdlProp, LengthKind, LengthUnits, NodeId, OccursCountKind,
+    ParseUnparsePolicy, Representation, SeparatorSuppressionPolicy, SequenceKind,
+    TextJustification, TextPadKind, TextTrimKind,
 };
 use dfdl_types::error::{DFDLError, DFDLErrorKind, DFDLResult};
 use dfdl_types::limits::{
@@ -146,6 +147,7 @@ pub fn sequence_plan_try_lower(
         seq_term,
         seq,
         &[],
+        &[],
         &mut budget,
     )
 }
@@ -161,6 +163,7 @@ pub fn sequence_plan_try_lower(
 /// * `seq_term` - Compiled term wrapping `seq`.
 /// * `seq` - Compiled sequence member list to lower.
 /// * `term_calendars` - Per-node optional `CalendarPlanId` table indexed by `NodeId`.
+/// * `calendars` - Deduplicated `CalendarPlan` pool used to precompute `all_bcd_strict_compiled`.
 /// * `remaining_total_budget` - Mutable schema-wide step counter decremented when a
 ///   `FixedBinarySequencePlan` succeeds.
 ///
@@ -177,6 +180,7 @@ pub fn sequence_plan_try_lower(
 ///
 /// - [DFDL 1.0 §14.2](https://daffodil.apache.org/docs/dfdl/#_Toc62570185) (Sequence separators and infix scoping)
 /// - [DFDL 1.0 §14.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570187) (Unordered sequences)
+#[allow(clippy::too_many_arguments)]
 pub fn sequence_plan_try_lower_with_budget(
     terms: &[CompiledTerm],
     analyses: &[TermAnalysis],
@@ -184,6 +188,7 @@ pub fn sequence_plan_try_lower_with_budget(
     seq_term: &CompiledTerm,
     seq: &CompiledSequence,
     term_calendars: &[Option<CalendarPlanId>],
+    calendars: &[CalendarPlan],
     remaining_total_budget: &mut usize,
 ) -> DFDLResult<SequencePlan> {
     let props = &seq_term.properties;
@@ -308,6 +313,7 @@ pub fn sequence_plan_try_lower_with_budget(
             seq_term,
             seq,
             term_calendars,
+            calendars,
             *remaining_total_budget,
         )? {
             Ok(fb) => {
@@ -490,6 +496,7 @@ pub fn fixed_binary_sequence_try_lower(
         seq_term,
         seq,
         &[],
+        &[],
         MAX_FIXED_BINARY_TOTAL_STEPS,
     )?
     .ok())
@@ -504,6 +511,7 @@ pub fn fixed_binary_sequence_try_lower(
 /// * `seq_term` - Enclosing sequence `CompiledTerm`.
 /// * `seq` - Enclosing `CompiledSequence`.
 /// * `term_calendars` - Per-node optional `CalendarPlanId` table indexed by `NodeId`.
+/// * `calendars` - Deduplicated `CalendarPlan` pool used to precompute `all_bcd_strict_compiled`.
 /// * `remaining_total_budget` - Remaining schema-wide step budget (`W05`).
 ///
 /// # Returns
@@ -525,6 +533,7 @@ pub fn fixed_binary_sequence_try_lower_with_budget(
     seq_term: &CompiledTerm,
     seq: &CompiledSequence,
     term_calendars: &[Option<CalendarPlanId>],
+    calendars: &[CalendarPlan],
     remaining_total_budget: usize,
 ) -> DFDLResult<Result<FixedBinarySequencePlan, FixedBinaryIneligibilityReason>> {
     // Empty sequences carry no bitstream steps.
@@ -615,13 +624,30 @@ pub fn fixed_binary_sequence_try_lower_with_budget(
                 }
         });
 
+    // Precompute aggregate execution flags once at lowering time to avoid per-parse pre-loops.
+    let total_occurrences: usize = steps
+        .iter()
+        .fold(0usize, |acc, s| acc.saturating_add(s.repeat_count as usize));
+    let has_array_steps = steps.iter().any(|s| s.repeat_count > 1);
+    let all_bcd_strict_compiled = steps.iter().all(|s| match s.codec {
+        FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => {
+            calendars.get(calendar_id.0 as usize).is_some_and(|c| {
+                c.bcd_layout.is_some() && c.check_policy == CalendarCheckPolicy::Strict
+            })
+        }
+        _ => true,
+    });
+
     // Assemble the immutable fused fixed-binary execution plan.
     Ok(Ok(FixedBinarySequencePlan {
         bit_order,
         required_alignment_bits: req_align,
         total_bits: cum_bits,
+        total_occurrences,
         any_step_has_facets,
         all_byte_aligned,
+        has_array_steps,
+        all_bcd_strict_compiled,
         steps,
     }))
 }
@@ -995,7 +1021,15 @@ fn classify_scalar_codec(
         } else {
             None
         };
-        // Trimming only applies when justification is non-None; padding applies whenever PadChar is set.
+        // Avoid conflicting trim justification vs. trailing fillByte when `padChar` trim is
+        // combined with `textPadKind="none"`.
+        if props.text_pad_kind == TextPadKind::None && props.text_trim_kind == TextTrimKind::PadChar
+        {
+            return None;
+        }
+        // Trimming only applies when justification is non-None; `TextPadKind::PadChar` pads with
+        // `textPadChar`, while `TextPadKind::None` with a defined `fillByte` fills trailing unused
+        // bytes with `fillByte` (DFDL §13.2.1, matching `padding.rs`).
         let trim_pad_byte = if props.text_trim_kind == TextTrimKind::PadChar
             && justification != TextJustification::None
         {
@@ -1003,10 +1037,12 @@ fn classify_scalar_codec(
         } else {
             None
         };
-        let pad_byte = if props.text_pad_kind == TextPadKind::PadChar {
-            resolved_pad_byte
+        let (pad_byte, pad_justification) = if props.text_pad_kind == TextPadKind::PadChar {
+            (resolved_pad_byte, justification)
+        } else if props.fill_byte_defined && props.text_trim_kind == TextTrimKind::None {
+            (Some(props.fill_byte), TextJustification::Left)
         } else {
-            None
+            (None, justification)
         };
         // Derive exact constant byte length from either Explicit length or Implicit facets.
         let byte_len = match props.length_kind {
@@ -1062,7 +1098,7 @@ fn classify_scalar_codec(
                 replace_invalid: !props.encoding_error_policy_error,
                 trim_pad_byte,
                 pad_byte,
-                justification,
+                justification: pad_justification,
             },
             bits,
             8,

@@ -334,6 +334,175 @@ pub struct ArenaCheckpoint {
     top_prev_last_next_sibling: u32,
 }
 
+/// Scoped batch writer for appending contiguous leaf simple elements under one open parent.
+///
+/// Created via [`InfosetArena::begin_child_batch`]. Amortizes limit checks, vector capacity
+/// reservation, sibling linking, and parent header updates across all pushed children in a
+/// single commit performed by [`Self::finish`] or `Drop`.
+///
+/// Because `Drop` always terminates the sibling chain (`next_sibling = ARENA_NONE`) and
+/// updates `parent.{first_child, last_child, child_count}` and `visible_nodes`, early exits
+/// on decode errors leave the arena structurally consistent with sequential insertion.
+pub struct ArenaChildBatch<'a> {
+    /// Borrowed target arena whose `nodes` vector has `max_count` pre-reserved slots.
+    arena: &'a mut InfosetArena,
+    /// `ArenaNodeId` raw index of the active parent container on `arena.stack`.
+    parent_raw: u32,
+    /// Previous tail child index of `parent_raw` (`ARENA_NONE` if parent had no children).
+    prev_last: u32,
+    /// Raw node index assigned to the first child pushed into this batch.
+    base_raw_id: u32,
+    /// Raw node index to assign to the next pushed child.
+    next_raw_id: u32,
+    /// Number of child nodes pushed into this batch so far.
+    pushed: u32,
+    /// Maximum number of child nodes reserved for this batch.
+    max_count: usize,
+    /// Pre-encoded `ArenaNode::flags` shared by every child in this batch.
+    flags: u8,
+    /// Whether nodes in this batch belong to a DFDL hidden group.
+    is_hidden: bool,
+    /// Guards idempotent commit between explicit [`Self::finish`] and `Drop`.
+    committed: bool,
+}
+
+impl<'a> ArenaChildBatch<'a> {
+    /// Returns a shared reference to the underlying arena (e.g., for reading slab bytes).
+    #[inline]
+    #[must_use]
+    pub fn arena(&self) -> &InfosetArena {
+        self.arena
+    }
+
+    /// Appends raw bytes into the arena's shared slab and returns its `ArenaBytesSpan`.
+    ///
+    /// # Errors
+    /// Propagates `DFDLErrorKind::ImplementationLimit` from [`InfosetArena::push_bytes`].
+    #[inline]
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> DFDLResult<ArenaBytesSpan> {
+        self.arena.push_bytes(bytes)
+    }
+
+    /// Appends a UTF-8 string slice into the arena's shared slab and returns its `ArenaBytesSpan`.
+    ///
+    /// # Errors
+    /// Propagates `DFDLErrorKind::ImplementationLimit` from [`InfosetArena::push_str`].
+    #[inline]
+    pub fn push_str(&mut self, s: &str) -> DFDLResult<ArenaBytesSpan> {
+        self.arena.push_str(s)
+    }
+
+    /// Appends a leaf simple-value element into the pre-reserved batch without per-node linking.
+    ///
+    /// Each node's `next_sibling` is optimistically chained to `raw_id + 1`; [`Self::commit_inner`]
+    /// seals the final pushed node's `next_sibling` to `ARENA_NONE` and links the batch onto
+    /// the parent container once.
+    ///
+    /// # Arguments
+    /// - `&mut self`: Active batch guard.
+    /// - `name`: Qualified element name (`QName`).
+    /// - `value`: Pre-encoded inline `ArenaValue` (any slab spans must belong to `self.arena`).
+    /// - `location`: Optional `(start_bit, bit_length)` span in 0-based bits.
+    ///
+    /// # Returns
+    /// The `ArenaNodeId` assigned to the pushed simple node.
+    ///
+    /// # Errors
+    /// Returns `DFDLErrorKind::ImplementationLimit` if more than `expected_count` nodes are pushed.
+    #[inline]
+    pub fn push_simple(
+        &mut self,
+        name: QName,
+        value: ArenaValue,
+        location: Option<(usize, usize)>,
+    ) -> DFDLResult<ArenaNodeId> {
+        // Guard against pushing past the capacity reserved in `begin_child_batch`.
+        if (self.pushed as usize) >= self.max_count {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena child batch capacity exceeded",
+            ));
+        }
+        let raw_id = self.next_raw_id;
+        let next_id = raw_id.saturating_add(1);
+        self.next_raw_id = next_id;
+        // Encode absent locations as `LOC_NONE` sentinels; clamp real values below `LOC_NONE`.
+        let (loc_start, loc_len) = match location {
+            Some((s, l)) => (
+                (s as u64).min(LOC_NONE.saturating_sub(1)),
+                (l as u64).min(LOC_NONE.saturating_sub(1)),
+            ),
+            None => (LOC_NONE, LOC_NONE),
+        };
+        // Non-allocating push into the slice pre-reserved by `begin_child_batch`.
+        self.arena.nodes.push(ArenaNode {
+            name,
+            state: ArenaElementState::Value(value),
+            parent: self.parent_raw,
+            first_child: ARENA_NONE,
+            last_child: ARENA_NONE,
+            next_sibling: next_id,
+            child_count: 0,
+            loc_start,
+            loc_len,
+            flags: self.flags,
+        });
+        self.pushed = self.pushed.saturating_add(1);
+        Ok(ArenaNodeId(raw_id))
+    }
+
+    /// Links all pushed batch nodes onto the parent container and updates arena counters once.
+    #[inline]
+    fn commit_inner(&mut self) {
+        if self.committed || self.pushed == 0 {
+            self.committed = true;
+            return;
+        }
+        self.committed = true;
+        let first_id = self.base_raw_id;
+        let last_id = self.next_raw_id.saturating_sub(1);
+        // Terminate the optimistic `raw_id + 1` sibling chain on the final pushed node.
+        if let Some(last) = self.arena.nodes.get_mut(last_id as usize) {
+            last.next_sibling = ARENA_NONE;
+        }
+        // Stitch the parent's previous tail child (if any) to the head of this batch.
+        if self.prev_last != ARENA_NONE {
+            if let Some(prev) = self.arena.nodes.get_mut(self.prev_last as usize) {
+                prev.next_sibling = first_id;
+            }
+        }
+        // Update the parent container header once for the entire batch.
+        if let Some(parent) = self.arena.nodes.get_mut(self.parent_raw as usize) {
+            if parent.first_child == ARENA_NONE {
+                parent.first_child = first_id;
+            }
+            parent.last_child = last_id;
+            parent.child_count = parent.child_count.saturating_add(self.pushed);
+        }
+        self.arena.visible_nodes = self
+            .arena
+            .visible_nodes
+            .saturating_add(self.pushed as usize);
+        if self.is_hidden {
+            self.arena.any_hidden = true;
+        }
+    }
+
+    /// Explicitly commits the batch and releases the mutable borrow on the arena.
+    #[inline]
+    pub fn finish(mut self) {
+        self.commit_inner();
+    }
+}
+
+impl Drop for ArenaChildBatch<'_> {
+    /// Ensures partial batches still leave sibling chains and parent headers consistent on early exit.
+    #[inline]
+    fn drop(&mut self) {
+        self.commit_inner();
+    }
+}
+
 /// Zero-allocation iterator over the direct children of an `ArenaNode`.
 ///
 /// Walks the intrusive `next_sibling` chain starting from `first_child` until `ARENA_NONE`
@@ -1269,6 +1438,95 @@ impl InfosetArena {
         self.alloc_and_link_node(name, state, is_hidden, nil_attribute, location)
     }
 
+    /// Opens a batched child-insertion guard under the currently active container element.
+    ///
+    /// Pre-checks `ResourceLimits::max_infoset_nodes` and `ARENA_NONE` bounds once, reserves
+    /// `expected_count` node slots up front via `try_reserve`, and defers parent/tail link
+    /// updates and `visible_nodes` accounting until [`ArenaChildBatch::finish`] or `Drop`.
+    ///
+    /// # Arguments
+    /// - `&mut self`: Arena with an active container element on `self.stack`.
+    /// - `expected_count`: Maximum number of leaf simple elements that may be pushed through
+    ///   the returned batch.
+    /// - `is_hidden`: `true` if every node pushed in this batch belongs to a DFDL hidden group.
+    ///
+    /// # Returns
+    /// An [`ArenaChildBatch`] guard that commits all pushed siblings on `finish` or `Drop`.
+    ///
+    /// # Errors
+    /// - `DFDLErrorKind::Parse` if no parent container element is currently open on `self.stack`.
+    /// - `DFDLErrorKind::ImplementationLimit` if `nodes.len() + expected_count` overflows,
+    ///   exceeds `max_infoset_nodes`, reaches `ARENA_NONE`, or `try_reserve` fails.
+    ///
+    /// # Normative References
+    /// - [DFDL 1.0 §24](https://daffodil.apache.org/docs/dfdl/#_Toc62570234) (Implementation-Defined Limits)
+    #[inline]
+    pub fn begin_child_batch(
+        &mut self,
+        expected_count: usize,
+        is_hidden: bool,
+    ) -> DFDLResult<ArenaChildBatch<'_>> {
+        // Require an open parent container so batch insertion never alters `self.root`.
+        let parent_raw = self.stack.last().map(|id| id.0).ok_or_else(|| {
+            DFDLError::new_static(
+                DFDLErrorKind::Parse,
+                "Cannot open InfosetArena child batch without an active parent",
+            )
+        })?;
+        // Validate total post-batch node count against limits and `ARENA_NONE` sentinel once.
+        let end_len = self
+            .nodes
+            .len()
+            .checked_add(expected_count)
+            .ok_or_else(|| {
+                DFDLError::new_static(
+                    DFDLErrorKind::ImplementationLimit,
+                    "InfosetArena child batch size overflow",
+                )
+            })?;
+        if !self.limits.check_infoset_nodes(end_len) {
+            return Err(DFDLError::new(
+                DFDLErrorKind::ImplementationLimit,
+                "Infoset node count limit exceeded",
+            ));
+        }
+        if end_len > ARENA_NONE as usize {
+            return Err(DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena node index exceeds ARENA_NONE sentinel bound",
+            ));
+        }
+        let base_raw_id = u32::try_from(self.nodes.len()).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena node index exceeds u32::MAX",
+            )
+        })?;
+        // Fallibly reserve all node slots before modifying or returning the batch guard.
+        self.nodes.try_reserve(expected_count).map_err(|_| {
+            DFDLError::new_static(
+                DFDLErrorKind::ImplementationLimit,
+                "InfosetArena node allocation failed",
+            )
+        })?;
+        let prev_last = self
+            .nodes
+            .get(parent_raw as usize)
+            .map_or(ARENA_NONE, |p| p.last_child);
+        Ok(ArenaChildBatch {
+            arena: self,
+            parent_raw,
+            prev_last,
+            base_raw_id,
+            next_raw_id: base_raw_id,
+            pushed: 0,
+            max_count: expected_count,
+            flags: encode_flags(is_hidden, None),
+            is_hidden,
+            committed: false,
+        })
+    }
+
     /// Appends a leaf simple-value element from an inline `ArenaValue` (0 extra heap allocations).
     ///
     /// # Arguments
@@ -1955,5 +2213,121 @@ mod tests {
         assert_eq!(deep_arena.node_count(), 249);
         let mat = deep_arena.to_document().unwrap();
         assert_eq!(mat.total_nodes, 249);
+    }
+
+    /// Verifies `ArenaChildBatch` commit semantics, early partial drops, zero-push drops,
+    /// limit/stack error handling, overflow rejection, checkpoint rollback, and hidden stripping.
+    #[test]
+    fn test_arena_child_batch_semantics() {
+        let q_root = QName::local("root");
+        let q_a = QName::local("a");
+        let q_b = QName::local("b");
+        let q_c = QName::local("c");
+        let q_h = QName::local("h");
+
+        // Opening a batch with no active parent fails with `Parse`.
+        let mut arena = InfosetArena::new();
+        assert_eq!(
+            arena.begin_child_batch(2, false).err().map(|e| e.kind),
+            Some(dfdl_types::error::DFDLErrorKind::Parse)
+        );
+
+        let root_id = arena.start_element(q_root.clone(), false, None).unwrap();
+
+        // Zero-push batch drop leaves parent untouched.
+        {
+            let batch = arena.begin_child_batch(3, false).unwrap();
+            drop(batch);
+        }
+        assert_eq!(arena.node(root_id).unwrap().child_count, 0);
+        assert_eq!(arena.node(root_id).unwrap().first_child, ARENA_NONE);
+        assert_eq!(arena.node(root_id).unwrap().last_child, ARENA_NONE);
+
+        // Full batch commit on empty parent links sibling chain and records locations.
+        let mut batch = arena.begin_child_batch(2, false).unwrap();
+        let a_id = batch
+            .push_simple(q_a.clone(), ArenaValue::Int(10), Some((0, 32)))
+            .unwrap();
+        let sp = batch.push_bytes(b"hi").unwrap();
+        assert_eq!(batch.arena().bytes_span(sp), b"hi");
+        let b_id = batch
+            .push_simple(q_b.clone(), ArenaValue::String(sp), Some((32, 16)))
+            .unwrap();
+        // Exceeding `expected_count` returns `ImplementationLimit` without mutating the batch.
+        assert_eq!(
+            batch
+                .push_simple(q_c.clone(), ArenaValue::Int(99), None)
+                .err()
+                .map(|e| e.kind),
+            Some(dfdl_types::error::DFDLErrorKind::ImplementationLimit)
+        );
+        batch.finish();
+
+        let root = arena.node(root_id).unwrap();
+        assert_eq!(root.child_count, 2);
+        assert_eq!(root.first_child, a_id.0);
+        assert_eq!(root.last_child, b_id.0);
+        assert_eq!(arena.node(a_id).unwrap().next_sibling, b_id.0);
+        assert_eq!(arena.node(b_id).unwrap().next_sibling, ARENA_NONE);
+        assert_eq!(arena.node(a_id).unwrap().location(), Some((0, 32)));
+        assert_eq!(arena.node(b_id).unwrap().location(), Some((32, 16)));
+        assert_eq!(arena.visible_nodes, 3);
+
+        // Partial batch dropped early stitches onto existing tail and seals new tail.
+        let c_id = {
+            let mut partial = arena.begin_child_batch(5, false).unwrap();
+            partial.push_simple(q_c, ArenaValue::Int(30), None).unwrap()
+        };
+        assert_eq!(arena.node(b_id).unwrap().next_sibling, c_id.0);
+        assert_eq!(arena.node(c_id).unwrap().next_sibling, ARENA_NONE);
+        assert_eq!(arena.node(root_id).unwrap().last_child, c_id.0);
+        assert_eq!(arena.node(root_id).unwrap().child_count, 3);
+        assert_eq!(arena.visible_nodes, 4);
+
+        // Checkpoint + batch + rollback restores exact pre-batch state.
+        let cp = arena.checkpoint();
+        {
+            let mut rb_batch = arena.begin_child_batch(2, false).unwrap();
+            rb_batch
+                .push_simple(q_a.clone(), ArenaValue::Int(77), None)
+                .unwrap();
+            rb_batch.finish();
+        }
+        assert_eq!(arena.node(root_id).unwrap().child_count, 4);
+        arena.rollback(cp);
+        assert_eq!(arena.node(root_id).unwrap().child_count, 3);
+        assert_eq!(arena.node(root_id).unwrap().last_child, c_id.0);
+        assert_eq!(arena.node(c_id).unwrap().next_sibling, ARENA_NONE);
+        assert_eq!(arena.visible_nodes, 4);
+
+        // Hidden batch sets `any_hidden` and is cleanly removed by `try_strip_hidden_in_place`.
+        {
+            let mut h_batch = arena.begin_child_batch(1, true).unwrap();
+            h_batch.push_simple(q_h, ArenaValue::Int(1), None).unwrap();
+            h_batch.finish();
+        }
+        assert_eq!(arena.node(root_id).unwrap().child_count, 4);
+        assert_eq!(arena.visible_nodes, 5);
+        arena.try_strip_hidden_in_place().unwrap();
+        assert_eq!(arena.node(root_id).unwrap().child_count, 3);
+        assert_eq!(arena.visible_nodes, 4);
+        assert_eq!(arena.node(c_id).unwrap().next_sibling, ARENA_NONE);
+
+        // `max_infoset_nodes` limit rejects batches whose `len + expected_count` exceeds the cap.
+        let limits = dfdl_types::limits::ResourceLimits {
+            max_infoset_nodes: 2,
+            ..Default::default()
+        };
+        let mut limited = InfosetArena::with_limits(limits);
+        limited.start_element(q_root, false, None).unwrap();
+        assert_eq!(
+            limited.begin_child_batch(2, false).err().map(|e| e.kind),
+            Some(dfdl_types::error::DFDLErrorKind::ImplementationLimit)
+        );
+        // Exactly reaching the limit (`1 + 1 == 2`) succeeds.
+        let mut ok_batch = limited.begin_child_batch(1, false).unwrap();
+        ok_batch.push_simple(q_a, ArenaValue::Int(1), None).unwrap();
+        ok_batch.finish();
+        assert_eq!(limited.node_count(), 2);
     }
 }

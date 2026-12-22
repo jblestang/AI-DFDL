@@ -36,14 +36,13 @@ pub use dfdl_encodings::{
     is_variable_width_encoding, iso8859_1, iso8859_13, strict_sub_byte_code, sub_byte,
     sub_byte_replacement_code, traits, utf16, utf16_has_malformed_with_width, utf32, utf8,
     utf8_is_continuation, utf8_is_valid_continuation, utf8_lossy_with_offsets, utf8_sequence_len,
-    AsciiEncoding, Base4Encoding, BitsEncoding, Cp1252Encoding,
-    Dfi1661Dui001Encoding, Dfi264Dui001Encoding, DfiAlphaEncoding, DfiTable, EbcdicEncoding,
-    Encoding, EncodingBitOrder, EncodingByteOrder, EncodingError, EncodingKind, EncodingResult,
-    HexEncoding, IcaoEncoding, Iso8859_13Encoding, Iso8859_1Encoding, OctalEncoding,
-    Packed5BitEncoding, Packed6BitEncoding, Packed7BitEncoding, Packed8BitEncoding,
-    Packed8BitReverseEncoding, SubByteEncoding, SubByteVariant, Utf16Encoding, Utf32Encoding,
-    Utf8Encoding, ASCII, EBCDIC, ISO_8859_1, ISO_8859_13, PACKED_5BIT_CHARS, UTF_16_BE, UTF_16_LE,
-    UTF_32_BE, UTF_32_LE, UTF_8,
+    AsciiEncoding, Base4Encoding, BitsEncoding, Cp1252Encoding, Dfi1661Dui001Encoding,
+    Dfi264Dui001Encoding, DfiAlphaEncoding, DfiTable, EbcdicEncoding, Encoding, EncodingBitOrder,
+    EncodingByteOrder, EncodingError, EncodingKind, EncodingResult, HexEncoding, IcaoEncoding,
+    Iso8859_13Encoding, Iso8859_1Encoding, OctalEncoding, Packed5BitEncoding, Packed6BitEncoding,
+    Packed7BitEncoding, Packed8BitEncoding, Packed8BitReverseEncoding, SubByteEncoding,
+    SubByteVariant, Utf16Encoding, Utf32Encoding, Utf8Encoding, ASCII, EBCDIC, ISO_8859_1,
+    ISO_8859_13, PACKED_5BIT_CHARS, UTF_16_BE, UTF_16_LE, UTF_32_BE, UTF_32_LE, UTF_8,
 };
 
 use crate::error::{DFDLError, DFDLErrorKind, DFDLResult};

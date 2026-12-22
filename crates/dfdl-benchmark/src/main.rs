@@ -188,16 +188,20 @@ use dfdl_validator::{PortableValidator, ValidatorConfig, ValidatorPlan};
 const VALIDATOR_FAKETDL_TRACK_XSD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
            xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
-    <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
-                 alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
-                 initiator="" terminator="" separator="" fillByte="%#r00;"
-                 sequenceKind="ordered" initiatedContent="no" floating="no"
-                 encoding="US-ASCII" encodingErrorPolicy="error" ignoreCase="no"
-                 outputNewLine="%LF;" textBidi="no" textPadKind="none" textTrimKind="none"
-                 truncateSpecifiedLengthString="no" escapeSchemeRef=""
-                 lengthUnits="bytes" binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
-                 binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep="1"
-                 lengthKind="implicit"/>
+    <xs:annotation>
+        <xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                         alignment="1" alignmentUnits="bytes" leadingSkip="0" trailingSkip="0"
+                         initiator="" terminator="" separator="" fillByte="%#r00;"
+                         sequenceKind="ordered" initiatedContent="no" floating="no"
+                         encoding="US-ASCII" encodingErrorPolicy="error" ignoreCase="no"
+                         outputNewLine="%LF;" textBidi="no" textPadKind="none" textTrimKind="none"
+                         truncateSpecifiedLengthString="no" escapeSchemeRef=""
+                         lengthUnits="bytes" binaryNumberRep="binary" binaryNumberCheckPolicy="lax"
+                         binaryFloatRep="ieee" binaryBooleanFalseRep="0" binaryBooleanTrueRep="1"
+                         lengthKind="implicit"/>
+        </xs:appinfo>
+    </xs:annotation>
     <xs:simpleType name="PointTypeEnum">
         <xs:restriction base="xs:string">
             <xs:enumeration value="S"/>

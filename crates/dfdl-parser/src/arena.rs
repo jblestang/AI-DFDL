@@ -109,7 +109,8 @@ use dfdl_core::io::bitstream::BitReader;
 use dfdl_core::io::traits::ByteSource;
 use dfdl_core::io::{BitOrder, ByteOrder};
 use dfdl_kernel::shared::binary_scalar::{
-    arena_value_to_usize, decode_aligned_int_slice, decode_aligned_raw_u64,
+    arena_value_to_usize, decode_aligned_int_arena, decode_aligned_int_slice,
+    decode_aligned_raw_u64, decode_bcd_layout_arena_strict_with_reference_year,
     decode_bcd_layout_strict_with_reference_year, decode_binary_boolean_bits,
     decode_binary_standard_int_bits, decode_fixed_ascii_bytes, effective_int_byte_order_parse,
     extract_bool_reps, reorder_float32_bits_parse, reorder_float64_bits_parse,
@@ -125,8 +126,7 @@ use dfdl_sir::semantic::{
     SemanticTerm, SemanticTermKind,
 };
 use dfdl_sir::types::{
-    BinaryCalendarRep, CalendarCheckPolicy, NodeId, OccursCountKind, TextJustification,
-    TextTrimKind,
+    BinaryCalendarRep, NodeId, OccursCountKind, TextJustification, TextTrimKind,
 };
 
 /// Returns `true` when `schema` was statically precomputed as eligible for direct
@@ -648,13 +648,21 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
     /// # Normative References
     /// - [DFDL 1.0 §11.3](https://daffodil.apache.org/docs/dfdl/#_Toc62570139) (Byte Order)
     /// - [DFDL 1.0 §11.4](https://daffodil.apache.org/docs/dfdl/#_Toc62570140) (Bit Order)
-    #[inline]
+    #[inline(always)]
     fn ensure_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
         if self.reader.bit_order() != target {
-            // DFDL §11.4 forbids switching `bitOrder` except on an 8-bit byte boundary.
-            dfdl_kernel::shared::framing::check_bit_order_byte_boundary(self.reader.position().0)?;
-            self.reader.set_bit_order(target);
+            return self.switch_bit_order(target);
         }
+        Ok(())
+    }
+
+    /// Switches the active `BitReader` bit order on an 8-bit byte boundary (cold path).
+    #[cold]
+    #[inline(never)]
+    fn switch_bit_order(&mut self, target: BitOrder) -> DFDLResult<()> {
+        // DFDL §11.4 forbids switching `bitOrder` except on an 8-bit byte boundary.
+        dfdl_kernel::shared::framing::check_bit_order_byte_boundary(self.reader.position().0)?;
+        self.reader.set_bit_order(target);
         Ok(())
     }
 
@@ -1935,10 +1943,12 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         fb: &FixedBinarySequencePlan,
         arena: &mut InfosetArena,
     ) -> DFDLResult<()> {
-        // Enforce `maxOccursBounds` and `max_array_occurrences` before entering the fused loop.
-        for step in &fb.steps {
-            if step.repeat_count > 1 {
-                self.arena_check_array_bounds(step.repeat_count as usize)?;
+        // Enforce `maxOccursBounds` and `max_array_occurrences` only when any step is an array.
+        if fb.has_array_steps {
+            for step in &fb.steps {
+                if step.repeat_count > 1 {
+                    self.arena_check_array_bounds(step.repeat_count as usize)?;
+                }
             }
         }
         // Caller must already sit on a multiple of `fb.required_alignment_bits`; never skip
@@ -1974,21 +1984,11 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
         // Contiguous byte-slice decoding requires MSB-first byte-aligned steps (`all_byte_aligned`),
         // a byte-aligned cursor, no dynamic calendar overrides, and strict compiled BCD layouts.
         let can_use_aligned_slice = fb.all_byte_aligned
+            && fb.all_bcd_strict_compiled
             // Reader cursor must sit on an exact 8-bit byte boundary.
             && self.reader.is_byte_aligned()
             // Dynamic language/timezone overrides require general calendar parsing.
-            && !self.has_calendar_overrides
-            && fb.steps.iter().all(|s| match s.codec {
-                FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => self
-                    .schema
-                    .calendar(calendar_id)
-                    .is_some_and(|c| {
-                        // Non-strict or layout-less BCD calendars fall back to general handling.
-                        c.bcd_layout.is_some() && c.check_policy == CalendarCheckPolicy::Strict
-                    }),
-                // Int, Float32, Float64, Bool, and FixedAsciiString all support contiguous slicing.
-                _ => true,
-            });
+            && !self.has_calendar_overrides;
 
         if can_use_aligned_slice {
             // Total wire span in bytes (`total_bits` is byte-aligned because `all_byte_aligned`).
@@ -1999,242 +1999,243 @@ impl<'a, 'v, B: ByteSource + ?Sized> DirectArenaParser<'a, 'v, B> {
                 .peek_bytes(total_bytes)
                 .filter(|w| w.len() == total_bytes)
             {
-                // Base bit offset at entry so each occurrence records accurate `(start_bit, bit_len)`.
-                let base_bit = self.reader.position().0;
-                // Running byte offset into `wire`; committed via a single `skip_bits` after loop exit.
-                let mut off: usize = 0;
-                // Deferred error captured when a step or arena push fails mid-sequence.
-                let mut slice_err: Option<DFDLError> = None;
+                // Fall through to the per-node path if batch pre-reservation fails (e.g., tight
+                // `max_infoset_nodes`), preserving Parse-before-ImplementationLimit precedence (`AUD-17`).
+                if let Ok(mut batch) = arena.begin_child_batch(fb.total_occurrences, false) {
+                    // Base bit offset at entry so each occurrence records accurate `(start_bit, bit_len)`.
+                    let base_bit = self.reader.position().0;
+                    // Running byte offset into `wire`; committed via a single `skip_bits` after loop exit.
+                    let mut off: usize = 0;
+                    // Deferred error captured when a step or arena push fails mid-sequence.
+                    let mut slice_err: Option<DFDLError> = None;
 
-                'aligned_steps: for step in &fb.steps {
-                    // Byte width of one occurrence (`bits_per_occ` is guaranteed `8 * occ_bytes`).
-                    let occ_bytes = step.bits_per_occ / 8;
-                    // Resolve the step's `SemanticTerm` once per step when facet/`@fixed` validation is enabled.
-                    let step_term = if validate && step.has_facets {
-                        match self.schema.semantic_term(step.term_id) {
-                            Some(t) => Some(t),
-                            None => {
-                                // Record internal invariant error if lowered step term ID is absent.
+                    'aligned_steps: for step in &fb.steps {
+                        // Byte width of one occurrence (`bits_per_occ` is guaranteed `8 * occ_bytes`).
+                        let occ_bytes = step.bits_per_occ / 8;
+                        // Resolve the step's `SemanticTerm` once per step when facet/`@fixed` validation is enabled.
+                        let step_term = if validate && step.has_facets {
+                            match self.schema.semantic_term(step.term_id) {
+                                Some(t) => Some(t),
+                                None => {
+                                    // Record internal invariant error if lowered step term ID is absent.
+                                    slice_err = Some(DFDL_INTERNAL_ERR(
+                                        "Missing SemanticTerm for fixed-binary arena step",
+                                    ));
+                                    break 'aligned_steps;
+                                }
+                            }
+                        } else {
+                            // Skip term lookup when validation is off or step has no facets/`@fixed`.
+                            None
+                        };
+                        for _occ_idx in 0..step.repeat_count {
+                            // Compute exact bit start for this occurrence from sequence `base_bit` + `off`.
+                            let start_bit = base_bit.saturating_add(off.saturating_mul(8));
+                            let Some(occ_slice) = wire.get(off..off.saturating_add(occ_bytes))
+                            else {
+                                // Defensive bounds guard; `fb.total_bits` check guarantees `wire` fits.
                                 slice_err = Some(DFDL_INTERNAL_ERR(
-                                    "Missing SemanticTerm for fixed-binary arena step",
+                                    "Fixed-binary aligned wire slice out of bounds",
                                 ));
                                 break 'aligned_steps;
-                            }
-                        }
-                    } else {
-                        // Skip term lookup when validation is off or step has no facets/`@fixed`.
-                        None
-                    };
-                    for _occ_idx in 0..step.repeat_count {
-                        // Compute exact bit start for this occurrence from sequence `base_bit` + `off`.
-                        let start_bit = base_bit.saturating_add(off.saturating_mul(8));
-                        let Some(occ_slice) = wire.get(off..off.saturating_add(occ_bytes)) else {
-                            // Defensive bounds guard; `fb.total_bits` check guarantees `wire` fits.
-                            slice_err = Some(DFDL_INTERNAL_ERR(
-                                "Fixed-binary aligned wire slice out of bounds",
-                            ));
-                            break 'aligned_steps;
-                        };
-                        let arena_val = match step.codec {
-                            FixedBinaryScalarCodec::Int {
-                                simple_type,
-                                byte_order,
-                                ..
-                            } => {
-                                // Decode aligned 1/2/4/8-byte signed or unsigned integer slice directly.
-                                let Some(dv) =
-                                    decode_aligned_int_slice(occ_slice, simple_type, byte_order)
-                                else {
-                                    // Width mismatch indicates inconsistent precomputed `bits_per_occ`.
-                                    slice_err = Some(DFDL_INTERNAL_ERR(
-                                        "Fixed-binary aligned int width mismatch",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                // Convert `DfdlValue` scalar into inline `ArenaValue`.
-                                match scalar_dfdl_to_arena(&dv) {
-                                    Some(av) => av,
-                                    None => {
-                                        slice_err = Some(DFDL_INTERNAL_ERR("Non-scalar int"));
-                                        break 'aligned_steps;
+                            };
+                            let arena_val = match step.codec {
+                                FixedBinaryScalarCodec::Int {
+                                    simple_type,
+                                    byte_order,
+                                    ..
+                                } => {
+                                    // Decode aligned 1/2/4/8-byte integer slice directly into `ArenaValue`.
+                                    match decode_aligned_int_arena(
+                                        occ_slice,
+                                        simple_type,
+                                        byte_order,
+                                    ) {
+                                        Some(av) => av,
+                                        None => {
+                                            // Width mismatch indicates inconsistent precomputed `bits_per_occ`.
+                                            slice_err = Some(DFDL_INTERNAL_ERR(
+                                                "Fixed-binary aligned int width mismatch",
+                                            ));
+                                            break 'aligned_steps;
+                                        }
                                     }
                                 }
-                            }
-                            FixedBinaryScalarCodec::Float32 { byte_order } => {
-                                // Decode 4-byte IEEE-754 single-precision float in `byte_order`.
-                                let Ok(arr): Result<[u8; 4], _> = occ_slice.try_into() else {
-                                    // `Float32` requires exact 4-byte slice width.
-                                    slice_err = Some(DFDL_INTERNAL_ERR(
-                                        "Fixed-binary Float32 slice width mismatch",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                // Reorder wire bytes to host `f32` according to `dfdl:byteOrder`.
-                                let f = match byte_order {
-                                    ByteOrder::BigEndian => f32::from_be_bytes(arr),
-                                    ByteOrder::LittleEndian => f32::from_le_bytes(arr),
-                                };
-                                ArenaValue::Float(f)
-                            }
-                            FixedBinaryScalarCodec::Float64 { byte_order } => {
-                                // Decode 8-byte IEEE-754 double-precision float in `byte_order`.
-                                let Ok(arr): Result<[u8; 8], _> = occ_slice.try_into() else {
-                                    // `Float64` requires exact 8-byte slice width.
-                                    slice_err = Some(DFDL_INTERNAL_ERR(
-                                        "Fixed-binary Float64 slice width mismatch",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                // Reorder wire bytes to host `f64` according to `dfdl:byteOrder`.
-                                let d = match byte_order {
-                                    ByteOrder::BigEndian => f64::from_be_bytes(arr),
-                                    ByteOrder::LittleEndian => f64::from_le_bytes(arr),
-                                };
-                                ArenaValue::Double(d)
-                            }
-                            FixedBinaryScalarCodec::Bool {
-                                byte_order,
-                                true_rep,
-                                false_rep,
-                                ..
-                            } => {
-                                // Normalize slice according to `byte_order` into MSB `u64` before rep check.
-                                let Some(raw_u64) = decode_aligned_raw_u64(occ_slice, byte_order)
-                                else {
-                                    // `decode_aligned_raw_u64` expects 1..=8 bytes matching `bits_per_occ`.
-                                    slice_err = Some(DFDL_INTERNAL_ERR(
-                                        "Fixed-binary boolean slice width mismatch",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                // Pass `ByteOrder::BigEndian` because `decode_aligned_raw_u64` already normalized bytes.
-                                match decode_binary_boolean_bits(
-                                    raw_u64,
-                                    step.bits_per_occ,
-                                    ByteOrder::BigEndian,
+                                FixedBinaryScalarCodec::Float32 { byte_order } => {
+                                    // Decode 4-byte IEEE-754 single-precision float in `byte_order`.
+                                    let Ok(arr): Result<[u8; 4], _> = occ_slice.try_into() else {
+                                        // `Float32` requires exact 4-byte slice width.
+                                        slice_err = Some(DFDL_INTERNAL_ERR(
+                                            "Fixed-binary Float32 slice width mismatch",
+                                        ));
+                                        break 'aligned_steps;
+                                    };
+                                    // Reorder wire bytes to host `f32` according to `dfdl:byteOrder`.
+                                    let f = match byte_order {
+                                        ByteOrder::BigEndian => f32::from_be_bytes(arr),
+                                        ByteOrder::LittleEndian => f32::from_le_bytes(arr),
+                                    };
+                                    ArenaValue::Float(f)
+                                }
+                                FixedBinaryScalarCodec::Float64 { byte_order } => {
+                                    // Decode 8-byte IEEE-754 double-precision float in `byte_order`.
+                                    let Ok(arr): Result<[u8; 8], _> = occ_slice.try_into() else {
+                                        // `Float64` requires exact 8-byte slice width.
+                                        slice_err = Some(DFDL_INTERNAL_ERR(
+                                            "Fixed-binary Float64 slice width mismatch",
+                                        ));
+                                        break 'aligned_steps;
+                                    };
+                                    // Reorder wire bytes to host `f64` according to `dfdl:byteOrder`.
+                                    let d = match byte_order {
+                                        ByteOrder::BigEndian => f64::from_be_bytes(arr),
+                                        ByteOrder::LittleEndian => f64::from_le_bytes(arr),
+                                    };
+                                    ArenaValue::Double(d)
+                                }
+                                FixedBinaryScalarCodec::Bool {
+                                    byte_order,
                                     true_rep,
                                     false_rep,
-                                ) {
-                                    Ok(b) => ArenaValue::Boolean(b),
-                                    Err(e) => {
-                                        // Advance `off` past the failing bytes to match sequential reader cursor.
-                                        off = off.saturating_add(occ_bytes);
-                                        slice_err = Some(e);
+                                    ..
+                                } => {
+                                    // Normalize slice according to `byte_order` into MSB `u64` before rep check.
+                                    let Some(raw_u64) =
+                                        decode_aligned_raw_u64(occ_slice, byte_order)
+                                    else {
+                                        // `decode_aligned_raw_u64` expects 1..=8 bytes matching `bits_per_occ`.
+                                        slice_err = Some(DFDL_INTERNAL_ERR(
+                                            "Fixed-binary boolean slice width mismatch",
+                                        ));
                                         break 'aligned_steps;
-                                    }
-                                }
-                            }
-                            FixedBinaryScalarCodec::FixedAsciiString {
-                                replace_invalid,
-                                trim_pad_byte,
-                                justification,
-                                ..
-                            } => {
-                                // Trim pad characters and intern ASCII bytes (or decoded UTF-8) into slab.
-                                let trimmed =
-                                    trim_fixed_ascii_slice(occ_slice, trim_pad_byte, justification);
-                                let span_res = if trimmed.is_ascii() {
-                                    // Pure 7-bit ASCII copies directly into `arena` slab with zero allocation.
-                                    arena.push_bytes(trimmed)
-                                } else {
-                                    // Non-ASCII bytes either error or substitute `U+FFFD` per `replace_invalid`.
-                                    match decode_fixed_ascii_bytes(trimmed, replace_invalid) {
-                                        Ok(s) => arena.push_str(&s),
+                                    };
+                                    // Pass `ByteOrder::BigEndian` because `decode_aligned_raw_u64` already normalized bytes.
+                                    match decode_binary_boolean_bits(
+                                        raw_u64,
+                                        step.bits_per_occ,
+                                        ByteOrder::BigEndian,
+                                        true_rep,
+                                        false_rep,
+                                    ) {
+                                        Ok(b) => ArenaValue::Boolean(b),
                                         Err(e) => {
-                                            // Advance `off` past failing bytes to preserve cursor parity.
+                                            // Advance `off` past the failing bytes to match sequential reader cursor.
                                             off = off.saturating_add(occ_bytes);
                                             slice_err = Some(e);
                                             break 'aligned_steps;
                                         }
                                     }
-                                };
-                                // Surface any `InfosetArena` capacity/offset error cleanly.
-                                match span_res {
-                                    Ok(span) => ArenaValue::String(span),
-                                    Err(e) => {
-                                        slice_err = Some(e);
-                                        break 'aligned_steps;
-                                    }
                                 }
-                            }
-                            FixedBinaryScalarCodec::BinaryBcdCalendar { calendar_id, .. } => {
-                                // Decode strict packed-BCD calendar nibbles directly from `occ_slice`.
-                                let Some(layout) = self
-                                    .schema
-                                    .calendar(calendar_id)
-                                    .and_then(|c| c.bcd_layout.as_ref())
-                                else {
-                                    // `can_use_aligned_slice` already verified `bcd_layout.is_some()`.
-                                    slice_err = Some(DFDL_INTERNAL_ERR(
-                                        "Fixed-binary BCD layout missing after precheck",
-                                    ));
-                                    break 'aligned_steps;
-                                };
-                                let ref_year =
-                                    self.has_reference_year.then_some(self.reference_year);
-                                match decode_bcd_layout_strict_with_reference_year(
-                                    layout, occ_slice, ref_year,
-                                ) {
-                                    Ok(dv) => match scalar_dfdl_to_arena(&dv) {
-                                        Some(av) => av,
-                                        None => {
-                                            // BCD calendar decode must always produce a binary calendar variant.
-                                            slice_err =
-                                                Some(DFDL_INTERNAL_ERR("BCD returned non-scalar"));
+                                FixedBinaryScalarCodec::FixedAsciiString {
+                                    replace_invalid,
+                                    trim_pad_byte,
+                                    justification,
+                                    ..
+                                } => {
+                                    // Trim pad characters and intern ASCII bytes (or decoded UTF-8) into slab.
+                                    let trimmed = trim_fixed_ascii_slice(
+                                        occ_slice,
+                                        trim_pad_byte,
+                                        justification,
+                                    );
+                                    let span_res = if trimmed.is_ascii() {
+                                        // Pure 7-bit ASCII copies directly into `arena` slab with zero allocation.
+                                        batch.push_bytes(trimmed)
+                                    } else {
+                                        // Non-ASCII bytes either error or substitute `U+FFFD` per `replace_invalid`.
+                                        match decode_fixed_ascii_bytes(trimmed, replace_invalid) {
+                                            Ok(s) => batch.push_str(&s),
+                                            Err(e) => {
+                                                // Advance `off` past failing bytes to preserve cursor parity.
+                                                off = off.saturating_add(occ_bytes);
+                                                slice_err = Some(e);
+                                                break 'aligned_steps;
+                                            }
+                                        }
+                                    };
+                                    // Surface any `InfosetArena` capacity/offset error cleanly.
+                                    match span_res {
+                                        Ok(span) => ArenaValue::String(span),
+                                        Err(e) => {
+                                            slice_err = Some(e);
                                             break 'aligned_steps;
                                         }
-                                    },
-                                    Err(e) => {
-                                        // Advance `off` past failing BCD bytes to match sequential reader cursor.
-                                        off = off.saturating_add(occ_bytes);
-                                        slice_err = Some(e);
-                                        break 'aligned_steps;
                                     }
                                 }
+                                FixedBinaryScalarCodec::BinaryBcdCalendar {
+                                    calendar_id, ..
+                                } => {
+                                    // Decode strict packed-BCD calendar nibbles directly into `ArenaValue`.
+                                    let Some(layout) = self
+                                        .schema
+                                        .calendar(calendar_id)
+                                        .and_then(|c| c.bcd_layout.as_ref())
+                                    else {
+                                        // `fb.all_bcd_strict_compiled` already verified `bcd_layout.is_some()`.
+                                        slice_err = Some(DFDL_INTERNAL_ERR(
+                                            "Fixed-binary BCD layout missing after precheck",
+                                        ));
+                                        break 'aligned_steps;
+                                    };
+                                    let ref_year =
+                                        self.has_reference_year.then_some(self.reference_year);
+                                    match decode_bcd_layout_arena_strict_with_reference_year(
+                                        layout, occ_slice, ref_year,
+                                    ) {
+                                        Ok(av) => av,
+                                        Err(e) => {
+                                            // Advance `off` past failing BCD bytes to match sequential reader cursor.
+                                            off = off.saturating_add(occ_bytes);
+                                            slice_err = Some(e);
+                                            break 'aligned_steps;
+                                        }
+                                    }
+                                }
+                            };
+                            // Advance `off` past this occurrence before running validation and pushing to `arena`.
+                            off = off.saturating_add(occ_bytes);
+                            // Emit facet/`@fixed` diagnostics before moving `arena_val` into `batch`.
+                            if let Some(sterm) = step_term {
+                                // End bit is one past the final bit of this occurrence.
+                                let end_bit = start_bit.saturating_add(step.bits_per_occ);
+                                if let Err(e) = push_arena_scalar_validation(
+                                    self.schema,
+                                    &mut self.validation,
+                                    sterm,
+                                    batch.arena(),
+                                    &arena_val,
+                                    end_bit / 8,
+                                ) {
+                                    // Defer fatal validation limit error until cursor sync runs.
+                                    slice_err = Some(e);
+                                    break 'aligned_steps;
+                                }
                             }
-                        };
-                        // Advance `off` past this occurrence before running validation and pushing to `arena`.
-                        off = off.saturating_add(occ_bytes);
-                        // Emit facet/`@fixed` diagnostics before moving `arena_val` into `arena`.
-                        if let Some(sterm) = step_term {
-                            // End bit is one past the final bit of this occurrence.
-                            let end_bit = start_bit.saturating_add(step.bits_per_occ);
-                            if let Err(e) = push_arena_scalar_validation(
-                                self.schema,
-                                &mut self.validation,
-                                sterm,
-                                arena,
-                                &arena_val,
-                                end_bit / 8,
+                            // Append decoded simple element and its bit-range span into pre-reserved batch.
+                            if let Err(e) = batch.push_simple(
+                                step.name.clone(),
+                                arena_val,
+                                Some((start_bit, step.bits_per_occ)),
                             ) {
-                                // Defer fatal validation limit error until cursor sync runs.
+                                // Defer arena push error until `skip_bits(off * 8)` synchronizes cursor.
                                 slice_err = Some(e);
                                 break 'aligned_steps;
                             }
                         }
-                        // Append decoded simple element and its bit-range span into `arena`.
-                        if let Err(e) = arena.push_simple_arena_value(
-                            step.name.clone(),
-                            arena_val,
-                            false,
-                            Some((start_bit, step.bits_per_occ)),
-                        ) {
-                            // Defer arena push error until `skip_bits(off * 8)` synchronizes cursor.
-                            slice_err = Some(e);
-                            break 'aligned_steps;
-                        }
                     }
+                    // Commit batch linking once (Drop also guards early break paths).
+                    batch.finish();
+                    // Commit cursor advance for all consumed (and failing) occurrences before returning.
+                    if off > 0 {
+                        // Convert total processed bytes `off` into exact bits.
+                        self.reader.skip_bits(off.saturating_mul(8))?;
+                    }
+                    // Propagate any deferred decode or arena error after cursor synchronization.
+                    if let Some(err) = slice_err {
+                        return Err(err);
+                    }
+                    return Ok(());
                 }
-                // Commit cursor advance for all consumed (and failing) occurrences before returning.
-                if off > 0 {
-                    // Convert total processed bytes `off` into exact bits.
-                    self.reader.skip_bits(off.saturating_mul(8))?;
-                }
-                // Propagate any deferred decode or arena error after cursor synchronization.
-                if let Some(err) = slice_err {
-                    return Err(err);
-                }
-                return Ok(());
             }
         }
 

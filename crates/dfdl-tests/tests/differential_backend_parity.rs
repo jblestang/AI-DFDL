@@ -1281,7 +1281,130 @@ fn test_aud02_regression_parity() {
     let s_pad_none = SchemaCompiler::compat()
         .compile_str(&make_ascii_xsd(r#"dfdl:textPadKind="none""#))
         .unwrap();
-    assert!(!s_pad_none.capabilities().supports_direct_arena_unparse());
+    // With a defined `fillByte="%#r20;"`, `DirectArenaUnparser` fills trailing unused bytes
+    // identically to the general unparser (DFDL §13.2.1).
+    assert!(s_pad_none.capabilities().supports_direct_arena_unparse());
+    let mut a_pn = InfosetArena::new();
+    a_pn.push_simple_value(
+        dfdl_core::types::QName::local("r"),
+        &dfdl_core::infoset::DfdlValue::String(String::from("hi")),
+        false,
+        None,
+    )
+    .unwrap();
+    let mut s_pn = VecByteSink::new();
+    let mut w_pn = BitWriter::new(
+        &mut s_pn,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&s_pad_none, &mut w_pn)
+        .unparse_arena(&a_pn)
+        .unwrap();
+    let doc_pn = a_pn.to_document().unwrap();
+    let mut s_pn_gen = VecByteSink::new();
+    let mut w_pn_gen = BitWriter::new(
+        &mut s_pn_gen,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&s_pad_none, &mut w_pn_gen)
+        .unparse_document(&doc_pn)
+        .unwrap();
+    assert_eq!(s_pn.as_slice(), b"hi      ");
+    assert_eq!(s_pn.as_slice(), s_pn_gen.as_slice());
+
+    // Default `xmlns="http://www.w3.org/2001/XMLSchema"` under `NoNamespace` must still allow
+    // direct arena parse/unparse for unqualified `../count` sibling paths (FakeTDL pattern).
+    let def_xmlns_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+        xmlns="http://www.w3.org/2001/XMLSchema"
+        xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="binary" byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                alignment="1" alignmentUnits="bytes" lengthKind="implicit" lengthUnits="bytes"
+                sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                floating="no" leadingSkip="0" trailingSkip="0" binaryNumberRep="binary"
+                binaryNumberCheckPolicy="lax" fillByte="%#r00;"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="r">
+            <xs:complexType><xs:sequence>
+                <xs:element name="cnt" type="xs:unsignedByte"/>
+                <xs:element name="v" type="xs:unsignedByte" minOccurs="0" maxOccurs="4"
+                    dfdl:occursCountKind="expression" dfdl:occursCount="{ ../cnt }"/>
+            </xs:sequence></xs:complexType>
+        </xs:element>
+    </xs:schema>"#;
+    let def_xmlns_sch = SchemaCompiler::compat().compile_str(def_xmlns_xsd).unwrap();
+    assert!(def_xmlns_sch.capabilities().supports_direct_arena_parse());
+    assert!(def_xmlns_sch.capabilities().supports_direct_arena_unparse());
+
+    // Fixed ASCII with `encodingErrorPolicy="replace"` must match general parse/unparse on
+    // non-ASCII input (U+FFFD on parse, `b'?'` + trailing `fillByte` on unparse).
+    let replace_ascii_xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:dfdl="http://www.ogf.org/dfdl/dfdl-1.0/">
+        <xs:annotation><xs:appinfo source="http://www.ogf.org/dfdl/">
+            <dfdl:format representation="text" encoding="US-ASCII" encodingErrorPolicy="replace"
+                byteOrder="bigEndian" bitOrder="mostSignificantBitFirst"
+                alignment="8" alignmentUnits="bits" lengthKind="explicit" lengthUnits="bytes"
+                fillByte="%#r20;" textStringPadCharacter="%SP;" textPadKind="none"
+                textTrimKind="none" textStringJustification="left" truncateSpecifiedLengthString="no"
+                sequenceKind="ordered" initiatedContent="no" initiator="" terminator="" separator=""
+                floating="no" leadingSkip="0" trailingSkip="0"/>
+        </xs:appinfo></xs:annotation>
+        <xs:element name="r" type="xs:string" dfdl:length="4"/>
+    </xs:schema>"#;
+    let rep_sch = SchemaCompiler::compat()
+        .compile_str(replace_ascii_xsd)
+        .unwrap();
+    assert!(rep_sch.capabilities().supports_direct_arena_parse());
+    assert!(rep_sch.capabilities().supports_direct_arena_unparse());
+    // Parse parity: raw 0xFF byte decodes identically via `DirectArenaParser` and `ParserEngine`.
+    let mut r_gen = BitReader::new(
+        SliceByteSource::new(b"a\xff  "),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let doc_gen = ParserEngine::new(&rep_sch, &mut r_gen)
+        .parse_document()
+        .unwrap();
+    let mut r_ar = BitReader::new(
+        SliceByteSource::new(b"a\xff  "),
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    let mut a_rep = InfosetArena::new();
+    dfdl_parser::parse_into_arena(&rep_sch, &mut r_ar, &mut a_rep).unwrap();
+    assert_eq!(a_rep.to_document().unwrap(), doc_gen);
+    // Unparse parity: `"aé"` into 4-byte field with `fillByte="%#r20;"` -> `b"a?  "`.
+    let mut a_unp = InfosetArena::new();
+    a_unp
+        .push_simple_value(
+            dfdl_core::types::QName::local("r"),
+            &dfdl_core::infoset::DfdlValue::String(String::from("aé")),
+            false,
+            None,
+        )
+        .unwrap();
+    let mut s_ar = VecByteSink::new();
+    let mut w_ar = BitWriter::new(
+        &mut s_ar,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&rep_sch, &mut w_ar)
+        .unparse_arena(&a_unp)
+        .unwrap();
+    let doc_unp = a_unp.to_document().unwrap();
+    let mut s_gn = VecByteSink::new();
+    let mut w_gn = BitWriter::new(
+        &mut s_gn,
+        BitOrder::MostSignificantBitFirst,
+        ByteOrder::BigEndian,
+    );
+    UnparserEngine::new(&rep_sch, &mut w_gn)
+        .unparse_document(&doc_unp)
+        .unwrap();
+    assert_eq!(s_ar.as_slice(), b"a?  ");
+    assert_eq!(s_ar.as_slice(), s_gn.as_slice());
     let s_trim_head = SchemaCompiler::compat()
         .compile_str(&make_ascii_xsd(
             r#"dfdl:textPadKind="padChar" dfdl:textTrimKind="padChar" dfdl:textStringJustification="right""#,
